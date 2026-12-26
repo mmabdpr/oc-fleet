@@ -12,6 +12,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
 import { FleetRpc } from "../src/rpc.ts"
+import { DEPRECATED_TOOL_ALIASES, PERMANENT_TOOL_ALIASES } from "../src/server.ts"
 import { ROOT, flush, harness } from "./support/server-boundary.ts"
 
 type Harness = Awaited<ReturnType<typeof harness>>
@@ -53,6 +54,7 @@ const QUERY_TOOLS = [
     "fleet_glossary_show",
     "fleet_rules_review_status",
     "fleet_board_review_status",
+    "fleet_hygiene_pass_status",
     "fleet_sync_plan",
     "fleet_sync_status",
     "fleet_attachments",
@@ -86,6 +88,7 @@ const COMMAND_TOOLS = [
     "fleet_finish",
     "fleet_deliver",
     "fleet_delivery",
+    "fleet_delivery_refresh",
     "fleet_delivery_review",
     "fleet_merge_pr",
     "fleet_integrate",
@@ -107,12 +110,16 @@ const COMMAND_TOOLS = [
     "fleet_rules_review_complete",
     "fleet_board_review",
     "fleet_board_review_complete",
+    "fleet_hygiene_pass",
+    "fleet_hygiene_pass_complete",
+    "fleet_merge_change_request",
     "fleet_sync_enable",
     "fleet_sync_now",
     "fleet_sync_disable",
     "fleet_refine",
     "fleet_dep",
     "fleet_attach",
+    "fleet_bind_session",
     "fleet_attach_file",
     "fleet_capture_attachment",
     "fleet_remove_attachment",
@@ -120,11 +127,14 @@ const COMMAND_TOOLS = [
     "fleet_red",
     "fleet_green",
     "fleet_tdd_skip",
+    "fleet_tdd_map",
+    "fleet_tdd_revert",
     "fleet_quota_wait",
     "fleet_unblock",
     "fleet_retry",
     "fleet_gc",
     "fleet_recover",
+    "fleet_recover_leases",
     "fleet_import",
 ] as const
 
@@ -179,6 +189,8 @@ const ENGINE_COMMAND_METHODS = new Set<string>([
     "red",
     "green",
     "tdd_skip",
+    "tdd_map",
+    "tdd_revert",
     "import",
     "init",
     "integrate",
@@ -215,6 +227,23 @@ const ENGINE_COMMAND_METHODS = new Set<string>([
 // `attach_file`.
 const ENGINE_TOOL_METHOD_ALIASES: Record<string, string> = {
     fleet_capture_attachment: "attach_file",
+    // Renamed tools share the engine method of the canonical tool they alias.
+    fleet_delivery_refresh: "delivery",
+    fleet_bind_session: "attach",
+    fleet_recover_leases: "recover",
+    fleet_hygiene_pass: "board_review",
+    fleet_hygiene_pass_status: "board_review_status",
+    fleet_hygiene_pass_complete: "board_review_complete",
+    fleet_merge_change_request: "merge_pr",
+}
+
+/** Engine tool a public tool name resolves to: renamed and neutral names share the older engine name. */
+function engineToolName(tool: string): string {
+    return (
+        (DEPRECATED_TOOL_ALIASES as Record<string, string>)[tool] ??
+        (PERMANENT_TOOL_ALIASES as Record<string, string>)[tool] ??
+        tool
+    )
 }
 
 function engineMethod(tool: string): string {
@@ -436,6 +465,26 @@ test("every registered fleet tool is classified as a query or a command", async 
     }
 })
 
+// Test kind: contract. Clients rely on fleet_deliver accepting base_branch and
+// the description documenting how it retargets a stacked child.
+test("fleet_deliver accepts and documents the base_branch argument", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        const registration = h.registrations.tools.get("fleet_deliver")
+
+        // Assert
+        assert.ok(registration)
+        assert.deepEqual(registration.input.properties.base_branch, { type: "string" })
+        assert.deepEqual(registration.input.required, ["id"])
+        assert.match(registration.description, /base_branch/)
+        assert.match(registration.description, /cancelled/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("every tool's engine method is in the independent engine classification", () => {
     // Arrange
     const overlappingMethods = [...ENGINE_QUERY_METHODS].filter((method) => ENGINE_COMMAND_METHODS.has(method))
@@ -490,13 +539,14 @@ for (const name of QUERY_TOOLS) {
                 assert.equal(status.matches, false)
                 assert.match(String(status.next_step), /run fleet_tick/)
             } else {
-                const method = name.slice("fleet_".length)
+                const canonical = engineToolName(name)
+                const method = canonical.slice("fleet_".length)
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
                     name === "fleet_status" ? ["status", "tool"] : ["tool"],
                 )
                 assert.deepEqual(board.reads, name === "fleet_status" ? [method, method] : [method])
-                assert.deepEqual(board.toolCalls, [{ name, input: {}, session: "ses_query" }])
+                assert.deepEqual(board.toolCalls, [{ name: canonical, input: {}, session: "ses_query" }])
                 assert.deepEqual(JSON.parse(result.content), { read: method })
             }
         } finally {
@@ -631,13 +681,15 @@ for (const name of COMMAND_TOOLS) {
                 assert.equal(recovery.agents_applied, true)
                 assert.equal(h.agentModels.size, 5)
             } else {
-                const method = name.slice("fleet_".length)
+                // Renamed tools reach the engine under their canonical name.
+                const canonical: string = engineToolName(name)
+                const method = canonical.slice("fleet_".length)
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    name === "fleet_recover" ? ["status", "tool"] : ["tool"],
+                    canonical === "fleet_recover" ? ["status", "tool"] : ["tool"],
                 )
                 assert.deepEqual(board.mutations, [method])
-                assert.deepEqual(board.toolCalls, [{ name, input, session: "ses_command" }])
+                assert.deepEqual(board.toolCalls, [{ name: canonical, input, session: "ses_command" }])
                 assert.deepEqual(JSON.parse(result.content), { command: method })
             }
         } finally {

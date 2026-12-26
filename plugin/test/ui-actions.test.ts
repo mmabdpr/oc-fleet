@@ -844,6 +844,18 @@ test("rulesMenu adds rules after validating title, text, kind, and severity", as
     assert.equal(added.selectRecords[2].current, "must")
 })
 
+test("rulesMenu offers exactly the engine rule kinds", async () => {
+    // Arrange
+    const engineKinds = ["convention", "policy", "prevention", "requirement"]
+    const fake = fakeApi({ selects: ["add", "policy", "must"], prompts: ["Title", "Text"] })
+
+    // Act
+    await rulesMenu(fake.api)
+
+    // Assert
+    assert.deepEqual([...fake.selectRecords[1].values].map(String).sort(), engineKinds)
+})
+
 test("rulesMenu reviews rule status and skips or creates the review task", async () => {
     const notDue = fakeApi({
         selects: ["review"],

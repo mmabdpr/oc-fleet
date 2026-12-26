@@ -48,6 +48,8 @@ function emptyHandlers(): BoardViewHandlers {
         openRules: noop,
         closeRules: noop,
         refreshRules: noop,
+        closeGlossary: noop,
+        refreshGlossary: noop,
         addRule: noop,
         updateRule: noop,
         archiveRule: noop,

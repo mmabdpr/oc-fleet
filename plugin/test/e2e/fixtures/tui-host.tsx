@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { createMemo, createSignal, getOwner, Show } from "solid-js"
+import { createMemo, createSignal, getOwner, onCleanup, Show } from "solid-js"
 import { createStore, produce, unwrap, type Store } from "solid-js/store"
 import { CliRenderEvents, createCliRenderer, type CliRenderer, type CliRendererFrameEvent } from "@opentui/core"
 import { render } from "@opentui/solid"
@@ -275,6 +275,14 @@ function HarnessApp(props: {
     if (!context.ui.panel.open("oc-fleet.board", { presentation: "panel" })) {
         throw new Error("the host refused to open the board panel")
     }
+    if (process.env.TUI_HOST_ACTION === "glossary") {
+        const timer = setInterval(() => {
+            if (!keymapState.commands().some((command) => command.id === "oc-fleet.open")) return
+            clearInterval(timer)
+            keymap.dispatch("oc-fleet.open", "glossary")
+        }, 10)
+        onCleanup(() => clearInterval(timer))
+    }
     const pluginValue: HostPluginContextValue = { slots: { register: registerSlot, resolved } }
     return (
         <PluginSlotProvider value={pluginValue}>
@@ -348,7 +356,7 @@ async function main() {
         workflowPort ??
         createBoardDataPort({
             state:
-                fixtureState === "empty" || fixtureState === "blocked" || fixtureState === "tagged"
+                fixtureState === "empty" || fixtureState === "blocked" || fixtureState === "tag-overflow"
                     ? fixtureState
                     : "populated",
         })

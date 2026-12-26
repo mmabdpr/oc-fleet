@@ -49,6 +49,7 @@ const UI_ACTION_EVENT_MANIFEST: Readonly<Record<string, string>> = {
     dep: "ui.action.invoke",
     filter: "ui.action.invoke",
     finish: "ui.action.invoke",
+    glossary: "ui.action.invoke",
     fleet_actions: "ui.action.invoke",
     handoff: "ui.action.invoke",
     handle_argument: "ui.action.invoke",
@@ -279,4 +280,19 @@ test("emitted UI actions are discovered from action helpers and wrapper maps", (
 
     // Assert
     assert.deepEqual(emitted, ["new_action", "pause", "resume", "start_work"])
+})
+
+// Boundary kind (R-0003): contract test that manifest targets are canonical
+// events, never deprecated aliases that exist only for legacy records.
+test("every manifest target is a canonical non-alias catalog event", () => {
+    // Arrange
+    const targets = new Set([...Object.values(RPC_EVENT_MANIFEST), ...Object.values(UI_ACTION_EVENT_MANIFEST)])
+
+    // Act
+    const aliased = [...targets].filter((code) => LOG_EVENTS[code as keyof typeof LOG_EVENTS]?.aliasOf !== undefined)
+    const unknown = [...targets].filter((code) => !Object.hasOwn(LOG_EVENTS, code))
+
+    // Assert
+    assert.deepEqual(aliased, [])
+    assert.deepEqual(unknown, [])
 })

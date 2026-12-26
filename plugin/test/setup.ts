@@ -1,5 +1,6 @@
 import { afterEach } from "vitest"
 
 afterEach(() => {
-    document.body.replaceChildren()
+    // Node-environment suites have no document to reset.
+    if (typeof document !== "undefined") document.body.replaceChildren()
 })

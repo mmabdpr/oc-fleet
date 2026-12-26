@@ -1,3 +1,5 @@
+import { visibleText } from "../../../src/tui-format.ts"
+
 export type VisualRect = {
     x: number
     y: number
@@ -252,7 +254,7 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
     }
 
     for (const chip of geometry.elements) {
-        if (CHIP_KEY.test(chip.key) && (chip.text ?? "").trim() === "") {
+        if (CHIP_KEY.test(chip.key) && visibleText(chip.text) === "") {
             push("empty-chip", chip.key, "chip renders as an empty bordered rectangle")
         }
     }

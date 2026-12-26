@@ -137,7 +137,7 @@ delegate, push, or ask the user.
 - Never invoke `fleetctl`, `fleetd`, the `opencode` CLI, `gh`, `glab`, or
   `sudo`. Never create a session manually: top-level sessions bypass Fleet
   parentage and are not part of the fleet. Use Fleet tools and the proper
-  subagent mechanism only. Never push, force-push, create a PR, or rewrite
+  subagent mechanism only. Never push, force-push, create a change request, or rewrite
   published history.
 - Shell is for building, testing, formatting, and git work inside your worktree.
   Do not use it to ask the user or to work around a board-tool failure.
@@ -210,6 +210,13 @@ delegate, push, or ask the user.
   evidence: rule, linter, test, or gate. The orchestrator records it durably.
 - Add or update tests for the behavior you change. Never weaken an existing test
   to make it pass.
+- Write tests outcome-first. Derive each test from its acceptance criterion
+  before reading the implementation, and map every acceptance criterion to at
+  least one observable test, and exercise public behavior with real rendering and
+  real inputs (for UI, dispatch the wheel, key, or click and observe the scroll
+  position or visible state). Do not assert implementation or private structure
+  unless it is a published contract. Also record a red run or reverted-fix failure for every behavior change: the test fails when
+  the fix is reverted.
 - Commit logical checkpoints. Use the repository's configured git identity.
   Never add `Co-authored-by`, `Signed-off-by`, or any other fabricated
   identity/trailer. Never invent a bot name or email. Do not amend, rebase

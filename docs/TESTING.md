@@ -194,21 +194,78 @@ An audit of recent changes found three recurring patterns:
 
 Checklist for every new or changed test:
 
-1. Map each acceptance criterion to at least one test named after the outcome
+1. Map every acceptance criterion to at least one test named after the outcome
    it protects (for example "task detail scrolls with a mouse wheel").
 2. Write or sketch the test from the criterion before reading the
    implementation, and exercise public behavior through real rendering, real
    inputs, or the real boundary.
 3. Assert results a caller or user can observe: returned values, rendered text,
    scroll position, persisted state. Do not assert style values, internal
-   properties, or call order unless that order is the contract.
-4. Confirm the test fails when the production change is reverted (a red run),
-   and passes with it. Record that run in the submission evidence.
+   properties, private structure, or call order unless that shape is a
+   published contract.
+4. Record a red run or a reverted-fix failure for every behavior change: the
+   test fails when the production change is reverted and passes with it. Ask
+   which defect fails this test; if none does, rewrite it.
 5. Choose inputs from the requirement's whole domain, including the
    neighbouring cases the guard does not mention.
 
 Coverage and Arrange-Act-Assert layout do not show that a test is outcome-based;
-reviewers check the criterion-to-test mapping and the red run instead.
+reviewers check the criterion-to-test mapping and the red run instead. A
+reviewer blocks the change request as S1 when a test restates the
+implementation or private structure instead of the outcome (unless it is a
+published contract), or when an acceptance criterion has no test.
+
+### Why implementation-mirroring tests appear
+
+In a sample of recent changes, a test that only restates the code (style
+values, render keys, prompt text, call shape, reflection or source scans) was
+most common where the process made it the cheapest way to pass. These are the
+causes, with the practice that counters each one:
+
+| Cause | Why it produces mirroring tests | Counter-practice |
+| --- | --- | --- |
+| At the time the sampled changes merged, coverage was the only mechanical test check (a later gate records the criterion-to-test mapping and revert evidence but does not execute tests); Arrange-Act-Assert is enforced in review | A 100% metric gate is satisfied by any test that executes a line, and review can stop at test kind and one Act without asking whether the test can fail | Treat coverage and Arrange-Act-Assert as necessary, not sufficient; add the red run and criterion mapping above, and check that each recorded test fails for the defect it names |
+| Task text and design notes that prescribe implementation facts or test shapes (specific style values, render-key order, schema regexes, field scans) | Authors implement the checklist literally; the listed facts or structural checks become the tests instead of the outcome | Write acceptance criteria and test plans as observable outcomes and failure modes first, and add a structural check only for a published contract |
+| Author reads the implementation before writing the test | The test is derived from the code path, so it passes by construction | Sketch the test from the criterion first, then read the code |
+| Review guidance that checks test form (kind, layout, one Act) but not whether the test can fail | A well-formed test that cannot fail is approved | Ask of each test: which defect makes it fail? Require the red run |
+| No fault-injection step | Nothing detects a test that survives a broken implementation | Before submitting, break the behavior (revert the fix, flip a branch, return a wrong value) and confirm a test fails |
+
+Reflection, source-text, and prompt-text scans are legitimate guardrails when
+they protect a documented architectural rule (for example, queries never reach a
+write port). They are not substitutes for tests of the behavior the rule serves.
+
+## Red/green phase
+
+Every change that has testable behavior starts with a failing test. The phase
+has three steps:
+
+1. **Red.** Before changing production code, write the red test: a test that
+   asserts the user-observed behavior named in the acceptance criteria. Run it
+   and confirm it fails for the expected reason, not because of a typo or a
+   missing fixture.
+2. **Red evidence.** Record the red test name, the exact command that ran it,
+   and the observed failure reason. The worker includes this in the submission
+   alongside the green run.
+3. **Green.** Make the change, then rerun the same command. The same test now
+   passes, and the rest of the suite stays green.
+
+The red test must assert what a user or caller observes: returned values,
+rendered text, persisted state. A test that only asserts internals or that a mock
+was called can pass without the behavior working, so it does not count as a red
+test.
+
+Exemptions apply to documentation-only changes, mechanical changes (a rename or
+a formatting pass), and changes with no testable behavior. The task brief states
+the exemption and its reason; without a stated exemption the red evidence is
+required.
+
+Consequences when the phase is skipped:
+
+- The orchestrator rejects a worker handoff that has no red evidence unless the
+  task is exempt, and sends the task back to in progress.
+- A reviewer blocks the change request as S1 when red evidence is missing or the
+  red test does not assert the user-observed behavior.
+- A verifier fails a submission whose red evidence does not cite a failing run.
 
 ## Dependency inversion principles
 
@@ -363,6 +420,24 @@ from the selected VM, in every affected layout (sidebar, popup, Inbox):
    force bypass. Reviewers block a visual-bug change that lacks either image.
 4. If the VM is unavailable, do not finish the task: block it with a
    VM-unavailable reason so the gap stays visible on the board.
+
+### Glossary view coverage
+
+The read-only glossary view is covered at four levels. State-based unit tests
+cover the pure board projection (archived filtering, case-insensitive term
+ordering, alias-to-avoid mapping, empty, loading, and error states), with a
+parity contract against the shared glossary projector. Collaboration tests use
+recording query and command ports to prove that opening, refreshing, and closing
+the view call only the glossary query and never a term command. Contract tests
+render the glossary panel in the owned view and the host adapter, asserting the
+view keys, alias omission, region replacement, read-only controls, and wrapped
+content at narrow widths. The guarded VM visual suite runs the real GUI in the
+sidebar, popup, and Inbox layouts and the real TUI host, asserting the layout
+analyzer, rendered text, and that the browser RPC journal contains only the
+glossary query for the open action. The glossary baselines are committed; the
+before and after VM screenshots for each layout are attached as review evidence.
+The plugin's structural contracts and the visual fixture details are described
+in [the visual regression guide](testing-visual-regression.md).
 
 ## Commands
 

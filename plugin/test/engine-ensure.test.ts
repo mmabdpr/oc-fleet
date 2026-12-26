@@ -109,3 +109,38 @@ test("fails clearly when a restarted engine is still incompatible", async () => 
     assert.equal(fake.stops(), 1)
     assert.equal(fake.pings(), 2)
 })
+
+test("names expected and received numbers for a newer or older protocol", async () => {
+    // Arrange
+    const messages: string[] = []
+
+    // Act
+    for (const protocol of [ENGINE_PROTOCOL - 1, ENGINE_PROTOCOL + 1]) {
+        const fake = fakeClient([expected({ protocol }), expected({ protocol })])
+        await fake.client.ensure("/tmp/project").catch((error: Error) => messages.push(error.message))
+    }
+
+    // Assert
+    assert.deepEqual(messages, [
+        `oc-fleet engine protocol mismatch (expected ${ENGINE_PROTOCOL}, got ${ENGINE_PROTOCOL - 1}); rebuild the engine or update the plugin so they match`,
+        `oc-fleet engine protocol mismatch (expected ${ENGINE_PROTOCOL}, got ${ENGINE_PROTOCOL + 1}); rebuild the engine or update the plugin so they match`,
+    ])
+})
+
+test("reports a legacy engine that does not advertise a protocol", async () => {
+    // Arrange
+    const legacy = { ...expected(), protocol: undefined } as unknown as EnginePing
+    const fake = fakeClient([legacy, legacy])
+
+    // Act
+    const failure = await fake.client.ensure("/tmp/project").then(
+        () => null,
+        (error: Error) => error,
+    )
+
+    // Assert
+    assert.equal(
+        failure?.message,
+        `oc-fleet engine protocol mismatch (expected ${ENGINE_PROTOCOL}, got legacy); rebuild the engine or update the plugin so they match`,
+    )
+})

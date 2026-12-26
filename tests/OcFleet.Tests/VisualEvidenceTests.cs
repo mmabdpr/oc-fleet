@@ -166,6 +166,22 @@ public sealed class VisualEvidenceTests
         Assert.Equal(["deliver"], inner.Calls);
     }
 
+    // Test kind: collaboration through a recording delivery port.
+    [Fact]
+    public void DeliveryPortForwardsTheBaseBranchOverride()
+    {
+        // Arrange
+        var inner = new RecordingDeliveryPort();
+        var source = new FakeSource(Task("visual"), Attachments("before.png|after.png"));
+        var port = new VisualEvidenceDeliveryPort(inner, new VisualEvidenceGate(source));
+
+        // Act
+        _ = port.Deliver("T-0001", "fleet", "body", "main");
+
+        // Assert
+        Assert.Equal("main", inner.DeliverBase);
+    }
+
     [Fact]
     public void DeliveryPortPassesOtherCommandsThrough()
     {
@@ -306,7 +322,17 @@ public sealed class VisualEvidenceTests
     {
         public List<string> Calls { get; } = [];
 
-        public DeliveryRecord Deliver(string taskId, string actor, string? body = null) => Record("deliver");
+        public string? DeliverBase { get; private set; }
+
+        public DeliveryRecord Deliver(
+            string taskId,
+            string actor,
+            string? body = null,
+            string? baseBranchOverride = null)
+        {
+            DeliverBase = baseBranchOverride;
+            return Record("deliver");
+        }
 
         public DeliveryRecord RefreshDelivery(string taskId, string actor) => Record("refresh");
 

@@ -49,7 +49,8 @@ internal sealed record ExecCommand(
     bool AsRoot = false,
     int TimeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
     string? AuditAction = null,
-    bool ReadOnlyProbe = false);
+    bool ReadOnlyProbe = false,
+    bool RetryTransient = false);
 
 internal sealed record AuditRecord(
     string TimestampUtc,

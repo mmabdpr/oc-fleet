@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
 import { Schema } from "effect"
 import { Command, MenuItem, Panel, Plugin, TitlebarItem, type Context } from "@opencode/plugin/gui"
+import { DialogBody } from "./gui-dialog-body"
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
 import { redactSessionIds } from "./loop-session"
 import { versionLabel } from "./version-label"
@@ -44,10 +45,12 @@ import {
     guiAttachmentPorts,
     guiAttachmentReveal,
 } from "./gui-attachments"
+import type { GlossaryView } from "./glossary-view.ts"
 import type { GuiBridge, ShellContext } from "./gui-shell"
 import {
     BOARD_TAB_ID,
     EMPTY_DETAIL_STATE,
+    EMPTY_GLOSSARY_STATE,
     EMPTY_RULES_STATE,
     boardPresenceOf,
     clearStaleBoardTabs,
@@ -59,6 +62,7 @@ import {
     createRefreshController,
     staleLine,
     type StaleSnapshot,
+    createGlossaryController,
     createRulesController,
     createSetupController,
     detailChildTasks,
@@ -68,6 +72,7 @@ import {
     message,
     parseMarkdown,
     hasText,
+    visibleText,
     riskColor,
     statusTone,
     tickLine,
@@ -79,6 +84,7 @@ import {
     type GuiSession,
     type LoopInfo,
     type ProjectRule,
+    type GlossaryState,
     type RulesState,
     type Status,
     type TaskDetail,
@@ -137,6 +143,7 @@ const definition = Plugin.define({
             "board.restartLoop": "Restart loop",
             "board.add": "Add task",
             "board.rules": "Rules",
+            "board.glossary": "Glossary",
             "board.empty": "No tasks yet.",
             "board.noSession": "Open a session first.",
             "board.loop": "Fleet loop",
@@ -455,14 +462,7 @@ export function BoardPopup(props: {
                 </ctx.ui.Button>
             }
         >
-            <div
-                style={{
-                    display: "flex",
-                    "flex-direction": "column",
-                    height: "min(64vh, 540px)",
-                    "min-height": "0",
-                }}
-            >
+            <DialogBody>
                 <Board
                     ctx={props.ctx}
                     session={props.session}
@@ -470,7 +470,7 @@ export function BoardPopup(props: {
                     sortStore={props.sortStore}
                     onSwitchView={props.onSwitchView}
                 />
-            </div>
+            </DialogBody>
         </ctx.ui.Dialog>
     )
 }
@@ -515,6 +515,7 @@ export function Board(props: {
     const [staleNow, setStaleNow] = createSignal(Date.now())
     const [detailState, setDetailState] = createSignal<DetailState>(EMPTY_DETAIL_STATE)
     const [rulesState, setRulesState] = createSignal<RulesState>(EMPTY_RULES_STATE)
+    const [glossaryState, setGlossaryState] = createSignal<GlossaryState>(EMPTY_GLOSSARY_STATE)
     const storedSort = (): SortState | undefined => {
         const store = props.sortStore
         if (!store?.ready()) return undefined
@@ -584,8 +585,11 @@ export function Board(props: {
             error: (text) => console.error(text),
         },
     )
-    const refresh = (root?: string, ensureEngine?: boolean, silent?: boolean) =>
-        refreshController.refresh({ root, ensureEngine, silent })
+    const refresh = async (root?: string, ensureEngine?: boolean, silent?: boolean) => {
+        await refreshController.refresh({ root, ensureEngine, silent })
+        // Keep an open glossary in step with the board so it is never stale.
+        if (glossaryState().open) await glossaryController.refresh()
+    }
 
     const detailController = createDetailController({
         show: async (id) => (await call("show", { id, reviews: true })).result as TaskDetail,
@@ -609,6 +613,15 @@ export function Board(props: {
         if (variant === "error") logRecords(props.session.directory, [uiErrorRecord("action", "failed")])
         ctx.toast.show({ title: ctx.t("title"), description, variant })
     }
+    const glossaryController = createGlossaryController({
+        call: (method, params) => call(method, params),
+        onState: setGlossaryState,
+    })
+    const openGlossary = () => {
+        logAction("glossary")
+        glossaryController.open()
+    }
+    const closeGlossary = () => glossaryController.close()
     const rulesController = createRulesController({
         call: (method, params) => call(method, params),
         dialogs: {
@@ -940,6 +953,9 @@ export function Board(props: {
                         <ctx.ui.Button size="small" variant="ghost" onClick={openRules}>
                             {ctx.t("board.rules")}
                         </ctx.ui.Button>
+                        <ctx.ui.Button size="small" variant="ghost" onClick={openGlossary}>
+                            {ctx.t("board.glossary")}
+                        </ctx.ui.Button>
                         <ctx.ui.Button size="small" variant="ghost" onClick={() => void search()}>
                             {ctx.t("board.search")}
                         </ctx.ui.Button>
@@ -1074,7 +1090,9 @@ export function Board(props: {
                                                             <div style={s.cardTop}>
                                                                 <span style={s.cardId}>{item.id}</span>
                                                                 {hasText(item.size) ? (
-                                                                    <span style={s.badge}>{item.size}</span>
+                                                                    <span style={s.badge}>
+                                                                        {visibleText(item.size)}
+                                                                    </span>
                                                                 ) : null}
                                                                 {hasText(item.risk) ? (
                                                                     <span
@@ -1083,7 +1101,7 @@ export function Board(props: {
                                                                             color: riskColor(item.risk),
                                                                         }}
                                                                     >
-                                                                        {item.risk}
+                                                                        {visibleText(item.risk)}
                                                                     </span>
                                                                 ) : null}
                                                                 {Number.isFinite(item.priority) ? (
@@ -1145,6 +1163,16 @@ export function Board(props: {
                         closeRules()
                         void openTask(id)
                     }}
+                />
+            </Show>
+
+            <Show when={glossaryState().open}>
+                <GlossaryPanel
+                    ctx={ctx}
+                    view={glossaryState().view}
+                    loading={glossaryState().loading}
+                    onClose={closeGlossary}
+                    onRefresh={() => void glossaryController.refresh()}
                 />
             </Show>
 
@@ -1363,6 +1391,131 @@ export function RulesPanel(props: {
                                         </div>
                                     </Show>
                                 </div>
+                            </div>
+                        )}
+                    </For>
+                </div>
+            </div>
+        </div>
+    )
+}
+
+/** Read-only list of glossary terms, definitions, and the aliases to avoid. */
+export function GlossaryPanel(props: {
+    ctx: ShellContext
+    view: GlossaryView
+    loading: boolean
+    onClose: () => void
+    onRefresh: () => void
+}) {
+    const ctx = props.ctx
+    const g = {
+        backdrop: {
+            position: "fixed" as const,
+            top: "0",
+            right: "0",
+            bottom: "0",
+            left: "0",
+            "z-index": 82,
+            background: "rgba(0, 0, 0, 0.58)",
+            display: "flex",
+            "align-items": "center",
+            "justify-content": "center",
+            padding: "12px",
+        },
+        panel: {
+            display: "flex",
+            "flex-direction": "column",
+            width: "640px",
+            "max-width": "100%",
+            "max-height": "86vh",
+            background: "var(--surface, #141414)",
+            border: "1px solid var(--border-weak, #333)",
+            "border-radius": "10px",
+            overflow: "hidden",
+            "min-height": "0",
+        },
+        header: {
+            display: "flex",
+            gap: "8px",
+            "align-items": "center",
+            "flex-wrap": "wrap",
+            padding: "12px 16px",
+            "border-bottom": "1px solid var(--border-weak, #2a2a2a)",
+            "flex-shrink": "0",
+        },
+        heading: { "font-size": "16px", "font-weight": "600" },
+        muted: { color: "var(--text-weak, #888)", "font-size": "12px" },
+        spacer: { flex: "1 1 auto" },
+        scroll: {
+            display: "flex",
+            "flex-direction": "column",
+            gap: "10px",
+            padding: "12px 16px 16px",
+            "overflow-y": "auto" as const,
+            flex: "1 1 auto",
+            "min-height": "0",
+        },
+        card: {
+            display: "flex",
+            "flex-direction": "column",
+            gap: "5px",
+            padding: "10px 12px",
+            background: "var(--surface-raised, #1a1a1a)",
+            border: "1px solid var(--border-weak, #2e2e2e)",
+            "border-radius": "6px",
+            "min-width": "0",
+        },
+        term: { "font-size": "13px", "font-weight": "600", "overflow-wrap": "anywhere" as const },
+        definition: { "font-size": "12px", "line-height": "1.5", "overflow-wrap": "anywhere" as const },
+        chips: { display: "flex", gap: "5px", "flex-wrap": "wrap", "align-items": "center" },
+        chip: {
+            "font-family": "monospace",
+            "font-size": "10px",
+            padding: "1px 5px",
+            "border-radius": "3px",
+            border: "1px solid var(--border-weak, #333)",
+            color: "var(--text-weak, #aaa)",
+            "overflow-wrap": "anywhere" as const,
+        },
+        danger: { color: "var(--text-danger, #e06c75)", "font-size": "12px" },
+    } as const
+
+    return (
+        <div style={g.backdrop} onClick={props.onClose}>
+            <div style={g.panel} data-glossary-panel onClick={(event: MouseEvent) => event.stopPropagation()}>
+                <div style={g.header}>
+                    <span style={g.heading}>Project glossary</span>
+                    <span style={g.muted}>{`${props.view.entries.length} terms`}</span>
+                    <span style={g.spacer} />
+                    <ctx.ui.Button size="small" onClick={props.onRefresh}>
+                        Refresh
+                    </ctx.ui.Button>
+                    <ctx.ui.Button size="small" variant="ghost" onClick={props.onClose}>
+                        Close
+                    </ctx.ui.Button>
+                </div>
+                <div style={g.scroll}>
+                    <Show when={props.view.state === "error"}>
+                        <div style={g.danger}>{`Glossary unavailable: ${props.view.error}`}</div>
+                    </Show>
+                    <Show when={props.loading}>
+                        <div style={g.muted}>Loading glossary…</div>
+                    </Show>
+                    <Show when={!props.loading && props.view.state === "empty"}>
+                        <div style={g.muted}>No glossary terms recorded.</div>
+                    </Show>
+                    <For each={props.view.entries}>
+                        {(entry) => (
+                            <div style={g.card}>
+                                <div style={g.term}>{entry.term}</div>
+                                <div style={g.definition}>{entry.definition}</div>
+                                <Show when={entry.aliases.length > 0}>
+                                    <div style={g.chips}>
+                                        <span style={g.muted}>avoid:</span>
+                                        <For each={entry.aliases}>{(alias) => <span style={g.chip}>{alias}</span>}</For>
+                                    </div>
+                                </Show>
                             </div>
                         )}
                     </For>

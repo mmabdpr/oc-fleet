@@ -25,6 +25,7 @@ const ATTACHMENT_MEDIA_TYPES: Record<string, string> = {
     jpeg: "image/jpeg",
     gif: "image/gif",
     webp: "image/webp",
+    svg: "image/svg+xml",
     pdf: "application/pdf",
     json: "application/json",
     txt: "text/plain",
@@ -833,8 +834,9 @@ export async function rulesMenu(api: ActionApi, refresh?: () => void | Promise<v
                 "Rule kind",
                 [
                     { value: "requirement", title: "Requirement" },
-                    { value: "forbidden", title: "Forbidden" },
+                    { value: "policy", title: "Policy" },
                     { value: "convention", title: "Convention" },
+                    { value: "prevention", title: "Prevention" },
                 ],
                 "requirement",
             )

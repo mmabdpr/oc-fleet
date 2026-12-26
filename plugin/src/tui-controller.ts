@@ -1,3 +1,4 @@
+import { projectGlossary, type GlossaryRow, type GlossaryView } from "./glossary-view.ts"
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
 import { FORCE_TICK_PROMPT, TICK_PROMPT, redactSessionIds } from "./loop-session.ts"
 import { loopRestartToast, type LoopRestartReply, type RestartToastVariant } from "./loop-restart.ts"
@@ -13,6 +14,7 @@ import {
 } from "./tui-format.ts"
 import { columnSort, sortTasks, type AttachmentTask, type ColumnSorts } from "./ui-model.ts"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types.ts"
+import { glossaryLines } from "./tui-view.ts"
 import type { ActionApi, SelectOption } from "./ui-actions.ts"
 import { chooseTaskAction, maintenanceMenu, rulesMenu, runTaskAction, syncMenu } from "./ui-actions.ts"
 
@@ -169,6 +171,8 @@ export async function loadAllTasks(call: EngineCall, pageSize = PAGE_SIZE): Prom
     return tasks
 }
 
+const GLOSSARY_WIDTH = 72
+
 export const HELP_TEXT = [
     "/fleet open          board panel",
     "/fleet add           add backlog task",
@@ -178,6 +182,7 @@ export const HELP_TEXT = [
     "/fleet restart-loop  replace the background loop session",
     "/fleet task          select a task and act",
     "/fleet rules         rules menu",
+    "/fleet glossary      project glossary terms and aliases to avoid",
     "/fleet maintenance   reviews and postmortems",
     "/fleet sync          board sync plan/status/now (alias: boardsync)",
     "/fleet refresh       refresh the board and status",
@@ -202,6 +207,7 @@ export type FleetArgument =
     | { kind: "resume" }
     | { kind: "restart-loop" }
     | { kind: "rules" }
+    | { kind: "glossary" }
     | { kind: "maintenance" }
     | { kind: "remember" }
     | { kind: "task" }
@@ -241,6 +247,8 @@ export function routeFleetArgument(input?: string): FleetArgument {
             return { kind: "restart-loop" }
         case "rules":
             return { kind: "rules" }
+        case "glossary":
+            return { kind: "glossary" }
         case "maintenance":
         case "reviews":
         case "postmortems":
@@ -286,6 +294,7 @@ export type FleetArgumentHandlers = {
     resume(): void | Promise<void>
     restartLoop(): void | Promise<void>
     rules(): void | Promise<void>
+    glossary(): void | Promise<void>
     maintenance(): void | Promise<void>
     remember(): void | Promise<void>
     task(): void | Promise<void>
@@ -319,6 +328,8 @@ export async function runFleetArgument(input: string | undefined, handlers: Flee
             return handlers.restartLoop()
         case "rules":
             return handlers.rules()
+        case "glossary":
+            return handlers.glossary()
         case "maintenance":
             return handlers.maintenance()
         case "remember":
@@ -542,6 +553,18 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         await rulesMenu(api())
     }
 
+    const glossary = async () => {
+        // Read-only: only the list query runs; no term is added, changed, or archived here.
+        let view: GlossaryView
+        try {
+            const data = (await ports.call("glossary", {})) as { terms?: readonly GlossaryRow[] }
+            view = projectGlossary(data.terms)
+        } catch (error) {
+            view = projectGlossary(undefined, message(error))
+        }
+        await api().alert("Project glossary", glossaryLines(view, GLOSSARY_WIDTH).join("\n"))
+    }
+
     const maintenance = async () => {
         await maintenanceMenu(api())
     }
@@ -700,6 +723,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             resume,
             restartLoop,
             rules,
+            glossary,
             maintenance,
             remember,
             task,

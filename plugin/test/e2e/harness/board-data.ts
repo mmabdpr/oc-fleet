@@ -11,7 +11,7 @@ import type {
     SyncStatus,
 } from "../../../src/tui-types.ts"
 
-export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "tagged"
+export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "tagged" | "tag-overflow"
 
 export type BoardDataPortOptions = {
     state?: BoardFixtureState
@@ -185,6 +185,36 @@ const rulesResponse: { count: number; rules: ProjectRule[]; markdown: string } =
     markdown: "## Project rules\n\n- **R-0001** Workflow fixture rule (must)",
 }
 
+export type GlossaryFixtureTerm = {
+    term: string
+    definition: string
+    aliases?: string[]
+    status?: string
+}
+
+export const glossaryResponse: { terms: GlossaryFixtureTerm[] } = {
+    terms: [
+        {
+            term: "workspace",
+            definition: "The shared project folder and its configuration used by every session in this repository.",
+            aliases: ["project folder", "shared root directory"],
+        },
+        { term: "agent", definition: "Prompt file that implements a role.", aliases: ["assistant"] },
+        { term: "board", definition: "Local task store shared by the workspace.", aliases: ["task board"] },
+        {
+            term: "change request",
+            definition: "Provider-neutral request to merge changes.",
+            aliases: ["merge request"],
+        },
+        {
+            term: "legacy term",
+            definition: "Retired term kept for history.",
+            aliases: ["old label"],
+            status: "archived",
+        },
+    ],
+}
+
 const blockedTask: BoardTask = makeTask({
     id: "T-0301",
     title: "Blocked by missing approval",
@@ -284,21 +314,32 @@ const tokenData: BoardFixtureData = {
     },
 }
 
-// Tags only exist under the tagged state so the populated baselines stay stable.
-// Several short tags share one card, one card carries enough tags to overflow
-// into a +N summary, and T-0202 stays untagged.
-const fixtureTags: Record<string, string[]> = {
+const taggedNames: Record<string, string[]> = {
+    "T-0101": ["gui", "harness"],
+    "T-0102": ["gui"],
+    "T-0103": ["a-very-long-tag-name-that-must-not-overflow", "gui", "harness"],
+}
+
+/** The populated board with deterministic tags on some backlog tasks, for tag chip and filter layout checks. */
+const taggedData: BoardFixtureData = {
+    ...populatedData,
+    tasks: tasks.map((task) => (task.id in taggedNames ? { ...task, tags: taggedNames[task.id] } : task)),
+}
+
+// Terminal chip overflow needs more short tags than one card can show: several
+// short tags share a card, one card overflows into a +N summary, and T-0202
+// stays untagged.
+const overflowTags: Record<string, string[]> = {
     "T-0101": ["ui", "core"],
     "T-0102": ["ui"],
     "T-0103": ["ui", "core", "docs", "release", "accessibility", "performance", "terminal"],
     "T-0201": ["core"],
     "T-0203": ["docs", "ui"],
 }
-const taggedTasks: BoardTask[] = tasks.map((task) => {
-    const tags = fixtureTags[task.id]
-    return tags ? { ...task, tags } : task
-})
-const taggedData: BoardFixtureData = { ...populatedData, tasks: taggedTasks }
+const tagOverflowData: BoardFixtureData = {
+    ...populatedData,
+    tasks: tasks.map((task) => (task.id in overflowTags ? { ...task, tags: overflowTags[task.id] } : task)),
+}
 
 function fixtureData(state: BoardFixtureState): BoardFixtureData {
     switch (state) {
@@ -310,13 +351,26 @@ function fixtureData(state: BoardFixtureState): BoardFixtureData {
             return tokenData
         case "tagged":
             return taggedData
+        case "tag-overflow":
+            return tagOverflowData
         case "populated":
             return populatedData
     }
 }
 
+const ensureResult = {
+    ok: true,
+    root: status.root,
+    initialized: true,
+    version: status.engine_version,
+    protocol: status.engine_protocol,
+    restarted: false,
+}
+
 function rpcResult(data: BoardFixtureData, method: string): unknown {
     switch (method) {
+        case "ensure":
+            return ensureResult
         case "list":
         case "board_tasks":
             return data.tasks
@@ -330,6 +384,8 @@ function rpcResult(data: BoardFixtureData, method: string): unknown {
             return quota
         case "sync_status":
             return sync
+        case "glossary":
+            return structuredClone(glossaryResponse)
         default:
             return undefined
     }
@@ -641,6 +697,8 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
     const workflowCall = (method: string, params?: Record<string, unknown>): unknown => {
         state.calls.push(params === undefined ? { method } : { method, params: structuredClone(params) })
         switch (method) {
+            case "ensure":
+                return ensureResult
             case "list":
             case "board_tasks":
                 return taskView()
@@ -661,6 +719,8 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
                 return structuredClone(sync)
             case "rules":
                 return structuredClone(rulesResponse)
+            case "glossary":
+                return structuredClone(glossaryResponse)
             case "add":
                 return addTask(params ?? {})
             case "claim":

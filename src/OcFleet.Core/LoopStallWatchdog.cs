@@ -27,6 +27,7 @@ public static class LoopStallStates
 /// <param name="Busy">Whether the host marks the session busy; null when the host could not say.</param>
 /// <param name="PendingForms">How many unanswered forms the session shows.</param>
 /// <param name="LastActivity">When the session last produced tool activity; null when the host could not say.</param>
+/// <param name="ClaimViolation">Whether the last tick ended with required claims and no claim attempt; the watchdog then nudges once before it restarts.</param>
 public sealed record LoopStallObservation(
     bool NeedsTick,
     int InFlight,
@@ -34,7 +35,8 @@ public sealed record LoopStallObservation(
     string? Session,
     bool? Busy,
     int PendingForms,
-    DateTimeOffset? LastActivity);
+    DateTimeOffset? LastActivity,
+    bool ClaimViolation = false);
 
 /// <summary>A read-only view of the watchdog for status and doctor.</summary>
 /// <param name="State">One of <see cref="LoopStallStates"/>.</param>
@@ -56,8 +58,9 @@ public sealed record LoopStallSnapshot(
 /// <summary>One observation's verdict: whether to restart, plus the resulting snapshot.</summary>
 /// <param name="Restart">True exactly once per stall (and again only after a full threshold of retry suppression).</param>
 /// <param name="Session">The session the restart should replace, when <paramref name="Restart"/> is true.</param>
+/// <param name="Nudge">True once per stall episode, instead of a restart, when a claim violation is recorded: the host should re-prompt the loop before the next due observation restarts it.</param>
 /// <param name="Snapshot">The state after this observation.</param>
-public sealed record LoopStallDecision(bool Restart, string? Session, LoopStallSnapshot Snapshot);
+public sealed record LoopStallDecision(bool Restart, string? Session, LoopStallSnapshot Snapshot, bool Nudge = false);
 
 /// <summary>
 /// Detects a loop session that is marked busy but has produced no tool activity
@@ -78,6 +81,7 @@ public sealed class LoopStallWatchdog(IClock clock)
     private string _state = LoopStallStates.Idle;
     private DateTimeOffset? _lastRequest;
     private string? _lastOutcome;
+    private bool _nudged;
 
     /// <summary>Record one poll and decide whether the loop must be restarted.</summary>
     /// <param name="observation">What the plugin saw.</param>
@@ -110,6 +114,7 @@ public sealed class LoopStallWatchdog(IClock clock)
                 _since = now;
                 _lastRequest = null;
                 _lastOutcome = null;
+                _nudged = false;
             }
 
             if (observation.Busy is null || observation.LastActivity is null)
@@ -123,11 +128,22 @@ public sealed class LoopStallWatchdog(IClock clock)
             _silentFrom = observation.LastActivity.Value > _since ? observation.LastActivity.Value : _since;
             var stalled = now - _silentFrom >= TimeSpan.FromMinutes(thresholdMinutes);
             _state = stalled ? LoopStallStates.Stalled : LoopStallStates.Watching;
+            if (!stalled)
+            {
+                _nudged = false;
+            }
+
             var due = stalled
                       && (_lastRequest is null || now - _lastRequest.Value >= TimeSpan.FromMinutes(thresholdMinutes));
             if (due)
             {
                 _lastRequest = now;
+            }
+
+            if (due && observation.ClaimViolation && !_nudged)
+            {
+                _nudged = true;
+                return Decide(false, null, thresholdMinutes, now, nudge: true);
             }
 
             return Decide(due, due ? session : null, thresholdMinutes, now);
@@ -166,12 +182,22 @@ public sealed class LoopStallWatchdog(IClock clock)
         _session = null;
         _lastRequest = null;
         _lastOutcome = null;
+        _nudged = false;
     }
 
-    private LoopStallDecision Decide(bool restart, string? session, int thresholdMinutes, DateTimeOffset now) =>
-        new(restart, session, thresholdMinutes <= 0
-            ? new LoopStallSnapshot(LoopStallStates.Disabled, 0, 0, null, null)
-            : Project(thresholdMinutes, now));
+    private LoopStallDecision Decide(
+        bool restart,
+        string? session,
+        int thresholdMinutes,
+        DateTimeOffset now,
+        bool nudge = false) =>
+        new(
+            restart,
+            session,
+            thresholdMinutes <= 0
+                ? new LoopStallSnapshot(LoopStallStates.Disabled, 0, 0, null, null)
+                : Project(thresholdMinutes, now),
+            nudge);
 
     private LoopStallSnapshot Project(int thresholdMinutes, DateTimeOffset now)
     {

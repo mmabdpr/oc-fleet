@@ -53,7 +53,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// This is the remote half of the delivery gate: a task cannot finish until
     /// that request is green, approved, and merged.
     /// </summary>
-    public DeliveryRecord Deliver(string taskId, string actor = "fleet", string? body = null)
+    public DeliveryRecord Deliver(
+        string taskId,
+        string actor = "fleet",
+        string? body = null,
+        string? baseBranchOverride = null)
     {
         var task = GetTask(taskId, includeReviews: true);
         EnsureDeliverable(task);
@@ -86,7 +90,13 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // head; accept it so the retry can resume at the push.
         DeliveryRetargetPlanner.RequireReviewedHead(task.HeadSha, previous, head);
 
-        var plan = ResolveDeliveryPlan(task, previous);
+        // An explicit base replaces the stored override; a blank argument keeps
+        // it, so a rerun without the argument stays on the chosen base.
+        var requestedBase = string.IsNullOrWhiteSpace(baseBranchOverride)
+            ? previous?.BaseBranchOverride
+            : baseBranchOverride.Trim();
+        previous = previous is null ? null : previous with { BaseBranchOverride = requestedBase };
+        var plan = ResolveDeliveryPlan(task, previous, requestedBase);
         EnsureStackParentAvailable(task, previous, plan);
         var retarget = DeliveryRetargetPlanner.ShouldRetarget(
             previous,
@@ -356,7 +366,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         var task = GetTask(taskId);
         RefreshStackParent(record, actor);
-        var plan = ResolveDeliveryPlan(task, record);
+        var plan = ResolveDeliveryPlan(task, record, record.BaseBranchOverride);
         EnsureStackParentAvailable(task, record, plan);
         if (!DeliveryRetargetPlanner.ShouldRetarget(record, plan, RecordedParentCancelled(record)))
         {
@@ -627,6 +637,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // without retargeting the request that just merged.
         record = RefreshDeliveryCore(taskId, actor, requireOpen: false, retargetStack: false);
         DeliveryMergePolicy.RequireMerged(taskId, record);
+        AdvanceStackParentHead(record, actor);
 
         var finished = Finish(taskId, "remote delivery merged", actor: actor);
         RetargetStackedDependents(taskId, actor);
@@ -703,7 +714,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// </summary>
     private DeliveryStackPlan ResolveDeliveryPlan(
         FleetTask task,
-        DeliveryRecord? previous)
+        DeliveryRecord? previous,
+        string? baseBranchOverride)
     {
         var records = DeliveryQueries.List().Deliveries
             .ToDictionary(record => record.TaskId, StringComparer.Ordinal);
@@ -716,7 +728,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             task,
             tasks,
             BaseBranch(),
-            previous?.BaseBranchOverride);
+            baseBranchOverride);
     }
 
     /// <summary>
@@ -1009,7 +1021,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// as the one under review. Reviews and verifications read against the old
     /// head stop counting, which is what keeps the retargeted diff reviewable.
     /// </summary>
-    private void RecordRetargetedHead(string taskId, string head, string actor) =>
+    private void RecordRetargetedHead(
+        string taskId,
+        string head,
+        string actor,
+        string eventName = "delivery_retargeted") =>
         WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
@@ -1017,11 +1033,62 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             var entity = database.Tasks.Single(task => task.Id == taskId);
             entity.HeadSha = head;
             entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
-            database.LogEvent(_clock, taskId, "delivery_retargeted", actor, new { head });
+            database.LogEvent(_clock, taskId, eventName, actor, new { head });
             database.SaveChanges();
             transaction.Commit();
             return true;
         });
+
+    /// <summary>
+    /// A merged stacked child lands its commits on the parent's request branch,
+    /// so the parent request head moves while the parent task still records the
+    /// old head. Without this sync, a delivery review at the new head is
+    /// refused as a moved candidate. The task head advances only when it still
+    /// equals the head the parent delivery recorded before the merge: a parent
+    /// worktree that already diverged for another reason keeps its head and is
+    /// still refused. A parent review is not carried over, so the parent needs
+    /// a fresh delivery review at the new head. The parent read never fails the
+    /// already merged child; a failure is logged and skipped.
+    /// </summary>
+    private void AdvanceStackParentHead(DeliveryRecord child, string actor)
+    {
+        if (child.StackParentId is not { } parentId
+            || !string.IsNullOrWhiteSpace(child.BaseBranchOverride))
+        {
+            return;
+        }
+
+        var before = DeliveryQueries.Status(parentId).Delivery;
+        if (before is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var refreshed = RefreshDeliveryCore(
+                parentId,
+                actor,
+                requireOpen: false,
+                retargetStack: false);
+            var taskHead = GetTask(parentId).HeadSha;
+            if (!refreshed.Merged
+                && !string.IsNullOrWhiteSpace(refreshed.HeadSha)
+                && !string.Equals(refreshed.HeadSha, taskHead, StringComparison.Ordinal)
+                && string.Equals(taskHead, before.HeadSha, StringComparison.Ordinal))
+            {
+                RecordRetargetedHead(parentId, refreshed.HeadSha, actor, "delivery_head_advanced");
+            }
+        }
+        catch (Exception exception)
+        {
+            LogDelivery(
+                parentId,
+                "delivery_head_advance_failed",
+                actor,
+                before with { LastError = exception.Message });
+        }
+    }
 
     /// <summary>
     /// Rerun delivery for each still-open child of a merged parent. The child
@@ -1921,7 +1988,7 @@ internal static class DeliveryRetargetPlanner
             $"stack parent {parentId} ({parentBranch}) of {taskId} {detail}; "
             + (parent is { Merged: true }
                 ? "refresh the child so the retarget moves it onto the configured base"
-                : "restore or reopen the parent and merge it, or set an explicit base branch override on the child and rerun"),
+                : "restore or reopen the parent and merge it, or rerun fleet_deliver on the child with base_branch set to the branch it should target"),
             "delivery_parent_unavailable");
 }
 
@@ -2453,7 +2520,11 @@ internal static class DeliveryRefreshMapper
 /// </summary>
 public interface IDeliveryCommandPort
 {
-    DeliveryRecord Deliver(string taskId, string actor, string? body = null);
+    DeliveryRecord Deliver(
+        string taskId,
+        string actor,
+        string? body = null,
+        string? baseBranchOverride = null);
 
     DeliveryRecord RefreshDelivery(string taskId, string actor);
 
@@ -2473,8 +2544,12 @@ public interface IDeliveryCommandPort
 /// </summary>
 public sealed class DeliveryCommandHandler(IDeliveryCommandPort commands)
 {
-    public DeliveryRecord Deliver(string taskId, string actor, string? body = null) =>
-        commands.Deliver(taskId, actor, body);
+    public DeliveryRecord Deliver(
+        string taskId,
+        string actor,
+        string? body = null,
+        string? baseBranchOverride = null) =>
+        commands.Deliver(taskId, actor, body, baseBranchOverride);
 
     public DeliveryRecord RefreshDelivery(string taskId, string actor) =>
         commands.RefreshDelivery(taskId, actor);

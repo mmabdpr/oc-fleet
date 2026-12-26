@@ -282,4 +282,81 @@ public sealed class LoopStallWatchdogTests
         // Assert
         Assert.Equal(LoopStallStates.Idle, snapshot.State);
     }
+
+    private static LoopStallObservation Violating() => Busy() with { ClaimViolation = true };
+
+    [Fact]
+    public void ClaimViolationNudgesBeforeTheRestart()
+    {
+        // Arrange
+        var clock = new FakeClock(Start);
+        var watchdog = new LoopStallWatchdog(clock);
+        _ = watchdog.Observe(Violating(), Threshold);
+        clock.Now = Start.AddMinutes(Threshold);
+
+        // Act
+        var first = watchdog.Observe(Violating(), Threshold);
+
+        // Assert
+        Assert.True(first.Nudge);
+        Assert.False(first.Restart);
+        Assert.Null(first.Session);
+    }
+
+    [Fact]
+    public void RestartFollowsTheNudgeOnTheNextDueObservation()
+    {
+        // Arrange
+        var clock = new FakeClock(Start);
+        var watchdog = new LoopStallWatchdog(clock);
+        _ = watchdog.Observe(Violating(), Threshold);
+        clock.Now = Start.AddMinutes(Threshold);
+        _ = watchdog.Observe(Violating(), Threshold);
+        clock.Now = Start.AddMinutes(2 * Threshold);
+
+        // Act
+        var second = watchdog.Observe(Violating(), Threshold);
+
+        // Assert
+        Assert.False(second.Nudge);
+        Assert.True(second.Restart);
+        Assert.Equal("ses-1", second.Session);
+    }
+
+    [Fact]
+    public void StallWithoutAClaimViolationRestartsWithoutANudge()
+    {
+        // Arrange
+        var clock = new FakeClock(Start);
+        var watchdog = new LoopStallWatchdog(clock);
+        _ = watchdog.Observe(Busy(), Threshold);
+        clock.Now = Start.AddMinutes(Threshold);
+
+        // Act
+        var decision = watchdog.Observe(Busy(), Threshold);
+
+        // Assert
+        Assert.True(decision.Restart);
+        Assert.False(decision.Nudge);
+    }
+
+    [Fact]
+    public void ActivityRearmsTheNudgeForTheNextStall()
+    {
+        // Arrange
+        var clock = new FakeClock(Start);
+        var watchdog = new LoopStallWatchdog(clock);
+        _ = watchdog.Observe(Violating(), Threshold);
+        clock.Now = Start.AddMinutes(Threshold);
+        _ = watchdog.Observe(Violating(), Threshold);
+        clock.Now = Start.AddMinutes(Threshold + 1);
+        _ = watchdog.Observe(Busy(activity: clock.Now) with { ClaimViolation = true }, Threshold);
+        clock.Now = Start.AddMinutes((2 * Threshold) + 1);
+
+        // Act
+        var decision = watchdog.Observe(Busy(activity: Start.AddMinutes(Threshold + 1)) with { ClaimViolation = true }, Threshold);
+
+        // Assert
+        Assert.True(decision.Nudge);
+    }
 }

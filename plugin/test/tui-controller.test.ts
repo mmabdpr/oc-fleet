@@ -734,6 +734,7 @@ test("routeFleetArgument maps every alias and unknown input", () => {
         ["restart-loop", { kind: "restart-loop" }],
         ["restart", { kind: "restart-loop" }],
         ["rules", { kind: "rules" }],
+        ["glossary", { kind: "glossary" }],
         ["maintenance", { kind: "maintenance" }],
         ["reviews", { kind: "maintenance" }],
         ["postmortems", { kind: "maintenance" }],
@@ -817,6 +818,7 @@ test("runFleetArgument dispatches every intent", async () => {
         resume: () => void seen.push("resume"),
         restartLoop: () => void seen.push("restart-loop"),
         rules: () => void seen.push("rules"),
+        glossary: () => void seen.push("glossary"),
         maintenance: () => void seen.push("maintenance"),
         remember: () => void seen.push("remember"),
         task: () => void seen.push("task"),
@@ -839,6 +841,7 @@ test("runFleetArgument dispatches every intent", async () => {
         "resume",
         "restart-loop",
         "rules",
+        "glossary",
         "maintenance",
         "remember",
         "task",
@@ -868,6 +871,7 @@ test("runFleetArgument dispatches every intent", async () => {
         "resume",
         "restart-loop",
         "rules",
+        "glossary",
         "maintenance",
         "remember",
         "task",
@@ -1307,6 +1311,64 @@ test("fleet actions select the popup view mode through handleArgument", async ()
     assert.deepEqual(view.rec.views, ["popup"])
     assert.equal(view.rec.closed, 1)
     assert.deepEqual(view.rec.panels, ["popup"])
+})
+
+test("glossary command lists sorted active terms with aliases and only queries the list", async () => {
+    // Arrange
+    const dialog = fakeDialog()
+    const view = actionPorts({
+        dialog: dialog.port,
+        call: async () => ({
+            terms: [
+                { term: "Zeta", definition: "Last placeholder.", aliases: [] },
+                { term: "alpha", definition: "First placeholder.", aliases: ["alp", "aa"] },
+                { term: "old", definition: "Gone.", status: "archived" },
+            ],
+        }),
+    })
+
+    // Act
+    await createFleetActions(view.ports).handleArgument("glossary")
+
+    // Assert
+    assert.deepEqual(
+        view.rec.calls.map((call) => call.method),
+        ["glossary"],
+    )
+    assert.equal(dialog.calls[0].kind, "alert")
+    assert.equal(
+        dialog.calls[0].options.message,
+        ["alpha", "  First placeholder.", "  avoid: alp, aa", "", "Zeta", "  Last placeholder."].join("\n"),
+    )
+})
+
+test("glossary command reports a failed query as an unavailable view", async () => {
+    // Arrange
+    const dialog = fakeDialog()
+    const view = actionPorts({
+        dialog: dialog.port,
+        call: async () => {
+            throw new Error("engine down")
+        },
+    })
+
+    // Act
+    await createFleetActions(view.ports).handleArgument("glossary")
+
+    // Assert
+    assert.equal(dialog.calls[0].options.message, "Glossary unavailable: engine down")
+})
+
+test("glossary command shows an empty notice when the response has no terms", async () => {
+    // Arrange
+    const dialog = fakeDialog()
+    const view = actionPorts({ dialog: dialog.port, call: async () => ({}) })
+
+    // Act
+    await createFleetActions(view.ports).handleArgument("glossary")
+
+    // Assert
+    assert.equal(dialog.calls[0].options.message, "No glossary terms recorded.")
 })
 
 test("fleet actions show help through handleArgument", async () => {

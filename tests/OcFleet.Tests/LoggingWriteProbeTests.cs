@@ -29,7 +29,7 @@ public sealed class LoggingWriteProbeTests
 
         // Assert
         var spec = Assert.Single(write.Specs);
-        Assert.Equal("logging.probe", spec.EventCode);
+        Assert.Equal("logging.write_probe", spec.EventCode);
         Assert.Equal("engine", spec.Fields.Values["process"].Text);
         Assert.Equal(write.Contexts[0].CorrelationId, Assert.Single(query.Filters).CorrelationId);
     }

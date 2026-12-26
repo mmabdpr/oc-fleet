@@ -238,7 +238,7 @@ expose the write API, a mutable store, or a connection.
 - **In-process projection is the default.** Build the read model from the
   write-side state on demand. This is what the board read slice does: the
   adapters in `src/OcFleet.Core/FleetReadModels.cs` project the board into
-  `BoardStatus`, task lists, task detail, and board cards.
+  `BoardStatus`, task listings, task detail, and board cards.
 - **A read model is not a second source of truth.** It can be recomputed; it
   does not own lifecycle, migration, or consistency rules.
 - **A read model does not repair state.** Loading a view must not create a

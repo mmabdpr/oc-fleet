@@ -53,6 +53,7 @@ const SIZE_RANK = Object.freeze({ XS: 0, S: 1, M: 2, L: 3 })
 const DEFAULT_SORT = Object.freeze({ key: "updated", direction: "desc" })
 const EMPTY_DETAIL = Object.freeze({ id: "", task: null, history: Object.freeze([]), loading: false, error: "" })
 const EMPTY_RULES = Object.freeze({ open: false, rules: Object.freeze([]), loading: false, error: "" })
+const EMPTY_GLOSSARY = Object.freeze({ open: false, terms: Object.freeze([]), loading: false, error: "" })
 
 const COLUMN_GAP = 8
 const COLUMN_WIDTH = 230
@@ -104,6 +105,7 @@ function sortLinkLabel(sync) {
 
 function defaultDirection(key) {
     switch (key) {
+        case "priority":
         case "created":
         case "updated":
         case "completed":
@@ -284,6 +286,23 @@ function riskRole(risk) {
     return "neutral"
 }
 
+// The native host only resolves a semantic token or a #RRGGBB color for text,
+// so riskTone is the value for host text nodes. riskColor below keeps CSS
+// variable strings for the browser-rendered component and is never passed to a
+// host text node: an unresolvable color paints the chip text invisibly.
+function riskTone(risk) {
+    switch (riskRole(risk)) {
+        case "danger":
+            return "status-danger"
+        case "info":
+            return "status-info"
+        case "success":
+            return "status-success"
+        default:
+            return "text-weak"
+    }
+}
+
 // Semantic risk tokens match the pre-rewrite GUI palette: danger, info,
 // success, and neutral each keep a distinct color, with CSS variable fallbacks
 // and fixed fallback values for hosts that resolve raw colors directly.
@@ -439,8 +458,8 @@ function detailMetaGroups(task, currentId) {
             title: "Task",
             rows: [
                 row("priority", "Priority", `P${task.priority}`),
-                row("size", "Size", task.size || "—"),
-                row("risk", "Risk", task.risk || "—"),
+                row("size", "Size", visibleText(task.size) || "—"),
+                row("risk", "Risk", visibleText(task.risk) || "—"),
                 row("parent", "Parent", task.parent_id || "—"),
                 row("owner", "Owner", task.owner || "—"),
                 row("lease", "Lease", task.lease_until ? formatWhen(task.lease_until) : "—"),
@@ -556,6 +575,16 @@ function detailSections(task, tasks) {
     return sections
 }
 
+// Zero-width, format, and control characters (for example U+200B, U+FEFF, and
+// U+2060) have no glyph, so a chip holding only them is an empty rectangle.
+// This mirrors visibleText in src/tui-format.ts; the standalone bundle cannot
+// import TypeScript, and a unit test keeps the two in step.
+const INVISIBLE_CHARACTERS = /[\p{Cf}\p{Cc}]/gu
+
+function visibleText(value) {
+    return typeof value === "string" ? value.replace(INVISIBLE_CHARACTERS, "").trim() : ""
+}
+
 function cardModel(task) {
     const flags = []
     if (task.owner) flags.push(task.owner)
@@ -574,9 +603,10 @@ function cardModel(task) {
     return {
         id: task.id,
         title: task.title,
-        size: task.size,
-        risk: task.risk,
-        riskColor: riskColor(task.risk),
+        size: visibleText(task.size),
+        risk: visibleText(task.risk),
+        riskColor: riskColor(visibleText(task.risk)),
+        riskTone: riskTone(visibleText(task.risk)),
         priority: Number.isFinite(task.priority) ? `P${task.priority}` : "",
         flags: flags.join(" · "),
         blocked: task.blocked_reason
@@ -616,6 +646,30 @@ function rulesModel(rules) {
     }
 }
 
+function glossaryModel(glossary) {
+    const error = glossary.error
+    const terms = error
+        ? []
+        : glossary.terms
+              .filter((row) => row.status !== "archived")
+              .map((row) => {
+                  const aliases = [...(row.aliases ?? [])]
+                  return {
+                      term: row.term,
+                      definition: row.definition,
+                      aliases,
+                      avoid: aliases.length > 0 ? `avoid: ${aliases.join(", ")}` : "",
+                  }
+              })
+              .sort((a, b) => a.term.localeCompare(b.term, "en", { sensitivity: "base" }))
+    return {
+        loading: glossary.loading,
+        error,
+        empty: !glossary.loading && error === "" && terms.length === 0,
+        terms,
+    }
+}
+
 function detailMetaModel(task, currentId) {
     let index = -1
     return detailMetaGroups(task, currentId).map((group) => ({
@@ -640,9 +694,12 @@ function detailModel(detail, tasks) {
         loading: detail.loading,
         error: detail.error,
         title: task ? task.title : detail.id,
-        statusLine: task ? `${task.status} · P${task.priority} · ${task.size || "?"}/${task.risk || "?"}` : "",
+        statusLine: task
+            ? `${task.status} · P${task.priority} · ${visibleText(task.size) || "?"}/${visibleText(task.risk) || "?"}`
+            : "",
         reviewSummary: task ? detailReviewSummary(task) : "",
-        riskColor: task ? riskColor(task.risk) : "text-base",
+        riskColor: task ? riskColor(visibleText(task.risk)) : "text-base",
+        riskTone: task ? riskTone(visibleText(task.risk)) : "text-base",
         statusColor: task ? statusTone(task.status) : "text-base",
         metaGroups,
         meta: metaGroups.flatMap((group) => group.rows),
@@ -686,6 +743,7 @@ function initialBoardState() {
         sort: defaultSortState(),
         detail: { ...EMPTY_DETAIL, history: [] },
         rules: { ...EMPTY_RULES, rules: [] },
+        glossary: { ...EMPTY_GLOSSARY, terms: [] },
         viewMode: "side",
         sessionId: "",
         placement: "side",
@@ -738,6 +796,7 @@ function boardModel(state, signalVersion) {
     const layoutSuffix = layout.width > 0 ? `:${layout.width}` : ""
     const detail = state.detail && state.detail.id ? detailModel(state.detail, state.tasks || []) : null
     const rules = state.rules && state.rules.open ? rulesModel(state.rules) : null
+    const glossary = state.glossary && state.glossary.open ? glossaryModel(state.glossary) : null
     const viewMode = state.viewMode || "side"
     const viewForced = Boolean(state.viewForced)
     const filterCountText = state.loaded ? `${matchCount} ${matchCount === 1 ? "match" : "matches"}` : error ? "—" : "…"
@@ -785,7 +844,8 @@ function boardModel(state, signalVersion) {
         columns,
         detail,
         rules,
-        region: rules ? "rules" : "board",
+        glossary,
+        region: glossary ? "glossary" : rules ? "rules" : "board",
     }
 }
 
@@ -794,6 +854,7 @@ module.exports = {
     COLUMN_SORT_CHOICES,
     DEFAULT_SORT,
     EMPTY_DETAIL,
+    EMPTY_GLOSSARY,
     EMPTY_RULES,
     SORT_CHOICES,
     TASK_ACTION_LABELS,
@@ -803,6 +864,7 @@ module.exports = {
     availableTaskActions,
     boardModel,
     cardModel,
+    visibleText,
     columnSort,
     compareTasks,
     coordinatorId,
@@ -824,12 +886,14 @@ module.exports = {
     directionHint,
     flipColumnSort,
     formatWhen,
+    glossaryModel,
     initialBoardState,
     loadLine,
     message,
     otherDirection,
     preferredView,
     riskColor,
+    riskTone,
     riskRole,
     rulesModel,
     sortChoiceOptions,

@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { boardRpcOutput, createBoardDataPort, type BoardDataPort, type BoardRpcInput } from "./board-data.ts"
+import { createSolidBoardBundler, solidBoardModes, type SolidBoardBundler } from "./solid-board-bundle.ts"
 
 const harnessDir = dirname(fileURLToPath(import.meta.url))
 const pluginRoot = resolve(harnessDir, "../../..")
@@ -23,6 +24,13 @@ export type PluginHostServerOptions = {
     boardPort?: BoardDataPort
     pluginDir?: string
     fixtureDir?: string
+    /**
+     * Opt in to hosting the Solid GUI board at `/solid/` next to the default
+     * Psychoscript host. Off by default; the existing routes never change.
+     */
+    solidBoard?: boolean
+    /** Bundler port for the Solid board script; defaults to the in-memory Vite adapter. */
+    solidBundler?: SolidBoardBundler
 }
 
 function send(res: ServerResponse, status: number, body: string, contentType: string): void {
@@ -54,6 +62,8 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
     const port = options.boardPort ?? createBoardDataPort()
     const pluginDir = options.pluginDir ?? defaultPluginDir
     const fixtureDir = options.fixtureDir ?? defaultFixtureDir
+    const solidBundler = options.solidBundler ?? createSolidBoardBundler()
+    let solidBundle: Promise<string> | undefined
     const rpcCalls: Array<{ method: string; inner: string; directory: string }> = []
 
     const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -61,6 +71,26 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
         const pathname = url.pathname
         if (req.method === "GET" && pathname === "/") {
             await serveFile(res, join(fixtureDir, "plugin-host.html"), "text/html; charset=utf-8")
+            return
+        }
+        if (options.solidBoard && req.method === "GET" && pathname === "/solid/") {
+            const mode = url.searchParams.get("mode")
+            if (mode !== null && !(solidBoardModes as readonly string[]).includes(mode)) {
+                send(res, 400, `unknown solid board mode: ${mode}`, "text/plain")
+                return
+            }
+            await serveFile(res, join(fixtureDir, "solid-board-host.html"), "text/html; charset=utf-8")
+            return
+        }
+        if (options.solidBoard && req.method === "GET" && pathname === "/solid/board.js") {
+            solidBundle ??= solidBundler()
+            try {
+                send(res, 200, await solidBundle, "text/javascript; charset=utf-8")
+            } catch (error) {
+                solidBundle = undefined
+                const reason = error instanceof Error ? error.message : String(error)
+                send(res, 500, `solid board bundle failed: ${reason}`, "text/plain")
+            }
             return
         }
         if (req.method === "GET" && pathname === "/fixture/plugin-host.js") {

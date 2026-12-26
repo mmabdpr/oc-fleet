@@ -19,6 +19,8 @@ public sealed class AgentPromptTests
     private const string BoundaryEnd = "<!-- root-agent-boundary:end -->";
     private const string ArchitectDispatchStart = "<!-- architect-dispatch:start -->";
     private const string ArchitectDispatchEnd = "<!-- architect-dispatch:end -->";
+    private const string RedGreenStart = "<!-- red-green:start -->";
+    private const string RedGreenEnd = "<!-- red-green:end -->";
     private static readonly string[] RootAgentPromptPaths = ["agents/fleet.md", "agents/fleet-loop.md"];
     private static readonly string[] ArchitectBoundPromptPaths =
         ["agents/fleet-architect.md", "agents/fleet.md", "agents/fleet-loop.md"];
@@ -60,6 +62,22 @@ public sealed class AgentPromptTests
 
         // Assert
         Assert.Contains(expected, prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void RootPromptsDoNotListScoutBriefsUnderGlossary(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("in architect, worker, reviewer, and verifier briefs. Scout briefs have no `GLOSSARY:` field.", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("verifier, and scout briefs", prompt, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -118,6 +136,48 @@ public sealed class AgentPromptTests
             StringComparison.Ordinal);
     }
 
+    // Test kind: contract test of prompt text clients rely on.
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void RootAgentPromptOpensClaimLoopWithTheClaimCall(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+        var prompt = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
+        const string heading = "## Mandatory claim loop\n";
+
+        // Act
+        var start = prompt.IndexOf(heading, StringComparison.Ordinal);
+        var section = prompt[(start + heading.Length)..];
+        var firstStep = section[section.IndexOf("\n1. ", StringComparison.Ordinal)..].TrimStart();
+
+        // Assert
+        Assert.True(start >= 0);
+        Assert.StartsWith("1. `fleet_claim_next({ \"owner\": \"fleet-worker\" })`", firstStep, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of prompt text clients rely on.
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void RootAgentPromptFillsEmptyTouchesAfterClaimInsteadOfSkipping(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("A task with empty `touches` is never skipped for that reason.", prompt, StringComparison.Ordinal);
+        Assert.Contains("fills `touches` after the claim with `fleet_refine`", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("skip a task with empty `touches`", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("empty `touches` overlaps everything", prompt, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void ReviewerPromptKeepsS1ListContiguous()
     {
@@ -160,7 +220,7 @@ public sealed class AgentPromptTests
     [Theory]
     [InlineData("agents/fleet.md")]
     [InlineData("agents/fleet-loop.md")]
-    public void RootAgentPromptDefinesCoordinatorOnlyBoundary(string relativePath)
+    public void RootAgentPromptDefinesOrchestratorOnlyBoundary(string relativePath)
     {
         // Arrange
         var path = Path.Combine(RepositoryRoot(), relativePath);
@@ -169,7 +229,7 @@ public sealed class AgentPromptTests
         var prompt = NormalizeWhitespace(File.ReadAllText(path));
 
         // Assert
-        Assert.Contains("coordinator, manager, and team lead", prompt, StringComparison.Ordinal);
+        Assert.Contains("You are the orchestrator.", prompt, StringComparison.Ordinal);
         Assert.Contains(
             "must not investigate, debug, reproduce failures, analyze root causes, read logs or databases, or implement product code, tests, or fixes",
             prompt,
@@ -244,10 +304,10 @@ public sealed class AgentPromptTests
     [Theory]
     [InlineData("You have full capability")]
     [InlineData("almost always should delegate product work")]
-    public void CoordinatorBoundaryCheckRejectsLegacyRootAgentLatitude(string phrase)
+    public void OrchestratorBoundaryCheckRejectsLegacyRootAgentLatitude(string phrase)
     {
         // Arrange
-        var prompt = "You are the coordinator, manager, and team lead. " + phrase;
+        var prompt = "You are the orchestrator. " + phrase;
 
         // Act
         var violations = FindForbiddenLatitudePhrases(prompt);
@@ -270,11 +330,11 @@ public sealed class AgentPromptTests
 
         // Assert
         Assert.Equal(boundaries[0], boundaries[1]);
-        Assert.Contains("coordinator, manager, and team lead", boundaries[0], StringComparison.Ordinal);
+        Assert.Contains("You are the orchestrator.", boundaries[0], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void InstallScriptInstallsRootPromptsWithCoordinatorBoundary()
+    public void InstallScriptInstallsRootPromptsWithOrchestratorBoundary()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -296,7 +356,7 @@ public sealed class AgentPromptTests
             var installed = Path.Combine(installedAgents, name);
             Assert.True(File.Exists(installed), $"install.sh did not link {name}");
             var prompt = NormalizeWhitespace(File.ReadAllText(installed));
-            Assert.Contains("coordinator, manager, and team lead", prompt, StringComparison.Ordinal);
+            Assert.Contains("You are the orchestrator.", prompt, StringComparison.Ordinal);
             Assert.Contains("must not investigate", prompt, StringComparison.Ordinal);
             Assert.DoesNotContain("Delegation is the default, not a restriction", prompt, StringComparison.Ordinal);
         }
@@ -823,6 +883,10 @@ public sealed class AgentPromptTests
         Assert.Contains("`fleet-architect`", prompt, StringComparison.Ordinal);
         Assert.Contains("`NO_DESIGN_NEEDED` decision with a reason", prompt, StringComparison.Ordinal);
         Assert.Contains("fleet_quota({ \"for_review\": 3, \"task\": \"<id>\", \"role\": \"architect\" })", prompt, StringComparison.Ordinal);
+        Assert.Contains("`fleet-architect` on the `role_selections` model for `architect`", prompt, StringComparison.Ordinal);
+        Assert.Contains("the fallback is launched only when it is that selection, which means the smart models are proven unavailable", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("first selected model", prompt, StringComparison.Ordinal);
+        Assert.Contains("Launch each reviewer and verifier on the `role_selections` model for its role", prompt, StringComparison.Ordinal);
         Assert.Contains("ordered primary, secondary, and fallback candidate set, not a single entry", prompt, StringComparison.Ordinal);
         Assert.Contains("Never request fewer than three candidates", prompt, StringComparison.Ordinal);
         Assert.Contains("never stop after the primary fails", prompt, StringComparison.Ordinal);
@@ -903,6 +967,172 @@ public sealed class AgentPromptTests
         Assert.Contains("A `NO_DESIGN_NEEDED` decision still binds the implementation", prompt, StringComparison.Ordinal);
         Assert.Contains("Check the diff against the architect decision too", prompt, StringComparison.Ordinal);
         Assert.Contains("missing or stale decision", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the red/green phase wording is a published prompt contract
+    // that the orchestrator, reviewer, verifier, and architect roles rely on.
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    [InlineData("agents/fleet-architect.md")]
+    [InlineData("agents/fleet-reviewer.md")]
+    [InlineData("agents/fleet-verifier.md")]
+    public void RolePromptsRequireRedEvidenceOfUserObservedBehavior(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("red evidence", prompt, StringComparison.Ordinal);
+        Assert.Contains("user-observed", prompt, StringComparison.Ordinal);
+        Assert.Contains("documentation-only, mechanical, or no testable behavior", prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    [InlineData("agents/fleet-reviewer.md")]
+    public void ReviewerChecksBlockMissingRedEvidenceAsS1(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Matches(@"[Mm]issing red evidence is S1", prompt);
+        Assert.Contains("only asserts internals or a mock call", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OrchestratorWorkerBriefsRequireRedPhaseAndRejectHandoffWithoutIt()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+
+        // Act
+        var blocks = RootAgentPromptPaths
+            .Select(relativePath => NormalizeWhitespace(
+                ExtractMarkedBlock(
+                    File.ReadAllText(Path.Combine(root, relativePath)),
+                    RedGreenStart,
+                    RedGreenEnd,
+                    "red-green")))
+            .ToArray();
+
+        // Assert
+        Assert.Equal(2, blocks.Length);
+        Assert.Contains("Red phase first", blocks[0], StringComparison.Ordinal);
+        Assert.Contains("the test name, the exact failing command, and the observed failure reason", blocks[0], StringComparison.Ordinal);
+        Assert.Contains("the same test now passes", blocks[0], StringComparison.Ordinal);
+        Assert.Contains("rejects a handoff without red evidence", blocks[0], StringComparison.Ordinal);
+        Assert.Equal(blocks[0], blocks[1]);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void WorkerBriefDeclaresRedExemptionField(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = File.ReadAllText(path);
+
+        // Assert
+        Assert.Contains("RED EXEMPTION: <\"none\", or the reason", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: outcome-first test guidance is a published prompt contract.
+    [Theory]
+    [InlineData("agents/fleet-architect.md", "Write TESTS outcome-first")]
+    [InlineData("agents/fleet-architect.md", "map every acceptance criterion to at least one observable test")]
+    [InlineData("agents/fleet-architect.md", "styles, props, call shapes, or private structure unless they are a published contract")]
+    [InlineData("agents/fleet-worker.md", "Derive each test from its acceptance criterion before reading the implementation")]
+    [InlineData("agents/fleet-worker.md", "exercise public behavior with real rendering and real inputs")]
+    [InlineData("agents/fleet-worker.md", "dispatch the wheel, key, or click and observe the scroll position or visible state")]
+    [InlineData("agents/fleet-worker.md", "Do not assert implementation or private structure unless it is a published contract")]
+    [InlineData("agents/fleet-worker.md", "record a red run or reverted-fix failure for every behavior change")]
+    [InlineData("agents/fleet-reviewer.md", "Require the criterion-to-test map")]
+    [InlineData("agents/fleet-reviewer.md", "ask which defect fails this test")]
+    [InlineData("agents/fleet-reviewer.md", "restates the implementation or private structure instead of the outcome, unless it is a published contract, is S1")]
+    [InlineData("agents/fleet-reviewer.md", "An acceptance criterion with no test is S1")]
+    public void RolePromptsRequireOutcomeFirstTests(string relativePath, string requiredWording)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(requiredWording, prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Derive each test from its acceptance criterion before reading the implementation")]
+    [InlineData("exercise public behavior with real rendering and real inputs")]
+    [InlineData("dispatch the wheel, key, or click and observe the scroll position or visible state")]
+    [InlineData("Do not assert implementation or private structure unless it is a published contract")]
+    [InlineData("record a red run or reverted-fix failure for every behavior change")]
+    [InlineData("Require the criterion-to-test map")]
+    [InlineData("ask which defect fails this test")]
+    [InlineData("restates the implementation or private structure instead of the outcome, unless it is a published contract, is S1")]
+    [InlineData("An acceptance criterion with no test is S1")]
+    public void OrchestratorPromptsCarryIdenticalOutcomeFirstWording(string requiredWording)
+    {
+        // Arrange
+        var root = RepositoryRoot();
+
+        // Act
+        var prompts = RootAgentPromptPaths
+            .Select(relativePath => NormalizeWhitespace(File.ReadAllText(Path.Combine(root, relativePath))))
+            .ToArray();
+
+        // Assert
+        Assert.Equal(2, prompts.Length);
+        Assert.All(prompts, prompt => Assert.Contains(requiredWording, prompt, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TestingGuideDocumentsOutcomeFirstMappingAndReviewerBlocks()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs/TESTING.md");
+
+        // Act
+        var guide = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Map every acceptance criterion to at least one test", guide, StringComparison.Ordinal);
+        Assert.Contains("unless that shape is a published contract", guide, StringComparison.Ordinal);
+        Assert.Contains("red run or a reverted-fix failure for every behavior change", guide, StringComparison.Ordinal);
+        Assert.Contains("which defect fails this test", guide, StringComparison.Ordinal);
+        Assert.Contains("blocks the change request as S1 when a test restates the implementation or private structure", guide, StringComparison.Ordinal);
+        Assert.Contains("or when an acceptance criterion has no test", guide, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TestingGuideDocumentsRedGreenPhasePublicly()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs/TESTING.md");
+
+        // Act
+        var guide = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("## Red/green phase", guide, StringComparison.Ordinal);
+        Assert.Contains("red evidence", guide, StringComparison.Ordinal);
+        Assert.Contains("user-observed behavior", guide, StringComparison.Ordinal);
+        Assert.Contains("blocks the change request as S1", guide, StringComparison.Ordinal);
+        Assert.Contains("Exemptions apply to documentation-only changes, mechanical changes", guide, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"T-\d{4}|fleet/|/Users/|\.fleet|coordinator", guide);
     }
 
     [Fact]
@@ -1170,6 +1400,108 @@ public sealed class AgentPromptTests
         {
             File.Copy(file, Path.Combine(destination, Path.GetRelativePath(source, file)));
         }
+    }
+
+    [Fact]
+    public void AgentPromptsUseNoGlossaryAlias()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var aliases = GlossaryAliases(File.ReadAllText(Path.Combine(root, "docs", "GLOSSARY.md")));
+
+        // Act
+        var violations = Directory
+            .EnumerateFiles(Path.Combine(root, "agents"), "*.md")
+            .Order(StringComparer.Ordinal)
+            .SelectMany(file => FindAliasViolations(File.ReadAllText(file), aliases)
+                .Select(hit => $"{Path.GetFileName(file)}:{hit.Line}:{hit.Alias}"))
+            .ToArray();
+
+        // Assert
+        Assert.Contains("coordinator", aliases);
+        Assert.Empty(violations);
+    }
+
+    [Fact]
+    public void AliasCheckFlagsProseButNotCodeSpansFencesOrLongerWords()
+    {
+        // Arrange
+        var text = "ok\nAsk the Coordinator.\nUse `coordinator` and a PR.\n```\nPR\n```\nThe coordinators subagent.";
+
+        // Act
+        var hits = FindAliasViolations(text, ["coordinator", "PR"]);
+
+        // Assert
+        Assert.Equal([(2, "coordinator"), (3, "PR")], hits);
+    }
+
+    [Fact]
+    public void ShippedPromptsKeepMachineFacingStatusTokens()
+    {
+        // Arrange
+        var prompts = Directory
+            .EnumerateFiles(Path.Combine(RepositoryRoot(), "agents"), "*.md")
+            .Select(File.ReadAllText);
+
+        // Act
+        var text = string.Join('\n', prompts);
+
+        // Assert
+        Assert.Contains("fleet_merge_pr", text, StringComparison.Ordinal);
+        Assert.Contains("not_initialized", text, StringComparison.Ordinal);
+        Assert.Contains("STATUS: DONE", text, StringComparison.Ordinal);
+        Assert.Contains("STATUS: BLOCKED", text, StringComparison.Ordinal);
+    }
+
+    private static List<string> GlossaryAliases(string glossary)
+    {
+        const string header = "| Canonical term | Meaning | Aliases to avoid |";
+        var lines = glossary.Replace("\r\n", "\n").Split('\n');
+        var start = Array.IndexOf(lines, header);
+        var aliases = new List<string>();
+        for (var i = start + 2; start >= 0 && i < lines.Length && lines[i].StartsWith('|'); i++)
+        {
+            var cells = lines[i].Split('|');
+            if (cells.Length >= 5)
+            {
+                aliases.AddRange(cells[3].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+            }
+        }
+
+        return aliases;
+    }
+
+    private static List<(int Line, string Alias)> FindAliasViolations(string markdown, IReadOnlyList<string> aliases)
+    {
+        var hits = new List<(int, string)>();
+        var inFence = false;
+        var lineNumber = 0;
+        foreach (var line in markdown.Replace("\r\n", "\n").Split('\n'))
+        {
+            lineNumber++;
+            if (line.TrimStart().StartsWith("```", StringComparison.Ordinal))
+            {
+                inFence = !inFence;
+                continue;
+            }
+
+            if (inFence)
+            {
+                continue;
+            }
+
+            var prose = Regex.Replace(line, "`[^`]*`", " ");
+            foreach (var alias in aliases)
+            {
+                var options = alias is "PR" or "MR" ? RegexOptions.None : RegexOptions.IgnoreCase;
+                if (Regex.IsMatch(prose, $@"(?<![\w-]){Regex.Escape(alias)}(?![\w-])", options))
+                {
+                    hits.Add((lineNumber, alias));
+                }
+            }
+        }
+
+        return hits;
     }
 
     private static string RepositoryRoot()

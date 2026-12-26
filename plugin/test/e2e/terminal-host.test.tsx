@@ -111,10 +111,11 @@ async function launchWithFakes(
     options: {
         cols?: number
         rows?: number
-        state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tagged"
+        state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tag-overflow"
         gracefulExitMs?: number
         forceKillMs?: number
         statePath?: string
+        action?: string
     } = {},
     initialLines: string[] = [],
     processOptions: FakeProcessOptions = {},
@@ -221,6 +222,21 @@ describe("terminal host orchestration (collaboration tests)", () => {
         }
     })
 
+    it("passes the requested terminal host action to the child environment", async () => {
+        // Arrange
+        const action = "glossary"
+
+        // Act
+        const setup = await launchWithFakes({ action })
+
+        // Assert
+        try {
+            expect(setup.spawnOptions()?.env.TUI_HOST_ACTION).toBe("glossary")
+        } finally {
+            await setup.host.dispose()
+        }
+    })
+
     it("passes the requested board fixture state to the terminal host", async () => {
         // Arrange
         const fakeProcess = createFakeProcess()
@@ -251,7 +267,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
         }
     })
 
-    it("passes the tagged board fixture state to the terminal host", async () => {
+    it("passes the tag overflow fixture state to the terminal host", async () => {
         // Arrange
         const fakeProcess = createFakeProcess()
         const fakeScreen = createFakeScreen()
@@ -259,7 +275,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
         // Act
         const host = await launchTuiHost(
-            { state: "tagged" },
+            { state: "tag-overflow" },
             {
                 spawnProcess: async (options) => {
                     spawnOptions = options
@@ -275,7 +291,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
         // Assert
         try {
-            expect(spawnOptions?.env.TUI_HOST_STATE).toBe("tagged")
+            expect(spawnOptions?.env.TUI_HOST_STATE).toBe("tag-overflow")
         } finally {
             await host.dispose()
         }

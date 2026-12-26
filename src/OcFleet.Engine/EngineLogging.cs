@@ -35,6 +35,7 @@ internal static class EngineMethods
         "loop_decision",
         "loop_restart_plan",
         "loop_lease_status",
+        "loop_candidate_read",
         "loop_status",
         "sync_plan",
         "sync_status",
@@ -49,11 +50,13 @@ internal static class EngineMethods
         "postmortem_show",
         "glossary",
         "glossary_show",
+        "glossary_brief",
         "rules_review_status",
         "board_review_status",
         "delivery_status",
         "delivery_list",
         "stats",
+        "model_selections",
         "doctor",
     }.ToFrozenSet(StringComparer.Ordinal);
 
@@ -104,6 +107,8 @@ internal static class EngineMethods
         "red",
         "green",
         "tdd_skip",
+        "tdd_map",
+        "tdd_revert",
         "checkpoint",
         "handoff",
         "submit",
@@ -451,10 +456,12 @@ internal sealed class EngineLog : IEngineLog
     public void UserAction(OperationContext operation, string method, LogOutcome outcome) =>
         Emit(
             operation,
-            "engine.user.action",
+            "ui.action.invoke",
             LogLevel.Info,
             outcome,
-            fields: LogFields.From(("method", LogValue.FromText(method))));
+            fields: LogFields.From(
+                ("origin", LogValue.FromText("plugin")),
+                ("action", LogValue.FromText(method))));
 
     public void RequestReceived(OperationContext operation, string requestId, string? method)
     {

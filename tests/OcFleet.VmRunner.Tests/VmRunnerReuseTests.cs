@@ -223,26 +223,27 @@ public sealed class VmRunnerReuseTests
         Assert.Contains("stop", fixture.Driver.Operations);
     }
 
-    // Test kind: collaboration test that a held lock fails before any driver use.
+    // Test kind: collaboration test that an ownership record creation failure fails closed before any driver use.
     [Fact]
-    public void RunFailsClearlyWhenAnotherRunHoldsTheLock()
+    public void RunFailsClosedWhenTheOwnershipRecordCannotBeCreated()
     {
         // Arrange
         var fixture = new ServiceFixture();
-        fixture.RunLock.Held = true;
+        fixture.RunLock.FailAcquire = true;
         var request = fixture.Request(skipSetup: true);
 
         // Act
-        var error = Assert.Throws<RunLockHeldException>(() => fixture.Build().Run(request));
+        var error = Assert.Throws<RunLockUnavailableException>(() => fixture.Build().Run(request));
 
         // Assert
-        Assert.Contains("holds the run lock", error.Message, StringComparison.Ordinal);
+        Assert.Equal("run_lock_unavailable", error.Code);
         Assert.Empty(fixture.Driver.Operations);
+        Assert.Equal(0, fixture.RunLock.Acquired);
     }
 
-    // Test kind: collaboration test that the lock is released after a run.
+    // Test kind: collaboration test that the run-owned record is created, held, and cleared.
     [Fact]
-    public void RunReleasesTheLockWhenFinished()
+    public void RunReleasesAndClearsTheOwnershipRecordWhenFinished()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -250,16 +251,19 @@ public sealed class VmRunnerReuseTests
         var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        fixture.Build().Run(request);
+        var exit = fixture.Build().Run(request);
 
         // Assert
+        Assert.Equal(0, exit);
         Assert.Equal(1, fixture.RunLock.Acquired);
+        Assert.Equal(["run-001"], fixture.RunLock.AcquiredRunIds);
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
         Assert.Equal(1, fixture.RunLock.Released);
     }
 
-    // Test kind: collaboration test that the lock is keyed by the selected VM, not the project root.
+    // Test kind: collaboration test that the ownership record is keyed by the selected VM and run identity.
     [Fact]
-    public void RunKeysTheLockByTheSelectedVmIdentity()
+    public void RunKeysTheOwnershipRecordByTheSelectedVmAndRunIdentity()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -271,11 +275,58 @@ public sealed class VmRunnerReuseTests
 
         // Assert
         Assert.Equal(["11111111-2222-3333-4444-555555555555"], fixture.RunLock.VmIds);
+        Assert.Equal(["run-001"], fixture.RunLock.AcquiredRunIds);
     }
 
-    // Test kind: collaboration test that the run-owned agent is stopped even when the VM is reused.
+    // Test kind: collaboration guardrail; a VM this run started is not stopped while another
+    // active run record exists.
     [Fact]
-    public void RunStopsTheAttestationAgentOnAReusedVmBeforeReleasingTheLock()
+    public void RunDoesNotStopTheVmWhileAnotherActiveRunExists()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.RunLock.OtherActiveRuns = true;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("start", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("cleanup=stop_skipped_other_active_run", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; a registry failure while checking for active peers
+    // skips the VM stop and reports a teardown failure.
+    [Fact]
+    public void RunFailsClosedWhenOtherActiveRunsCannotBeCheckedBeforeStoppingTheVm()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.RunLock.FailHasOtherActive = true;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("start", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("cannot inspect the run ownership records", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that the run-owned agent is stopped and the record cleared
+    // even when the VM is reused.
+    [Fact]
+    public void RunStopsTheAttestationAgentOnAReusedVmBeforeReleasingTheRecord()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -290,11 +341,15 @@ public sealed class VmRunnerReuseTests
         Assert.Equal(0, exit);
         var teardown = Assert.Single(fixture.Driver.Executes, command => command.AsRoot && command.Arguments.Count == 3 && command.Arguments[2].StartsWith("marker=", StringComparison.Ordinal));
         Assert.Contains("kill", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.True(teardown.RetryTransient);
+        Assert.Contains(AgentScripts.RunPidPath("run-001"), teardown.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
         Assert.Equal(1, fixture.RunLock.Released);
     }
 
-    // Test kind: collaboration test that no agent teardown runs when the agent never launched.
+    // Test kind: collaboration test that no agent teardown runs when the agent never launched,
+    // while this run's partial guest state is still cleaned up before clearing the record.
     [Fact]
     public void RunSkipsAgentTeardownWhenTheChannelWasNeverLaunched()
     {
@@ -311,9 +366,12 @@ public sealed class VmRunnerReuseTests
         // Assert
         Assert.Equal(1, exit);
         Assert.DoesNotContain(fixture.Driver.Executes, command => command.Arguments.Count == 3 && command.Arguments[2].StartsWith("marker=", StringComparison.Ordinal));
+        var cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.True(cleanup.RetryTransient);
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
     }
 
-    // Test kind: collaboration test that a failed agent teardown is reported.
+    // Test kind: collaboration test that a failed agent teardown is reported and keeps the record.
     [Fact]
     public void RunReportsAgentTeardownFailure()
     {
@@ -334,6 +392,9 @@ public sealed class VmRunnerReuseTests
         // Assert
         Assert.Equal(1, exit);
         Assert.Contains("cannot stop the guest isolation channel agent: exit 7", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
     }
 
     // Test kind: collaboration test that agent teardown carries its dedicated audited recovery action.
@@ -352,12 +413,14 @@ public sealed class VmRunnerReuseTests
         // Assert
         var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
         Assert.True(teardown.AsRoot);
+        Assert.True(teardown.RetryTransient);
         Assert.Contains("run-001", teardown.Arguments[2], StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test that a launch which reported failed registration lets teardown accept a missing record.
+    // Test kind: collaboration test that a launch which reported failed registration can be
+    // stopped idempotently and then clears its record.
     [Fact]
-    public void RunTellsTeardownThatNoAgentStartedWhenRegistrationFailed()
+    public void RunClearsTheRecordAfterRegistrationFailureIsStopped()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -371,62 +434,149 @@ public sealed class VmRunnerReuseTests
         var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        fixture.Build().Run(request);
+        var exit = fixture.Build().Run(request);
 
         // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("cannot start the guest isolation channel", fixture.Error.ToString(), StringComparison.Ordinal);
         var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.True(teardown.RetryTransient);
         Assert.DoesNotContain("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("an agent for run $marker is still running", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
     }
 
-    // Test kind: collaboration test that a timed-out launch keeps the missing-record check fail-closed.
+    // Test kind: collaboration test that a timed-out launch has an unknown outcome, so teardown
+    // fails closed on a missing pid, keeps the ownership record, and skips cleanup and VM stop.
     [Fact]
-    public void RunKeepsTeardownFailClosedWhenTheLaunchTimedOut()
+    public void RunKeepsTheRecordAndSkipsCleanupAndVmStopWhenTheLaunchTimesOut()
     {
         // Arrange
         var fixture = new ServiceFixture();
-        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.State = VmPowerState.Stopped;
         var inner = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
-            command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal)
-                ? new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes("agent registration failed"), TimedOut: true)
+        {
+            if (command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal))
+            {
+                return new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes(AgentScripts.RegistrationFailedMessage), TimedOut: true);
+            }
+
+            return command.AuditAction == RecoveryActions.AgentStop
+                ? new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes("agent pid record is missing and the launch outcome is unknown"))
                 : inner(command);
+        };
         using var workspace = new TestWorkspace();
         var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        fixture.Build().Run(request);
+        var exit = fixture.Build().Run(request);
 
         // Assert
+        Assert.Equal(1, exit);
         var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.True(teardown.RetryTransient);
         Assert.Contains("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("cannot start the guest isolation channel: exit 1", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("start", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("teardown_error=cannot stop the guest isolation channel agent: exit 1", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop_skipped_uncleared_record", log, StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test that a launch which fails without the registration report stays fail-closed.
+    // Test kind: collaboration test that a launch which fails without the registration report has
+    // an unknown outcome, so teardown fails closed on a missing pid and keeps the ownership record.
     [Fact]
-    public void RunKeepsTeardownFailClosedWhenTheLaunchFailsWithoutARegistrationReport()
+    public void RunKeepsTheRecordAndSkipsCleanupAndVmStopWhenTheLaunchFailsWithoutARegistrationReport()
     {
         // Arrange
         var fixture = new ServiceFixture();
-        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.State = VmPowerState.Stopped;
         var inner = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
-            command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal)
-                ? new ProcessResult(1, [], [])
+        {
+            if (command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal))
+            {
+                return new ProcessResult(1, [], []);
+            }
+
+            return command.AuditAction == RecoveryActions.AgentStop
+                ? new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes("agent pid record is missing and the launch outcome is unknown"))
                 : inner(command);
+        };
         using var workspace = new TestWorkspace();
         var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        fixture.Build().Run(request);
+        var exit = fixture.Build().Run(request);
 
         // Assert
+        Assert.Equal(1, exit);
         var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
         Assert.Contains("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("cannot start the guest isolation channel: exit 1", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("start", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("teardown_error=cannot stop the guest isolation channel agent: exit 1", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop_skipped_uncleared_record", log, StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test that a teardown blocked by an audit failure leaves the VM marked in use.
+    // Test kind: collaboration test that a launch whose guest exec throws has an unknown outcome,
+    // so teardown fails closed on a missing pid and keeps the ownership record.
     [Fact]
-    public void RunLeavesTheInUseRecordWhenAgentTeardownIsBlockedByAnAuditFailure()
+    public void RunKeepsTheRecordAndSkipsCleanupAndVmStopWhenTheLaunchExecutionThrows()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal))
+            {
+                throw new DriverUnavailableException("guest launch transport failed");
+            }
+
+            return command.AuditAction == RecoveryActions.AgentStop
+                ? new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes("agent pid record is missing and the launch outcome is unknown"))
+                : inner(command);
+        };
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.Contains("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("guest launch transport failed", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("start", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("teardown_error=cannot stop the guest isolation channel agent: exit 1", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop_skipped_uncleared_record", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that a teardown blocked by an audit failure leaves the ownership record held.
+    [Fact]
+    public void RunLeavesTheOwnershipRecordWhenAgentTeardownIsBlockedByAnAuditFailure()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -444,29 +594,40 @@ public sealed class VmRunnerReuseTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.True(fixture.RunLock.InUse);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
     }
 
-    // Test kind: collaboration test that a VM left in use refuses the next run before any driver call.
+    // Test kind: collaboration guardrail; a guest cleanup failure keeps the ownership record.
     [Fact]
-    public void RunRefusesAVmThatIsStillMarkedInUse()
+    public void RunKeepsTheRecordWhenOwnGuestStateCannotBeRemoved()
     {
         // Arrange
         var fixture = new ServiceFixture();
-        fixture.RunLock.InUse = true;
-        var request = fixture.Request(skipSetup: true);
+        fixture.Driver.State = VmPowerState.Running;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.AuditAction == RecoveryActions.RunCleanup
+                ? new ProcessResult(9, [], [])
+                : inner(command);
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        var error = Assert.Throws<RunLockUnavailableException>(() => fixture.Build().Run(request));
+        var exit = fixture.Build().Run(request);
 
         // Assert
-        Assert.Contains("could not verify", error.Message, StringComparison.Ordinal);
-        Assert.Empty(fixture.Driver.Operations);
+        Assert.Equal(1, exit);
+        Assert.Contains("cannot remove the guest run state: exit 9", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
     }
 
-    // Test kind: collaboration test that an unverified agent exit keeps the VM marked in use.
+    // Test kind: collaboration test that an unverified agent exit keeps the ownership record held.
     [Fact]
-    public void RunLeavesTheInUseRecordWhenTheAgentExitIsUnverified()
+    public void RunLeavesTheOwnershipRecordWhenTheAgentExitIsUnverified()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -481,12 +642,14 @@ public sealed class VmRunnerReuseTests
         fixture.Build().Run(request);
 
         // Assert
-        Assert.True(fixture.RunLock.InUse);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
     }
 
-    // Test kind: collaboration test that a raw process error during agent stop still leaves the VM blocked.
+    // Test kind: collaboration test that a raw process error during agent stop still leaves the record held.
     [Fact]
-    public void RunLeavesTheInUseRecordWhenAgentStopRaisesAnIoError()
+    public void RunLeavesTheOwnershipRecordWhenAgentStopRaisesAnIoError()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -504,7 +667,8 @@ public sealed class VmRunnerReuseTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.True(fixture.RunLock.InUse);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
         Assert.Contains("pipe closed", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
@@ -524,12 +688,14 @@ public sealed class VmRunnerReuseTests
 
         // Assert
         Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
-        Assert.False(fixture.RunLock.InUse);
+        Assert.False(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
     }
 
-    // Test kind: collaboration test that a clean teardown clears the in-use record.
+    // Test kind: collaboration test that a clean teardown clears the ownership record.
     [Fact]
-    public void RunClearsTheInUseRecordAfterACleanAgentTeardown()
+    public void RunClearsTheOwnershipRecordAfterACleanAgentTeardown()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -541,12 +707,14 @@ public sealed class VmRunnerReuseTests
         fixture.Build().Run(request);
 
         // Assert
-        Assert.False(fixture.RunLock.InUse);
+        Assert.False(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
     }
 
-    // Test kind: collaboration test that the in-use record is persisted before the agent launches.
+    // Test kind: collaboration test that the ownership record is held before the agent launches.
     [Fact]
-    public void RunPersistsTheInUseRecordBeforeLaunchingTheAgent()
+    public void RunHoldsTheOwnershipRecordBeforeLaunchingTheAgent()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -557,7 +725,7 @@ public sealed class VmRunnerReuseTests
         {
             if (command.Arguments.Count == 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal))
             {
-                recordedAtLaunch = fixture.RunLock.InUse;
+                recordedAtLaunch = fixture.RunLock.HasActiveRun("run-001");
             }
 
             return inner(command);
@@ -572,30 +740,30 @@ public sealed class VmRunnerReuseTests
         Assert.True(recordedAtLaunch);
     }
 
-    // Test kind: collaboration test that the agent never launches when the record cannot be persisted.
+    // Test kind: collaboration test that the agent never launches when the record cannot be created.
     [Fact]
-    public void RunDoesNotLaunchTheAgentWhenTheInUseRecordCannotBePersisted()
+    public void RunDoesNotLaunchTheAgentWhenTheOwnershipRecordCannotBeCreated()
     {
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
-        fixture.RunLock.FailMark = true;
+        fixture.RunLock.FailAcquire = true;
         using var workspace = new TestWorkspace();
         var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        var exit = fixture.Build().Run(request);
+        var error = Assert.Throws<RunLockUnavailableException>(() => fixture.Build().Run(request));
 
         // Assert
-        Assert.Equal(1, exit);
+        Assert.Contains("cannot create a run ownership record", error.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Operations);
         Assert.DoesNotContain(fixture.Driver.Executes, command =>
             command.Arguments.Count == 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal));
-        Assert.Contains("cannot record", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test that a record that cannot be cleared is reported and keeps the VM blocked.
+    // Test kind: collaboration test that a record that cannot be cleared is reported and stays held.
     [Fact]
-    public void RunReportsAnInUseRecordThatCannotBeCleared()
+    public void RunReportsAnOwnershipRecordThatCannotBeCleared()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -609,7 +777,350 @@ public sealed class VmRunnerReuseTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.True(fixture.RunLock.InUse);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
         Assert.Contains("cannot clear", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; a started VM is not stopped when this run could not clear
+    // its own ownership record.
+    [Fact]
+    public void RunDoesNotStopTheStartedVmWhenItsOwnershipRecordCannotBeCleared()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.RunLock.FailClear = true;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("start", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("cannot clear", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Equal(1, fixture.RunLock.PowerGateAcquired);
+        Assert.Equal(1, fixture.RunLock.PowerGateReleased);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("cleanup=stop_skipped_uncleared_record", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; a power gate failure before the start decision fails
+    // closed without issuing power commands.
+    [Fact]
+    public void RunFailsClosedWhenPowerGateCannotBeAcquiredForStart()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.RunLock.FailPowerGate = true;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
+        Assert.Contains("cannot acquire the VM power gate", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, fixture.RunLock.PowerGateAcquired);
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
+        Assert.False(fixture.RunLock.HasRecord("run-001"));
+    }
+
+    // Test kind: collaboration guardrail; a power gate failure before stopping fails closed and
+    // leaves the VM running.
+    [Fact]
+    public void RunFailsClosedWhenPowerGateCannotBeAcquiredBeforeStopping()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.StartCallback = () => fixture.RunLock.FailPowerGate = true;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("start", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("cannot acquire the VM power gate", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
+        Assert.Equal(1, fixture.RunLock.PowerGateAcquired);
+        Assert.Equal(1, fixture.RunLock.PowerGateReleased);
+        Assert.False(fixture.RunLock.PowerGateHeld);
+    }
+
+    // Test kind: collaboration guardrail; the power gate spans the start decision and the stop
+    // check and stop, and is released before guest work.
+    [Fact]
+    public void RunHoldsThePowerGateAcrossPowerDecisionsAndReleasesItBeforeGuestWork()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        var gateAtQuery = false;
+        var gateAtStart = false;
+        var gateAtStop = false;
+        var gateDuringExec = false;
+        fixture.Driver.QueryStateCallback = () => gateAtQuery = fixture.RunLock.PowerGateHeld;
+        fixture.Driver.StartCallback = () =>
+        {
+            gateAtStart = fixture.RunLock.PowerGateHeld;
+            fixture.Driver.State = VmPowerState.Running;
+        };
+        fixture.Driver.StopCallback = () => gateAtStop = fixture.RunLock.PowerGateHeld;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            gateDuringExec |= fixture.RunLock.PowerGateHeld;
+            return inner(command);
+        };
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(gateAtQuery);
+        Assert.True(gateAtStart);
+        Assert.True(gateAtStop);
+        Assert.False(gateDuringExec);
+        Assert.True(fixture.RunLock.HasOtherActiveCheckedWhileGateHeld);
+        Assert.Equal(2, fixture.RunLock.PowerGateAcquired);
+        Assert.Equal(2, fixture.RunLock.PowerGateReleased);
+        Assert.False(fixture.RunLock.PowerGateHeld);
+        Assert.Equal(2, fixture.RunLock.PowerGateVmIds.Count);
+    }
+
+    // Test kind: collaboration guardrail; a resumed VM decision and its later stop happen under the
+    // power gate.
+    [Theory]
+    [InlineData("Suspended")]
+    [InlineData("Paused")]
+    public void RunResumesUnderThePowerGate(string stateName)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = Enum.Parse<VmPowerState>(stateName);
+        var gateAtQuery = false;
+        var gateAtResume = false;
+        var gateAtStop = false;
+        fixture.Driver.QueryStateCallback = () => gateAtQuery = fixture.RunLock.PowerGateHeld;
+        fixture.Driver.ResumeCallback = () =>
+        {
+            gateAtResume = fixture.RunLock.PowerGateHeld;
+            fixture.Driver.State = VmPowerState.Running;
+        };
+        fixture.Driver.StopCallback = () => gateAtStop = fixture.RunLock.PowerGateHeld;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(gateAtQuery);
+        Assert.True(gateAtResume);
+        Assert.True(gateAtStop);
+        Assert.Equal(2, fixture.RunLock.PowerGateAcquired);
+        Assert.Equal(2, fixture.RunLock.PowerGateReleased);
+    }
+
+    // Test kind: collaboration guardrail; querying a reused running VM happens under the power gate
+    // and does not stop the VM.
+    [Fact]
+    public void RunQueriesAReusedRunningVmUnderThePowerGate()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var gateAtQuery = false;
+        fixture.Driver.QueryStateCallback = () => gateAtQuery = fixture.RunLock.PowerGateHeld;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(gateAtQuery);
+        Assert.Equal(1, fixture.RunLock.PowerGateAcquired);
+        Assert.Equal(1, fixture.RunLock.PowerGateReleased);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration guardrail; a running start sweep exclusively acquires a stale record
+    // and removes only its exact guest paths before copying this run's workspace.
+    [Fact]
+    public void RunCleansPendingStaleRunGuestStateBeforeCopyingItsOwnWorkspace()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        var cleanupBeforeCopyIn = false;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.AuditAction == RecoveryActions.RunCleanup
+                && command.Arguments.Count == 3
+                && command.Arguments[2].Contains("/run-old", StringComparison.Ordinal))
+            {
+                cleanupBeforeCopyIn = fixture.Driver.CopyIns.Count == 0;
+            }
+
+            return inner(command);
+        };
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal("run-old", Assert.Single(fixture.RunLock.StaleAcquired).RunId);
+        Assert.Equal(["run-old", "run-001"], fixture.RunLock.ClearedRunIds);
+        Assert.False(fixture.RunLock.HasRecord("run-old"));
+        Assert.False(fixture.RunLock.HasRecord("run-001"));
+        Assert.True(cleanupBeforeCopyIn);
+        var verify = Assert.Single(fixture.Driver.Executes, command =>
+            command.AuditAction == RecoveryActions.AgentVerify
+            && command.Arguments[2].Contains("/run-old/", StringComparison.Ordinal));
+        Assert.True(verify.AsRoot);
+        var cleanup = Assert.Single(fixture.Driver.Executes, command =>
+            command.AuditAction == RecoveryActions.RunCleanup
+            && command.Arguments[2].Contains("/run-old", StringComparison.Ordinal));
+        Assert.True(cleanup.RetryTransient);
+        Assert.Contains("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("/var/run/oc-fleet-ui-isolation/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("/tmp/oc-fleet-ui-tmp-run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("*", cleanup.Arguments[2], StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("stale_cleanup=cleared:run-old", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; a stale cleanup failure keeps the stale record pending
+    // while the new run still completes.
+    [Fact]
+    public void RunKeepsAPendingStaleRecordWhenItsGuestCleanupFails()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.AuditAction == RecoveryActions.RunCleanup
+            && command.Arguments.Count == 3
+            && command.Arguments[2].Contains("/run-old", StringComparison.Ordinal)
+                ? new ProcessResult(5, [], [])
+                : inner(command);
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal("run-old", Assert.Single(fixture.RunLock.StaleAcquired).RunId);
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
+        Assert.True(fixture.RunLock.HasRecord("run-old"));
+        Assert.False(fixture.RunLock.HasRecord("run-001"));
+        Assert.Contains(
+            "cannot remove the guest state for run run-old (exit 5)",
+            fixture.Error.ToString(),
+            StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("stale_cleanup=pending:run-old", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; the running start sweep cleans only acquirable stale
+    // records and leaves active, own, invalid, and contested records untouched.
+    [Fact]
+    public void RunSweepsOnlyAcquirableStaleRunsAndLeavesActivePeersUntouched()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Legacy: false, Active: true));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-001", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("bad id", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-locked", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        fixture.RunLock.UnacquirableRunIds.Add("run-locked");
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal("run-old", Assert.Single(fixture.RunLock.StaleAcquired).RunId);
+        Assert.Equal(["run-old", "run-001"], fixture.RunLock.ClearedRunIds);
+        Assert.False(fixture.RunLock.HasRecord("run-old"));
+        Assert.True(fixture.RunLock.HasRecord("run-active"));
+        Assert.True(fixture.RunLock.HasRecord("bad id"));
+        Assert.True(fixture.RunLock.HasRecord("run-locked"));
+        Assert.DoesNotContain(fixture.Driver.Executes, command =>
+            command.AuditAction == RecoveryActions.RunCleanup
+            && command.Arguments[2].Contains("/run-active", StringComparison.Ordinal));
+        Assert.DoesNotContain(fixture.Driver.Executes, command =>
+            command.AuditAction == RecoveryActions.RunCleanup
+            && command.Arguments[2].Contains("/bad id", StringComparison.Ordinal));
+        Assert.DoesNotContain(fixture.Driver.Executes, command =>
+            command.AuditAction == RecoveryActions.RunCleanup
+            && command.Arguments[2].Contains("/run-locked", StringComparison.Ordinal));
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("stale_cleanup=cleared:run-old", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; when the VM becomes stopped during the start sweep the
+    // stale record stays cleanup-pending and the run log reports pending rather than cleared.
+    [Fact]
+    public void RunLogsAPendingStaleRecordWhenTheVmStopsDuringTheSweep()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var queries = 0;
+        fixture.Driver.QueryStateCallback = () =>
+        {
+            queries++;
+            if (queries > 1)
+            {
+                fixture.Driver.State = VmPowerState.Stopped;
+            }
+        };
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(fixture.RunLock.HasRecord("run-old"));
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("stale_cleanup=pending:run-old", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("stale_cleanup=cleared:run-old", log, StringComparison.Ordinal);
     }
 }

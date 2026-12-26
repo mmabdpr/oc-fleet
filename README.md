@@ -193,9 +193,32 @@ criteria, is not user-held or blocked, is not too large to start, has every
 dependency satisfied (done or cancelled), and its declared touches do not
 overlap active work.
 Promotion changes only the board status: title, body, acceptance, touches, size,
-risk, priority, and dependencies are never rewritten. `fleet_status` exposes the
+risk, and dependencies are never rewritten. Priority rescaling applies as
+described below, and the promoted task keeps its clamped priority.
+`fleet_status` exposes the
 actionable-backlog count and a stalled flag with the reason no ready task is
 claimable, so an idle fleet is explicit rather than silent.
+
+Priority runs from 0 to 100, where a higher number is more urgent and 50 is the
+default. Tasks at 80 or above are high priority. Rescaling runs inside the same
+serializable write as the triggering change: adding a high-priority task,
+updating or refining a task to a higher high priority, retrying a non-ready
+high-priority task, or promoting a backlog task on claim. Existing active tasks
+(anything not done or cancelled) are clamped to 0..100 and grouped by priority
+with creation-time and identifier tie-breaks. Rescaling shifts only the block
+that collides with the new clamped target, stopping at the first free priority;
+above-target tasks are allocated top-down and are never raised. Distinct groups
+keep a reserved slot while headroom exists, and ties separate deterministically
+by creation time and identifier. When a bound is saturated, overflow keeps its
+deterministic tie order at the lowest available slot instead of leaving the
+0..100 scale. The changed task receives its clamped target, and repeating the
+same priority is idempotent. Low-priority writes leave existing values in place
+apart from clamping, and sync imports route through the add path at the default
+priority 50, so imports do not trigger high-priority rescaling. Reads and claims
+order tasks by priority descending, then creation time ascending, then
+identifier ascending; reads never rescale or otherwise mutate the board.
+Existing stored priorities are not normalized on open; rescaling applies on
+these write paths.
 
 Before every tick the engine also checks the loop session: a busy session is not
 sent another tick, a session waiting on a user form is left alone, and a tick

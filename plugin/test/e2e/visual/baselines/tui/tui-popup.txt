@@ -5,10 +5,11 @@
      │                                                                                                                                          │
      │ Fleet board  [ view: popup ]  [ close ]  /repo                                                                                           │
      │                                                                                                                                          │
-     │ [ tick ]  [ pause ]                                                                                                                      │
+     │ [ tick ]  [ pause ]  [ restart loop ]                                                                                                    │
+     │                                                                                                                                          │
      │ WIP 0/3 · ready 3 · review 0 · blocked 0 · done 0                                                                                        │
      │                                                                                                                                          │
-     │ [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]                                                                  │
+     │ [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ] [ Link sorts: on ]                                                         │
      │                                                                                                                                          │
      │ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────── │
      │ │ Backlog  Desc ↓ Last changed 3 │ │ Ready    Desc ↓ Last changed 3 │ │ Doing    Desc ↓ Last changed 0 │ │ Review   Desc ↓ Last changed  │
@@ -31,12 +32,11 @@
      │ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────── │
      │                                                                                                                                          │
      │                                                                                                                                          │
-     │                                                                                                                                          │
-     │                                                                                                                                          │
      │ ██████████████████████████████████████████████████████████████████                                                                       │
      │                                                                                                                                          │
      │ ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync      │
      │                                                                                                                                          │
      │                                                                                                                                          │
-     │ t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c coordinator · click/wheel work  [ close ]                      │
+     │ g board tags · f lane tags  t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c coordinator  [ close ]             │
+     │                                                                                                                                          │
      └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

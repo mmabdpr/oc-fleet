@@ -95,6 +95,7 @@ CQRS:
 - Write: invalid decisions are rejected with a stable error before the checkpoint write.
 - Guardrail: a collaboration test proves a rejection reaches neither port.
 TESTS:
+- Outcome first: each entry names the observable outcome a test asserts, mapped to an acceptance criterion.
 - Verdicts, required fields, limits: state-based unit; table-driven cases.
 - Rejection makes no board call: collaboration; recording ports.
 RISKS: A valid decision near the limit is rejected -> the error names the exact overage.
@@ -173,7 +174,13 @@ Cover these points, in this order, and omit no point:
    state-based unit test, collaboration test, contract test, or true
    external-boundary integration test. Add unit, collaboration, or contract
    coverage before integration coverage. Name the guardrail that fails when the
-   declared split is broken.
+   declared split is broken. Name the red test target: the user-observed
+   behavior the worker must first see fail (red evidence), or state the red
+   exemption (documentation-only, mechanical, or no testable behavior).
+   Write TESTS outcome-first: map every acceptance criterion to at least one
+   observable test that fails when its defect returns. Do not plan checks of
+   styles, props, call shapes, or private structure unless they are a
+   published contract, and name that contract.
 6. **Risks** — the concrete failure modes, their blast radius, and the
    smallest mitigation. Do not list generic risks.
 7. **Rollout** — the build, install, reload, migration, or compatibility step
@@ -231,7 +238,7 @@ CQRS:
 TESTS:
 - <behavior>: <state-based unit | collaboration | contract | true external-boundary integration>; <guardrail>
 RISKS: <concrete failure mode -> smallest mitigation>
-TOUCHES: <files or areas the worker may change; nothing outside the task's touches>
+TOUCHES: <exact repository-relative file paths the worker may change; no bare directories>
 STATUS: DONE
 ```
 
@@ -246,6 +253,10 @@ a reply that still contains the template alternation
 `<...>` placeholder. The engine rejects an invalid reply with an exact error;
 the orchestrator retries once with that error and blocks the task if the retry
 is still invalid.
+
+In `TOUCHES`, list exact repository-relative file paths, not bare directories: a
+directory entry makes unrelated tasks look overlapping, and the engine rejects
+a `DESIGN` or `NO_DESIGN_NEEDED` reply that contains one.
 
 Keep the whole reply to at most 40 lines and 3600 characters. That bound fits
 the full field set with one or two short entries per section; a longer reply is

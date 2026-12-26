@@ -12,6 +12,7 @@ import {
     TASK_ACTION_LABELS as SHARED_TASK_ACTION_LABELS,
 } from "../src/ui-actions.ts"
 import { riskRole as sharedRiskRole } from "../src/tui-format.ts"
+import { projectGlossary } from "../src/glossary-view.ts"
 import {
     applyColumnSort as sharedApply,
     COLUMN_SORT_CHOICES as SHARED_COLUMN_SORT_CHOICES,
@@ -38,6 +39,7 @@ import {
     loadPsychoscript,
     psychoscriptPath,
     type BoardModelModule,
+    type BoardGlossaryTerm,
     type BoardSort,
     type BoardSortState,
     type BoardState,
@@ -52,6 +54,8 @@ import {
 
 const model = loadPsychoscript<
     BoardModelModule & {
+        visibleText(value: unknown): string
+        riskTone(risk: string | undefined): string
         deliveryBar(delivery: BoardTask["delivery"], width?: number): string
         deliverySummary(delivery: BoardTask["delivery"]): string
         deliveryView(delivery: BoardTask["delivery"]): Record<string, unknown> | undefined
@@ -135,6 +139,7 @@ function baseState(overrides: Partial<BoardState> = {}): BoardState {
         sort: defaultSortFixture(),
         detail: { id: "", task: null, history: [], loading: false, error: "" },
         rules: { open: false, rules: [], loading: false, error: "" },
+        glossary: { open: false, terms: [], loading: false, error: "" },
         viewMode: "side",
         sessionId: "",
         placement: "side",
@@ -246,7 +251,7 @@ unitCases("defaultDirection", (key: string) => model.defaultDirection(key), [
     { name: "updated descends", input: "updated", expected: "desc" },
     { name: "completed descends", input: "completed", expected: "desc" },
     { name: "started descends", input: "started", expected: "desc" },
-    { name: "priority ascends", input: "priority", expected: "asc" },
+    { name: "priority descends", input: "priority", expected: "desc" },
     { name: "title ascends", input: "title", expected: "asc" },
     { name: "size ascends", input: "size", expected: "asc" },
     { name: "unknown ascends", input: "unknown", expected: "asc" },
@@ -455,11 +460,11 @@ unitCases(
             input: { state: defaultSortFixture(), choice: "priority" },
             expected: {
                 sync: true,
-                active: { key: "priority", direction: "asc" },
+                active: { key: "priority", direction: "desc" },
                 columns: {
-                    ready: { key: "priority", direction: "asc" },
-                    doing: { key: "priority", direction: "asc" },
-                    done: { key: "priority", direction: "asc" },
+                    ready: { key: "priority", direction: "desc" },
+                    doing: { key: "priority", direction: "desc" },
+                    done: { key: "priority", direction: "desc" },
                 },
             },
         },
@@ -704,6 +709,14 @@ unitCases("riskColor", (risk: string | undefined) => model.riskColor(risk), [
     { name: "high", input: "high", expected: "var(--text-weak, #888)" },
     { name: "low", input: "low", expected: "var(--text-weak, #888)" },
     { name: "undefined", input: undefined, expected: "var(--text-weak, #888)" },
+])
+
+unitCases("riskTone", (risk: string | undefined) => model.riskTone(risk), [
+    { name: "risky", input: "risky", expected: "status-danger" },
+    { name: "standard", input: "standard", expected: "status-info" },
+    { name: "trivial", input: "trivial", expected: "status-success" },
+    { name: "unknown", input: "high", expected: "text-weak" },
+    { name: "undefined", input: undefined, expected: "text-weak" },
 ])
 
 unitCases("countsLine", (status: BoardStatus) => model.countsLine(status), [
@@ -1048,6 +1061,16 @@ unitCases("detailMetaGroups", (item: BoardTask) => model.detailMetaGroups(item, 
     },
 ])
 
+unitCases("visibleText", (value: unknown) => model.visibleText(value), [
+    { name: "keeps visible text", input: "  risky ", expected: "risky" },
+    { name: "drops undefined", input: undefined, expected: "" },
+    { name: "drops non-string values", input: 7, expected: "" },
+    { name: "drops whitespace and no-break spaces", input: " \u00a0\t ", expected: "" },
+    { name: "drops zero-width and format characters", input: "\u200b\ufeff\u2060\u200d", expected: "" },
+    { name: "drops control characters", input: "\u0000\u0007", expected: "" },
+    { name: "strips invisible characters around visible text", input: "\u200bS\ufeff", expected: "S" },
+])
+
 unitCases(
     "cardModel",
     (item: BoardTask) => {
@@ -1122,6 +1145,34 @@ unitCases(
                 priority: "P2",
                 riskColor: "var(--text-link, #4da3ff)",
                 flags: "waiting for quota",
+                blocked: "",
+            },
+        },
+        {
+            name: "omits invisible size and risk and a non-finite priority",
+            input: task("T-0005", { size: "\u200b\ufeff", risk: "\u00a0", priority: Number.NaN }),
+            expected: {
+                id: "T-0005",
+                title: "Task T-0005",
+                size: "",
+                risk: "",
+                priority: "",
+                riskColor: "var(--text-weak, #888)",
+                flags: "",
+                blocked: "",
+            },
+        },
+        {
+            name: "keeps a zero priority and strips invisible characters from visible chips",
+            input: task("T-0006", { size: "\u200bS", risk: "risky\ufeff", priority: 0 }),
+            expected: {
+                id: "T-0006",
+                title: "Task T-0006",
+                size: "S",
+                risk: "risky",
+                priority: "P0",
+                riskColor: "var(--text-danger, #e06c75)",
+                flags: "",
                 blocked: "",
             },
         },
@@ -1275,6 +1326,130 @@ unitCases("rulesModel", (rules: BoardState["rules"]) => model.rulesModel(rules),
         },
     },
 ])
+
+unitCases("glossaryModel", (glossary: BoardState["glossary"]) => model.glossaryModel(glossary), [
+    {
+        name: "loading state",
+        input: { terms: [], loading: true, error: "" },
+        expected: { loading: true, error: "", empty: false, terms: [] },
+    },
+    {
+        name: "error state suppresses terms",
+        input: {
+            terms: [{ term: "agent", definition: "Prompt file." }],
+            loading: false,
+            error: "offline",
+        },
+        expected: { loading: false, error: "offline", empty: false, terms: [] },
+    },
+    {
+        name: "empty state",
+        input: { terms: [], loading: false, error: "" },
+        expected: { loading: false, error: "", empty: true, terms: [] },
+    },
+    {
+        name: "filters archived terms",
+        input: {
+            terms: [{ term: "retired", definition: "Old meaning.", aliases: ["legacy"], status: "archived" }],
+            loading: false,
+            error: "",
+        },
+        expected: { loading: false, error: "", empty: true, terms: [] },
+    },
+    {
+        name: "sorts terms, defaults aliases, filters archived, and maps avoid labels",
+        input: {
+            terms: [
+                {
+                    term: "workspace",
+                    definition: "Shared root.",
+                    aliases: ["working directory", "project root"],
+                },
+                { term: "Board", definition: "Task store." },
+                { term: "agent", definition: "Prompt file.", aliases: ["bot", "assistant"] },
+                { term: "retired", definition: "Old meaning.", aliases: ["old"], status: "archived" },
+            ],
+            loading: false,
+            error: "",
+        },
+        expected: {
+            loading: false,
+            error: "",
+            empty: false,
+            terms: [
+                {
+                    term: "agent",
+                    definition: "Prompt file.",
+                    aliases: ["bot", "assistant"],
+                    avoid: "avoid: bot, assistant",
+                },
+                { term: "Board", definition: "Task store.", aliases: [], avoid: "" },
+                {
+                    term: "workspace",
+                    definition: "Shared root.",
+                    aliases: ["working directory", "project root"],
+                    avoid: "avoid: working directory, project root",
+                },
+            ],
+        },
+    },
+])
+
+// Contract parity: the board GUI projection must expose the same terms, alias
+// lists, ordering, empty state, and error semantics as the shared projector.
+test("glossaryModel parity: ready rows match projectGlossary", () => {
+    // Arrange
+    const rows: BoardGlossaryTerm[] = [
+        { term: "workspace", definition: "Shared root.", aliases: ["working directory"] },
+        { term: "Board", definition: "Task store." },
+        { term: "retired", definition: "Old meaning.", aliases: ["old"], status: "archived" },
+    ]
+    const shared = projectGlossary(rows)
+
+    // Act
+    const projected = model.glossaryModel({ open: true, terms: rows, loading: false, error: "" })
+
+    // Assert
+    assert.equal(projected.empty, shared.state === "empty")
+    assert.equal(projected.error, shared.error ?? "")
+    assert.deepEqual(
+        projected.terms,
+        shared.entries.map((entry) => ({
+            term: entry.term,
+            definition: entry.definition,
+            aliases: [...entry.aliases],
+            avoid: entry.aliases.length > 0 ? `avoid: ${entry.aliases.join(", ")}` : "",
+        })),
+    )
+})
+
+test("glossaryModel parity: archived-only rows are empty like projectGlossary", () => {
+    // Arrange
+    const rows: BoardGlossaryTerm[] = [
+        { term: "retired", definition: "Old meaning.", aliases: ["old"], status: "archived" },
+    ]
+    const shared = projectGlossary(rows)
+
+    // Act
+    const projected = model.glossaryModel({ open: true, terms: rows, loading: false, error: "" })
+
+    // Assert
+    assert.equal(shared.state, "empty")
+    assert.deepEqual(projected, { loading: false, error: "", empty: true, terms: [] })
+})
+
+test("glossaryModel parity: query errors drop terms like projectGlossary", () => {
+    // Arrange
+    const rows: BoardGlossaryTerm[] = [{ term: "board", definition: "Task store." }]
+    const shared = projectGlossary(rows, "Glossary query failed.")
+
+    // Act
+    const projected = model.glossaryModel({ open: true, terms: rows, loading: false, error: "Glossary query failed." })
+
+    // Assert
+    assert.equal(shared.state, "error")
+    assert.deepEqual(projected, { loading: false, error: "Glossary query failed.", empty: false, terms: [] })
+})
 
 unitCases(
     "detailTrail",
@@ -1731,6 +1906,7 @@ test("initialBoardState returns the idle in-process board projection", () => {
         sort: defaultSortFixture(),
         detail: { id: "", task: null, history: [], loading: false, error: "" },
         rules: { open: false, rules: [], loading: false, error: "" },
+        glossary: { open: false, terms: [], loading: false, error: "" },
         viewMode: "side",
         sessionId: "",
         placement: "side",
@@ -1768,6 +1944,7 @@ test("boardModel projects an idle unloaded board", () => {
     assert.equal(projected.region, "board")
     assert.equal(projected.detail, null)
     assert.equal(projected.rules, null)
+    assert.equal(projected.glossary, null)
     assert.equal(projected.missing, false)
 })
 
@@ -1830,6 +2007,49 @@ test("boardModel projects a loaded mobile board with filters, detail, rules, and
     assert.equal(projected.columns[1]?.items[0]?.id, "T-0002")
     assert.equal(projected.detail?.title, "Task T-0001")
     assert.equal(projected.rules?.rules[0]?.id, "R-0001")
+})
+
+test("boardModel projects an open glossary region and prioritizes it over rules", () => {
+    // Arrange
+    const state = readyState({
+        rules: { open: true, rules: [{ id: "R-0001", title: "Rule" }], loading: false, error: "" },
+        glossary: {
+            open: true,
+            terms: [
+                { term: "workspace", definition: "Shared root.", aliases: ["working directory"] },
+                { term: "agent", definition: "Prompt file.", aliases: ["bot"] },
+                { term: "retired", definition: "Old meaning.", status: "archived" },
+            ],
+            loading: false,
+            error: "",
+        },
+    })
+
+    // Act
+    const projected = project(state, 6)
+
+    // Assert
+    assert.equal(projected.region, "glossary")
+    assert.deepEqual(
+        projected.glossary?.terms.map((entry) => ({ term: entry.term, avoid: entry.avoid })),
+        [
+            { term: "agent", avoid: "avoid: bot" },
+            { term: "workspace", avoid: "avoid: working directory" },
+        ],
+    )
+    assert.equal(projected.rules?.rules[0]?.id, "R-0001")
+})
+
+test("boardModel treats an absent glossary state as closed", () => {
+    // Arrange
+    const state = { ...readyState(), glossary: undefined } as unknown as BoardState
+
+    // Act
+    const projected = project(state, 7)
+
+    // Assert
+    assert.equal(projected.glossary, null)
+    assert.equal(projected.region, "board")
 })
 
 test("boardModel marks an uninitialized board as missing", () => {
@@ -2756,6 +2976,30 @@ test("attachmentRows matches the shared ui-model output", () => {
 
     // Assert
     assert.deepEqual(actual, sharedAttachmentRows(attachments as unknown as Parameters<typeof sharedAttachmentRows>[0]))
+})
+
+test("detailModel gives an invisible-only risk the neutral tone", () => {
+    // Arrange
+    const invisibleRisk = task("T-0001", { risk: "\u200b\u200d" })
+    const detail = { id: "T-0001", task: invisibleRisk, history: [], loading: false, error: "" }
+
+    // Act
+    const actual = model.detailModel(detail, [invisibleRisk])
+
+    // Assert
+    assert.equal((actual as unknown as { riskTone: string }).riskTone, "text-weak")
+})
+
+test("detailModel colors a risk wrapped in invisible characters like its visible value", () => {
+    // Arrange
+    const invisibleRisk = task("T-0001", { risk: "\u200brisky\u200d" })
+    const detail = { id: "T-0001", task: invisibleRisk, history: [], loading: false, error: "" }
+
+    // Act
+    const actual = model.detailModel(detail, [invisibleRisk])
+
+    // Assert
+    assert.equal((actual as unknown as { riskColor: string }).riskColor, "var(--text-danger, #e06c75)")
 })
 
 test("detailModel projects attachment controls and counts", () => {

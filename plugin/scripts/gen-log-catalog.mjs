@@ -72,7 +72,24 @@ function attrPropertiesFromCatalog(catalog) {
     return properties
 }
 
+export function validateAliases(catalog) {
+    const byCode = new Map(catalog.events.map((event) => [event.code, event]))
+    for (const event of catalog.events) {
+        if (event.alias_of === undefined) continue
+        if (typeof event.alias_of !== "string" || event.alias_of.length === 0) {
+            throw new Error(`catalog event ${event.code} has a malformed alias_of`)
+        }
+        if (event.alias_of === event.code) throw new Error(`catalog event ${event.code} aliases itself`)
+        const target = byCode.get(event.alias_of)
+        if (!target) throw new Error(`catalog event ${event.code} aliases unknown event ${event.alias_of}`)
+        if (target.alias_of !== undefined) {
+            throw new Error(`catalog event ${event.code} aliases ${target.code}, which is itself an alias`)
+        }
+    }
+}
+
 function buildCatalogModel(catalog) {
+    validateAliases(catalog)
     const levels = fieldValues(catalog, "logging.pipeline.dropped", "level", "allowed_values")
     const outcomes = [...new Set(catalog.events.flatMap((event) => event.outcomes ?? []))]
     if (outcomes.length === 0) throw new Error("catalog is missing outcomes")
@@ -80,6 +97,7 @@ function buildCatalogModel(catalog) {
     const dropReasons = fieldValues(catalog, "logging.ingress.dropped", "reason", "allowed_values")
     const events = catalog.events.map((event) => ({
         code: event.code,
+        ...(event.alias_of === undefined ? {} : { aliasOf: event.alias_of }),
         defaultLevel: event.default_level,
         subsystem: event.subsystem,
         allowedErrors: event.allowed_errors ?? [],
@@ -152,6 +170,7 @@ export interface LogFieldSchema {
 
 export interface LogEventSchema {
   readonly code: string
+  readonly aliasOf?: string
   readonly defaultLevel: string
   readonly subsystem: string
   readonly allowedErrors: readonly string[]

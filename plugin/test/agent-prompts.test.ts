@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 
-// Boundary kind (R-0003): state-based unit tests over the shipped coordinator
+// Boundary kind (R-0003): state-based unit tests over the shipped orchestrator
 // prompts, which are plain text assets with no collaborators.
 
 const promptFiles = ["fleet-loop.md", "fleet.md"] as const
@@ -82,7 +82,7 @@ const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
     ["the default threshold", "(default: 20)"],
     ["run cancellation", "gh run cancel"],
     ["failed-job rerun", "gh run rerun --failed"],
-    ["the shared per-head rerun budget", "at most 2 reruns per PR head across all its runs"],
+    ["the shared per-head rerun budget", "at most 2 reruns per change request head across all its runs"],
     ["the budget sum over the head's runs", "sum over the head's runs of (attempt number - 1)"],
     ["rerun only while the sum is below 2", "request another rerun only while that sum is below 2"],
     ["the forge attempt number", "attempt,createdAt,startedAt,updatedAt"],
@@ -344,6 +344,46 @@ for (const file of promptFiles) {
 }
 
 for (const file of promptFiles) {
+    for (const role of ["architect", "reviewer", "verifier"]) {
+        test(`${file} launches the ${role} on its role selection`, () => {
+            // Arrange
+            const prompt = readPrompt(file).replace(/\s+/g, " ")
+            const phrase = `\`role_selections\` model for ${role === "architect" ? "`architect`" : "its role"}`
+
+            // Act
+            const found = prompt.includes(phrase)
+
+            // Assert
+            assert.equal(found, true, `missing: ${phrase}`)
+        })
+    }
+
+    test(`${file} uses the fallback only when it is the role selection`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+        const phrase =
+            "the fallback is launched only when it is that selection, which means the smart models are proven unavailable"
+
+        // Act
+        const found = prompt.includes(phrase)
+
+        // Assert
+        assert.equal(found, true, `missing: ${phrase}`)
+    })
+
+    test(`${file} no longer launches on the first selected model`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const found = prompt.includes("first selected model")
+
+        // Assert
+        assert.equal(found, false)
+    })
+}
+
+for (const file of promptFiles) {
     test(`${file} routes architect model exhaustion through quota wait, not block`, () => {
         // Arrange
         const prompt = readPrompt(file).replace(/\s+/g, " ")
@@ -357,3 +397,177 @@ for (const file of promptFiles) {
         assert.equal(found, true, `missing: ${phrase}`)
     })
 }
+
+const touchesInstruction = "list exact repository-relative file paths, not bare directories"
+
+for (const file of ["fleet-architect.md", ...promptFiles]) {
+    test(`${file} requires file-level touches`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const found = prompt.includes(touchesInstruction)
+
+        // Assert
+        assert.equal(found, true, `missing: ${touchesInstruction}`)
+    })
+}
+
+// Contract kind: the red/green phase wording is shared by the C# prompt tests.
+const redGreenRoles = [
+    "fleet.md",
+    "fleet-loop.md",
+    "fleet-architect.md",
+    "fleet-reviewer.md",
+    "fleet-verifier.md",
+] as const
+
+const redGreenPhrases: ReadonlyArray<string> = [
+    "red evidence",
+    "user-observed",
+    "documentation-only, mechanical, or no testable behavior",
+]
+
+for (const file of redGreenRoles) {
+    test(`${file} requires red evidence of user-observed behavior`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const missing = redGreenPhrases.filter((phrase) => !prompt.includes(phrase))
+
+        // Assert
+        assert.deepEqual(missing, [])
+    })
+}
+
+for (const file of ["fleet.md", "fleet-loop.md", "fleet-reviewer.md"] as const) {
+    test(`${file} blocks missing red evidence as S1`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const found = /[Mm]issing red evidence is S1/.test(prompt)
+
+        // Assert
+        assert.equal(found, true)
+    })
+}
+
+test("fleet and fleet-loop share an identical red/green block", () => {
+    // Arrange
+    const block = (prompt: string): string => {
+        const start = prompt.indexOf("<!-- red-green:start -->")
+        const end = prompt.indexOf("<!-- red-green:end -->")
+        return start === -1 || end <= start ? "" : prompt.slice(start, end).replace(/\s+/g, " ")
+    }
+
+    // Act
+    const loopBlock = block(readPrompt("fleet-loop.md"))
+    const foregroundBlock = block(readPrompt("fleet.md"))
+
+    // Assert
+    assert.notEqual(loopBlock, "")
+    assert.equal(loopBlock, foregroundBlock)
+})
+
+test("the testing guide documents the red/green phase without private identifiers", () => {
+    // Arrange
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/TESTING.md", import.meta.url)), "utf8").replace(
+        /\s+/g,
+        " ",
+    )
+
+    // Act
+    const hasSection = guide.includes("## Red/green phase") && guide.includes("blocks the change request as S1")
+    const leaks = /T-\d{4}|fleet\/|\/Users\/|\.fleet|coordinator/.test(guide)
+
+    // Assert
+    assert.equal(hasSection, true)
+    assert.equal(leaks, false)
+})
+
+const agentsDirectory = new URL("../../agents/", import.meta.url)
+
+function glossaryAliases(glossary: string): string[] {
+    const lines = glossary.replace(/\r\n/g, "\n").split("\n")
+    const start = lines.indexOf("| Canonical term | Meaning | Aliases to avoid |")
+    if (start === -1) return []
+    const aliases: string[] = []
+    for (let i = start + 2; i < lines.length && lines[i].startsWith("|"); i++) {
+        const cells = lines[i].split("|")
+        if (cells.length < 5) continue
+        aliases.push(
+            ...cells[3]
+                .split(",")
+                .map((alias) => alias.trim())
+                .filter((alias) => alias !== ""),
+        )
+    }
+    return aliases
+}
+
+function findAliasViolations(markdown: string, aliases: readonly string[]): Array<[number, string]> {
+    const hits: Array<[number, string]> = []
+    let inFence = false
+    markdown
+        .replace(/\r\n/g, "\n")
+        .split("\n")
+        .forEach((line, index) => {
+            if (line.trimStart().startsWith("```")) {
+                inFence = !inFence
+                return
+            }
+            if (inFence) return
+            const prose = line.replace(/`[^`]*`/g, " ")
+            for (const alias of aliases) {
+                const flags = alias === "PR" || alias === "MR" ? "" : "i"
+                const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+                if (new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, flags).test(prose)) hits.push([index + 1, alias])
+            }
+        })
+    return hits
+}
+
+test("no agent prompt uses a glossary alias in prose", () => {
+    // Arrange
+    const glossary = readFileSync(fileURLToPath(new URL("../../docs/GLOSSARY.md", import.meta.url)), "utf8")
+    const aliases = glossaryAliases(glossary)
+
+    // Act
+    const violations = readdirSync(agentsDirectory)
+        .filter((name) => name.endsWith(".md"))
+        .sort()
+        .flatMap((name) =>
+            findAliasViolations(readPrompt(name), aliases).map(([line, alias]) => `${name}:${line}:${alias}`),
+        )
+
+    // Assert
+    assert.ok(aliases.includes("coordinator"))
+    assert.deepEqual(violations, [])
+})
+
+test("the alias check flags prose but not code spans, fences, or longer words", () => {
+    // Arrange
+    const text = "ok\nAsk the Coordinator.\nUse `coordinator` and a PR.\n```\nPR\n```\nThe coordinators subagent."
+
+    // Act
+    const hits = findAliasViolations(text, ["coordinator", "PR"])
+
+    // Assert
+    assert.deepEqual(hits, [
+        [2, "coordinator"],
+        [3, "PR"],
+    ])
+})
+
+test("prompts keep machine-facing tool names and status tokens", () => {
+    // Arrange
+    const text = promptFiles.map(readPrompt).join("\n")
+
+    // Act
+    const missing = ["fleet_merge_pr", "not_initialized"].filter((token) => !text.includes(token))
+
+    // Assert
+    assert.deepEqual(missing, [])
+})

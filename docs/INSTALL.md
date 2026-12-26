@@ -67,7 +67,7 @@ The installed plugin reads agent models from the project's ignored
 `.fleet/config.json`, copied from `config/fleet.example.json`. The
 `agent_models` section is the single source of truth for the `fleet`,
 `fleet-loop`, `worker`, `verifier`, and `scout` agents: the plugin passes the
-configured `fleet-loop` model into the background loop session and applies the
+configured `fleet-loop` model into the Fleet loop and applies the
 other role models to the installed agent definitions. Values use
 `provider/model` with an optional `#variant` suffix. `review_models` continues
 to supply the `primary`, `secondary`, and `fallback` reviewer roles. Public
@@ -249,8 +249,8 @@ prompt is missing from the packaged release. The installed prompts are:
 
 | Prompt | Role |
 | --- | --- |
-| `fleet.md` | Foreground coordinator: board operations, dispatch, review, integration, and delivery. |
-| `fleet-loop.md` | Background coordinator with the same coordination boundary. |
+| `fleet.md` | Foreground orchestrator: board operations, dispatch, review, integration, and delivery. |
+| `fleet-loop.md` | Background orchestrator with the same coordination boundary. |
 | `fleet-architect.md` | Read-only architect: one concise design decision per task before implementation. |
 | `fleet-worker.md` | Implements one task in an isolated worktree. |
 | `fleet-reviewer.md` | Read-only risk-based review. |
@@ -264,13 +264,13 @@ evidence that changes the scope makes it stale and runs the architect again.
 For each task it returns either a short design decision covering constraints,
 boundaries and ports, the CQRS read/write split, test kinds, risks, rollout,
 and open questions, or an explicit no-design-needed decision with a reason.
-The coordinator records that decision on the task and passes it to the worker
+The orchestrator records that decision on the task and passes it to the worker
 and reviewer briefs. The worker implements against it and refuses to implement
 without a valid decision; the reviewer checks the diff against it. The
 architect never edits product code or tests, runs tests, writes the board, or
 delegates.
 
-The engine enforces the architect reply contract when the coordinator records a
+The engine enforces the architect reply contract when the orchestrator records a
 decision through `fleet_checkpoint` with a note that starts with
 `ARCHITECT DECIDED`. A decision is rejected with exact, actionable errors
 unless it is at most 40 lines and 3600 characters, starts with
@@ -287,45 +287,122 @@ lines, so the limit leaves headroom for a full `DESIGN` decision.
 
 Architect model routing reuses the reviewer hierarchy from the local
 `.fleet/config.json`: the configured `review_models` primary, secondary, and
-fallback roles. The coordinator selects a healthy primary role first, then the
+fallback roles. The orchestrator selects a healthy primary role first, then the
 secondary role, and uses the fallback role when the smart roles are exhausted
 or unavailable, exactly as it does for reviewers. `agent_models` routes only
 the fleet, fleet-loop, worker, verifier, and scout roles; the plugin does not
 apply an architect entry there. If no reviewer-grade model is available, the
-coordinator fails closed and blocks the task instead of using a host default.
+orchestrator fails closed and blocks the task instead of using a host default.
 Keep every provider and model identifier in the gitignored local config; the
 repository templates use role placeholders only.
 
+### Rule kind migration
+
+The rule kinds are `requirement`, `policy`, `convention`, and `prevention`. Earlier
+UI builds offered a fifth option, `forbidden`, which the engine never accepted.
+For one release, a stored or submitted `forbidden` kind reads as `policy`:
+listing or showing a rule projects it in memory and never rewrites
+`.fleet/rules.json`, and adding or updating a rule with `forbidden` stores
+`policy`. The word "forbidden" is therefore no longer shown for such rules. To
+make the change active, run `./install.sh`, then reload OpenCode. Rolling back
+means reinstalling the previous release.
+
+### Tool rename migration
+
+Three tools have clearer names. The old names remain as deprecated aliases for
+at least one release; both names send the same request to the engine and return
+the same result.
+
+| Old name | New name | Purpose |
+| --- | --- | --- |
+| `fleet_delivery` | `fleet_delivery_refresh` | Refresh change request CI, review, and mergeability state; may rebase and force-push a stacked child |
+| `fleet_attach` | `fleet_bind_session` | Record the session id executing a claimed task |
+| `fleet_recover` | `fleet_recover_leases` | Recover expired leases |
+
+Prefer the new names in agent prompts and scripts. To make the change active,
+run `./install.sh`, then reload OpenCode. Rolling back means reinstalling the
+previous release.
+
+#### Hygiene pass, change request, and remote board names
+
+Three more tools follow the glossary terms. The old names remain as deprecated
+aliases for at least one release.
+
+| Old name | New name | Purpose |
+| --- | --- | --- |
+| `fleet_board_review` | `fleet_hygiene_pass` | Create or reuse the periodic hygiene pass task |
+| `fleet_board_review_status` | `fleet_hygiene_pass_status` | Read whether a hygiene pass is due |
+| `fleet_board_review_complete` | `fleet_hygiene_pass_complete` | Mark the hygiene pass complete |
+
+`fleet_merge_change_request` is the provider-neutral name for
+`fleet_merge_pr`. Both are permanent: `fleet_merge_pr` is not deprecated and
+will not be removed.
+
+The sync tools (`fleet_sync_plan`, `fleet_sync_enable`) take the remote project
+board as `remote_board`. The older `board` parameter is still accepted. Passing
+both with different values returns an error; pass only `remote_board`.
+
+List, show, and write tool names keep their existing convention and are not
+renamed. Existing installs keep working unchanged; run `./install.sh` and reload
+the host to get the new names. Rolling back means reinstalling the previous
+release.
+
+### Config key and error code migration
+
+Two configuration keys have deprecated aliases that load with the same meaning:
+
+| Deprecated key | Canonical key |
+| --- | --- |
+| `integrate_dir` | `integration_dir` |
+| `integrate_test` | `integration_test` |
+
+Setting both a canonical key and its alias to different values is an
+`invalid_config` error that names both keys. Saving the config writes only the
+canonical keys. `base_ref`, `base_branch`, and `auto_promote_local` are not
+aliased: `base_ref` is a resolved-ref candidate separate from `base_branch`,
+and promoting is a distinct step after integrating. Existing configs load
+unchanged.
+
+A task that is not in progress now reports the error under two codes: the
+long-standing `not_in_progress` stays the primary `code`, and
+`task_not_in_progress` is added for at least one release. `fleetctl --json`
+errors carry both in a `codes` array, and the message names both. Engine RPC
+errors raised as fleet errors carry the same `codes` array next to `message`
+and `code`, with the primary `code` first; generic `engine_error` and invalid
+request payloads are unchanged. The stored task status value `doing` and the board schema are unchanged. To make
+the change active, run `./install.sh`, then reload OpenCode. Rolling back means
+reinstalling the previous release; no data migration is needed.
+
 ## Stuck-work check
 
-Every coordinator tick (`fleet.md` and `fleet-loop.md`) runs a stuck-work check
+Every orchestrator tick (`fleet.md` and `fleet-loop.md`) runs a stuck-work check
 right after lease recovery, so a stalled board is acted on instead of reported
 as "waiting":
 
-- A workflow run of the current PR head that stays pending, queued, or in
+- A workflow run of the current change request head that stays pending, queued, or in
   progress longer than `ci_stall_minutes` (prompt-level default: 20 minutes) is
   treated as hung. Its age comes from the check start time or, failing that,
   the run's queued/created timestamp from the forge; with neither, no stall
   action is taken. The procedure keeps no state: the forge's run attempt number
-  is the retry counter, with one shared budget of 2 reruns per PR head: the
+  is the retry counter, with one shared budget of 2 reruns per change request head: the
   sum over the head's runs of (attempt number - 1) must be below 2 before
   another rerun is requested. Within budget, an active stalled run gets
   `gh run cancel` (safe to repeat each tick while the forge accepts it); a run that completed as cancelled
   gets one `gh run rerun --failed` only if it was active past
   `ci_stall_minutes` before cancellation (createdAt or startedAt compared with
   updatedAt), so an intentional earlier cancel is never undone. A run that has
-  not completed is never rerun. Before any rerun, the coordinator looks up the
+  not completed is never rerun. Before any rerun, the orchestrator looks up the
   keyed fix task with `fleet_list` (open, closed, or archived) and skips the
   rerun if one exists, so a rejected rerun is never reissued. A definitively rejected rerun (for example
-  HTTP 403) is not retried: the coordinator creates or reuses the keyed fix task
+  HTTP 403) is not retried: the orchestrator creates or reuses the keyed fix task
   with the forge error and skips further reruns for that run. The same applies
-  to `gh run cancel`: the coordinator looks up the keyed fix task before any
+  to `gh run cancel`: the orchestrator looks up the keyed fix task before any
   cancel and skips it if one exists, and a definitively rejected cancel (for
   example when the credential can read runs but not cancel them) creates or
   reuses that task with the forge error and skips further cancels for that run,
   so a rejected cancel is not retried every tick. Once the budget is
   spent, for a stalled, failed, or threshold-eligible completed-cancelled run,
-  the coordinator stops retrying and creates a fix task with the run link, status, and the
+  the orchestrator stops retrying and creates a fix task with the run link, status, and the
   failed-job log when the run has completed, or an explicit log-unavailable
   reason otherwise. It first runs the same all-status lookup (`fleet_list`; open, closed, or
   archived) and reuses a fix task keyed `PR <number> head <sha> run <run-id>`, so repeated ticks
@@ -334,12 +411,12 @@ as "waiting":
   result from that session's OpenCode host is released with `fleet_handoff` (or
   `fleet_recover` once the lease has expired) instead of waiting for the lease.
   `fleet_status` only identifies the owner session; unknown liveness leaves
-  ownership unchanged. A stale `review` task is not handed off: the coordinator
+  ownership unchanged. A stale `review` task is not handed off: the orchestrator
   redispatches the reviewer and leaves the review state unchanged.
 - A review or blocked task with no progress since the previous tick gets a
   concrete action: unblock, re-review, a fix task, or escalation.
 
-`ci_stall_minutes` is read by the coordinator prompt only; no engine setting
+`ci_stall_minutes` is read by the orchestrator prompt only; no engine setting
 exists for it.
 
 ## Global OpenCode configuration

@@ -16,6 +16,7 @@ import {
     createBoardActionsController,
     createDetailController,
     createRefreshController,
+    createGlossaryController,
     createRulesController,
     createSetupController,
     detailChildTasks,
@@ -284,11 +285,11 @@ test("tickLine renders tick state, reasons, and loop status", () => {
 // legacy GUI theme tokens.
 
 test("hasText accepts only values with visible text", () => {
-    const values = [undefined, null, "", "   ", "L"]
+    const values = [undefined, null, "", "   ", "\u200b", "\ufeff\u2060", "\u00a0", "L"]
 
     const results = values.map((value) => hasText(value))
 
-    assert.deepEqual(results, [false, false, false, false, true])
+    assert.deepEqual(results, [false, false, false, false, false, false, false, true])
 })
 
 test("riskColor maps shared risk roles to GUI theme tones", () => {
@@ -2157,4 +2158,102 @@ test("staleLine states the age and the log reference", () => {
         "stale 10m: engine busy with deliver (see plugin.engine.rpc_failed)",
         "stale 0s: engine busy with deliver (see plugin.engine.rpc_failed)",
     ])
+})
+
+// Collaboration tests for the glossary controller: a recording query port proves
+// that opening and refreshing only ever call the list query.
+
+function glossaryHarness(respond: () => unknown) {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    const states: Array<{ open: boolean; loading: boolean }> = []
+    let loading = false
+    let resolveSettled!: () => void
+    const settled = new Promise<void>((resolve) => {
+        resolveSettled = resolve
+    })
+    const controller = createGlossaryController({
+        call: (method, params) => {
+            calls.push({ method, params })
+            return Promise.resolve(respond()).then((result) => ({ result }))
+        },
+        onState: (state) => {
+            states.push({ open: state.open, loading: state.loading })
+            if (state.loading) loading = true
+            else if (state.open && loading) resolveSettled()
+        },
+    })
+    return { controller, calls, states, settled }
+}
+
+test("glossary open loads active terms through the list query only", async () => {
+    // Arrange
+    const h = glossaryHarness(() => ({
+        terms: [
+            { term: "b", definition: "B.", aliases: ["bb"] },
+            { term: "a", definition: "A.", status: "archived" },
+        ],
+    }))
+
+    // Act
+    h.controller.open()
+    await h.settled
+
+    // Assert
+    assert.deepEqual(
+        h.calls.map((call) => call.method),
+        ["glossary"],
+    )
+    assert.equal(h.controller.state().open, true)
+    assert.equal(h.controller.state().loading, false)
+    assert.deepEqual(
+        h.controller.state().view.entries.map((entry) => entry.term),
+        ["b"],
+    )
+})
+
+test("glossary refresh reloads terms through the list query only", async () => {
+    // Arrange
+    let name = "alpha"
+    const h = glossaryHarness(() => ({ terms: [{ term: name, definition: "Placeholder." }] }))
+    h.controller.open()
+    await h.settled
+    name = "gamma"
+
+    // Act
+    await h.controller.refresh()
+
+    // Assert
+    assert.deepEqual(
+        h.controller.state().view.entries.map((entry) => entry.term),
+        ["gamma"],
+    )
+})
+
+test("glossary close hides the view and keeps loaded terms", async () => {
+    // Arrange
+    const h = glossaryHarness(() => ({ terms: [{ term: "a", definition: "A." }] }))
+    h.controller.open()
+    await h.settled
+
+    // Act
+    h.controller.close()
+
+    // Assert
+    assert.equal(h.controller.state().open, false)
+    assert.equal(h.controller.state().view.entries.length, 1)
+})
+
+test("glossary refresh records a failed query as an error view", async () => {
+    // Arrange
+    const h = glossaryHarness(() => {
+        throw new Error("glossary failed")
+    })
+
+    // Act
+    await h.controller.refresh()
+
+    // Assert
+    assert.equal(h.controller.state().view.state, "error")
+    assert.equal(h.controller.state().view.error, "glossary failed")
+    assert.equal(h.controller.state().loading, false)
 })

@@ -436,22 +436,49 @@ public sealed class RootGateTests
         var (query, started) = HoldQuery(gate, "/r", release);
         await started.Task.WaitAsync(Patient);
         var exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
+        time.Mark();
+        var late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
 
         // Act
-        var error = await Assert.ThrowsAsync<FleetException>(async () =>
-        {
-            var late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
-            time.FireAll();
-            await late;
-        });
+        // Only the late query's deadline fires, so the exclusive request keeps
+        // the turn and the late query can only fail busy.
+        var fired = time.FireSinceMark();
+        var error = await Record.ExceptionAsync(() => late);
         release.SetResult();
         await query;
-        await Assert.ThrowsAsync<FleetException>(() => exclusive);
+        var exclusiveResult = await exclusive;
 
         // Assert
-        // The deadline also expires the waiting exclusive request, so only the
-        // query that holds a permit is guaranteed to still be listed.
-        Assert.Equal(("busy", true), (error.Code, error.Message.StartsWith("engine busy running status", StringComparison.Ordinal)));
+        var busy = Assert.IsType<FleetException>(error);
+        Assert.Equal(
+            (true, "busy", true, 0),
+            (fired >= 1, busy.Code, busy.Message.StartsWith("engine busy running status", StringComparison.Ordinal), exclusiveResult));
+    }
+
+    [Fact]
+    public async Task RunExclusiveAsync_WhenTheDeadlineFiresAfterALateQueryWasRejected_FailsBusy()
+    {
+        // Arrange
+        var time = new ManualTimeProvider();
+        using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
+        var release = NewSignal();
+        var (query, started) = HoldQuery(gate, "/r", release);
+        await started.Task.WaitAsync(Patient);
+        var exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
+        time.Mark();
+        var late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
+        time.FireSinceMark();
+        await Record.ExceptionAsync(() => late);
+
+        // Act
+        time.FireAll();
+        var error = await Record.ExceptionAsync(() => exclusive);
+        release.SetResult();
+        await query;
+
+        // Assert
+        var busy = Assert.IsType<FleetException>(error);
+        Assert.Equal(("busy", "engine busy running status"), (busy.Code, busy.Message));
     }
 
     [Fact]
@@ -538,6 +565,34 @@ public sealed class RootGateTests
     {
         private readonly object sync = new();
         private readonly List<NoopTimer> timers = [];
+
+        private int mark;
+
+        /// <summary>Remembers the timers created so far.</summary>
+        public void Mark()
+        {
+            lock (sync)
+            {
+                mark = timers.Count;
+            }
+        }
+
+        /// <summary>Fires only live timers created after <see cref="Mark"/>; returns how many.</summary>
+        public int FireSinceMark()
+        {
+            NoopTimer[] live;
+            lock (sync)
+            {
+                live = timers.Skip(mark).Where(timer => !timer.Disposed).ToArray();
+            }
+
+            foreach (var timer in live)
+            {
+                timer.Fire();
+            }
+
+            return live.Length;
+        }
 
         public void FireAll()
         {

@@ -103,6 +103,7 @@ import {
     needsTickTone,
     pausedHeader,
     popupBoardLine,
+    popupBoardBasis,
     popupSize,
     reviewLine,
     scrollViewportHeight,
@@ -139,6 +140,25 @@ export function detachedRunner(spawnProcess: SpawnProcess): (command: string, ar
         child.on("error", () => {})
         child.unref()
     }
+}
+
+/**
+ * Footer hints shown above the close action, in display order. The popup has a
+ * fixed height and fits two wrapped hint rows (the close action shares the
+ * second), so it drops the mouse hint to make room for the tag hint; the panel
+ * keeps every hint.
+ */
+const FOOTER_HINTS_HEAD = [
+    "↑↓ task · ←→ lane · enter open · a actions",
+    "r refresh/check again · / filter · v view · esc close",
+    "/fleet maintenance · /fleet sync",
+]
+const TAG_HINT = "g board tags · f lane tags"
+const TICK_HINT = "t tick · p pause/resume · s sort · d direction · y link sorts"
+
+export function footerHintLines(viewMode: ViewMode): string[] {
+    const mouse = viewMode === "popup" ? "" : " · click/wheel work"
+    return [...FOOTER_HINTS_HEAD, TAG_HINT, TICK_HINT, `l loop · c coordinator${mouse}`]
 }
 
 /** The board's per-attachment size limit, mirrored so the client can precheck. */
@@ -813,6 +833,7 @@ function BoardPanel(props: {
                     </Show>
 
                     <BoardColumns
+                        viewMode={props.viewMode}
                         tasks={board().tasks}
                         query={board().query}
                         tagFilters={board().tagFilters}
@@ -828,12 +849,9 @@ function BoardPanel(props: {
                     />
 
                     <box flexDirection="row" gap={2} flexWrap="wrap">
-                        <text fg={muted}>{line("↑↓ task · ←→ lane · enter open · a actions")}</text>
-                        <text fg={muted}>{line("r refresh/check again · / filter · v view · esc close")}</text>
-                        <text fg={muted}>{line("/fleet maintenance · /fleet sync")}</text>
-                        <text fg={muted}>{line("g board tags · f lane tags")}</text>
-                        <text fg={muted}>{line("t tick · p pause/resume · s sort · d direction · y link sorts")}</text>
-                        <text fg={muted}>{line("l loop · c coordinator · click/wheel work")}</text>
+                        <For each={footerHintLines(props.viewMode)}>
+                            {(hint) => <text fg={muted}>{line(hint)}</text>}
+                        </For>
                         <text fg={muted} onMouseDown={props.onClose}>
                             [ close ]
                         </text>
@@ -849,6 +867,7 @@ function BoardColumns(props: {
     query: string
     tagFilters: TagFilters
     selectedId: string | null
+    viewMode: ViewMode
     focusLane: LaneId
     sorts: ColumnSorts
     onFocusLane: (lane: LaneId) => void
@@ -884,6 +903,7 @@ function BoardColumns(props: {
     return (
         <scrollbox
             flexGrow={1}
+            flexBasis={popupBoardBasis(props.viewMode)}
             flexShrink={1}
             minHeight={0}
             scrollX

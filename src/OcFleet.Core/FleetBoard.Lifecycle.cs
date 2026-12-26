@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 
 namespace OcFleet.Core;
@@ -26,7 +27,9 @@ public sealed partial class FleetBoard
             {
                 var archived = ArchivedIds();
                 candidates = ListTasks(database, _clock, TaskStatus.Ready, archived: archived)
-                    .Where(static task => task.DepsDone && task.QuotaWait is null)
+                    .Where(static task => task.DepsDone
+                                  && task.QuotaWait is null
+                                  && !task.Tags.Contains(FleetValues.NeedsUserDecisionTag, StringComparer.Ordinal))
                     .ToArray();
                 backlogCandidates = ActionableBacklogTasks(database, archived, capacity);
             }
@@ -171,7 +174,8 @@ public sealed partial class FleetBoard
             task.Touches,
             active,
             capacity,
-            _config.MaxAttempts);
+            _config.MaxAttempts,
+            task.Tags);
 
     internal static string? BacklogPromotionReason(
         string taskId,
@@ -183,7 +187,8 @@ public sealed partial class FleetBoard
         IReadOnlyList<string> touches,
         IReadOnlyList<FleetBoard.ActiveWork> active,
         CapacityPlan capacity,
-        int maxAttempts) =>
+        int maxAttempts,
+        IReadOnlyList<string>? tags = null) =>
         ClaimRules.BacklogReason(
             taskId,
             acceptance,
@@ -194,7 +199,8 @@ public sealed partial class FleetBoard
             touches,
             active,
             capacity,
-            maxAttempts);
+            maxAttempts,
+            tags);
 
     public string ResolveBaseRef()
     {
@@ -341,7 +347,7 @@ public sealed partial class FleetBoard
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
             if (entity.Status != TaskStatus.Doing)
             {
-                throw new FleetException($"{taskId} is not in progress", "not_in_progress");
+                throw FleetException.NotInProgress(taskId);
             }
 
             entity.LeaseUntil = lease;
@@ -407,14 +413,10 @@ public sealed partial class FleetBoard
             throw new FleetException($"invalid test-first record: {problem}", "invalid_tdd_record");
         }
 
+        // Read first for the unknown-task error; the status check runs inside the transaction below.
         var task = GetTask(taskId);
-        if (task.Status != TaskStatus.Doing)
-        {
-            throw new FleetException(
-                $"cannot record test-first state for {taskId} in status {task.Status.ToDb()}",
-                "invalid_state");
-        }
 
+        // A missing head stays stored as null here; the submit gate owns whether a null head is acceptable.
         string? head = null;
         if (task.Worktree is not null && _fileSystem.DirectoryExists(task.Worktree))
         {
@@ -426,7 +428,14 @@ public sealed partial class FleetBoard
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            _ = RequireTask(database, taskId);
+            var entity = RequireTask(database, taskId);
+            if (entity.Status != TaskStatus.Doing)
+            {
+                throw new FleetException(
+                    $"cannot record test-first state for {taskId} in status {entity.Status.ToDb()}",
+                    "invalid_state");
+            }
+
             database.LogEvent(
                 _clock,
                 taskId,
@@ -495,6 +504,29 @@ public sealed partial class FleetBoard
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
+            if (_config.TddEnabled)
+            {
+                var gitRoot = task.Worktree ?? Root;
+                var evidenceRows = database.Events
+                    .AsNoTracking()
+                    .Where(item => item.TaskId == taskId && item.Kind.StartsWith("tdd_"))
+                    .OrderBy(item => item.Id)
+                    .Select(item => new { item.Kind, item.DataJson })
+                    .ToArray();
+                TddEvidence[] parsed = [.. evidenceRows.Select(row => TddSubmitGate.Parse(row.Kind, row.DataJson))];
+                var criteria = TddSubmitGate.Criteria(entity.Acceptance);
+                var code = TddSubmitGate.Evaluate(
+                    parsed,
+                    effectiveHead,
+                    (red, tip) => _git.Run(gitRoot, "merge-base", "--is-ancestor", red, tip).ExitCode == 0,
+                    criteria);
+                if (code is not null)
+                {
+                    var detail = code == TddSubmitGate.MappingIncomplete ? TddSubmitGate.FirstUnmappedCriterion(parsed, criteria) : null;
+                    throw new FleetException(TddSubmitGate.Message(taskId, code, detail), code);
+                }
+            }
+
             entity.Status = TaskStatus.Review;
             entity.HeadSha = effectiveHead;
             entity.LeaseUntil = null;
@@ -886,6 +918,13 @@ public sealed partial class FleetBoard
                     "invalid_state");
             }
 
+            var priority = PriorityScale.Clamp(entity.Priority);
+            entity.Priority = priority;
+            if (entity.Status != TaskStatus.Ready && PriorityScale.IsHighPriority(priority))
+            {
+                RescaleActivePriorities(database, taskId, priority);
+            }
+
             entity.Attempts = 0;
             entity.Status = TaskStatus.Ready;
             entity.BlockedReason = null;
@@ -1106,11 +1145,14 @@ public sealed partial class FleetBoard
                 // Promotion changes board state only; task content is never
                 // rewritten. The log makes the automatic status change
                 // visible to the operator.
+                var priority = PriorityScale.Clamp(entity.Priority);
+                entity.Priority = priority;
+                RescaleActivePriorities(database, taskId, priority);
                 database.LogEvent(_clock,
                     taskId,
                     "promoted",
                     owner,
-                    new { from = "backlog", priority = task.Priority });
+                    new { from = "backlog", priority });
             }
 
             entity.Status = TaskStatus.Doing;
@@ -1227,6 +1269,177 @@ public sealed partial class FleetBoard
     }
 }
 
+/// <summary>One recorded test-first event, projected for the submit gate.</summary>
+internal sealed record TddEvidence(string Kind, string Command, string[] Tests, string Reason, string? Head);
+
+/// <summary>
+/// Pure decision for the test-first submit gate. A submit passes when a recorded
+/// red whose head is a distinct ancestor of the submitted head is followed by a
+/// green with the same command or failing-test set, or when the latest record is
+/// a skip with a reason. Anything malformed or unprovable does not qualify.
+/// </summary>
+internal static class TddSubmitGate
+{
+    public const string RedRequired = "tdd_red_required";
+    public const string GreenRequired = "tdd_green_required";
+    public const string SkipReasonRequired = "tdd_skip_reason_required";
+    public const string MappingRequired = "tdd_mapping_required";
+    public const string MappingIncomplete = "tdd_mapping_incomplete";
+    public const string RevertRequired = "tdd_revert_required";
+
+    /// <summary>Splits free-form acceptance text into one criterion per non-empty line, without list markers.</summary>
+    public static string[] Criteria(string? acceptance) =>
+    [
+        .. (acceptance ?? string.Empty)
+            .Split('\n')
+            .Select(static line => line.Trim().TrimStart('-', '*', '\u2022').Trim())
+            .Where(static line => line.Length > 0),
+    ];
+
+    /// <summary>The first criterion with no mapped tests, or null when every criterion is mapped.</summary>
+    public static string? FirstUnmappedCriterion(IReadOnlyList<TddEvidence> events, IReadOnlyList<string> criteria) =>
+        criteria.Where((criterion, index) => MappedTests(events, criterion, index).Count == 0).FirstOrDefault();
+
+    public static TddEvidence Parse(string kind, string dataJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(dataJson);
+            var root = document.RootElement;
+            return new TddEvidence(
+                kind,
+                Text(root, "command") ?? string.Empty,
+                Tests(root),
+                Text(root, "reason") ?? string.Empty,
+                Text(root, "head_sha"));
+        }
+        catch (JsonException)
+        {
+            return new TddEvidence(kind, string.Empty, [], string.Empty, null);
+        }
+    }
+
+    /// <summary>Returns the stable error code that rejects the submit, or null to allow it.</summary>
+    public static string? Evaluate(
+        IReadOnlyList<TddEvidence> events,
+        string submitHead,
+        Func<string, string, bool> isAncestor,
+        IReadOnlyList<string>? criteria = null)
+    {
+        var tip = submitHead.Trim();
+        if (events.Count > 0 && events[^1].Kind == "tdd_skip")
+        {
+            return string.IsNullOrWhiteSpace(events[^1].Reason) ? SkipReasonRequired : null;
+        }
+
+        var sawEligibleRed = false;
+        for (var index = 0; index < events.Count; index++)
+        {
+            var red = events[index];
+            var head = red.Head?.Trim();
+            if (red.Kind != "tdd_red"
+                || string.IsNullOrEmpty(head)
+                || string.Equals(head, tip, StringComparison.Ordinal)
+                || !isAncestor(head, tip))
+            {
+                continue;
+            }
+
+            sawEligibleRed = true;
+            if (events.Skip(index + 1).Any(green => green.Kind == "tdd_green" && Matches(red, green)))
+            {
+                return criteria is { Count: > 0 } ? Proof(events, tip, isAncestor, criteria) : null;
+            }
+        }
+
+        return sawEligibleRed ? GreenRequired : RedRequired;
+    }
+
+    public static string Message(string taskId, string code, string? detail = null) => code switch
+    {
+        RedRequired => $"{taskId} needs a recorded red whose commit precedes the submitted head",
+        GreenRequired => $"{taskId} needs a recorded green matching the red command or failing tests",
+        MappingRequired => $"{taskId} needs a tdd_map record (reason = criterion, tests = proving tests) for every acceptance criterion, or a tdd_skip with a reason",
+        MappingIncomplete => $"{taskId} acceptance criterion \"{detail}\" has no mapped tests; record a tdd_map for it",
+        RevertRequired => $"{taskId} needs a tdd_revert record listing mapped tests that fail with the production change reverted, recorded at a commit that precedes or equals the submitted head",
+        _ => $"{taskId} has a test-first skip without a reason",
+    };
+
+    private static string? Proof(
+        IReadOnlyList<TddEvidence> events,
+        string tip,
+        Func<string, string, bool> isAncestor,
+        IReadOnlyList<string> criteria)
+    {
+        if (!events.Any(item => item.Kind == "tdd_map"))
+        {
+            return MappingRequired;
+        }
+
+        if (FirstUnmappedCriterion(events, criteria) is not null)
+        {
+            return MappingIncomplete;
+        }
+
+        var mapped = Normalize(events
+            .Where(item => item.Kind == "tdd_map")
+            .SelectMany(static item => item.Tests));
+        return events.Any(item => item.Kind == "tdd_revert" && QualifiesAsRevert(item, mapped, tip, isAncestor))
+            ? null
+            : RevertRequired;
+    }
+
+    private static bool QualifiesAsRevert(
+        TddEvidence revert,
+        HashSet<string> mapped,
+        string tip,
+        Func<string, string, bool> isAncestor)
+    {
+        var head = revert.Head?.Trim();
+        var tests = Normalize(revert.Tests);
+        return !string.IsNullOrEmpty(head)
+            && tests.Count > 0
+            && tests.IsSubsetOf(mapped)
+            && isAncestor(head, tip);
+    }
+
+    private static HashSet<string> MappedTests(IReadOnlyList<TddEvidence> events, string criterion, int index) =>
+        Normalize(events
+            .Where(item => item.Kind == "tdd_map"
+                && (string.Equals(item.Reason.Trim(), criterion, StringComparison.OrdinalIgnoreCase)
+                    || item.Reason.Trim() == (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)))
+            .SelectMany(static item => item.Tests));
+
+    private static bool Matches(TddEvidence red, TddEvidence green)
+    {
+        var command = red.Command.Trim();
+        if (command.Length > 0 && string.Equals(command, green.Command.Trim(), StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var redTests = Normalize(red.Tests);
+        return redTests.Count > 0 && redTests.SetEquals(Normalize(green.Tests));
+    }
+
+    private static HashSet<string> Normalize(IEnumerable<string> tests) =>
+        [.. tests.Select(static name => name.Trim()).Where(static name => name.Length > 0)];
+
+    private static string? Text(JsonElement root, string name) =>
+        root.ValueKind == JsonValueKind.Object
+        && root.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static string[] Tests(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object
+        && root.TryGetProperty("tests", out var value)
+        && value.ValueKind == JsonValueKind.Array
+            ? [.. value.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.String).Select(static item => item.GetString()!)]
+            : [];
+}
+
 /// <summary>
 /// Pure submit decisions: each method checks observed state and either returns
 /// or raises the same <see cref="FleetException"/> the board has always raised,
@@ -1238,7 +1451,7 @@ internal static class SubmitRules
     {
         if (status != TaskStatus.Doing)
         {
-            throw new FleetException($"{taskId} is not in progress", "not_in_progress");
+            throw FleetException.NotInProgress(taskId);
         }
     }
 
@@ -1480,7 +1693,8 @@ internal static class ClaimRules
         IReadOnlyList<string> touches,
         IReadOnlyList<FleetBoard.ActiveWork> active,
         CapacityPlan capacity,
-        int maxAttempts)
+        int maxAttempts,
+        IReadOnlyList<string>? tags = null)
     {
         if (string.IsNullOrWhiteSpace(acceptance))
         {
@@ -1508,7 +1722,8 @@ internal static class ClaimRules
             touches,
             active,
             capacity,
-            maxAttempts);
+            maxAttempts,
+            tags);
     }
 
     public static string? ReadyReason(
@@ -1520,11 +1735,17 @@ internal static class ClaimRules
         IReadOnlyList<string> touches,
         IReadOnlyList<FleetBoard.ActiveWork> active,
         CapacityPlan capacity,
-        int maxAttempts)
+        int maxAttempts,
+        IReadOnlyList<string>? tags = null)
     {
         if (status != TaskStatus.Ready)
         {
             return $"status is {status.ToDb()}";
+        }
+
+        if (tags is not null && tags.Contains(FleetValues.NeedsUserDecisionTag, StringComparer.Ordinal))
+        {
+            return "task needs a user decision";
         }
 
         if (!depsDone)

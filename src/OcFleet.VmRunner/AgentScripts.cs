@@ -9,6 +9,40 @@ internal static class AgentScripts
     private const int StopGraceSeconds = 5;
     private const int RegistrationSeconds = 5;
     internal const string RegistrationFailedMessage = "agent registration failed";
+    public const string ChannelRoot = "/var/run/oc-fleet-ui-isolation";
+    public const string DefaultGuestRoot = "/tmp/oc-fleet-ui";
+
+    /// <summary>
+    /// True when a guest root is a safe absolute directory path that can be joined with a run
+    /// identity: absolute, not the filesystem root, and with no empty, ".", or ".." segment,
+    /// control character, or Unicode replacement character.
+    /// </summary>
+    public static bool IsValidGuestRoot(string guestRoot)
+    {
+        if (guestRoot.Length < 2
+            || guestRoot[0] != '/'
+            || guestRoot.Any(character => char.IsControl(character) || character == '\uFFFD'))
+        {
+            return false;
+        }
+
+        foreach (var segment in guestRoot[1..].Split('/'))
+        {
+            if (segment.Length == 0 || segment is "." or "..")
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Fails unless the full process listing succeeds and shows no agent for the run. The match
+    // string is assembled at run time so the script's own command line never matches itself.
+    private const string NoMarkedProcess =
+        "needle=\"--run $marker\"; "
+        + "all=\"$(ps -ww -A -o args= 2>&1)\" || { echo \"cannot list processes: $all\" >&2; exit 1; }; "
+        + "case \"$all\" in *\"$needle\"*) echo \"an agent for run $marker is still running\" >&2; exit 1;; esac";
 
     private const string Wrapper =
         "'echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && shift && exec \"$@\"'";
@@ -16,18 +50,41 @@ internal static class AgentScripts
     public static string PidPath(string channelDirectory, string runId) =>
         $"{channelDirectory}/agent-{runId}.pid";
 
+    /// <summary>Per-run guest channel directory under the shared channel root.</summary>
+    public static string ChannelDirectory(string runId) => $"{ChannelRoot}/{runId}";
+
+    /// <summary>Per-run socket path inside the run's own channel directory.</summary>
+    public static string SocketPath(string runId) => $"{ChannelDirectory(runId)}/attest.sock";
+
+    /// <summary>Per-run readiness file inside the run's own channel directory.</summary>
+    public static string ReadyPath(string runId) => $"{ChannelDirectory(runId)}/ready";
+
+    /// <summary>Per-run agent pid record inside the run's own channel directory.</summary>
+    public static string RunPidPath(string runId) => PidPath(ChannelDirectory(runId), runId);
+
+    /// <summary>Per-run agent log path in the guest log directory.</summary>
+    public static string LogPath(string runId) => $"/tmp/oc-fleet-ui-attest-{runId}.log";
+
     /// <summary>
-    /// Removes the run directories and agent logs that earlier runs left in the guest (their names
-    /// start with a UTC run id), keeping the current run's. The caller holds the run lock, so no other
-    /// run can be using them; without this the guest tmpfs fills up and dependency installs fail.
+    /// Per-run temporary directory exposed to the suite as TMPDIR. It lives under the guest's
+    /// shared /tmp so snap-confined browsers can create profiles inside it, while remaining
+    /// unique to each run.
     /// </summary>
-    public static string CleanStaleRuns(string guestRoot, string logDirectory, string currentRunId)
+    public static string TempPath(string runId) => $"/tmp/oc-fleet-ui-tmp-{runId}";
+
+    /// <summary>
+    /// Removes exactly the guest paths owned by one run identity: its workspace directory, its
+    /// channel directory, its temporary directory, and its agent log. Never expands a glob, so
+    /// concurrent runs and unrelated files are untouched. Every removal is idempotent, so
+    /// repeating the command succeeds after a partial or complete cleanup.
+    /// </summary>
+    public static string RemoveStaleRun(string guestRoot, string channelRoot, string logDirectory, string runId)
     {
-        var current = ShellQuote.Quote(currentRunId);
-        return $"for p in {ShellQuote.Quote(guestRoot)}/[0-9]*Z-*; do "
-            + $"[ -d \"$p\" ] && [ \"${{p##*/}}\" != {current} ] && rm -rf \"$p\"; done; "
-            + $"for f in {ShellQuote.Quote(logDirectory)}/oc-fleet-ui-attest-[0-9]*Z-*.log; do "
-            + $"[ -f \"$f\" ] && case \"$f\" in *{current}.log) ;; *) rm -f \"$f\";; esac; done; true";
+        var guestDirectory = ShellQuote.Quote($"{guestRoot}/{runId}");
+        var channelDirectory = ShellQuote.Quote($"{channelRoot}/{runId}");
+        var tempDirectory = ShellQuote.Quote($"{logDirectory}/oc-fleet-ui-tmp-{runId}");
+        var logPath = ShellQuote.Quote($"{logDirectory}/oc-fleet-ui-attest-{runId}.log");
+        return $"set -e; rm -rf {guestDirectory}; rm -rf {channelDirectory}; rm -rf {tempDirectory}; rm -f {logPath}";
     }
 
     /// <summary>
@@ -38,7 +95,9 @@ internal static class AgentScripts
     /// registered in time.
     /// </summary>
     public static string Launch(
+        string channelRoot,
         string channelDirectory,
+        string tempDirectory,
         string socketPath,
         string readyPath,
         string pidPath,
@@ -50,7 +109,10 @@ internal static class AgentScripts
         var staging = ShellQuote.Quote(pidPath + ".tmp");
         return "set -e; "
             + $"mkdir -p {ShellQuote.Quote(channelDirectory)}; "
+            + $"chmod 0755 {ShellQuote.Quote(channelRoot)}; "
             + $"chmod 0755 {ShellQuote.Quote(channelDirectory)}; "
+            + $"mkdir -p {ShellQuote.Quote(tempDirectory)}; "
+            + $"chmod 1777 {ShellQuote.Quote(tempDirectory)}; "
             + $"rm -f {ShellQuote.Quote(socketPath)} {ShellQuote.Quote(readyPath)} {pidFile} {staging}; "
             + $": > {pidFile}; "
             + $"nohup sh -c {Wrapper} oc-fleet-agent {pidFile} {command} < /dev/null > {ShellQuote.Quote(logPath)} 2>&1 & "
@@ -86,7 +148,7 @@ internal static class AgentScripts
     public static string Verify(string pidPath, string marker)
     {
         var pidFile = ShellQuote.Quote(pidPath);
-        return $"marker={ShellQuote.Quote(marker)}; needle=\"--run $marker\"; "
+        return $"marker={ShellQuote.Quote(marker)}; "
             + "probe() { out=\"$(ps -ww -p \"$pid\" -o args= 2>&1)\"; rc=$?; "
             + "if [ \"$rc\" -eq 0 ] && [ -n \"$out\" ]; then case \"$out\" in *\"$marker\"*) return 0;; *) return 3;; esac; "
             + "elif [ \"$rc\" -eq 1 ] && [ -z \"$out\" ]; then return 1; fi; return 2; }; "
@@ -96,8 +158,7 @@ internal static class AgentScripts
             + "probe; state=$?; "
             + "case \"$state\" in 1|3) ;; 0) echo \"agent $pid is still running\" >&2; exit 1;; "
             + "*) echo \"agent $pid state could not be verified: $out\" >&2; exit 1;; esac; fi; "
-            + "all=\"$(ps -ww -A -o args= 2>&1)\" || { echo \"cannot list processes: $all\" >&2; exit 1; }; "
-            + "case \"$all\" in *\"$needle\"*) echo \"an agent for run $marker is still running\" >&2; exit 1;; esac";
+            + NoMarkedProcess;
     }
 
     /// <summary>
@@ -106,21 +167,23 @@ internal static class AgentScripts
     /// marker, otherwise the id was reused by an unrelated process), or an unverifiable probe
     /// error. Only confirmed absence or a confirmed reused id removes the record; a probe error,
     /// a surviving agent, or an empty or non-numeric record fails and keeps the record. Ownership
-    /// is probed again right before every signal, including the forced kill. A missing record is accepted only when the caller proved that no agent was
-    /// started (the launch finished and reported that registration failed after removing the
-    /// agent); otherwise it fails because a launch cancelled midway may still register an agent
-    /// later. A probe that exits 1 is confirmed absence only when it also wrote nothing to stderr.
+    /// is probed again right before every signal, including the forced kill. A missing record is
+    /// accepted only when the launch outcome is known (the launch either registered the agent or
+    /// reported that it removed it) and no process carries the run marker: a registered record is
+    /// removed only by an earlier stop that verified the exit, so the script is safe to repeat.
+    /// Otherwise it fails, because a launch cancelled midway may still register an agent later.
+    /// A probe that exits 1 is confirmed absence only when it also wrote nothing to stderr.
     /// </summary>
     public static string Stop(
         string socketPath,
         string readyPath,
         string pidPath,
         string marker,
-        bool launchProvedNoAgent = false)
+        bool launchOutcomeKnown = false)
     {
         var pidFile = ShellQuote.Quote(pidPath);
         var errFile = ShellQuote.Quote(pidPath + ".err");
-        return $"marker={ShellQuote.Quote(marker)}; "
+        return $"marker={ShellQuote.Quote(marker)}; needle=\"--run $marker\"; "
             + $"probe() {{ out=\"$(ps -ww -p \"$pid\" -o args= 2>{errFile})\"; rc=$?; err=\"$(cat {errFile} 2>/dev/null)\"; "
             + "if [ \"$rc\" -eq 0 ] && [ -n \"$out\" ]; then case \"$out\" in *\"$marker\"*) return 0;; *) return 3;; esac; "
             + "elif [ \"$rc\" -eq 1 ] && [ -z \"$out\" ] && [ -z \"$err\" ]; then return 1; fi; return 2; }; "
@@ -134,8 +197,8 @@ internal static class AgentScripts
             + "if [ \"$state\" -eq 0 ]; then kill -9 \"$pid\" 2>/dev/null || true; sleep 1; probe; state=$?; fi; "
             + "fi; "
             + "case \"$state\" in 1|3) ;; *) echo \"agent $pid exit could not be verified: $err\" >&2; exit 1;; esac; "
-            + (launchProvedNoAgent
-                ? "else :; fi; "
+            + (launchOutcomeKnown
+                ? $"else {NoMarkedProcess}; fi; "
                 : "else echo \"agent pid record is missing and the launch outcome is unknown\" >&2; exit 1; fi; ")
             + $"rm -f {pidFile} {errFile} {ShellQuote.Quote(socketPath)} {ShellQuote.Quote(readyPath)}";
     }

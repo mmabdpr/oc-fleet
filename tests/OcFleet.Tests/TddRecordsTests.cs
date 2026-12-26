@@ -7,6 +7,8 @@ namespace OcFleet.Tests;
 /// <summary>
 /// State-based unit tests for the pure record validation and phase derivation.
 /// </summary>
+// Test kind: state-based unit tests of the pure record rules (validation,
+// event kind names and phase read model); no collaborators are involved.
 public sealed class TddRulesTests
 {
     [Theory]
@@ -18,6 +20,13 @@ public sealed class TddRulesTests
     [InlineData(TddKind.Red, "dotnet test", new string[0], "", "failing tests")]
     [InlineData(TddKind.Red, "dotnet test", new[] { " " }, "", "failing tests")]
     [InlineData(TddKind.Skip, "", new string[0], "  ", "reason")]
+    [InlineData(TddKind.Map, "", new[] { "A.B" }, "done", null)]
+    [InlineData(TddKind.Map, "", new[] { "A.B" }, " ", "criterion")]
+    [InlineData(TddKind.Map, "", new string[0], "done", "tests that prove")]
+    [InlineData(TddKind.Map, "", new[] { " " }, "done", "tests that prove")]
+    [InlineData(TddKind.Revert, "dotnet test", new[] { "A.B" }, "", null)]
+    [InlineData(TddKind.Revert, " ", new[] { "A.B" }, "", "command")]
+    [InlineData(TddKind.Revert, "dotnet test", new string[0], "", "fail without the change")]
     public void ValidateReportsTheFirstMissingField(TddKind kind, string command, string[] tests, string reason, string? missing)
     {
         // Arrange
@@ -38,6 +47,8 @@ public sealed class TddRulesTests
     [InlineData("tdd_red", "red")]
     [InlineData("tdd_green", "green")]
     [InlineData("tdd_skip", "skipped")]
+    [InlineData("tdd_map", "mapped")]
+    [InlineData("tdd_revert", "reverted")]
     [InlineData("checkpoint", "none")]
     public void PhaseOfEventKindMapsRecordKinds(string kind, string phase) =>
         Assert.Equal(phase, TddRules.PhaseOf(kind));
@@ -46,6 +57,8 @@ public sealed class TddRulesTests
     [InlineData(TddKind.Red, "tdd_red")]
     [InlineData(TddKind.Green, "tdd_green")]
     [InlineData(TddKind.Skip, "tdd_skip")]
+    [InlineData(TddKind.Map, "tdd_map")]
+    [InlineData(TddKind.Revert, "tdd_revert")]
     public void EventKindNamesTheRecord(TddKind kind, string name) =>
         Assert.Equal(name, TddRules.EventKind(kind));
 
@@ -219,6 +232,66 @@ public sealed class TddRecordsTests : IDisposable
     }
 
     [Fact]
+    public void RecordIsRejectedWhenTheTaskLeavesProgressAfterTheHeadRead()
+    {
+        // Arrange
+        var hook = new HeadReadHook();
+        var board = TestBoards.Open(_root, hook);
+        var task = Claimed(board);
+        hook.OnHeadRead = () => _ = TestBoards.Open(_root).Handoff(task.Id, "paused", "resume");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() =>
+            board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" }));
+
+        // Assert
+        Assert.Equal("invalid_state", error.Code);
+        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        Assert.DoesNotContain(events, e => e.Kind.StartsWith("tdd_", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void StatusInFlightEntriesCarryTheTddPhaseOfEachTask()
+    {
+        // Arrange
+        // Pin a fixed WIP cap so the four claims never depend on host-derived capacity.
+        File.WriteAllText(Path.Combine(_root, ".fleet", "config.json"), """{"wip":{"doing":4}}""");
+        var board = TestBoards.Open(_root);
+        var red = Claimed(board);
+        var green = Claimed(board);
+        var skipped = Claimed(board);
+        var untouched = Claimed(board);
+        _ = board.RecordTdd(red.Id, new TddRecordRequest { Kind = TddKind.Red, Command = "t", Tests = ["A.B"], Reason = "fails" });
+        _ = board.RecordTdd(green.Id, new TddRecordRequest { Kind = TddKind.Red, Command = "t", Tests = ["A.B"], Reason = "fails" });
+        _ = board.RecordTdd(green.Id, new TddRecordRequest { Kind = TddKind.Green, Command = "t" });
+        _ = board.RecordTdd(skipped.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
+
+        // Act
+        var phases = board.StatusSummary().InFlight.ToDictionary(static entry => entry.Id, static entry => entry.TddPhase);
+
+        // Assert
+        Assert.Equal("red", phases[red.Id]);
+        Assert.Equal("green", phases[green.Id]);
+        Assert.Equal("skipped", phases[skipped.Id]);
+        Assert.Equal("none", phases[untouched.Id]);
+    }
+
+    [Fact]
+    public void StatusSerializesTheInFlightTddPhase()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+        var task = Claimed(board);
+        _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
+
+        // Act
+        var json = JsonSerializer.Serialize(board.StatusSummary().InFlight.Single(), FleetJson.Options);
+
+        // Assert
+        Assert.Equal("skipped", JsonElement.Parse(json).GetProperty("tdd_phase").GetString());
+    }
+
+    [Fact]
     public void RecordOnATaskWithoutAWorktreeStoresNoHead()
     {
         // Arrange
@@ -236,9 +309,10 @@ public sealed class TddRecordsTests : IDisposable
     }
 
     [Fact]
-    public void SubmitIsUnchangedWhenNoRecordExists()
+    public void SubmitIsUnchangedWhenNoRecordExistsAndTheSwitchIsOff()
     {
         // Arrange
+        TddGateSwitch.Off(_root);
         var board = TestBoards.Open(_root);
         var task = Claimed(board);
 
@@ -247,6 +321,38 @@ public sealed class TddRecordsTests : IDisposable
 
         // Assert
         Assert.Equal(TaskStatus.Review, submitted.Status);
+    }
+
+    /// <summary>Real git whose head read can run a hook, to model a concurrent change before the write.</summary>
+    private sealed class HeadReadHook : IGit
+    {
+        private readonly SystemGitProbe _inner = new();
+
+        public Action? OnHeadRead { get; set; }
+
+        public GitResult Run(string root, params string[] arguments) => _inner.Run(root, arguments);
+
+        public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null)
+        {
+            var head = _inner.Out(root, arguments, fallback);
+            if (arguments.Count > 0 && arguments[0] == "rev-parse")
+            {
+                OnHeadRead?.Invoke();
+            }
+
+            return head;
+        }
+
+        public bool BranchExists(string root, string branch) => _inner.BranchExists(root, branch);
+
+        public bool RefExists(string root, string reference) => _inner.RefExists(root, reference);
+
+        public string? CurrentBranch(string root) => _inner.CurrentBranch(root);
+
+        public bool IsInsideWorkTree(string root) => _inner.IsInsideWorkTree(root);
+
+        public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
+            _inner.ListPaths(root, sampleLimit, timeoutMilliseconds);
     }
 
     private static FleetTask Claimed(FleetBoard board)

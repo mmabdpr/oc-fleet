@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { createBoardDataPort } from "./harness/board-data.ts"
+import { createBoardDataPort, createWorkflowBoardPort } from "./harness/board-data.ts"
 import {
     diffDesignTokens,
     GUI_DESIGN_TOKEN_EXPRESSION,
@@ -129,23 +129,26 @@ describe("GUI layout analyzer", () => {
         expect(violations).toEqual([])
     })
 
-    it.each([undefined, "", "   "])("reports an empty chip element with text %j", (text) => {
-        // Arrange
-        const elements = [
-            ...cleanBoardGeometry(),
-            element("fleet-card-badge-risk-T-0101", "row", box(100, 107, 20, 14), "fleet-card-T-0101", { text }),
-        ]
+    it.each([undefined, "", "   ", "\u200b", "\ufeff\u2060", "\u00a0"])(
+        "reports an empty chip element with text %j",
+        (text) => {
+            // Arrange
+            const elements = [
+                ...cleanBoardGeometry(),
+                element("fleet-card-badge-risk-T-0101", "row", box(100, 107, 20, 14), "fleet-card-T-0101", { text }),
+            ]
 
-        // Act
-        const violations = analyzeGuiLayout(geometry(elements))
+            // Act
+            const violations = analyzeGuiLayout(geometry(elements))
 
-        // Assert
-        expect(violations).toContainEqual({
-            rule: "empty-chip",
-            key: "fleet-card-badge-risk-T-0101",
-            message: "chip renders as an empty bordered rectangle",
-        })
-    })
+            // Assert
+            expect(violations).toContainEqual({
+                rule: "empty-chip",
+                key: "fleet-card-badge-risk-T-0101",
+                message: "chip renders as an empty bordered rectangle",
+            })
+        },
+    )
 
     it("accepts a chip element that has text", () => {
         // Arrange
@@ -1438,10 +1441,10 @@ describe("board fixture states", () => {
         expect(shown).toMatchObject({ id: "T-0301", blocked_reason: "Waiting on review approval" })
     })
 
-    it("adds tags to the tagged fixture without changing the populated tasks", () => {
+    it("adds tags to the tag overflow fixture without changing the populated tasks", () => {
         // Arrange
         const populated = createBoardDataPort({ state: "populated" })
-        const tagged = createBoardDataPort({ state: "tagged" })
+        const tagged = createBoardDataPort({ state: "tag-overflow" })
 
         // Act
         const plain = populated.call("list") as Array<{ id: string; tags?: string[] }>
@@ -1453,9 +1456,9 @@ describe("board fixture states", () => {
         expect(withTags.find((task) => task.id === "T-0101")?.tags).toEqual(["ui", "core"])
     })
 
-    it("gives the tagged fixture one overflowing card and one untagged card", () => {
+    it("gives the tag overflow fixture one overflowing card and one untagged card", () => {
         // Arrange
-        const port = createBoardDataPort({ state: "tagged" })
+        const port = createBoardDataPort({ state: "tag-overflow" })
 
         // Act
         const tasks = port.call("list") as Array<{ id: string; tags?: string[] }>
@@ -1484,6 +1487,52 @@ describe("board fixture states", () => {
             ["T-0403", "M", "risky", 40],
             ["T-0404", "L", "unclassified", 100],
         ])
+    })
+
+    it("serves glossary rows with active terms, aliases, and an archived term", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const glossary = port.call("glossary") as {
+            terms: Array<{ term: string; definition: string; aliases?: string[]; status?: string }>
+        }
+
+        // Assert
+        expect(glossary.terms.map((entry) => entry.term)).toEqual([
+            "workspace",
+            "agent",
+            "board",
+            "change request",
+            "legacy term",
+        ])
+        expect(glossary.terms).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    term: "agent",
+                    definition: "Prompt file that implements a role.",
+                    aliases: ["assistant"],
+                }),
+                expect.objectContaining({
+                    term: "workspace",
+                    aliases: ["project folder", "shared root directory"],
+                }),
+                expect.objectContaining({ term: "legacy term", status: "archived" }),
+            ]),
+        )
+    })
+
+    it("serves and journals glossary rows through the workflow fixture port", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const glossary = port.call("glossary") as { terms: Array<{ term: string }> }
+
+        // Assert
+        expect(glossary.terms.map((entry) => entry.term)).toContain("board")
+        expect(glossary.terms.map((entry) => entry.term)).toContain("legacy term")
+        expect(port.snapshot().calls).toContainEqual({ method: "glossary" })
     })
 })
 

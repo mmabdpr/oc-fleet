@@ -185,8 +185,8 @@ public sealed class LifecycleCoverageTests
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
         var board = OpenClaimBoard(repo.Root, git, files);
-        var conflicting = AddTask(board, "conflicting branch", ready: true, priority: 10, touches: ["src/conflict.cs"]);
-        var other = AddTask(board, "claimable", ready: true, priority: 20, touches: ["src/claimable.cs"]);
+        var conflicting = AddTask(board, "conflicting branch", ready: true, priority: 20, touches: ["src/conflict.cs"]);
+        var other = AddTask(board, "claimable", ready: true, priority: 10, touches: ["src/claimable.cs"]);
         var conflictPath = board.WorktreePath(conflicting.Id);
         git.RunHandler = arguments => arguments.Contains(conflictPath)
             ? new GitResult(1, string.Empty, "conflict")
@@ -771,6 +771,7 @@ public sealed class LifecycleCoverageTests
 
         var notInProgress = Assert.Throws<FleetException>(() => board.Heartbeat(idle.Id));
         Assert.Equal("not_in_progress", notInProgress.Code);
+        Assert.Contains("task_not_in_progress", notInProgress.AlsoCodes);
 
         var unknown = Assert.Throws<FleetException>(() => board.Heartbeat("T-9999"));
         Assert.Equal("unknown_task", unknown.Code);
@@ -898,6 +899,46 @@ public sealed class LifecycleCoverageTests
         var headCall = Assert.Single(git.OutCalls);
         Assert.Equal(worktree, headCall.Root);
         Assert.Equal(["rev-parse", "HEAD"], headCall.Arguments);
+    }
+
+    private static readonly string[] ProvingTests = ["A.B"];
+
+    // Test kind: collaboration test. A task with no worktree is gated against
+    // the workspace root: the ancestry questions (red, then revert) go to the
+    // git port at the root and the submit is persisted when both are ancestors.
+    [Fact]
+    public void SubmitWithoutWorktreeAsksGitAboutAncestryAtTheWorkspaceRoot()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var config = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
+        config.TddEnabled = true;
+        config.Save(repo.Root, TestFiles.FileSystem);
+        var git = new SubmitGit();
+        var board = OpenSubmitBoard(repo.Root, git, new SubmitFileSystem(directoryExists: true));
+        var task = AddTask(board, "submit without worktree");
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Doing;
+            entity.Owner = "worker";
+            entity.OwnerSession = "session-submit";
+            entity.LeaseUntil = "2026-12-31T00:00:00Z";
+        });
+        AddEvent(repo.Root, task.Id, "tdd_red", new { command = "dotnet test", tests = Array.Empty<string>(), reason = "fails", head_sha = "red0001" });
+        AddEvent(repo.Root, task.Id, "tdd_green", new { command = "dotnet test", tests = Array.Empty<string>(), reason = string.Empty, head_sha = "tip0000" });
+        AddEvent(repo.Root, task.Id, "tdd_map", new { command = string.Empty, tests = ProvingTests, reason = "done", head_sha = "red0001" });
+        AddEvent(repo.Root, task.Id, "tdd_revert", new { command = "dotnet test", tests = ProvingTests, reason = string.Empty, head_sha = "rev0001" });
+
+        // Act
+        var submitted = board.Submit(task.Id, "done", head: "tip0000", evidence: "tests pass");
+
+        // Assert
+        Assert.Equal(TaskStatus.Review, submitted.Status);
+        Assert.Equal("tip0000", submitted.HeadSha);
+        Assert.Equal(2, git.RunCalls.Count);
+        Assert.All(git.RunCalls, call => Assert.Equal(repo.Root, call.Root));
+        Assert.Equal(["merge-base", "--is-ancestor", "red0001", "tip0000"], git.RunCalls[0].Arguments);
+        Assert.Equal(["merge-base", "--is-ancestor", "rev0001", "tip0000"], git.RunCalls[1].Arguments);
     }
 
     // Test kind: collaboration tests. A rejected submit must leave
@@ -2734,6 +2775,7 @@ public sealed class LifecycleCoverageTests
             }
 
             _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+            TddGateSwitch.Off(Root);
         }
 
         public string Root { get; }
@@ -2783,7 +2825,9 @@ public sealed class SubmitRulesTests
         {
             var fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal(expectedCode, fleetError.Code);
-            Assert.Equal("T-0001 is not in progress", fleetError.Message);
+            Assert.Equal(["task_not_in_progress"], fleetError.AlsoCodes);
+            Assert.Contains("T-0001 is not in progress", fleetError.Message, StringComparison.Ordinal);
+            Assert.Contains("not_in_progress, task_not_in_progress", fleetError.Message, StringComparison.Ordinal);
         }
     }
 

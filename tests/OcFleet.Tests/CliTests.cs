@@ -85,6 +85,27 @@ public sealed class CliTests
     }
 
     [Fact]
+    public void Run_ErrorWithAlsoCodesAndJson_EmitsEveryCode()
+    {
+        // Arrange
+        var harness = new Harness();
+        harness.Board.HeartbeatError = FleetException.NotInProgress("T-0001");
+
+        // Act
+        var exit = harness.Run("--json", "heartbeat", "T-0001");
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("\"code\": \"not_in_progress\"", harness.Console.Output);
+        Assert.Contains("\"codes\": [", harness.Console.Output);
+        Assert.Contains("\"task_not_in_progress\"", harness.Console.Output);
+        using var document = System.Text.Json.JsonDocument.Parse(harness.Console.Output);
+        Assert.Equal(
+            ["not_in_progress", "task_not_in_progress"],
+            document.RootElement.GetProperty("codes").EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray());
+    }
+
+    [Fact]
     public void Run_UnknownOption_ReportsUsageError()
     {
         var harness = new Harness();
@@ -2605,9 +2626,16 @@ public sealed class CliTests
             return Task;
         }
 
+        public FleetException? HeartbeatError { get; set; }
+
         public FleetTask Heartbeat(string id, int? minutes)
         {
             Calls.Add("heartbeat");
+            if (HeartbeatError is not null)
+            {
+                throw HeartbeatError;
+            }
+
             LastId = id;
             LastMinutes = minutes;
             return Task;

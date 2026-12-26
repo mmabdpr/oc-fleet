@@ -71,7 +71,7 @@ public static class FleetInitializer
 
         config.Save(mainRoot, files);
         AddExcludeEntry(mainRoot, git, files);
-        SeedDeliveryBodyRule(mainRoot, clock, files);
+        SeedDefaultRules(mainRoot, clock, files);
         new FleetGlossary(mainRoot, clock, files).Seed();
 
         var store = stores.Create(mainRoot);
@@ -111,11 +111,12 @@ public static class FleetInitializer
     }
 
     /// <summary>
-    /// A fresh project starts with the delivery-body prevention rule so every
-    /// worker and reviewer brief carries it with no manual setup. An existing
-    /// rule book is never touched, which keeps forced re-init idempotent.
+    /// A fresh project starts with the delivery-body and test-first prevention
+    /// rules so every worker and reviewer brief carries them with no manual
+    /// setup. An existing rule book is never touched, which keeps forced re-init
+    /// idempotent and leaves boards created earlier without the newer rule.
     /// </summary>
-    private static void SeedDeliveryBodyRule(string mainRoot, IClock clock, IFleetFileSystem files)
+    private static void SeedDefaultRules(string mainRoot, IClock clock, IFleetFileSystem files)
     {
         var rules = new FleetRules(mainRoot, clock, files);
         if (rules.List(includeInactive: true).Count > 0)
@@ -133,6 +134,18 @@ public static class FleetInitializer
             severity: "must",
             enforcement: "command",
             check: "fleet_deliver and fleet_merge_pr reject such a body (set delivery_body; tune the gate with delivery_body in .fleet/config.json).",
+            source: "agent");
+
+        rules.Add(
+            "Test first: record red/green evidence",
+            "Work that changes testable behavior must be test-first. The worker records a failing test "
+            + "(red) before the implementation and the same test command passing (green) afterwards, "
+            + "and reviewers check that both results exist. Work with no testable behavior records a "
+            + "reason instead. A change submitted without red and green evidence is S1. A project may "
+            + "relax this by setting tdd_enabled to false in .fleet/config.json.",
+            kind: "prevention",
+            severity: "must",
+            enforcement: "review",
             source: "agent");
     }
 

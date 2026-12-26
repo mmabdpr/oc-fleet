@@ -95,6 +95,14 @@ public sealed class ArchitectureGuardrailTests
         typeof(ISyncBoardWriter),
     ];
 
+    // Owned read ports used only by the mutation gate. They are not handler
+    // query ports: the gate resolves mapped test classes at a pinned commit and
+    // never exposes a general board read path.
+    private static readonly Type[] MutationGateReadPorts =
+    [
+        typeof(IMutationTestMap),
+    ];
+
     // Non-store ports a command handler may use to coordinate: the cross-process
     // lock. The clock is an ambient dependency, not a coordination port: every
     // service that stamps a row takes it, so it is allowed for command handlers
@@ -103,6 +111,8 @@ public sealed class ArchitectureGuardrailTests
     [
         typeof(ISyncLock),
         typeof(IVisualEvidenceGate),
+        typeof(IGlossaryAliasGate),
+        typeof(IMutationGate),
     ];
 
     private static readonly Type[] AmbientPorts =
@@ -149,6 +159,7 @@ public sealed class ArchitectureGuardrailTests
         .. CommandPorts,
         .. LoggingPorts,
         .. CoordinationPorts,
+        .. MutationGateReadPorts,
     ];
 
     // Owned concrete logging producers pinned to the composition roots. A new
@@ -195,6 +206,9 @@ public sealed class ArchitectureGuardrailTests
         typeof(DeliveryCommandHandler),
         typeof(VisualEvidenceBoardWritePort),
         typeof(VisualEvidenceDeliveryPort),
+        typeof(GlossaryAliasBoardWritePort),
+        typeof(GlossaryAliasDeliveryPort),
+        typeof(MutationBoardWritePort),
         typeof(SyncCommandHandler),
         typeof(OcFleet.Cli.BoardTaskCommandHandler),
         typeof(OcFleet.Engine.BoardTaskCommandHandler),
@@ -202,11 +216,13 @@ public sealed class ArchitectureGuardrailTests
 
     // Non-handler production types that take a coordination port. They are
     // classified here instead of being left invisible to the pinned set: the
-    // sync facade owns the lock handshake. They may take coordination ports,
-    // never query or command ports.
+    // sync facade owns the lock handshake and the mutation gate owns its
+    // pinned test-map read port. They may take coordination ports, never query
+    // or command ports.
     private static readonly Type[] CoordinationConsumers =
     [
         typeof(FleetSyncService),
+        typeof(MutationGate),
     ];
 
     // Test kind: state-based unit test. It reads the production

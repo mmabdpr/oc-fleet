@@ -1,8 +1,9 @@
+import { EMPTY_GLOSSARY_VIEW, projectGlossary, type GlossaryRow, type GlossaryView } from "./glossary-view.ts"
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
 import { chooseFleetCommand, chooseTaskAction, runTaskAction, type ActionApi, type SelectOption } from "./ui-actions.ts"
 
-import { riskToneColor, type RiskTone } from "./tui-format.ts"
-export { parseMarkdown, verdictTone } from "./tui-format.ts"
+import { riskToneColor, visibleText, type RiskTone } from "./tui-format.ts"
+export { parseMarkdown, verdictTone, visibleText } from "./tui-format.ts"
 import { loopRestartToast, type LoopRestartReply } from "./loop-restart.ts"
 import { resumeNotice } from "./resume-notice.ts"
 export { loopRestartToast, type LoopRestartReply } from "./loop-restart.ts"
@@ -21,7 +22,7 @@ const GUI_RISK_COLORS: Readonly<Record<RiskTone, string>> = {
 
 /** True when a chip value has visible text; blank chips render as empty rectangles and must be omitted. */
 export function hasText(value: string | undefined | null): value is string {
-    return typeof value === "string" && value.trim() !== ""
+    return visibleText(value) !== ""
 }
 
 export function riskColor(risk: string | undefined): string {
@@ -970,6 +971,65 @@ export const EMPTY_RULES_STATE: RulesState = {
     rules: [],
     loading: false,
     error: null,
+}
+
+export type GlossaryState = {
+    open: boolean
+    loading: boolean
+    view: GlossaryView
+}
+
+export const EMPTY_GLOSSARY_STATE: GlossaryState = Object.freeze({
+    open: false,
+    loading: false,
+    view: EMPTY_GLOSSARY_VIEW,
+})
+
+export type GlossaryPorts = {
+    /** The engine query port; the controller only ever calls the glossary list query. */
+    call(method: string, params: Record<string, unknown>): Promise<{ result: unknown }>
+    onState(state: GlossaryState): void
+}
+
+export type GlossaryController = {
+    state(): GlossaryState
+    open(): void
+    close(): void
+    refresh(): Promise<void>
+}
+
+/** Read-only glossary view: loads active terms and projects them into the display model. */
+export function createGlossaryController(ports: GlossaryPorts): GlossaryController {
+    let current = EMPTY_GLOSSARY_STATE
+
+    const publish = (next: GlossaryState) => {
+        current = next
+        ports.onState(next)
+    }
+
+    const refresh = async () => {
+        publish({ ...current, loading: true })
+        let view: GlossaryView
+        try {
+            const response = (await ports.call("glossary", {})) as { result: { terms?: readonly GlossaryRow[] } }
+            view = projectGlossary(response.result.terms)
+        } catch (cause) {
+            view = projectGlossary(undefined, message(cause))
+        }
+        publish({ ...current, view, loading: false })
+    }
+
+    return {
+        state: () => current,
+        open() {
+            publish({ ...current, open: true })
+            void refresh()
+        },
+        close() {
+            publish({ ...current, open: false })
+        },
+        refresh,
+    }
 }
 
 export type RulesDialogs = {

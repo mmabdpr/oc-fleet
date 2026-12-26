@@ -212,6 +212,16 @@ Read the actual diff and the files it touches. Check:
   logic in the composition root are S1. A declared boundary test or guardrail
   that is missing, skipped, or excluded is S1 unless the task records why no
   automated check is practical;
+- red evidence: the submission must name the red test, the failing command, and
+  the observed failure reason, and the red test must assert the user-observed
+  behavior from the acceptance criteria. Missing red evidence is S1, and so is a
+  red test that only asserts internals or a mock call. A task whose brief states
+  a red exemption (documentation-only, mechanical, or no testable behavior) needs
+  no red evidence;
+- outcome-first tests: Require the criterion-to-test map in the submission, and
+  for each test ask which defect fails this test. A test that restates the
+  implementation or private structure instead of the outcome, unless it is a
+  published contract, is S1. An acceptance criterion with no test is S1;
 - security, data integrity, and failure handling;
 - concurrency and resource ownership;
 - compatibility and maintainability;
@@ -230,7 +240,7 @@ Only these are **S1** and justify `BLOCK`:
   composition root, when the task declares a `Boundary:`;
 - a fabricated co-author, sign-off, or other invented identity in the commit
   history;
-- a commit message body (or PR/MR body) that is empty, a placeholder, or only a
+- a commit message body (or change request body) that is empty, a placeholder, or only a
   list of changed files or paths under a generic heading such as `## Changes`,
   with no why/what/limits explanation (S1);
 - a commit message that is not a Conventional Commit, fails to describe the

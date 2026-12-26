@@ -44,6 +44,8 @@
   "effort_pins": {},
   "opencode_bin": "opencode",
   "agent_name": "fleet",
+  "glossary_alias_check": "warn",
+  "mutation_gate": "off",
   "delivery_body": {
     "enabled": true,
     "placeholder_patterns": [],

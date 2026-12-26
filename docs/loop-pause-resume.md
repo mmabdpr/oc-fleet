@@ -287,8 +287,9 @@ Behaviour during a peak window:
 
 ## Filling free capacity on every tick
 
-When a tick proceeds, the loop fills every free worker slot in that same tick.
-It reads the free slots from `fleet_status`, then claims one ready task per
+When a tick proceeds, the claim loop is the first board work, ahead of any
+review or delivery pass. The loop fills every free worker slot in that same
+tick. It reads the free slots from `fleet_status`, then claims one ready task per
 slot, runs the design step for it, and launches its worker. It stops when the
 capacity budget is full or a claim returns no task. The loop never postpones a
 ready task to limit load while free slots remain.
@@ -299,6 +300,40 @@ task), exhausted quota or capacity budget, and an exhausted retry limit. A task
 with empty `touches` receives them from its design decision when it is claimed,
 so it is not treated as overlapping everything. "Nothing needs action" is only
 reported after a claim attempt returned no task.
+
+### Claim violation
+
+Each admitted tick records how many claims it was required to attempt
+(`required_claims`: the lesser of the claimable ready tasks and the free
+slots). An unforced paused tick requires none. The engine's `claim` and
+`claim_next` commands record a claim attempt before they run, whatever the
+result: a task claimed, no eligible task, or an error. Any attempt satisfies the
+requirement.
+
+When the tick is recorded (`loop_tick`) with required claims and no attempt, the
+loop state keeps a violation and `loop_status` reports it as additive, nullable
+fields:
+
+```json
+{
+  "claim_violation": "claim_not_attempted",
+  "claim_violation_at": "2026-01-02T03:04:05Z"
+}
+```
+
+Both fields are `null` otherwise, and loop state files written by older
+releases load with no violation. A claim attempt recorded afterwards clears the
+violation, and the next admitted tick resets the attempt flag, so an attempt
+from an earlier tick never satisfies a later one. Status, decision-wait, and
+stall queries only read this state; the attempt, tick, and reset commands write
+it under the loop state lock.
+
+When the loop session looks stalled (busy, silent for `loop_stall_minutes`) and
+a violation is recorded, the first due `loop_stall_observe` reply carries
+`"nudge": true` with `"restart": false`, asking the host to re-prompt the loop.
+The next due observation, after another full threshold of silence, returns
+`"restart": true` as usual. One nudge is sent per stall episode; without a
+violation the reply never nudges and behaves as before.
 
 ## Owner liveness on every tick
 
@@ -361,14 +396,38 @@ Guarantees:
   maintenance lease, so exactly one replacement is created. A call that finds
   another loop operation holding the lease returns `busy`.
 - Board state, checkpoints, leases, and in-flight worker sessions are never
-  modified; workers orphaned by the replacement are reconciled afterwards
-  through the normal owner-liveness path.
+  modified, except for tasks claimed by the retired loop session itself (see
+  "Fencing the retired loop session" below); workers orphaned by the
+  replacement are reconciled afterwards through the normal owner-liveness path.
 - The pause marker is read only and reported as `paused`; restarting never
   pauses or resumes the loop.
 
 If the process stops after the old session is archived but before a new one is
 tracked, the next tick creates a session; `fleet_model_recover` also repairs
 this state.
+
+### Fencing the retired loop session
+
+Every path that retires a loop session (restart, model recovery, rotation)
+first fences it in the engine (`loop_fence`), then stops its in-flight turn,
+and only then archives it:
+
+- The fence is stored durably in the loop lifecycle record. From that moment
+  the engine refuses claims and tool calls from
+  the retired session with the error code `loop_fenced`, before any state is
+  touched. A tick report or decision from the old turn is dropped by the
+  plugin, which tracks retired sessions. A fence that cannot be stored aborts the restart and leaves the old
+  session untouched.
+- Tasks the retired session had already claimed are released back to ready
+  immediately, even when the host still reports the session alive. Recovery
+  releases any such task that appears later.
+- The plugin interrupts the old host turn (a failed interrupt is logged and
+  does not stop the restart, because the fence already blocks every effect),
+  and an old tick that finishes afterwards posts no report and does not clear
+  the tick slot of the replacement.
+- The replacement is recorded as the loop placement (`loop_place`); the engine
+  refuses to place a fenced session.
+- The engine remembers the 64 most recently fenced sessions.
 
 ### Restarting from the board
 
@@ -489,7 +548,9 @@ under `status`) report two read-only fields so a loop cannot mistake a board
 with claimable work for an idle one:
 
 - `claimable_ready`: ids of ready tasks a claim would accept right now, in
-  priority order. A ready task is claimable when its dependencies are done,
+  highest-numeric-priority-first order (priority descending, then creation time
+  ascending, then identifier ascending). A ready task is claimable when its
+  dependencies are done,
   its retry budget is not spent, capacity allows it, it is not waiting for
   quota, and its touches do not overlap work in flight. A task with empty
   touches is claimable when nothing in flight overlaps it; with no touches it

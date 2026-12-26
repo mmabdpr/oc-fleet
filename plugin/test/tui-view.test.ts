@@ -1,7 +1,12 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { dirname, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import test from "node:test"
+import { analyzeTuiLayout } from "./e2e/harness/visual-layout.ts"
 import type { BoardStatus, BoardTask, ReviewRecord, TaskEventRecord, VerificationRecord } from "../src/tui-types.ts"
 import { truncate } from "../src/tui-format.ts"
+import { projectGlossary } from "../src/glossary-view.ts"
 import {
     attachmentLine,
     blockedRow,
@@ -26,6 +31,7 @@ import {
     needsTickTone,
     pausedHeader,
     popupBoardLine,
+    popupBoardBasis,
     popupSize,
     referenceFor,
     reviewLine,
@@ -42,6 +48,7 @@ import {
     touchesRow,
     verificationLine,
     wipLine,
+    glossaryLines,
 } from "../src/tui-view.ts"
 
 function task(overrides: Partial<BoardTask> = {}): BoardTask {
@@ -630,6 +637,12 @@ test("the card meta line omits blank size, risk, and owner without dangling sepa
     assert.equal(meta, "P5")
 })
 
+test("the card meta line omits invisible-only size and risk", () => {
+    const meta = taskCardMeta({ priority: 5, size: "\u200b", risk: "\ufeff\u2060", owner: undefined })
+
+    assert.equal(meta, "P5")
+})
+
 test("a card with a sync reference or pull request is taller", () => {
     const synced = taskCardHeight(task({ sync_reference: "#7" }))
     const pullRequest = taskCardHeight(task({ delivery: { pull_request_number: 9 } }))
@@ -1018,4 +1031,180 @@ test("a tagged card is one row taller", () => {
 
 test("the tag filter label names the active board tags and is empty when off", () => {
     assert.deepEqual([tagFilterLabel({ board: ["a", "b"] }), tagFilterLabel({ board: [] })], [": #a #b", ""])
+})
+
+/**
+ * Renders the production popup once through the pinned OpenTUI offscreen
+ * renderer under the bundled Bun, with deterministic in-memory board data, and
+ * returns the settled character frame. The child process is the only place the
+ * Solid-transformed view can load; it prints the frame as JSON on stdout.
+ */
+const POPUP_FRAME_SCRIPT = `
+import { createComponent } from "solid-js"
+import { createMutable } from "solid-js/store"
+import { testRender } from "@opentui/solid"
+import { PluginContextProvider } from "@opencode/plugin/tui"
+import plugin from "./src/tui.tsx"
+import { createBoardDataPort, boardRpcOutput } from "./test/e2e/harness/board-data.ts"
+
+const [cols, rows, mode] = [Number(process.argv[1]), Number(process.argv[2]), process.argv[3]]
+const port = createBoardDataPort({ state: "populated" })
+const rpc = {
+    call: async (input) => boardRpcOutput(port, "call", input),
+    ensure: async () => port.ensure(),
+    loop: async () => port.loop(),
+    tick: async () => port.tick(),
+    pause: async () => port.pause(),
+    resume: async () => port.resume(),
+    restart_loop: async () => undefined,
+    tui_log: async (input) => ({ accepted: input.records.length }),
+}
+const view = createMutable({ mode })
+const slots = []
+const idle = async () => undefined
+const feedback = { info: { base: "#00ffff" }, error: { base: "#ff0000" }, warning: { base: "#ffff00" }, success: { base: "#00ff00" } }
+const context = {
+    location: { directory: "/repo" },
+    data: { location: { default: () => ({ directory: "/repo" }) } },
+    client: { rpc: () => rpc, session: { inbox: { list: async () => [], cancel: idle } } },
+    storage: {
+        store: (key, options) => [
+            key === "oc-fleet-tui-view" ? view : createMutable({ ...options.initial }),
+            async (mutation) => mutation(view),
+        ],
+    },
+    theme: { background: { base: "#101010" }, text: { base: "#ffffff", muted: "#888888", feedback } },
+    renderer: { width: cols, height: rows },
+    keymap: { layer: () => {} },
+    ui: {
+        toast: { show: () => {} },
+        dialog: { alert: idle, confirm: idle, prompt: idle, select: idle },
+        panel: { open: () => true, close: () => {} },
+        router: { current: () => ({ type: "session", sessionID: "s" }), navigate: () => {} },
+        tabs: { focus: () => true },
+        slot: (claim) => slots.push(claim),
+    },
+}
+await plugin.setup(context)
+const setup = await testRender(
+    () => createComponent(PluginContextProvider, {
+        value: context,
+        get children() { return slots[0].render({ name: "oc-fleet.board", focused: true, width: cols, close: () => {} }) },
+    }),
+    { width: cols, height: rows },
+)
+for (let round = 0; round < 5; round += 1) {
+    await new Promise((settle) => setTimeout(settle, 50))
+    await setup.renderOnce()
+}
+process.stdout.write(JSON.stringify(setup.captureCharFrame()))
+setup.renderer.destroy()
+process.exit(0)
+`
+
+function renderBoardFrame(cols: number, rows: number, mode: "popup" | "panel"): string {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+    const bun = resolve(root, "node_modules", "bun", "bin", "bun.exe")
+    const run = spawnSync(
+        bun,
+        ["--preload", "@opentui/solid/preload", "--eval", POPUP_FRAME_SCRIPT, String(cols), String(rows), mode],
+        { cwd: root, encoding: "utf8", timeout: 60_000 },
+    )
+    assert.equal(run.status, 0, run.stderr)
+    return (JSON.parse(run.stdout) as string)
+        .split("\n")
+        .map((line) => line.trimEnd())
+        .join("\n")
+        .trimEnd()
+}
+
+test("the 150x45 popup keeps its footer above the bottom border with no layout violations", () => {
+    const cols = 150
+    const rows = 45
+
+    const frame = renderBoardFrame(cols, rows, "popup")
+
+    const lines = frame.split("\n")
+    const footerRow = lines.findIndex((line) => line.includes("esc close"))
+    const borderRow = lines.findLastIndex((line) => line.includes("└") && line.includes("┘"))
+    assert.ok(footerRow >= 0, `the popup footer is missing:\n${frame}`)
+    assert.ok(
+        borderRow > footerRow,
+        `footer row ${footerRow} must be above the bottom border row ${borderRow}:\n${frame}`,
+    )
+    assert.deepEqual(analyzeTuiLayout(frame, { cols, rows, viewMode: "popup" }), [], frame)
+})
+
+test("a popup board column basis starts from zero while a panel keeps content sizing", () => {
+    const bases = [popupBoardBasis("popup"), popupBoardBasis("panel")]
+
+    assert.deepEqual(bases, [0, undefined])
+})
+
+// Kind: state-based unit. Glossary layout at narrow, popup, and panel widths.
+
+test("glossary lines wrap definitions and aliases within every width", () => {
+    // Arrange
+    const view = projectGlossary([
+        {
+            term: "alpha",
+            definition: "one two three four five six seven eight nine ten",
+            aliases: ["aa", "bb", "cc", "dd"],
+        },
+        { term: "beta", definition: "short" },
+    ])
+
+    // Act
+    const byWidth = [20, 40, 80].map((width) => glossaryLines(view, width))
+
+    // Assert
+    for (const [index, width] of [20, 40, 80].entries()) {
+        assert.ok(
+            byWidth[index].every((line) => displayWidth(line) <= width),
+            `width ${width}`,
+        )
+    }
+    assert.deepEqual(byWidth[2], [
+        "alpha",
+        "  one two three four five six seven eight nine ten",
+        "  avoid: aa, bb, cc, dd",
+        "",
+        "beta",
+        "  short",
+    ])
+    assert.ok(byWidth[0].length > byWidth[2].length)
+})
+
+test("glossary lines cut an overlong unbroken word to the width", () => {
+    // Arrange
+    const view = projectGlossary([{ term: "alpha", definition: `x${"y".repeat(60)} z` }])
+
+    // Act
+    const lines = glossaryLines(view, 20)
+
+    // Assert
+    assert.ok(lines.every((line) => displayWidth(line) <= 20))
+    assert.equal(lines.at(-1), "  z")
+})
+
+test("glossary lines show the empty state", () => {
+    // Arrange
+    const view = projectGlossary([])
+
+    // Act
+    const lines = glossaryLines(view, 40)
+
+    // Assert
+    assert.deepEqual(lines, ["No glossary terms recorded."])
+})
+
+test("glossary lines show the error state", () => {
+    // Arrange
+    const view = projectGlossary(undefined, "engine down")
+
+    // Act
+    const lines = glossaryLines(view, 40)
+
+    // Assert
+    assert.deepEqual(lines, ["Glossary unavailable: engine down"])
 })

@@ -1625,7 +1625,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var plain = new TempRepo(initialize: false);
-        var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem);
+        var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem, new SystemGitProbe());
 
         // Act
         var board = source.Open(plain.Root);
@@ -1639,7 +1639,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem);
+        var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem, new SystemGitProbe());
         _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
 
         // Act
@@ -5349,6 +5349,8 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("red", TddKind.Red)]
     [InlineData("green", TddKind.Green)]
+    [InlineData("tdd_map", TddKind.Map)]
+    [InlineData("tdd_revert", TddKind.Revert)]
     [InlineData("tdd_skip", TddKind.Skip)]
     public void Dispatch_TddRecords_ForwardPayloadToTheBoard(string method, TddKind kind)
     {
@@ -5665,6 +5667,20 @@ public sealed partial class EngineTests
         Assert.Equal("done", harness.Board.LastSummary);
         Assert.Equal("no reviewer", harness.Board.LastDegradedReview);
         Assert.True(harness.Board.LastFinishForce);
+    }
+
+    // Test kind: collaboration through the recording command port.
+    [Fact]
+    public void Dispatch_Deliver_ForwardsBaseBranch()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("deliver", Parse("{\"id\":\"T-0001\",\"base_branch\":\"main\"}"));
+
+        // Assert
+        Assert.Equal("main", harness.Board.LastDeliverBase);
     }
 
     [Fact]
@@ -8416,9 +8432,12 @@ public sealed partial class EngineTests
             return Task;
         }
 
-        public DeliveryRecord Deliver(string id, string actor, string? body = null)
+        public string? LastDeliverBase { get; private set; }
+
+        public DeliveryRecord Deliver(string id, string actor, string? body = null, string? baseBranchOverride = null)
         {
             Calls.Add("deliver");
+            LastDeliverBase = baseBranchOverride;
             LastId = id;
             LastActor = actor;
             return MakeDelivery();
@@ -8769,6 +8788,12 @@ public sealed partial class EngineTests
             return [Term];
         }
 
+        public string Brief(IReadOnlyList<string>? touches)
+        {
+            LastTouches = touches;
+            return "GLOSSARY: fake";
+        }
+
         public GlossaryTerm Get(string term)
         {
             LastTerm = term;
@@ -8917,6 +8942,10 @@ public sealed partial class EngineTests
             LastError = error;
             return StatusInfoResult;
         }
+
+        public int ClaimAttempts { get; private set; }
+
+        public void RecordClaimAttempt() => ClaimAttempts++;
 
         public LoopStatusInfo StatusInfo(LoopObservation observation)
         {

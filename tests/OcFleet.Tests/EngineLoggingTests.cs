@@ -290,9 +290,15 @@ public sealed class EngineLoggingTests
 
         // Assert
         var spec = Assert.Single(write.Specs);
-        Assert.Equal("engine.user.action", spec.EventCode);
+        Assert.Equal("ui.action.invoke", spec.EventCode);
         Assert.Equal(LogOutcome.Error, spec.Outcome);
-        Assert.Equal("submit", spec.Fields.Values["method"].Text);
+        Assert.Equal("plugin", spec.Fields.Values["origin"].Text);
+        Assert.Equal("submit", spec.Fields.Values["action"].Text);
+        Assert.Equal(["action", "origin"], spec.Fields.Values.Keys.Order().ToArray());
+        Assert.True(LogCatalog.CreateCore().TryGet(spec.EventCode, out var definition));
+        Assert.Null(definition.AliasOf);
+        Assert.True(definition.AcceptsFields(spec.Fields));
+        Assert.True(definition.AllowsOutcome(spec.Outcome));
         Assert.Same(operation, write.LastContext);
     }
 
@@ -561,6 +567,7 @@ public sealed class EngineLoggingTests
     [InlineData("ping")]
     [InlineData("status")]
     [InlineData("loop_status")]
+    [InlineData("loop_candidate_read")]
     [InlineData("sync_plan")]
     [InlineData("show")]
     [InlineData("open_attachment")]
@@ -583,6 +590,7 @@ public sealed class EngineLoggingTests
     [InlineData("quota")]
     [InlineData("delivery")]
     [InlineData("export")]
+    [InlineData("loop_candidate_clear")]
     [InlineData("unknown")]
     public void WriteMethodsClassifyAsCommands(string method)
     {

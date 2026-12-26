@@ -457,7 +457,7 @@ public sealed class BoardHostControllerTests
 
         // Assert
         Assert.Equal(2, harness.Surface.Views.Count);
-        Assert.Equal("Sort: Priority Asc ↑", harness.Surface.Views[^1].SortSummary);
+        Assert.Equal("Sort: Priority Desc ↓", harness.Surface.Views[^1].SortSummary);
     }
 
     // Test kind: collaboration test.

@@ -83,6 +83,12 @@ public sealed class FleetGlossary(string root, IClock clock, IFleetFileSystem fi
             .OrderBy(item => Key(item.Term), StringComparer.Ordinal)
             .ToList();
 
+    /// <summary>
+    /// The rendered <c>GLOSSARY:</c> block for the active terms applicable to
+    /// <paramref name="touches"/>. A read: it never writes.
+    /// </summary>
+    public string Brief(IReadOnlyList<string>? touches) => GlossaryBrief.Render(List(false, touches));
+
     public GlossaryTerm Get(string term)
     {
         var key = Key(Require(term, "term"));
@@ -169,13 +175,45 @@ public sealed class FleetGlossary(string root, IClock clock, IFleetFileSystem fi
                 var next = change(Load());
                 var temp = _path + ".tmp";
                 files.WriteAllText(temp, JsonSerializer.Serialize(next, FleetJson.Options), Encoding.UTF8);
-                files.Move(temp, _path);
+                MoveIntoPlace(temp);
                 return;
             }
             catch (IOException) when (attempt < 59)
             {
                 clock.Sleep(TimeSpan.FromMilliseconds(50));
             }
+        }
+    }
+
+    /// <summary>
+    /// Replaces the glossary with the staged file. When the replace fails the
+    /// staged file is removed best effort and the original failure propagates
+    /// unchanged, so the caller's retry on <see cref="IOException"/> still works.
+    /// </summary>
+    private void MoveIntoPlace(string temp)
+    {
+        try
+        {
+            files.Move(temp, _path);
+        }
+        catch
+        {
+            _ = TryDelete(temp);
+            throw;
+        }
+    }
+
+    /// <summary>Best-effort delete; a cleanup failure must never mask the original error.</summary>
+    private bool TryDelete(string path)
+    {
+        try
+        {
+            files.DeleteFile(path);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 

@@ -642,9 +642,10 @@ public sealed class FleetInitializerCoverageTests
         _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), git, TestFiles.FileSystem, force: true);
 
         // Assert
-        var rule = Assert.Single(new FleetRules(repo.Root, TestClocks.Real(), TestFiles.FileSystem).List());
+        var rule = Assert.Single(
+            new FleetRules(repo.Root, TestClocks.Real(), TestFiles.FileSystem).List(),
+            static r => r.Text.Contains("only a list of changed files", StringComparison.Ordinal));
         Assert.Equal("prevention", rule.Kind);
-        Assert.Contains("only a list of changed files", rule.Text, StringComparison.Ordinal);
     }
 
     [Fact]

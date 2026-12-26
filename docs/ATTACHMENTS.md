@@ -56,8 +56,8 @@ inject a narrow `IAttachmentFileStore`.
 
 ## Plugin tools
 
-The plugin exposes five attachment tools. They are distinct from `fleet_attach`,
-which only records an OpenCode session id on a task. No tool uploads bytes to a
+The plugin exposes five attachment tools. They are distinct from `fleet_bind_session`
+(formerly `fleet_attach`), which only records an OpenCode session id on a task. No tool uploads bytes to a
 remote service; attachment bytes stay in `.fleet/attachments/` on the board
 machine.
 
@@ -133,7 +133,7 @@ keybinding or command changes.
   sends them through the board API. The TUI prompts for a local path, absolute
   or relative, reads the file, and sends the same base64 content. Cancelling
   either picker does nothing.
-- **Open or reveal:** the GUI reveals the stored file in the system file manager
+- **Open or reveal:** the GUI reveals the stored file in the system file browser
   when the desktop host is available and shows the absolute path otherwise. The
   TUI opens the stored file with the platform's default application. Neither
   path downloads or uploads attachment bytes.
@@ -171,12 +171,13 @@ file (0 bytes) is not treated as a board and is not touched before
   `ReadAllBytes`, so an oversize file on disk is rejected without loading it
   into memory.
 - Allowed media types:
-  `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `application/pdf`,
-  `application/json`, `text/plain`, `text/markdown`, `text/csv`.
-  Unknown or blank media types are rejected.
-- The declared media type is trusted metadata. The board does not sniff file
-  content or run magic-byte checks, so callers must not treat the media type as
-  a security boundary.
+  `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/svg+xml`,
+  `application/pdf`, `application/json`, `text/plain`, `text/markdown`,
+  `text/csv`. Unknown or blank media types are rejected. SVG content is also
+  checked; see [SVG screenshots](#svg-screenshots).
+- Except for SVG, the declared media type is trusted metadata. The board does
+  not sniff file content or run magic-byte checks, so callers must not treat
+  the media type as a security boundary.
 - Filenames must be plain file names no longer than **255 characters**:
   absolute paths, `.`, `..`, path separators (`/`, `\`), and embedded NUL
   characters are rejected. The original name is preserved as metadata.
@@ -185,6 +186,33 @@ file (0 bytes) is not treated as a board and is not touched before
   `attachment`.
 - Task ids and attachment ids must be single safe path segments. The store
   checks every resolved path against the attachments root as defense in depth.
+
+### SVG screenshots
+
+SVG can carry scripts and external references, so an `image/svg+xml` attachment
+is accepted only when it stays within the inert subset that terminal
+screenshots use:
+
+- Well-formed XML with no document type, entity declarations, or processing
+  instructions. The XML declaration and comments are allowed.
+- An `svg` root in the `http://www.w3.org/2000/svg` namespace.
+- Only the elements `svg`, `g`, `rect`, `text`, `tspan`, `title`, and `desc`,
+  all in that namespace.
+- Only the attributes `xmlns` (the SVG namespace), `xml:space`, `width`,
+  `height`, `viewBox`, `x`, `y`, `fill`, `font-family`, `font-size`, and
+  `font-weight`.
+- No attribute value containing `url(` or a backslash.
+
+Anything else fails with `invalid_attachment_content` before a record or file is
+written. The error does not quote the file. The size limit is checked first, so
+an oversize SVG fails with `attachment_too_large`.
+
+SVG files from design tools often use features outside this subset; export those
+as PNG instead. Terminal control characters are not valid XML, so capture plain
+text frames.
+
+The check runs when an attachment is added. Restoring a backup archive does not
+run it again, so only restore archives you trust.
 
 ## Safe filesystem handling
 

@@ -99,7 +99,7 @@ internal sealed class CliHost(
         {
             if (HasJson(args))
             {
-                EmitJson(new { error = exception.Message, code = exception.Code });
+                EmitJson(new { error = exception.Message, code = exception.Code, codes = exception.AlsoCodes.Prepend(exception.Code) });
             }
             else
             {

@@ -162,6 +162,10 @@ const describeError = (error: unknown): string => {
 export const redactSessionIds = (text: string, ...ids: readonly string[]): string =>
     ids.reduce((result, id) => (id ? result.split(id).join(sessionRef(id)) : result), text)
 
+/** Replace every session id token in free text with its stable reference. */
+export const scrubSessionIds = (text: string): string =>
+    text.replace(/(?<![A-Za-z0-9])ses_[A-Za-z0-9_-]+/g, (token) => sessionRef(token))
+
 /** Error text safe for log lines: any echoed raw session id is replaced by its reference. */
 const logText = (error: unknown, ...ids: readonly string[]): string => redactSessionIds(describeError(error), ...ids)
 
@@ -368,8 +372,201 @@ export async function withLoopLease<T>(
     }
 }
 
+/** A journaled request to retire one stale loop session; replays and the acknowledgement carry the same id. */
+export type QuotaStopIntent = {
+    readonly id: string
+    readonly session: string
+}
+
+/** The engine's persisted view of the quota stop journal at one generation. */
+export type QuotaStopView = {
+    readonly generation: number
+    readonly intent?: QuotaStopIntent | null
+}
+
+/**
+ * Port to the engine-owned quota stop journal. The engine persists the intent
+ * before any host effect and treats a repeated acknowledgement as idempotent.
+ * The plugin keeps no authoritative copy.
+ */
+export type QuotaStopPort = {
+    newId(): string
+    read(projectRoot: string): Promise<QuotaStopView>
+    record(projectRoot: string, input: { generation: number; id: string; session: string }): Promise<{ action: string }>
+    ack(projectRoot: string, input: { generation: number; id: string }): Promise<{ action: string }>
+}
+
+/** Build the journal port over the engine RPC; the engine owns persistence and idempotence. */
+export function createQuotaStopPort(
+    call: <T>(method: string, params: Record<string, unknown>, projectRoot: string) => Promise<T>,
+    newId: () => string,
+): QuotaStopPort {
+    return {
+        newId,
+        read: async (projectRoot) => {
+            const reply = await call<{
+                generation: number
+                quota_stop?: QuotaStopIntent | null
+            }>("loop_candidate_read", {}, projectRoot)
+            return { generation: reply.generation, intent: reply.quota_stop }
+        },
+        record: (projectRoot, input) => call("loop_quota_stop_record", input, projectRoot),
+        ack: (projectRoot, input) => call("loop_quota_stop_ack", input, projectRoot),
+    }
+}
+
+export type QuotaStopAction =
+    "none" | "retired" | "dropped" | "busy" | "journal_unavailable" | "lookup_failed" | "retire_failed" | "ack_pending"
+
+export type QuotaStopResult = {
+    readonly action: QuotaStopAction
+    readonly id?: string
+    readonly session?: string
+    readonly error?: string
+}
+
+/** Ports the quota stop delivery and replay need. */
+export type QuotaStopDeps = LoopSessionLookupDeps & {
+    readonly lease: LoopLeasePort
+    readonly quotaStop: QuotaStopPort
+    /**
+     * Look up one named session. Undefined means the host reports it gone or
+     * archived; any other lookup failure must throw.
+     */
+    targetSession(sessionID: string): Promise<LoopSessionInfo | undefined>
+    retireSession(projectRoot: string, sessionID: string): Promise<void>
+    logError(message: string): void
+}
+
+/**
+ * Replay the journaled intent, if any. Only the session the intent names can be
+ * retired, whether or not it is still tracked. It must belong to this project;
+ * a session that is gone, archived, or foreign is dropped without a host
+ * change. A failed lookup or retirement leaves the intent pending. After a
+ * retirement or drop the journal is read again so the acknowledgement uses the
+ * generation the lifecycle commands advanced to, and an intent another path
+ * already cleared is settled without acknowledging. A failed acknowledgement
+ * leaves the intent pending for the next replay.
+ */
+async function replayQuotaStopLeased(projectRoot: string, deps: QuotaStopDeps): Promise<QuotaStopResult> {
+    let view: QuotaStopView
+    try {
+        view = await deps.quotaStop.read(projectRoot)
+    } catch (error) {
+        return { action: "journal_unavailable", error: logText(error) }
+    }
+    if (!view.intent) return { action: "none" }
+    const { id, session } = view.intent
+    let target: LoopSessionInfo | undefined
+    try {
+        target = await deps.targetSession(session)
+    } catch (error) {
+        return { action: "lookup_failed", id, session, error: logText(error, session) }
+    }
+    const owned = target?.location?.directory === projectRoot
+    const outcome: QuotaStopAction = owned ? "retired" : "dropped"
+    if (outcome === "dropped") {
+        deps.logError(
+            `[oc-fleet] quota stop ${sessionRef(id)} dropped without retiring ${sessionRef(session)}: ` +
+                "no such session in this project",
+        )
+    }
+    if (outcome === "retired") {
+        try {
+            await deps.retireSession(projectRoot, session)
+        } catch (error) {
+            deps.logError(
+                `[oc-fleet] quota stop ${sessionRef(id)} could not retire ${sessionRef(session)}: ${logText(error, session)}`,
+            )
+            return { action: "retire_failed", id, session, error: logText(error, session) }
+        }
+    }
+    try {
+        const fresh = await deps.quotaStop.read(projectRoot)
+        if (fresh.intent?.id !== id) return { action: outcome, id, session }
+        const reply = await deps.quotaStop.ack(projectRoot, { generation: fresh.generation, id })
+        if (reply.action !== "acked" && reply.action !== "none") return { action: "ack_pending", id, session }
+    } catch (error) {
+        deps.logError(`[oc-fleet] quota stop ${sessionRef(id)} acknowledgement is pending: ${logText(error, session)}`)
+        return { action: "ack_pending", id, session, error: logText(error, session) }
+    }
+    return { action: outcome, id, session }
+}
+
+/** Replay a pending quota stop intent under the loop lease. Never called from status. */
+export function replayQuotaStop(projectRoot: string, deps: QuotaStopDeps): Promise<QuotaStopResult> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): QuotaStopResult => ({ action: "busy" }),
+        () => replayQuotaStopLeased(projectRoot, deps),
+    )
+}
+
+/**
+ * Deliver a quota stop for the live loop session: journal the intent with a
+ * fresh correlation id before any host effect, then replay it. When the
+ * journal cannot be written nothing is touched. An intent already pending is
+ * replayed instead of recording a second one.
+ */
+export function deliverQuotaStop(projectRoot: string, deps: QuotaStopDeps): Promise<QuotaStopResult> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): QuotaStopResult => ({ action: "busy" }),
+        async () => {
+            try {
+                const view = await deps.quotaStop.read(projectRoot)
+                if (!view.intent) {
+                    const found = await findLoopSession(projectRoot, deps)
+                    if (!found) return { action: "none" }
+                    const recorded = await deps.quotaStop.record(projectRoot, {
+                        generation: view.generation,
+                        id: deps.quotaStop.newId(),
+                        session: found.id,
+                    })
+                    if (recorded.action !== "recorded") return { action: "journal_unavailable" }
+                }
+            } catch (error) {
+                return { action: "journal_unavailable", error: logText(error) }
+            }
+            return replayQuotaStopLeased(projectRoot, deps)
+        },
+    )
+}
+
+/** Run a replay at a start or tick path; a failed replay is logged and never aborts the caller. */
+async function replayBeforeStart(projectRoot: string, deps: LoopSessionDeps): Promise<void> {
+    if (!deps.quotaStop) return
+    const result = await replayQuotaStopLeased(projectRoot, { ...deps, quotaStop: deps.quotaStop })
+    if (result.action !== "none" && result.action !== "retired" && result.action !== "dropped") {
+        deps.logError(`[oc-fleet] quota stop replay ${result.action}${result.error ? `: ${result.error}` : ""}`)
+    }
+}
+
+/** A session was retired by another path: its journaled intent is moot, so acknowledge it. */
+async function settleQuotaStop(
+    port: QuotaStopPort | undefined,
+    projectRoot: string,
+    session: string,
+    logError: (message: string) => void,
+) {
+    if (!port) return
+    try {
+        const view = await port.read(projectRoot)
+        if (view.intent?.session === session)
+            await port.ack(projectRoot, { generation: view.generation, id: view.intent.id })
+    } catch (error) {
+        logError(`[oc-fleet] could not settle the quota stop for ${sessionRef(session)}: ${logText(error, session)}`)
+    }
+}
+
 /** Narrow ports the server wires to the OpenCode session host. */
 export type LoopSessionDeps = {
+    /** Optional quota stop journal replayed at every loop start or tick. */
+    readonly quotaStop?: QuotaStopPort
+    /** Strict lookup for the session a quota stop names; see QuotaStopDeps.targetSession. */
+    targetSession(sessionID: string): Promise<LoopSessionInfo | undefined>
     /** Engine-owned single-owner lease that must be held before any loop session is created. */
     readonly lease: LoopLeasePort
     /** Resolve the root fleet session that must own the loop; undefined means none exists. */
@@ -392,7 +589,7 @@ export type LoopSessionDeps = {
     archiveSession(sessionID: string): Promise<void>
     /** The configured loop model; throws a clear config error when unset or invalid. */
     resolveModel(projectRoot: string): SessionModel
-    createSession(input: LoopSessionCreateInput): Promise<LoopSessionCreated>
+    createSession(input: LoopSessionCreateInput, projectRoot: string): Promise<LoopSessionCreated>
     /**
      * Record the model applied to a loop session and, when the caller applied
      * it, the all-role routing fingerprint that was actually applied.
@@ -466,6 +663,7 @@ async function ensureLoopSessionLeased(
     parentSessionID: string | undefined,
     deps: LoopSessionDeps,
 ): Promise<string> {
+    await replayBeforeStart(projectRoot, deps)
     const parent = await deps.resolveParent(projectRoot, parentSessionID)
     const ownsSession = (info: LoopSessionInfo) => info.location?.directory === projectRoot
 
@@ -517,7 +715,10 @@ async function ensureLoopSessionLeased(
     const model = deps.resolveModel(projectRoot)
     let created: LoopSessionCreated
     try {
-        created = await deps.createSession({ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: parent, model })
+        created = await deps.createSession(
+            { title: LOOP_TITLE, agent: LOOP_AGENT, parentID: parent, model },
+            projectRoot,
+        )
     } catch (error) {
         throw new Error(
             `Fleet loop sessions require agent ${LOOP_AGENT} and a parent fleet session: ${describeError(error)}. ` +
@@ -851,7 +1052,7 @@ export type LoopModelRecoveryDeps = LoopModelStatusDeps & {
     archiveSession(sessionID: string): Promise<void>
     rememberAppliedModel(projectRoot: string, model: SessionModel, appliedRouting?: string): Promise<void>
     rememberRoutingFingerprint(projectRoot: string, fingerprint: string): Promise<void>
-    createSession(input: LoopSessionCreateInput): Promise<LoopSessionCreated>
+    createSession(input: LoopSessionCreateInput, projectRoot: string): Promise<LoopSessionCreated>
     logError(message: string): void
 }
 
@@ -1070,12 +1271,15 @@ async function recoverLoopModelLeased(
 
     let created: LoopSessionCreated
     try {
-        created = await deps.createSession({
-            title: LOOP_TITLE,
-            agent: LOOP_AGENT,
-            parentID: parent,
-            model: configured,
-        })
+        created = await deps.createSession(
+            {
+                title: LOOP_TITLE,
+                agent: LOOP_AGENT,
+                parentID: parent,
+                model: configured,
+            },
+            projectRoot,
+        )
     } catch (error) {
         return noLiveLoop(describeError(error))
     }
@@ -1155,6 +1359,107 @@ async function recoverLoopModelLeased(
     }
 }
 
+/** The persisted replacement-candidate record the engine lifecycle holds. */
+export type LoopCandidateSnapshot = {
+    readonly candidate?: string | null
+    readonly placement?: string | null
+    readonly generation: number
+}
+
+/** Reply of the generation-fenced candidate clear. */
+export type LoopCandidateClearReply = {
+    readonly action: "cleared" | "stale" | "none"
+    readonly generation: number
+}
+
+/** Query port: reads the persisted candidate without writing anything. */
+export type LoopCandidateReader = {
+    readCandidate(projectRoot: string): Promise<LoopCandidateSnapshot>
+}
+
+/** Command port: clears the candidate only at the expected generation. */
+export type LoopCandidateWriter = {
+    clearCandidate(projectRoot: string, generation: number): Promise<LoopCandidateClearReply>
+}
+
+export type LoopCandidatePort = LoopCandidateReader & LoopCandidateWriter
+
+/** Ports candidate cleanup needs; the lease is held by the caller. */
+export type LoopCandidateDeps = LoopSessionLookupDeps & {
+    readonly candidates: LoopCandidatePort
+    archiveSession(sessionID: string): Promise<void>
+    logError(message: string): void
+}
+
+/**
+ * Clear the stored candidate when it still names `candidate`. The clear is
+ * fenced by the generation just read; a stale reply is re-read once and never
+ * forced, so a newer transition is never overwritten.
+ */
+export async function clearLoopCandidate(
+    projectRoot: string,
+    candidate: string,
+    deps: Pick<LoopCandidateDeps, "candidates">,
+): Promise<"cleared" | "none" | "stale"> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        const snapshot = await deps.candidates.readCandidate(projectRoot)
+        if (snapshot.candidate !== candidate) return "none"
+        const reply = await deps.candidates.clearCandidate(projectRoot, snapshot.generation)
+        if (reply.action !== "stale") return reply.action
+    }
+    return "stale"
+}
+
+export type LoopCandidateOutcome = {
+    readonly action: "none" | "committed" | "archived" | "retained" | "stale" | "busy"
+    readonly candidate?: string
+    readonly error?: string
+}
+
+/**
+ * Settle a stored replacement candidate under the loop lease. A candidate that
+ * is the tracked live loop session was committed, so only the record is
+ * cleared. Otherwise the candidate is archived (a session that no longer
+ * exists counts as archived) and the record is cleared only after the archive
+ * is confirmed; a failed archive keeps the record for the next retry. Never
+ * throws.
+ */
+export async function settleLoopCandidate(projectRoot: string, deps: LoopCandidateDeps): Promise<LoopCandidateOutcome> {
+    let candidate: string | null | undefined
+    try {
+        candidate = (await deps.candidates.readCandidate(projectRoot)).candidate
+        if (!candidate) return { action: "none" }
+        const tracked = await findLoopSession(projectRoot, deps)
+        let action: "committed" | "archived" = "committed"
+        if (tracked?.id !== candidate) {
+            action = "archived"
+            const info = await deps.sessionInfo(candidate).catch(() => undefined)
+            if (info) await deps.archiveSession(candidate)
+        }
+        const cleared = await clearLoopCandidate(projectRoot, candidate, deps)
+        return cleared === "stale" ? { action: "stale", candidate } : { action, candidate }
+    } catch (error) {
+        const ids = candidate ? [candidate] : []
+        deps.logError(
+            `[oc-fleet] replacement loop session ${candidate ? sessionRef(candidate) : "record"} is still pending cleanup: ${logText(error, ...ids)}`,
+        )
+        return { action: "retained", ...(candidate ? { candidate } : {}), error: describeError(error) }
+    }
+}
+
+/** Settle a retained candidate under the engine loop lease; reload and restart call this. */
+export function settleLoopCandidateLeased(
+    projectRoot: string,
+    deps: LoopCandidateDeps & { readonly lease: LoopLeasePort },
+): Promise<LoopCandidateOutcome> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): LoopCandidateOutcome => ({ action: "busy" }),
+        () => settleLoopCandidate(projectRoot, deps),
+    )
+}
+
 export type LoopRestartAction = "restarted" | "already_replaced" | "no_session" | "config-error" | "busy" | "failed"
 
 /** The engine's compare-and-swap verdict for one restart request. */
@@ -1195,7 +1500,10 @@ export type LoopRestartDeps = LoopSessionLookupDeps &
         | "createSession"
         | "logError"
     > & {
+        readonly quotaStop?: QuotaStopPort
         planRestart(input: { current?: string; expected?: string }): Promise<LoopRestartPlan>
+        /** Persisted replacement-candidate record: read to settle, cleared after a commit or confirmed archive. */
+        readonly candidates: LoopCandidatePort
     }
 
 /**
@@ -1295,6 +1603,15 @@ async function restartLoopSessionLeased(
             "open a Fleet session in this project and run fleet_loop_restart again.",
         )
     }
+    // A candidate retained by an earlier failed rollback is settled before a new
+    // one may be recorded; while it cannot be cleared the old loop stays as is.
+    const pending = await settleLoopCandidate(projectRoot, deps)
+    if (pending.action === "retained" || pending.action === "stale") {
+        return unchanged(
+            `the replacement candidate ${pending.candidate ?? "record"} from an earlier restart is still pending cleanup`,
+            "run fleet_loop_restart again once the candidate is archived.",
+        )
+    }
     // Retire first: the old loop is archived before any replacement exists, so a
     // failed archive can never leave two live loop sessions.
     try {
@@ -1308,6 +1625,7 @@ async function restartLoopSessionLeased(
             retirement_failed: true,
         }
     }
+    await settleQuotaStop(deps.quotaStop, projectRoot, found.id, deps.logError)
     const noLiveLoop = (error: string): LoopRestartResult => ({
         ok: false,
         action: "failed",
@@ -1318,24 +1636,41 @@ async function restartLoopSessionLeased(
             "The previous loop session was retired and no replacement is live; run fleet_tick to start one with empty context.",
     })
 
+    // Clearing is best effort: a record that stays is settled on the next reload or restart.
+    const dropCandidate = async (sessionID: string): Promise<void> => {
+        try {
+            await clearLoopCandidate(projectRoot, sessionID, deps)
+        } catch (error) {
+            deps.logError(
+                `[oc-fleet] could not clear the replacement candidate ${sessionRef(sessionID)}: ${logText(error, sessionID)}`,
+            )
+        }
+    }
+
     let created: LoopSessionCreated
     try {
-        created = await deps.createSession({
-            title: LOOP_TITLE,
-            agent: LOOP_AGENT,
-            parentID: parent,
-            model: configured,
-        })
+        created = await deps.createSession(
+            {
+                title: LOOP_TITLE,
+                agent: LOOP_AGENT,
+                parentID: parent,
+                model: configured,
+            },
+            projectRoot,
+        )
     } catch (error) {
         return noLiveLoop(describeError(error))
     }
     if (!created.parentID) {
+        let archived = false
         const refusal = await refuseParentlessLoopSession(created.id, {
             archive: async ({ sessionID }) => {
                 await deps.archiveSession(sessionID)
+                archived = true
             },
         })
         deps.logError(`[oc-fleet] ${redactSessionIds(refusal.message, created.id)}`)
+        if (archived) await dropCandidate(created.id)
         return noLiveLoop(refusal.message)
     }
 
@@ -1347,6 +1682,7 @@ async function restartLoopSessionLeased(
         try {
             await deps.archiveSession(created.id)
         } catch {
+            // Rollback failed: the candidate record stays so a reload or the next restart retries the archive.
             return {
                 ok: false,
                 action: "failed",
@@ -1357,8 +1693,11 @@ async function restartLoopSessionLeased(
                 next_step: `The loop uses session ${created.id}; fix the session storage failure and run fleet_models to confirm.`,
             }
         }
+        await dropCandidate(created.id)
         return noLiveLoop(`Tracking the replacement session ${created.id} failed: ${trackingError}.`)
     }
+    // Committed: the candidate is now the tracked loop session.
+    await dropCandidate(created.id)
 
     let prepareError: unknown
     try {

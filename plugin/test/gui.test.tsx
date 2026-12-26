@@ -1822,10 +1822,14 @@ describe("gui board rendering (state-based render tests)", () => {
         }
     })
 
-    it("renders no empty chip for a card with blank size and risk", async () => {
+    it.each([
+        ["blank", "  ", ""],
+        ["zero-width", "\u200b\ufeff", "\u2060"],
+        ["no-break space", "\u00a0", "\u00a0"],
+    ])("renders no empty chip for a card with %s size and risk", async (_label, risk, size) => {
         // Arrange
         const harness = boardHarness({
-            tasks: [boardTask({ id: "T-0001", status: "ready", risk: "  ", size: "" })],
+            tasks: [boardTask({ id: "T-0001", status: "ready", risk, size })],
         })
 
         // Act
@@ -1838,6 +1842,26 @@ describe("gui board rendering (state-based render tests)", () => {
             const top = idChip?.parentElement
             const chips = [...(top?.querySelectorAll("span") ?? [])].map((chip) => chip.textContent)
             expect(chips).toEqual(["T-0001", "P50"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders visible size and risk text without invisible characters", async () => {
+        // Arrange
+        const harness = boardHarness({
+            tasks: [boardTask({ id: "T-0001", status: "ready", risk: "risky\ufeff", size: "\u200bM" })],
+        })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            const idChip = [...mounted.container.querySelectorAll("span")].find((el) => el.textContent === "T-0001")
+            const chips = [...(idChip?.parentElement?.querySelectorAll("span") ?? [])].map((chip) => chip.textContent)
+            expect(chips).toEqual(["T-0001", "M", "risky", "P50"])
         } finally {
             mounted.dispose()
         }
@@ -2533,10 +2557,10 @@ describe("gui board column sorting (collaboration and state-based render tests)"
                 Array(SORTABLE_COLUMNS.length).fill("Priority"),
             )
             expect(SORTABLE_COLUMNS.map((title) => columnDirection(mounted.container, title))).toEqual(
-                Array(SORTABLE_COLUMNS.length).fill("↑"),
+                Array(SORTABLE_COLUMNS.length).fill("↓"),
             )
-            expectColumnOrder(mounted.container, "Ready", ["T-3002", "T-3001", "T-3003"])
-            expectColumnOrder(mounted.container, "Backlog", ["T-3102", "T-3101", "T-3103"])
+            expectColumnOrder(mounted.container, "Ready", ["T-3003", "T-3001", "T-3002"])
+            expectColumnOrder(mounted.container, "Backlog", ["T-3103", "T-3101", "T-3102"])
         } finally {
             mounted.dispose()
         }
@@ -2622,8 +2646,8 @@ describe("gui board column sorting (collaboration and state-based render tests)"
             // Assert
             expect(store.set).toHaveBeenLastCalledWith({
                 sync: true,
-                active: { key: "priority", direction: "asc" },
-                columns: columnsWith({ key: "priority", direction: "asc" }),
+                active: { key: "priority", direction: "desc" },
+                columns: columnsWith({ key: "priority", direction: "desc" }),
             })
         } finally {
             mounted.dispose()
@@ -2782,14 +2806,14 @@ describe("gui board column sorting (collaboration and state-based render tests)"
             await flush()
 
             // Assert
-            expectColumnOrder(mounted.container, "Ready", ["T-3002", "T-3001", "T-3003"])
+            expectColumnOrder(mounted.container, "Ready", ["T-3003", "T-3001", "T-3002"])
             expectColumnOrder(mounted.container, "Backlog", ["T-3102", "T-3103", "T-3101"])
             expect(store.set).toHaveBeenLastCalledWith({
                 sync: false,
-                active: { key: "priority", direction: "asc" },
+                active: { key: "priority", direction: "desc" },
                 columns: {
                     ...columnsWith({ key: "updated", direction: "desc" }),
-                    ready: { key: "priority", direction: "asc" },
+                    ready: { key: "priority", direction: "desc" },
                 },
             })
         } finally {
@@ -2850,10 +2874,10 @@ describe("gui board column sorting (collaboration and state-based render tests)"
                 title: "Sort Ready",
                 current: "default",
             })
-            expectColumnOrder(mounted.container, "Ready", ["T-3002", "T-3001", "T-3003"])
-            expectColumnOrder(mounted.container, "Backlog", ["T-3102", "T-3101", "T-3103"])
+            expectColumnOrder(mounted.container, "Ready", ["T-3003", "T-3001", "T-3002"])
+            expectColumnOrder(mounted.container, "Backlog", ["T-3103", "T-3101", "T-3102"])
             expect(columnSortLabel(mounted.container, "Ready")).toBe("Priority")
-            expect(columnDirection(mounted.container, "Ready")).toBe("↑")
+            expect(columnDirection(mounted.container, "Ready")).toBe("↓")
         } finally {
             mounted.dispose()
         }
