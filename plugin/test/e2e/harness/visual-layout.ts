@@ -16,6 +16,7 @@ export type VisualElement = {
     clientWidth: number
     scrollHeight: number
     clientHeight: number
+    scrollLeft?: number
     overflowX?: string
     overflowY?: string
     flexWrap?: string
@@ -62,6 +63,7 @@ export const GUI_GEOMETRY_EXPRESSION = `(() => {
       clientWidth: el.clientWidth,
       scrollHeight: el.scrollHeight,
       clientHeight: el.clientHeight,
+      scrollLeft: el.scrollLeft,
       overflowX: style.overflowX,
       overflowY: style.overflowY,
       flexWrap: style.flexWrap,
@@ -191,6 +193,44 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
             }
             if (index > 0 && column.rect.x <= rowColumns[index - 1].rect.x + tolerance) {
                 push("column-layout", column.key, "columns must be ordered left to right")
+            }
+        }
+    }
+
+    if (columnRow && rowColumns.length > 0 && Math.abs(columnRow.scrollLeft ?? 0) <= tolerance) {
+        const boxLeft = columnRow.rect.x
+        const boxWidth = columnRow.clientWidth > 0 ? columnRow.clientWidth : columnRow.rect.width
+        const boxRight = boxLeft + boxWidth
+        for (const column of rowColumns) {
+            if (column.rect.x >= boxRight - tolerance) continue
+            if (column.rect.x < boxLeft - tolerance || right(column.rect) > boxRight + tolerance) {
+                push(
+                    "partial-lane",
+                    column.key,
+                    `initially visible column spans ${column.rect.x}..${right(column.rect)} outside scroller client box ${boxLeft}..${boxRight}`,
+                )
+                continue
+            }
+            for (const element of geometry.elements) {
+                if (!ancestorKeys(elements, element).includes(column.key)) continue
+                if (element.rect.width <= 0 || element.rect.height <= 0) continue
+                if (
+                    element.rect.x < column.rect.x - tolerance ||
+                    right(element.rect) > right(column.rect) + tolerance
+                ) {
+                    push(
+                        "clipped-lane-content",
+                        element.key,
+                        "initially visible lane content extends outside its column",
+                    )
+                }
+                if (element.scrollWidth > element.clientWidth + tolerance) {
+                    push(
+                        "clipped-lane-content",
+                        element.key,
+                        "initially visible lane content overflows its box horizontally",
+                    )
+                }
             }
         }
     }

@@ -1249,7 +1249,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const rendered = subject.render(model, handlers)
 
             // Assert
-            assert.deepEqual(model.layout, { columnWidth: 289, gap: 12, width: 623 })
+            assert.deepEqual(model.layout, { columnWidth: 289, gap: 12, width: 623, visibleColumns: 2 })
             assert.equal(rendered.node.props.minW, 0)
             assert.equal(rendered.node.props.shrink, true)
             assert.equal(rendered.node.props.clip, true)
@@ -1298,6 +1298,8 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(title?.props.wrap, true)
             assert.equal(title?.props.shrink, true)
             assert.equal(title?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-scroll-cue")?.text, "Scroll sideways for more columns")
+            assert.equal(findUiNode(columns, "fleet-scroll-cue"), undefined)
         },
     },
     {
@@ -1312,7 +1314,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
 
             // Assert
             assert.equal(model.compact, true)
-            assert.deepEqual(model.layout, { columnWidth: 336, gap: 12, width: 360 })
+            assert.deepEqual(model.layout, { columnWidth: 336, gap: 12, width: 360, visibleColumns: 1 })
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, true)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, undefined)
             assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, 336)
@@ -1320,6 +1322,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.minW, 336)
             assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.shrink, false)
             assert.equal(rendered.node.props.pad, 12)
+            assert.equal(findUiNode(rendered.node, "fleet-scroll-cue")?.text, "Scroll sideways for more columns")
         },
     },
     {
@@ -1334,7 +1337,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
 
             // Assert
             assert.equal(model.compact, true)
-            assert.deepEqual(model.layout, { columnWidth: 463, gap: 12, width: 487 })
+            assert.deepEqual(model.layout, { columnWidth: 463, gap: 12, width: 487, visibleColumns: 1 })
             assert.equal(rendered.node.props.pad, 12)
             assert.equal(findUiNode(rendered.node, "fleet-column-ready")?.props.w, 463)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, true)
@@ -1351,7 +1354,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const rendered = subject.render(model, handlers)
 
             // Assert
-            assert.deepEqual(model.layout, { columnWidth: 293, gap: 12, width: 623 })
+            assert.deepEqual(model.layout, { columnWidth: 293, gap: 12, width: 623, visibleColumns: 2 })
             assert.equal(rendered.node.props.pad, 12)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, true)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, undefined)
@@ -1362,7 +1365,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
-        name: "uses fixed-width horizontal columns when no panel width is available for side panels",
+        name: "uses one full-width column and a visible sideways cue when no panel width is available for side panels",
         run(_t, subject) {
             // Arrange
             const { handlers } = createRecorder()
@@ -1371,17 +1374,22 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const rendered = subject.render(boardModel, handlers)
 
             // Assert
+            assert.deepEqual(boardModel.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, true)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, undefined)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.gap, 12)
-            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, 272)
-            assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, 272)
-            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.minW, 272)
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.minW, 0)
             assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.shrink, false)
+            assert.equal(findUiNode(rendered.node, "fleet-card-T-0001")?.props.focusable, true)
+            const columns = findUiNode(rendered.node, "fleet-columns")
+            assert.equal(findUiNode(rendered.node, "fleet-scroll-cue")?.text, "Scroll sideways for more columns")
+            assert.equal(findUiNode(columns, "fleet-scroll-cue"), undefined)
         },
     },
     {
-        name: "keeps popup dialog columns fixed-width in a horizontal scroll row",
+        name: "uses one full-width column and a visible sideways cue in the popup dialog",
         run(_t, subject) {
             // Arrange
             const { handlers } = createRecorder()
@@ -1394,8 +1402,13 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, true)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, undefined)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.gap, 12)
-            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, 272)
-            assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, 272)
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.shrink, false)
+            const columns = findUiNode(rendered.node, "fleet-columns")
+            assert.equal(findUiNode(rendered.node, "fleet-scroll-cue")?.text, "Scroll sideways for more columns")
+            assert.equal(findUiNode(columns, "fleet-scroll-cue"), undefined)
         },
     },
     {

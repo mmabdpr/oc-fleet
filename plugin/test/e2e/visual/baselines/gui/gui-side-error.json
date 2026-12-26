@@ -95,6 +95,7 @@
     "fleet-refresh",
     "fleet-retry",
     "fleet-run",
+    "fleet-scroll-cue",
     "fleet-search",
     "fleet-sort-backlog",
     "fleet-sort-blocked",

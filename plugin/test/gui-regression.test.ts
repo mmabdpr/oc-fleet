@@ -28,7 +28,7 @@ const modelModule = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-m
 const viewModule = loadPsychoscript<BoardViewModule>(psychoscriptPath("view.js"))
 const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
 
-type LayoutMode = { columnWidth: number; gap: number; width: number }
+type LayoutMode = { columnWidth: number | string; gap: number; width: number; visibleColumns: number }
 type RegressionModel = {
     layout: LayoutMode
     version: string
@@ -82,33 +82,59 @@ function boardState(overrides: Partial<BoardState> = {}): BoardState {
     }
 }
 
-test("regression: board model computes whole columns and a horizontal column row", () => {
+test("regression: board model fits two whole columns at the 623px side width", () => {
     // Arrange
     const state = boardState()
-    const inputs: Array<{
-        width?: number
-        placement: "side" | "mobile" | "popup"
-        expectedWidth: number
-        expectedColumnWidth: number
-    }> = [
-        { width: 623, placement: "side", expectedWidth: 623, expectedColumnWidth: 289 },
-        { width: 360, placement: "side", expectedWidth: 360, expectedColumnWidth: 336 },
-        { width: undefined, placement: "side", expectedWidth: 0, expectedColumnWidth: 272 },
-        { width: 500, placement: "mobile", expectedWidth: 500, expectedColumnWidth: 476 },
-        { width: undefined, placement: "popup", expectedWidth: 0, expectedColumnWidth: 272 },
-    ]
 
     // Act
-    const layouts = inputs.map(
-        ({ width, placement }) => regressionModel.boardModel({ ...state, width, placement }, 3).layout,
-    )
+    const projected = regressionModel.boardModel({ ...state, width: 623, placement: "side" }, 3)
 
     // Assert
-    for (let index = 0; index < inputs.length; index += 1) {
-        assert.equal(layouts[index].columnWidth, inputs[index].expectedColumnWidth)
-        assert.equal(layouts[index].gap, 12)
-        assert.equal(layouts[index].width, inputs[index].expectedWidth)
-    }
+    assert.deepEqual(projected.layout, { columnWidth: 289, gap: 12, width: 623, visibleColumns: 2 })
+})
+
+test("regression: board model fits one whole column at the 360px side width", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: 360, placement: "side" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: 336, gap: 12, width: 360, visibleColumns: 1 })
+})
+
+test("regression: board model uses one full-width column when the side width is absent", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: undefined, placement: "side" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
+})
+
+test("regression: board model fits one whole column at the 500px mobile width", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: 500, placement: "mobile" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: 476, gap: 12, width: 500, visibleColumns: 1 })
+})
+
+test("regression: board model uses one full-width column when the popup width is absent", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: undefined, placement: "popup" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
 })
 
 test("regression: board model restores the four semantic risk tones", () => {
@@ -194,7 +220,7 @@ test("regression: board row scrolls horizontally only and each column list scrol
     }
 })
 
-test("regression: board view falls back to fixed columns when layout geometry is absent", () => {
+test("regression: board view falls back to one full-width column when layout geometry is absent", () => {
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
@@ -206,7 +232,14 @@ test("regression: board view falls back to fixed columns when layout geometry is
 
     // Assert
     assert.equal(findUiNode(node, "fleet-columns")?.props.gap, 12)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 272)
+    for (const id of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]) {
+        const column = findUiNode(node, `fleet-column-${id}`)
+        assert.equal(column?.props.w, "full")
+        assert.equal(column?.props.minW, 0)
+        assert.equal(column?.props.shrink, false)
+    }
+    assert.equal(findUiNode(node, "fleet-scroll-cue")?.text, "Scroll sideways for more columns")
+    assert.equal(findUiNode(findUiNode(node, "fleet-columns"), "fleet-scroll-cue"), undefined)
 })
 
 test("regression: board rendering keeps task detail out of the board region", () => {

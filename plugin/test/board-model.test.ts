@@ -175,11 +175,12 @@ function sortedIds(tasks: BoardTask[], sort?: BoardSort): string[] {
     return model.sortTasks(tasks, sort).map((entry) => entry.id)
 }
 
-type LayoutGeometry = { columnsPerRow: number; columnWidth: number | string; gap: number; width: number }
+type LayoutGeometry = { visibleColumns: number; columnWidth: number | string; gap: number; width: number }
 type ColumnModel = ReturnType<BoardModelModule["boardModel"]>["columns"][number]
 type ExtendedColumn = ColumnModel & { error?: boolean; emptyText?: string }
 type ExtendedBoardModel = Omit<ReturnType<BoardModelModule["boardModel"]>, "columns"> & {
     columns: ExtendedColumn[]
+    scrollCue?: boolean
     loading?: boolean
     filterQuery?: string
     filterCountText?: string
@@ -2406,7 +2407,8 @@ test("boardModel projects two whole columns at the reported 623px side-panel wid
 
     // Assert
     assert.equal(projected.version, "2:3:623")
-    assert.deepEqual(projected.layout, { columnWidth: 289, gap: 12, width: 623 })
+    assert.deepEqual(projected.layout, { columnWidth: 289, gap: 12, width: 623, visibleColumns: 2 })
+    assert.equal(projected.scrollCue, true)
     const available = 623 - 2 * 16
     const wholeColumns = Math.floor((available + 12) / (289 + 12))
     assert.equal(wholeColumns, 2)
@@ -2424,7 +2426,7 @@ test("boardModel projects one whole column at the narrow 360px side-panel width"
     // Assert
     assert.equal(projected.version, "2:3:360")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnWidth: 336, gap: 12, width: 360 })
+    assert.deepEqual(projected.layout, { columnWidth: 336, gap: 12, width: 360, visibleColumns: 1 })
     const available = 360 - 2 * 12
     const wholeColumns = Math.floor((available + 12) / (336 + 12))
     assert.equal(wholeColumns, 1)
@@ -2441,7 +2443,7 @@ test("boardModel keeps compact-width columns just below the compact threshold", 
     // Assert
     assert.equal(projected.compact, true)
     assert.equal(projected.version, "2:3:487")
-    assert.deepEqual(projected.layout, { columnWidth: 463, gap: 12, width: 487 })
+    assert.deepEqual(projected.layout, { columnWidth: 463, gap: 12, width: 487, visibleColumns: 1 })
 })
 
 test("boardModel keeps non-compact columns at the compact threshold", () => {
@@ -2453,7 +2455,7 @@ test("boardModel keeps non-compact columns at the compact threshold", () => {
 
     // Assert
     assert.equal(projected.compact, false)
-    assert.deepEqual(projected.layout, { columnWidth: 456, gap: 12, width: 488 })
+    assert.deepEqual(projected.layout, { columnWidth: 456, gap: 12, width: 488, visibleColumns: 1 })
 })
 
 test("boardModel fits three whole columns in a wide side panel", () => {
@@ -2465,7 +2467,7 @@ test("boardModel fits three whole columns in a wide side panel", () => {
 
     // Assert
     assert.equal(projected.version, "2:3:900")
-    assert.deepEqual(projected.layout, { columnWidth: 281, gap: 12, width: 900 })
+    assert.deepEqual(projected.layout, { columnWidth: 281, gap: 12, width: 900, visibleColumns: 3 })
 })
 
 test("boardModel fits six whole columns in a very wide side panel", () => {
@@ -2477,7 +2479,8 @@ test("boardModel fits six whole columns in a very wide side panel", () => {
 
     // Assert
     assert.equal(projected.version, "2:3:2000")
-    assert.deepEqual(projected.layout, { columnWidth: 318, gap: 12, width: 2000 })
+    assert.deepEqual(projected.layout, { columnWidth: 318, gap: 12, width: 2000, visibleColumns: 6 })
+    assert.equal(projected.scrollCue, true)
 })
 
 test("boardModel keeps a positive column width for a tiny panel width", () => {
@@ -2490,7 +2493,7 @@ test("boardModel keeps a positive column width for a tiny panel width", () => {
     // Assert
     assert.equal(projected.version, "2:3:20")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnWidth: 1, gap: 12, width: 20 })
+    assert.deepEqual(projected.layout, { columnWidth: 1, gap: 12, width: 20, visibleColumns: 1 })
 })
 
 test("boardModel ignores a non-positive panel width and uses the unknown-width column", () => {
@@ -2502,7 +2505,7 @@ test("boardModel ignores a non-positive panel width and uses the unknown-width c
 
     // Assert
     assert.equal(projected.version, "2:3")
-    assert.deepEqual(projected.layout, { columnWidth: 272, gap: 12, width: 0 })
+    assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
 })
 
 test("boardModel uses the unknown-width column when panel width is absent", () => {
@@ -2514,7 +2517,8 @@ test("boardModel uses the unknown-width column when panel width is absent", () =
 
     // Assert
     assert.equal(projected.version, "2:3")
-    assert.deepEqual(projected.layout, { columnWidth: 272, gap: 12, width: 0 })
+    assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
+    assert.equal(projected.scrollCue, true)
 })
 
 test("boardModel fits two whole compact columns for mobile placement with a panel width", () => {
@@ -2527,7 +2531,7 @@ test("boardModel fits two whole compact columns for mobile placement with a pane
     // Assert
     assert.equal(projected.version, "2:3:623")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnWidth: 293, gap: 12, width: 623 })
+    assert.deepEqual(projected.layout, { columnWidth: 293, gap: 12, width: 623, visibleColumns: 2 })
 })
 
 test("boardModel uses the unknown-width column for popup placement without a dialog width", () => {
@@ -2541,7 +2545,7 @@ test("boardModel uses the unknown-width column for popup placement without a dia
     assert.equal(projected.version, "2:3")
     assert.equal(projected.placement, "popup")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnWidth: 272, gap: 12, width: 0 })
+    assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
 })
 
 const parityTasks = [

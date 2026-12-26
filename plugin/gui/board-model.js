@@ -995,13 +995,13 @@ function initialBoardState() {
 
 function boardLayout(state, placement) {
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
-    if (width === 0) return { columnWidth: COLUMN_WIDTH, gap: COLUMN_GAP, width }
+    if (width === 0) return { columnWidth: "full", gap: COLUMN_GAP, width, visibleColumns: 1 }
     const compact = placement === "mobile" || placement === "popup" || width < COMPACT_MAX_WIDTH
     const pad = compact ? COMPACT_PANEL_PAD : PANEL_PAD
     const available = Math.max(1, width - 2 * pad)
-    const columns = Math.max(1, Math.floor((available + COLUMN_GAP) / (COLUMN_WIDTH + COLUMN_GAP)))
-    const columnWidth = Math.max(1, Math.floor((available - (columns - 1) * COLUMN_GAP) / columns))
-    return { columnWidth, gap: COLUMN_GAP, width }
+    const visibleColumns = Math.max(1, Math.floor((available + COLUMN_GAP) / (COLUMN_WIDTH + COLUMN_GAP)))
+    const columnWidth = Math.max(1, Math.floor((available - (visibleColumns - 1) * COLUMN_GAP) / visibleColumns))
+    return { columnWidth, gap: COLUMN_GAP, width, visibleColumns }
 }
 
 function boardModel(state, signalVersion) {
@@ -1059,6 +1059,7 @@ function boardModel(state, signalVersion) {
         placement,
         compact,
         layout,
+        scrollCue: layout.visibleColumns < columns.length,
         directory: state.directory || "",
         sessionId: state.sessionId || "",
         phase: state.phase || "idle",

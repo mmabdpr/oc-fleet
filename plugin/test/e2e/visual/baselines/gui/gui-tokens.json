@@ -139,6 +139,7 @@
     "fleet-pause",
     "fleet-refresh",
     "fleet-run",
+    "fleet-scroll-cue",
     "fleet-search",
     "fleet-sort-backlog",
     "fleet-sort-blocked",

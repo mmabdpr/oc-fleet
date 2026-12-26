@@ -4,7 +4,7 @@
 // code renders only the projected board read model and forwards user events to
 // controller handlers; it never reads storage or mutates board state.
 
-const DEFAULT_LAYOUT = Object.freeze({ columnWidth: 272, gap: 12, width: 0 })
+const DEFAULT_LAYOUT = Object.freeze({ columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
 
 function layoutOf(model) {
     return model.layout || DEFAULT_LAYOUT
@@ -326,11 +326,12 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
         },
         children,
     )
+    const fullWidth = layout.columnWidth === "full"
     return ui.col(
         {
             key: `fleet-column-${column.id}`,
-            w: layout.columnWidth,
-            minW: layout.columnWidth,
+            w: fullWidth ? "full" : layout.columnWidth,
+            minW: fullWidth ? 0 : layout.columnWidth,
             h: "full",
             minH: 0,
             shrink: false,
@@ -856,6 +857,9 @@ function renderBoard(ui, view, model, handlers) {
         else if (model.rules) children.push(rulesNode(ui, view, model.rules, handlers))
         else {
             children.push(sortControlsRow(ui, view, model, handlers))
+            if (model.scrollCue) {
+                children.push(txt(ui, "fleet-scroll-cue", "Scroll sideways for more columns", 11, "text-weak"))
+            }
             children.push(columnsNode(ui, view, model, handlers))
         }
         const pad = model.compact ? 12 : 16

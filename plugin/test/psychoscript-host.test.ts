@@ -1636,7 +1636,7 @@ test("keeps the loop and orchestrator actions out of the toolbar when the Fleet 
     assert.equal(findUiNode(node, "fleet-open-orchestrator"), undefined)
 })
 
-test("the popup dialog renderer keeps compact fixed-width columns in a horizontal row", async () => {
+test("the popup dialog renderer keeps compact full-width columns in a horizontal row", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [] })
     const { task, dialog, command } = startPlugin(fixture)
@@ -1654,8 +1654,13 @@ test("the popup dialog renderer keeps compact fixed-width columns in a horizonta
     assert.equal(node?.props.pad, 12)
     assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, undefined)
     assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, true)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 272)
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 272)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, "full")
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.minW, 0)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.shrink, false)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, "full")
+    const columns = findUiNode(node, "fleet-columns")
+    assert.equal(findUiNode(node, "fleet-scroll-cue")?.text, "Scroll sideways for more columns")
+    assert.equal(findUiNode(columns, "fleet-scroll-cue"), undefined)
 })
 
 test("the popup dialog renderer falls back to an empty session when data is missing", () => {

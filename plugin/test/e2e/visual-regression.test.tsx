@@ -400,7 +400,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the 500px mobile placement with fixed-width horizontally scrollable columns",
+        "captures the 500px mobile placement with whole horizontally scrollable columns",
         async () => {
             // Arrange
             const url = `${populatedServer.url}/?mode=side&width=500&placement=mobile`

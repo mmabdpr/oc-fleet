@@ -43,7 +43,16 @@ type ColumnProbe = {
     scrollTop: number
     documentScrollHeight: number
     windowInnerHeight: number
+    rowScrollLeft: number
     columns: Array<{ key: string; x: number; y: number; width: number; height: number }>
+    scrollCue: {
+        text: string
+        insideScroller: boolean
+        width: number
+        height: number
+        top: number
+        bottom: number
+    } | null
     geometry: ShortWindowGeometry
     layout: VisualGeometry
 }
@@ -167,6 +176,8 @@ const COLUMN_LAYOUT_PROBE = `(() => {
       const rect = el.getBoundingClientRect()
       return { key: el.dataset.key, x: rect.x, y: rect.y, width: rect.width, height: rect.height }
     })
+  const cue = document.querySelector('[data-key="fleet-scroll-cue"]')
+  const cueRect = cue ? cue.getBoundingClientRect() : null
   return {
     overflowX: style.overflowX,
     flexWrap: style.flexWrap,
@@ -178,7 +189,16 @@ const COLUMN_LAYOUT_PROBE = `(() => {
     scrollTop: row.scrollTop,
     documentScrollHeight: document.documentElement.scrollHeight,
     windowInnerHeight: window.innerHeight,
+    rowScrollLeft: row.scrollLeft,
     columns,
+    scrollCue: cue && cueRect ? {
+      text: (cue.textContent || "").trim(),
+      insideScroller: row.contains(cue),
+      width: cueRect.width,
+      height: cueRect.height,
+      top: cueRect.top,
+      bottom: cueRect.bottom
+    } : null,
     geometry,
     layout: ${GUI_GEOMETRY_EXPRESSION}
   }
@@ -194,6 +214,38 @@ async function openPanel(host: DesktopGuiHost, url: string): Promise<void> {
     await host.waitForKey("fleet-title")
     await host.waitForKey("fleet-card-T-0101")
 }
+
+function initialLaneBounds(probe: ColumnProbe): {
+    left: number
+    right: number
+    visible: ColumnProbe["columns"]
+    partial: ColumnProbe["columns"]
+    offscreen: ColumnProbe["columns"]
+} {
+    const row = probe.layout.elements.find((element) => element.key === "fleet-columns")
+    if (!row) throw new Error("fleet-columns geometry is missing")
+    const left = row.rect.x
+    const right = left + (row.clientWidth > 0 ? row.clientWidth : row.rect.width)
+    const visible = probe.columns.filter((column) => column.x < right - 1)
+    const partial = visible.filter((column) => column.x < left - 1 || column.x + column.width > right + 1)
+    const offscreen = probe.columns.filter((column) => column.x >= right - 1)
+    return { left, right, visible, partial, offscreen }
+}
+
+const REACH_FINAL_LANE = `(() => {
+  const row = document.querySelector('[data-key="fleet-columns"]')
+  const box = row.getBoundingClientRect()
+  row.scrollLeft = row.scrollWidth
+  const cancelled = document.querySelector('[data-key="fleet-column-cancelled"]').getBoundingClientRect()
+  return {
+    scrollLeft: row.scrollLeft,
+    maxScroll: row.scrollWidth - row.clientWidth,
+    boxLeft: box.x,
+    boxRight: box.x + row.clientWidth,
+    cancelledLeft: cancelled.x,
+    cancelledRight: cancelled.right
+  }
+})()`
 
 const LONG_DONE_CARDS = 30
 
@@ -269,6 +321,15 @@ describe(
             for (let index = 1; index < probe.columns.length; index += 1) {
                 expect(probe.columns[index].x).toBeGreaterThan(probe.columns[index - 1].x)
             }
+            expect(probe.rowScrollLeft).toBe(0)
+            const lanes = initialLaneBounds(probe)
+            expect(lanes.partial).toEqual([])
+            expect(lanes.visible).toHaveLength(2)
+            for (const column of lanes.visible) {
+                expect(column.x).toBeGreaterThanOrEqual(lanes.left - 1)
+                expect(column.x + column.width).toBeLessThanOrEqual(lanes.right + 1)
+            }
+            expect(lanes.offscreen.length).toBeGreaterThan(0)
             expect(analyzeGuiLayout(probe.layout)).toEqual([])
         })
 
@@ -291,17 +352,59 @@ describe(
                 expect(probe.scrollHeight, diagnostic).toBeLessThanOrEqual(probe.clientHeight)
                 expect(probe.scrollTop, diagnostic).toBe(0)
                 expect(probe.columns, diagnostic).toHaveLength(7)
-                const expectedWidth = mode === "side" ? 289 : 272
                 for (const column of probe.columns) {
                     expect(column.height, diagnostic).toBeGreaterThan(0)
-                    expect(Math.round(column.width), diagnostic).toBe(expectedWidth)
+                    if (mode === "side") {
+                        expect(Math.round(column.width), diagnostic).toBe(289)
+                    } else {
+                        expect(Math.abs(Math.round(column.width) - probe.clientWidth), diagnostic).toBeLessThanOrEqual(
+                            1,
+                        )
+                    }
                 }
                 const tops = new Set(probe.columns.map((column) => Math.round(column.y)))
                 expect(tops.size, diagnostic).toBe(1)
                 const lefts = probe.columns.map((column) => column.x)
                 expect(lefts, diagnostic).toEqual([...lefts].sort((a, b) => a - b))
                 expect(new Set(lefts).size, diagnostic).toBe(lefts.length)
+                const lanes = initialLaneBounds(probe)
+                expect(lanes.partial, diagnostic).toEqual([])
+                expect(lanes.visible, diagnostic).toHaveLength(mode === "side" ? 2 : 1)
+                for (const column of lanes.visible) {
+                    expect(column.x, diagnostic).toBeGreaterThanOrEqual(lanes.left - 1)
+                    expect(column.x + column.width, diagnostic).toBeLessThanOrEqual(lanes.right + 1)
+                }
+                expect(lanes.offscreen.length, diagnostic).toBeGreaterThan(0)
+                expect(probe.scrollCue, diagnostic).not.toBeNull()
+                expect(probe.scrollCue?.text, diagnostic).toBe("Scroll sideways for more columns")
+                expect(probe.scrollCue?.insideScroller, diagnostic).toBe(false)
+                expect(probe.scrollCue?.width ?? 0, diagnostic).toBeGreaterThan(0)
+                expect(probe.scrollCue?.height ?? 0, diagnostic).toBeGreaterThan(0)
+                expect(probe.scrollCue?.top ?? -1, diagnostic).toBeGreaterThanOrEqual(0)
+                expect(probe.scrollCue?.bottom ?? 0, diagnostic).toBeLessThanOrEqual(probe.windowInnerHeight)
                 expect(analyzeGuiLayout(probe.layout), diagnostic).toEqual([])
+            })
+
+            it(`scrolls sideways to reach the final lane in the ${mode} layout`, async () => {
+                // Arrange
+                await openPanel(host, `${populatedServer.url}/?mode=${mode}`)
+
+                // Act
+                const reached = await host.evaluate<{
+                    scrollLeft: number
+                    maxScroll: number
+                    boxLeft: number
+                    boxRight: number
+                    cancelledLeft: number
+                    cancelledRight: number
+                }>(REACH_FINAL_LANE)
+
+                // Assert
+                expect(reached.maxScroll).toBeGreaterThan(0)
+                expect(reached.scrollLeft).toBeGreaterThan(0)
+                expect(Math.abs(reached.scrollLeft - reached.maxScroll)).toBeLessThanOrEqual(1)
+                expect(reached.cancelledLeft).toBeGreaterThanOrEqual(reached.boxLeft - 1)
+                expect(reached.cancelledRight).toBeLessThanOrEqual(reached.boxRight + 1)
             })
 
             it(`wheels only the long column's cards and keeps headers in view in the ${mode} layout`, async () => {

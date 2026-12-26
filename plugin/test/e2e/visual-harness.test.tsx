@@ -370,6 +370,137 @@ describe("GUI layout analyzer", () => {
         expect(violations).toEqual([])
     })
 
+    it("reports an initially visible lane that peeks past the right edge of the scroller", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-column-ready" ? { ...entry, rect: { ...entry.rect, x: 500 } } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual(expect.objectContaining({ rule: "partial-lane", key: "fleet-column-ready" }))
+    })
+
+    it("reports an initially visible lane that peeks past the left edge of the scroller", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-column-backlog" ? { ...entry, rect: { ...entry.rect, x: 10 } } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual(
+            expect.objectContaining({ rule: "partial-lane", key: "fleet-column-backlog" }),
+        )
+    })
+
+    it("reports content in an initially visible lane that extends past its right column edge", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry(),
+            element("fleet-empty-backlog", "text", box(200, 100, 80, 20), "fleet-column-cards-backlog", {
+                text: "No tasks",
+            }),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "clipped-lane-content",
+            key: "fleet-empty-backlog",
+            message: "initially visible lane content extends outside its column",
+        })
+    })
+
+    it("reports content in an initially visible lane that extends past its left column edge", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry(),
+            element("fleet-empty-backlog", "text", box(5, 100, 10, 20), "fleet-column-cards-backlog", {
+                text: "No tasks",
+            }),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "clipped-lane-content",
+            key: "fleet-empty-backlog",
+            message: "initially visible lane content extends outside its column",
+        })
+    })
+
+    it("reports horizontally overflowing content in an initially visible lane", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry(),
+            element("fleet-empty-backlog", "text", box(29, 100, 100, 20), "fleet-column-cards-backlog", {
+                text: "A long clipped message",
+                scrollWidth: 200,
+                clientWidth: 100,
+            }),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "clipped-lane-content",
+            key: "fleet-empty-backlog",
+            message: "initially visible lane content overflows its box horizontally",
+        })
+    })
+
+    it("ignores zero-size elements inside an initially visible lane", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry(),
+            element("fleet-hidden-width", "col", box(29, 100, 0, 20), "fleet-column-cards-backlog"),
+            element("fleet-hidden-height", "col", box(29, 100, 20, 0), "fleet-column-cards-backlog"),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
+    it("skips initial-lane checks when the scroller has been scrolled sideways", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-columns" ? { ...entry, scrollLeft: 230 } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
+    it("uses the row rect width when the scroller client width is zero", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-columns" ? { ...entry, clientWidth: 0 } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
     it("reports document, viewport, container, and child horizontal overflow", () => {
         // Arrange
         const elements = [
