@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Task detail overlay: chips, label and value rows, description first, single header row. Terminal views reviewed with the tag chips and tag filters",
+  "note": "Per-column board scrolling: refreshed GUI/TUI screenshots and review manifest in selected VM",
   "entries": [
     {
       "path": "gui/design-tokens.json",
