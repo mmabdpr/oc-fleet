@@ -20,11 +20,13 @@ export type BoardDataPortOptions = {
     long?: boolean
     failModelRecover?: boolean
     failLoopRestart?: boolean
+    unreadableOverride?: boolean
 }
 
 export type WorkflowBoardPortOptions = {
     failModelRecover?: boolean
     failLoopRestart?: boolean
+    unreadableOverride?: boolean
 }
 
 export type BoardDataPort = {
@@ -231,7 +233,7 @@ const MODEL_SELECTION_CATALOG = ["p/a-model", "p/b-model", "p/c-model"]
 const MODEL_EFFORT_LEVELS = ["low", "medium", "high"]
 const MODEL_EFFORT_ROLES = ["primary", "secondary", "fallback", "architect"]
 
-export type ModelSelectionConflict = { role?: string; model?: string; source_path?: string }
+export type ModelSelectionConflict = { role?: string; model?: string; source_path?: string; error?: string }
 
 export type ModelSelectionRole = {
     role: string
@@ -257,7 +259,16 @@ const initialConflict: ModelSelectionConflict = {
     source_path: "global/opencode.jsonc",
 }
 
-function initialModelSelections(): ModelSelectionState {
+const unreadableConflict: ModelSelectionConflict = {
+    source_path: "global/opencode-unreadable.jsonc",
+    error: "permission denied",
+}
+
+function initialModelSelections(options: BoardDataPortOptions = {}): ModelSelectionState {
+    const conflicts: ModelSelectionConflict[] = [
+        { ...initialConflict },
+        ...(options.unreadableOverride === true ? [{ ...unreadableConflict }] : []),
+    ]
     return {
         roles: [
             { role: "fleet", model: "p/a-model", effort: null, source: "fleet config", conflicts: [] },
@@ -277,7 +288,7 @@ function initialModelSelections(): ModelSelectionState {
             { role: "secondary", model: "p/b-model", effort: "low", source: "fleet config", conflicts: [] },
             { role: "fallback", model: "p/c-model", effort: "low", source: "fleet config", conflicts: [] },
         ],
-        conflicts: [{ ...initialConflict }],
+        conflicts,
         effort_levels: [...MODEL_EFFORT_LEVELS],
         needs_recovery: true,
         recovery_hint:
@@ -743,7 +754,7 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
         [...initialAttachments].map(([taskId, items]) => [taskId, items.map((item) => ({ ...item }))]),
     )
     let addedAttachment = 0
-    const selections = initialModelSelections()
+    const selections = initialModelSelections(options)
     const attachmentList = (taskId: string): AttachmentMetadata[] => attachments.get(taskId) ?? []
     const detail = (task: BoardTask): BoardTask & AttachmentTask => {
         const items = attachmentList(task.id).map((item) => ({ ...item }))
@@ -855,7 +866,7 @@ export function createWorkflowBoardPort(
     } = {
         tasks: initialTasks,
         controls: { ticks: 0, paused: false, tickCalls: 0, pauseCalls: 0, resumeCalls: 0 },
-        modelSelections: initialModelSelections(),
+        modelSelections: initialModelSelections(options),
         calls: [],
         nextTask: 300,
     }

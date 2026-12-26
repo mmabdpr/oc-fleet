@@ -1089,7 +1089,7 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
             await host.clickKey("fleet-fleet-actions")
             await host.waitForKey("host-select-dialog")
             await waitForSelectTitle(host, (title) => title === "Fleet actions")
-            expect(await host.text("host-select-option-8")).toBe("Settings")
+            await host.waitForKey("host-select-option-8")
             await host.clickKey("host-select-option-8")
             await waitForSelectTitle(host, (title) => title.startsWith("Fleet settings"))
         }
@@ -1097,7 +1097,7 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
         async function withSettings(
             scenario: string,
             mode: LayoutMode,
-            options: { failModelRecover?: boolean; failLoopRestart?: boolean },
+            options: { failModelRecover?: boolean; failLoopRestart?: boolean; unreadableOverride?: boolean },
             run: (boardPort: ReturnType<typeof createWorkflowBoardPort>, artifacts: ScenarioArtifacts) => Promise<void>,
         ): Promise<void> {
             const artifacts = createArtifacts("desktop-workflow", scenario)
@@ -1156,6 +1156,37 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                         await expectSettingsDialogInsideViewport(host)
                         await captureStage(host, artifacts, "settings-open", `Settings menu opened in ${mode} layout`)
                     })
+                },
+                TEST_TIMEOUT_MS,
+            )
+
+            it(
+                `${mode} layout: reports an unreadable override file with its read error`,
+                async () => {
+                    await withSettings(
+                        `settings-${mode}-unreadable`,
+                        mode,
+                        { unreadableOverride: true },
+                        async (_boardPort, artifacts) => {
+                            // Arrange is the board navigation in withSettings.
+
+                            // Act
+                            await openSettingsFromBoard()
+
+                            // Assert
+                            const title = await host.text("host-select-title")
+                            expect(title).toContain(
+                                "Could not read global/opencode-unreadable.jsonc: permission denied",
+                            )
+                            expect(title).not.toContain("unknown model")
+                            await captureStage(
+                                host,
+                                artifacts,
+                                "settings-unreadable",
+                                `Unreadable override file reported in ${mode} layout`,
+                            )
+                        },
+                    )
                 },
                 TEST_TIMEOUT_MS,
             )

@@ -408,6 +408,7 @@ async function main() {
     const failureOptions = {
         failModelRecover: fail === "model_recover",
         failLoopRestart: fail === "loop_restart",
+        unreadableOverride: fail === "unreadable_config",
     }
     const workflowPort = statePath ? createWorkflowBoardPort(persistSnapshot, failureOptions) : undefined
     if (workflowPort) persistSnapshot(workflowPort.snapshot())

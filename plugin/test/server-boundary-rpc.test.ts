@@ -5104,14 +5104,12 @@ test("fleet_model_selections forwards the live loop model derived by the server"
     }
 })
 
-test("fleet_model_selections includes the variant and omits loop_model without a live loop", async () => {
+test("fleet_model_selections includes the variant", async () => {
     // Arrange
     const h = await loopModelHarness()
     try {
         liveLoop(h, CONFIGURED_LOOP_MODEL)
         h.setEngine("model_selections", () => SELECTIONS_VIEW)
-        await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
-        h.storage.values.clear()
 
         // Act
         await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
@@ -5119,7 +5117,26 @@ test("fleet_model_selections includes the variant and omits loop_model without a
         // Assert
         assert.deepEqual(
             selectionCalls(h).map((call) => call.params),
-            [{ loop_model: "provider-loop/loop-model#fast" }, {}],
+            [{ loop_model: "provider-loop/loop-model#fast" }],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_selections omits loop_model without a live loop", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setEngine("model_selections", () => SELECTIONS_VIEW)
+
+        // Act
+        await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            selectionCalls(h).map((call) => call.params),
+            [{}],
         )
     } finally {
         h.runCleanup()

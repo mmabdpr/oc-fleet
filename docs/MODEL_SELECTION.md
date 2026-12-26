@@ -75,12 +75,14 @@ GUI and the terminal board.
   "Fleet: Settings".
 - GUI: open the fleet command menu and choose "Settings".
 
-The view lists every role with its effective model, effort, and source. Choose
+The view lists every role with its effective model and effort. Choose
 a role, then pick a model from the dropdown (the models already configured, plus
 "Other model…" to type one) and, for roles that support it, an effort level.
 Global-override conflicts are shown with their full explanation and source file
 in the menu title; a conflicted role carries the compact `· override` marker,
-and when recovery is needed the menu offers `Model differs` with the full engine
+and an override file that cannot be read is shown as
+`Could not read <file>: <error>` for that file instead of an override line.
+When recovery is needed the menu offers `Model differs` with the full engine
 hint kept in the confirmation prompt. The view reports when the live Fleet loop
 needs recovery and offers a confirmation to run model recovery or a Fleet loop
 restart.

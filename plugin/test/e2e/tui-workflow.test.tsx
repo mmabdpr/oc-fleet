@@ -379,7 +379,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
         async function withTuiSettings(
             scenario: string,
             view: "panel" | "popup",
-            fail: "model_recover" | "loop_restart" | undefined,
+            fail: "model_recover" | "loop_restart" | "unreadable_config" | undefined,
             run: (context: TuiScenarioContext) => Promise<void>,
         ): Promise<void> {
             const previous = process.env.TUI_HOST_FAIL
@@ -428,6 +428,32 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                             expect(screen).toContain("Restart Fleet loop")
                             expect(screen).toContain("Global override for architect (p/x-model)")
                             expect(screen).not.toContain("Default")
+                        },
+                    )
+                },
+                TEST_TIMEOUT_MS,
+            )
+
+            it(
+                `${view} layout: reports an unreadable override file with its read error`,
+                async () => {
+                    await withTuiSettings(
+                        `settings-${view}-unreadable`,
+                        view,
+                        "unreadable_config",
+                        async ({ host, artifacts }) => {
+                            // Arrange is the registered /fleet settings command launch.
+
+                            // Act
+                            await host.waitForText("Could not read global/opencode-unreadable.jsonc:")
+
+                            // Assert
+                            const screen = host.text()
+                            expect(screen).toContain("Could not read global/opencode-unreadable.jsonc:")
+                            expect(screen).toContain("permission denied")
+                            expect(screen).not.toContain("unknown model")
+                            artifacts.write("settings-unreadable.txt", screen)
+                            artifacts.log("settings-unreadable", "Unreadable override file reported in Settings")
                         },
                     )
                 },
@@ -578,7 +604,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                             // Arrange
                             await clickText(host, "Model differs")
                             await host.waitForText("Loop recovery needed")
-                            expect(host.text()).toContain("Apply the configured models now?")
+                            await host.waitForText("Apply the configured models now?")
 
                             // Act
                             await clickText(host, "Recover")
@@ -648,7 +674,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                             // Arrange
                             await clickText(host, "Restart Fleet loop")
                             await host.waitForText("Restart loop")
-                            expect(host.text()).toContain("Replace the live Fleet loop with a fresh one?")
+                            await host.waitForText("Replace the live Fleet loop with a fresh one?")
 
                             // Act
                             await clickText(host, "Confirm")

@@ -1612,6 +1612,22 @@ describe("model selection fixture state (state-based unit tests)", () => {
         })
     })
 
+    it("reports an unreadable override file when unreadableOverride is set", () => {
+        // Arrange
+        const port = createBoardDataPort({ unreadableOverride: true })
+
+        // Act
+        const view = port.call("model_selections") as {
+            conflicts: Array<{ role?: string; model?: string; source_path?: string; error?: string }>
+        }
+
+        // Assert
+        expect(view.conflicts).toEqual([
+            { role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" },
+            { source_path: "global/opencode-unreadable.jsonc", error: "permission denied" },
+        ])
+    })
+
     it("exposes the initial model selections and recovery state in the workflow snapshot", () => {
         // Arrange
         const port = createWorkflowBoardPort()

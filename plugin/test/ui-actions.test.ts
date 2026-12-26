@@ -308,14 +308,6 @@ test("chooseFleetCommand routes every group and guards missing task and group", 
     await chooseFleetCommand(maintenance.api, undefined, "gui")
     assert.equal(maintenance.selectRecords[1].title, "Maintenance")
 
-    const settings = fakeApi({
-        selects: ["settings", undefined],
-        call: (method) => (method === "model_selections" ? { roles: [] } : undefined),
-    })
-    await chooseFleetCommand(settings.api, undefined, "gui")
-    assert.equal(settings.selectRecords[1].title, "Fleet settings")
-    assert.deepEqual(settings.calls, [{ method: "model_selections", params: undefined }])
-
     const sync = fakeApi({
         selects: ["sync", undefined],
         call: (method) => (method === "sync_status" ? syncStatus() : undefined),
@@ -339,6 +331,21 @@ test("chooseFleetCommand routes every group and guards missing task and group", 
     const cancelledAction = fakeApi({ selects: ["task", undefined] })
     await chooseFleetCommand(cancelledAction.api, current, "tui")
     assert.equal(cancelledAction.calls.length, 0)
+})
+
+test("chooseFleetCommand routes the settings group to Fleet settings", async () => {
+    // Arrange
+    const settings = fakeApi({
+        selects: ["settings", undefined],
+        call: (method) => (method === "model_selections" ? { roles: [] } : undefined),
+    })
+
+    // Act
+    await chooseFleetCommand(settings.api, undefined, "gui")
+
+    // Assert
+    assert.equal(settings.selectRecords[1].title, "Fleet settings")
+    assert.deepEqual(settings.calls, [{ method: "model_selections", params: undefined }])
 })
 
 test("runTaskAction forwards prompt and select values for editing commands", async () => {

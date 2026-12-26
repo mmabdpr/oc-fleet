@@ -1670,12 +1670,11 @@ function createBoardController(ports) {
     }
 
     function settingsConflictLines(state) {
-        return state.conflicts.map(
-            (conflict) =>
-                `Global override for ${conflict.role ?? "a role"} (${conflict.model ?? "unknown model"}) in ${
-                    conflict.source_path ?? "an unknown file"
-                } is ignored; the fleet config wins.`,
-        )
+        return state.conflicts.map((conflict) => {
+            const file = conflict.source_path ?? "an unknown file"
+            if (typeof conflict.error === "string") return `Could not read ${file}: ${conflict.error}`
+            return `Global override for ${conflict.role ?? "a role"} (${conflict.model ?? "unknown model"}) in ${file} is ignored; the fleet config wins.`
+        })
     }
 
     function settingsReply(value) {

@@ -14,7 +14,7 @@ export const EFFORT_ROLES: readonly string[] = ["primary", "secondary", "fallbac
 
 const OTHER_MODEL = "__other__"
 
-export type SettingsConflict = { role?: string; model?: string; source_path?: string }
+export type SettingsConflict = { role?: string; model?: string; source_path?: string; error?: string }
 
 export type SettingsRoleView = {
     role: string
@@ -102,12 +102,11 @@ export function roleLabel(role: SettingsState["roles"][number]): string {
 
 /** The conflicts report shown above the role list. */
 export function conflictLines(state: SettingsState): string[] {
-    return state.conflicts.map(
-        (conflict) =>
-            `Global override for ${conflict.role ?? "a role"} (${conflict.model ?? "unknown model"}) in ${
-                conflict.source_path ?? "an unknown file"
-            } is ignored; the fleet config wins.`,
-    )
+    return state.conflicts.map((conflict) => {
+        const file = conflict.source_path ?? "an unknown file"
+        if (typeof conflict.error === "string") return `Could not read ${file}: ${conflict.error}`
+        return `Global override for ${conflict.role ?? "a role"} (${conflict.model ?? "unknown model"}) in ${file} is ignored; the fleet config wins.`
+    })
 }
 
 function reason(error: unknown): string {

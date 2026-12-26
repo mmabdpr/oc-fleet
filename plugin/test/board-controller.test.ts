@@ -5622,6 +5622,25 @@ test("fleetActions opens settings with effective values, conflicts, and recovery
     assert.equal(recoverOption?.description, undefined)
 })
 
+test("fleetActions reports an unreadable override file with its read error", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: {
+            model_selections: {
+                ...SETTINGS_VIEW,
+                conflicts: [{ source_path: "global/opencode.jsonc", error: "invalid JSON" }],
+            },
+        },
+        selects: ["settings", null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.selects[1]?.title, "Fleet settings\nCould not read global/opencode.jsonc: invalid JSON")
+})
+
 test("settingsMenu requires a workspace before loading", async () => {
     // Arrange
     const harness = createBoardHarness({ selects: ["settings"] })

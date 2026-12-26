@@ -175,6 +175,22 @@ test("conflictLines names the role, model and source file, with fallbacks", () =
     ])
 })
 
+test("conflictLines reports an unreadable override file with its read error", () => {
+    // Arrange
+    const state = deriveSettingsState({
+        conflicts: [{ source_path: "/user/opencode.jsonc", error: "permission denied" }, { error: "invalid JSON" }],
+    })
+
+    // Act
+    const lines = conflictLines(state)
+
+    // Assert
+    assert.deepEqual(lines, [
+        "Could not read /user/opencode.jsonc: permission denied",
+        "Could not read an unknown file: invalid JSON",
+    ])
+})
+
 test("createSettingsPort reads model selections", async () => {
     // Arrange
     const { api, calls } = recordingApi()
@@ -251,6 +267,25 @@ test("settingsMenu lists every role and never writes when dismissed", async () =
         selects[0].options.map((option) => option.value),
         ["role:worker", "role:primary", "role:scout", "role:architect", "restart"],
     )
+})
+
+test("settingsMenu renders an unreadable override file as a read error, not an unknown model", async () => {
+    // Arrange
+    const { api, selects } = recordingApi({ selects: [undefined] })
+    const { port } = recordingPort({
+        views: [
+            {
+                ...VIEW,
+                conflicts: [{ source_path: "/user/opencode.jsonc", error: "permission denied" }],
+            },
+        ],
+    })
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.equal(selects[0].title, "Fleet settings\nCould not read /user/opencode.jsonc: permission denied")
 })
 
 test("saving a model for a role calls the engine operation exactly once", async () => {
