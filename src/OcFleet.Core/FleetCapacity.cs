@@ -60,7 +60,7 @@ public sealed record CapacitySnapshot
         {
             var fullRoot = Path.GetFullPath(root);
             ICapacityDrive? best = null;
-            foreach (var drive in host.GetDrives())
+            foreach (ICapacityDrive drive in host.GetDrives())
             {
                 if (!drive.IsReady)
                 {
@@ -68,7 +68,7 @@ public sealed record CapacitySnapshot
                 }
 
                 var name = drive.RootPath;
-                var comparison = host.IsWindows
+                StringComparison comparison = host.IsWindows
                     ? StringComparison.OrdinalIgnoreCase
                     : StringComparison.Ordinal;
                 if (!fullRoot.StartsWith(name, comparison))
@@ -108,7 +108,7 @@ public sealed record CapacitySnapshot
             return cached.Value;
         }
 
-        var result = git.ListPaths(root, 0, 60_000);
+        PathListing result = git.ListPaths(root, 0, 60_000);
         var trackedFiles = result.Count;
         WriteCache(
             cachePath,
@@ -135,7 +135,7 @@ public sealed record CapacitySnapshot
 
         try
         {
-            var cache = JsonSerializer.Deserialize<RepoScaleCache>(fileSystem.ReadAllText(path));
+            RepoScaleCache? cache = JsonSerializer.Deserialize<RepoScaleCache>(fileSystem.ReadAllText(path));
             if (cache is null
                 || !string.Equals(cache.Head, head, StringComparison.Ordinal)
                 || FleetTime.Parse(cache.CheckedAt) is not { } checkedAt
@@ -264,7 +264,7 @@ public static class FleetCapacity
         CapacitySnapshot snapshot,
         IEnumerable<TaskSize> activeSizes)
     {
-        var sizes = activeSizes.ToArray();
+        TaskSize[] sizes = activeSizes.ToArray();
         if (config.Wip.Doing > 0)
         {
             return new CapacityPlan

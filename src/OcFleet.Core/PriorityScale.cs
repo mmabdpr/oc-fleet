@@ -47,7 +47,7 @@ public static class PriorityScale
     {
         ArgumentNullException.ThrowIfNull(existing);
         var target = Clamp(targetPriority);
-        var sorted = existing
+        PriorityScaleEntry[] sorted = existing
             .Select(static entry => entry with { Priority = Clamp(entry.Priority) })
             .OrderByDescending(static entry => entry.Priority)
             .ThenBy(static entry => entry.CreatedAt, StringComparer.Ordinal)
@@ -56,7 +56,7 @@ public static class PriorityScale
         var priorities = new Dictionary<string, int>(sorted.Length, StringComparer.Ordinal);
         if (!IsHighPriority(target))
         {
-            foreach (var entry in sorted)
+            foreach (PriorityScaleEntry? entry in sorted)
             {
                 priorities[entry.Id] = entry.Priority;
             }
@@ -64,8 +64,8 @@ public static class PriorityScale
             return new PriorityScaleResult(target, priorities);
         }
 
-        var above = sorted.Where(entry => entry.Priority > target).ToArray();
-        var below = sorted.Where(entry => entry.Priority <= target).ToArray();
+        PriorityScaleEntry[] above = sorted.Where(entry => entry.Priority > target).ToArray();
+        PriorityScaleEntry[] below = sorted.Where(entry => entry.Priority <= target).ToArray();
         AllocateAbove(target, above, priorities);
         AllocateBelow(target, below, priorities);
         return new PriorityScaleResult(target, priorities);
@@ -81,12 +81,12 @@ public static class PriorityScale
             return;
         }
 
-        var groups = GroupBoundaries(entries);
+        List<(int Start, int Count)> groups = GroupBoundaries(entries);
         var floor = target + 1;
         var ceiling = Max;
         for (var index = 0; index < groups.Count; index++)
         {
-            var (start, count) = groups[index];
+            (int start, int count) = groups[index];
             var remainingGroups = groups.Count - index - 1;
             var top = Math.Min(entries[start].Priority, ceiling);
             var lowest = Math.Min(top, floor + remainingGroups);
@@ -115,11 +115,11 @@ public static class PriorityScale
             return;
         }
 
-        var groups = GroupBoundaries(entries);
+        List<(int Start, int Count)> groups = GroupBoundaries(entries);
         var cap = target - 1;
         for (var index = 0; index < groups.Count; index++)
         {
-            var (start, count) = groups[index];
+            (int start, int count) = groups[index];
             var remainingGroups = groups.Count - index - 1;
             var top = Math.Min(entries[start].Priority, cap);
             if (top < Min)

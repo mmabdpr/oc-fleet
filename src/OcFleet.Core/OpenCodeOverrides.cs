@@ -103,17 +103,17 @@ public sealed class OpenCodeOverrideReader(IFleetFileSystem files, Func<string, 
         {
             using var document = JsonDocument.Parse(files.ReadAllText(path), JsoncOptions);
             if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !document.RootElement.TryGetProperty("agent", out var agents) ||
+                !document.RootElement.TryGetProperty("agent", out JsonElement agents) ||
                 agents.ValueKind != JsonValueKind.Object)
             {
                 return;
             }
 
-            foreach (var (role, agent) in OpenCodeOverrideDetector.AgentIds)
+            foreach ((string? role, string? agent) in OpenCodeOverrideDetector.AgentIds)
             {
-                if (agents.TryGetProperty(agent, out var section) &&
+                if (agents.TryGetProperty(agent, out JsonElement section) &&
                     section.ValueKind == JsonValueKind.Object &&
-                    section.TryGetProperty("model", out var model) &&
+                    section.TryGetProperty("model", out JsonElement model) &&
                     model.ValueKind == JsonValueKind.String &&
                     model.GetString() is { Length: > 0 } value)
                 {
@@ -155,7 +155,7 @@ public static class OpenCodeOverrideDetector
             .Select(entry =>
             {
                 var effective = Configured(models, entry.Key);
-                var conflicts = effective is null
+                List<ModelOverrideConflict> conflicts = effective is null
                     ? []
                     : scan.Pins
                         .Where(pin => pin.Role == entry.Key && pin.Model != effective)

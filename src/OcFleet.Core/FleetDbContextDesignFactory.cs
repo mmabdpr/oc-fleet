@@ -8,7 +8,7 @@ public sealed class FleetDbContextDesignFactory : IDesignTimeDbContextFactory<Fl
 {
     public FleetDbContext CreateDbContext(string[] args)
     {
-        var options = new DbContextOptionsBuilder<FleetDbContext>()
+        DbContextOptions<FleetDbContext> options = new DbContextOptionsBuilder<FleetDbContext>()
             .UseSqlite("Data Source=:memory:")
             .Options;
         return new FleetDbContext(options);
