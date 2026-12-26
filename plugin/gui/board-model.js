@@ -603,7 +603,10 @@ function detailMetaGroups(task, currentId) {
             rows: [
                 row("head", "Head", truncateText(task.head_sha || "—")),
                 row("branch", "Branch", task.branch || "—"),
-                row("touches", "Touches", (task.touches || []).join(", ") || "—"),
+                {
+                    ...row("touches", "Touches", (task.touches || []).join(", ") || "—"),
+                    items: [...(task.touches || [])],
+                },
             ],
         },
         {
@@ -631,13 +634,43 @@ function detailTrail(history, current, tasks) {
     return ids.map((id) => taskLinkOf(tasks, id))
 }
 
+const CHECKPOINT_STAMP = /^\[(\d{4}-\d{2}-\d{2}T[\d:.]+Z)\]\s*(.*)$/
+
+function trimBlankLines(lines) {
+    const first = lines.findIndex((line) => line.trim() !== "")
+    if (first < 0) return []
+    const last = lines.findLastIndex((line) => line.trim() !== "")
+    return lines.slice(first, last + 1)
+}
+
+// A checkpoint is an append-only log: each entry opens with a bracketed
+// timestamp and runs until the next one. Text before the first stamp is kept as
+// an entry without a time.
+function checkpointEntries(checkpoint) {
+    const entries = [{ at: "", lines: [] }]
+    for (const line of String(checkpoint || "").split("\n")) {
+        const stamp = CHECKPOINT_STAMP.exec(line)
+        if (stamp) entries.push({ at: formatWhen(stamp[1]), lines: [stamp[2]] })
+        else entries[entries.length - 1].lines.push(line)
+    }
+    return entries
+        .map((entry) => ({ at: entry.at, lines: trimBlankLines(entry.lines) }))
+        .filter((entry) => entry.at !== "" || entry.lines.length > 0)
+}
+
+// The headline facts of a task, shown as chips. A blank value has no chip.
+function detailChips(task) {
+    return [
+        { id: "status", value: visibleText(task.status), color: statusTone(task.status) },
+        { id: "priority", value: Number.isFinite(task.priority) ? `P${task.priority}` : "", color: "text-base" },
+        { id: "size", value: visibleText(task.size), color: "text-base" },
+        { id: "risk", value: visibleText(task.risk), color: riskTone(visibleText(task.risk)) },
+    ].filter((chip) => chip.value !== "")
+}
+
 function detailSections(task, tasks) {
     const sections = []
     if (task.blocked_reason) sections.push({ key: "blocked", title: "Blocked reason", lines: [task.blocked_reason] })
-    if (task.acceptance)
-        sections.push({ key: "acceptance", title: "Acceptance criteria", lines: task.acceptance.split("\n") })
-    if (task.checkpoint)
-        sections.push({ key: "checkpoint", title: "Checkpoint", lines: String(task.checkpoint).split("\n") })
     if (task.body) sections.push({ key: "description", title: "Description", lines: task.body.split("\n") })
     if (task.deps && task.deps.length > 0) {
         sections.push({
@@ -682,6 +715,10 @@ function detailSections(task, tasks) {
     if (task.sync_reference) {
         sections.push({ key: "sync", title: "Remote sync", lines: [task.sync_reference] })
     }
+    if (task.acceptance)
+        sections.push({ key: "acceptance", title: "Acceptance criteria", lines: task.acceptance.split("\n") })
+    const entries = checkpointEntries(task.checkpoint)
+    if (entries.length > 0) sections.push({ key: "checkpoint", title: "Checkpoint timeline", entries })
     if (task.attachments && task.attachments.length > 0) {
         sections.push({ key: "attachments", title: "Attachments", lines: attachmentRows(task.attachments) })
     }
@@ -899,6 +936,7 @@ function detailModel(detail, tasks) {
         statusLine: task
             ? `${task.status} · P${task.priority} · ${visibleText(task.size) || "?"}/${visibleText(task.risk) || "?"}`
             : "",
+        chips: task ? detailChips(task) : [],
         reviewSummary: task ? detailReviewSummary(task) : "",
         riskColor: task ? riskColor(visibleText(task.risk)) : "text-base",
         riskTone: task ? riskTone(visibleText(task.risk)) : "text-base",

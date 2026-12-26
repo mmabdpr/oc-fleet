@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
-import { createWorkflowBoardPort, type WorkflowBoardSnapshot } from "./harness/board-data.ts"
+import { createRichDetailPort, createWorkflowBoardPort, type WorkflowBoardSnapshot } from "./harness/board-data.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
 
 // True external-boundary integration tests (R-0003): a real Chromium browser
@@ -123,6 +123,28 @@ async function applyFilter(host: DesktopGuiHost, query: string): Promise<void> {
     await waitForCards(host, "backlog", ["T-0102"])
 }
 
+type DetailGeometry = {
+    scrollTop: number
+    bodyBottom: number
+    descriptionBottom: number
+    lastAttachmentBottom: number
+    actionsBesideTitle: boolean
+}
+
+const DETAIL_GEOMETRY = `(() => {
+  const rect = (key) => document.querySelector('[data-key="' + key + '"]').getBoundingClientRect()
+  const body = document.querySelector('[data-key="fleet-detail-body"]')
+  const title = rect("fleet-detail-title")
+  const actions = ["fleet-detail-back", "fleet-detail-refresh", "fleet-detail-close"].map(rect)
+  return {
+    scrollTop: body.scrollTop,
+    bodyBottom: body.getBoundingClientRect().bottom,
+    descriptionBottom: rect("fleet-detail-line-description-0").bottom,
+    lastAttachmentBottom: rect("fleet-attachment-A-0102-2").bottom,
+    actionsBesideTitle: actions.every((action) => action.top < title.bottom && action.bottom > title.top && action.left >= title.right - 1),
+  }
+})()`
+
 describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     let host: DesktopGuiHost
 
@@ -199,14 +221,74 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                         (value) => value === "Backlog beta",
                     ),
                 ).toBe("Backlog beta")
-                expect(await host.text("fleet-detail-status")).toBe("backlog · P30 · S/standard")
+                expect(await host.text("fleet-detail-status")).toBe("backlog")
+                expect(await host.text("fleet-detail-chip-priority")).toBe("P30")
                 expect(await host.text("fleet-detail-line-acceptance-0")).toBe(
                     "Acceptance: verify isolated fixture workflow",
                 )
                 expect(await host.text("fleet-detail-line-description-0")).toBe("Workflow fixture task body")
-                expect(await host.text("fleet-detail-meta-4")).toBe("Owner: —")
+                expect(await host.text("fleet-detail-meta-label-4")).toBe("Owner")
+                expect(await host.text("fleet-detail-meta-value-4")).toBe("—")
                 expect(boardPort.snapshot().tasks.find((task) => task.id === "T-0102")?.status).toBe("backlog")
                 await captureStage(host, artifacts, "task-detail", "Task T-0102 detail opened from its card")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it.each([
+        { layout: "sidebar", mode: "side" },
+        { layout: "popup", mode: "popup" },
+        { layout: "inbox", mode: "inbox" },
+    ])(
+        "shows the description, header actions, and every section of a rich task in the $layout layout",
+        async ({ layout, mode }) => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", `rich-task-detail-${layout}`)
+            const server = await startPluginHostServer({ boardPort: createRichDetailPort() })
+            let failed = true
+            try {
+                await host.navigate(`${server.url}/?mode=${mode}`)
+                await host.waitForKey("host-command-open")
+                await host.clickKey("host-command-open")
+                await host.waitForKey("fleet-card-T-0102")
+
+                // Act
+                await host.clickKey("fleet-card-T-0102")
+                await host.waitForKey("fleet-detail-line-description-0")
+                await captureStage(host, artifacts, `task-detail-${layout}`, "Rich task detail as first opened")
+
+                // Assert
+                const onOpen = await host.evaluate<DetailGeometry>(DETAIL_GEOMETRY)
+                expect(onOpen.scrollTop).toBe(0)
+                expect(onOpen.descriptionBottom, "description is visible without scrolling").toBeLessThanOrEqual(
+                    onOpen.bodyBottom,
+                )
+                expect(onOpen.actionsBesideTitle, "Back, Refresh and Close share the title row").toBe(true)
+                expect(await host.text("fleet-detail-line-description-1")).toBe("Rich description second line")
+                expect(await host.text("fleet-detail-touch-1")).toContain("plugin/gui/board-model.js")
+                expect(await host.text("fleet-detail-checkpoint-time-0")).toBe("2026-01-02 03:04:05")
+                expect(await host.text("fleet-detail-checkpoint-time-2")).toBe("2026-01-02 05:06:07")
+                expect(await host.exists("fleet-detail-link-dependencies-1")).toBe(true)
+                expect(await host.text("fleet-detail-line-reviews-0")).toBe("APPROVE primary · Reads well")
+                expect(await host.text("fleet-attachment-name-A-0102-2")).toBe("notes.txt")
+
+                // Act
+                await host.wheelKey("fleet-detail-body", 100000)
+
+                // Assert
+                const scrolled = await waitUntil(
+                    () => host.evaluate<DetailGeometry>(DETAIL_GEOMETRY),
+                    (geometry) => geometry.lastAttachmentBottom <= geometry.bodyBottom + 1,
+                )
+                expect(scrolled.scrollTop).toBeGreaterThan(0)
                 failed = false
             } finally {
                 try {
