@@ -232,7 +232,7 @@ public sealed partial class EngineCoverageTests
     public void ConfigAcceptsANegativeThresholdAsDisabled()
     {
         // Arrange
-        var json = """{"loop_stall_minutes":-1}""";
+        const string json = """{"loop_stall_minutes":-1}""";
 
         // Act
         var config = FleetConfig.Parse(json, "config.json", TestFiles.FileSystem);

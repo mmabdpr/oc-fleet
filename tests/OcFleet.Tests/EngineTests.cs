@@ -5554,7 +5554,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var note = "ARCHITECT DECIDED tok\n" + ArchitectReplyValidatorTests.ValidDesign;
+        const string note = "ARCHITECT DECIDED tok\n" + ArchitectReplyValidatorTests.ValidDesign;
         JsonElement parameters = Parse(JsonSerializer.Serialize(new { id = "T-0001", note }));
 
         // Act
