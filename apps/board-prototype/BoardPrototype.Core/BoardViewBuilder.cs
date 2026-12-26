@@ -25,7 +25,7 @@ public static class BoardViewBuilder
         var filterQuery = filter ?? string.Empty;
         var trimmedFilter = filterQuery.Trim();
         var hasFilter = trimmedFilter.Length > 0;
-        var columns = snapshot.Columns
+        BoardColumnView[] columns = snapshot.Columns
             .Select(column => BuildColumn(column, sort, filter))
             .ToArray();
         var visibleCount = columns.Sum(static column => column.Count);
@@ -58,15 +58,15 @@ public static class BoardViewBuilder
         BoardSortState sort,
         string? filter)
     {
-        var effective = BoardSortModel.Effective(sort, column.Key);
-        var visible = BoardFilter.Cards(column.Cards, filter);
-        var sorted = BoardSortModel.SortCards(visible, effective);
+        BoardSort? effective = BoardSortModel.Effective(sort, column.Key);
+        IReadOnlyList<BoardCardSnapshot> visible = BoardFilter.Cards(column.Cards, filter);
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(visible, effective);
         var selectedKey = effective?.Key ?? BoardSortModel.DefaultChoice;
         var sortLabel = effective is null ? "Sort" : BoardSortModel.Label(effective.Key);
         var directionHint = effective is null
             ? string.Empty
             : BoardSortModel.DirectionHint(effective.Direction);
-        var options = BoardSortModel.ChoicesFor(column.Key)
+        BoardSortOptionView[] options = BoardSortModel.ChoicesFor(column.Key)
             .Select(choice => new BoardSortOptionView(
                 choice.Key,
                 choice.Label,
@@ -137,7 +137,18 @@ public static class BoardViewBuilder
 
     private static BoardTaskDetailView BuildDetail(BoardTaskDetailSnapshot detail)
     {
-        var fields = new[]
+        BoardDetailMetaGroupView[] metaGroups = BuildMetaGroups(detail);
+        List<BoardDetailSectionView> sections = [];
+        AddTextSections(sections, detail);
+        AddRelationSections(sections, detail);
+        AddHistorySections(sections, detail);
+        AddTrackingSections(sections, detail);
+        return new BoardTaskDetailView(detail.Id, detail.Status, detail.Title, metaGroups, sections);
+    }
+
+    private static BoardDetailMetaGroupView[] BuildMetaGroups(BoardTaskDetailSnapshot detail)
+    {
+        BoardDetailFieldView[] fields = new[]
         {
             new BoardDetailFieldView("Priority", $"P{detail.Priority.ToString(CultureInfo.InvariantCulture)}"),
             new BoardDetailFieldView("Size", ValueOrDash(detail.Size)),
@@ -155,15 +166,20 @@ public static class BoardViewBuilder
             new BoardDetailFieldView("Attempts", detail.Attempts.ToString(CultureInfo.InvariantCulture)),
             new BoardDetailFieldView("Remote reference", ValueOrDash(detail.SyncReference)),
         };
-        var metaGroups = new[]
+        BoardDetailMetaGroupView[] metaGroups = new[]
         {
             new BoardDetailMetaGroupView("task", "Task", fields[..6]),
             new BoardDetailMetaGroupView("timeline", "Timeline", fields[6..10]),
             new BoardDetailMetaGroupView("code", "Code", fields[10..13]),
             new BoardDetailMetaGroupView("tracking", "Tracking", fields[13..]),
         };
+        return metaGroups;
+    }
 
-        var sections = new List<BoardDetailSectionView>();
+    private static void AddTextSections(
+        List<BoardDetailSectionView> sections,
+        BoardTaskDetailSnapshot detail)
+    {
         if (!string.IsNullOrWhiteSpace(detail.BlockedReason))
         {
             sections.Add(new BoardDetailSectionView("blocked", "BLOCKED", [detail.BlockedReason]));
@@ -183,7 +199,12 @@ public static class BoardViewBuilder
         {
             sections.Add(new BoardDetailSectionView("description", "Description", [detail.Body]));
         }
+    }
 
+    private static void AddRelationSections(
+        List<BoardDetailSectionView> sections,
+        BoardTaskDetailSnapshot detail)
+    {
         if (detail.Attachments.Count > 0)
         {
             sections.Add(new BoardDetailSectionView(
@@ -213,25 +234,18 @@ public static class BoardViewBuilder
                     .Select(child => $"{child.Id} · {child.Status} · {child.Title}")
                     .ToArray()));
         }
+    }
 
+    private static void AddHistorySections(
+        List<BoardDetailSectionView> sections,
+        BoardTaskDetailSnapshot detail)
+    {
         if (detail.Reviews.Count > 0)
         {
-            var lines = new List<string>();
-            foreach (var review in detail.Reviews)
-            {
-                lines.Add(string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"{review.Verdict} · {review.ModelFamily} · {review.At} · {review.Summary}"));
-                if (!string.IsNullOrWhiteSpace(review.Findings))
-                {
-                    lines.Add("findings: " + review.Findings);
-                }
-            }
-
             sections.Add(new BoardDetailSectionView(
                 "reviews",
                 $"Reviews ({detail.Reviews.Count.ToString(CultureInfo.InvariantCulture)})",
-                lines));
+                ReviewLines(detail.Reviews)));
         }
 
         if (detail.Verifications.Count > 0)
@@ -243,7 +257,29 @@ public static class BoardViewBuilder
                     .Select(verification => $"{verification.Status} · {verification.At} · {verification.Evidence}")
                     .ToArray()));
         }
+    }
 
+    private static List<string> ReviewLines(IReadOnlyList<BoardReviewSnapshot> reviews)
+    {
+        List<string> lines = [];
+        foreach (BoardReviewSnapshot review in reviews)
+        {
+            lines.Add(string.Create(
+                CultureInfo.InvariantCulture,
+                $"{review.Verdict} · {review.ModelFamily} · {review.At} · {review.Summary}"));
+            if (!string.IsNullOrWhiteSpace(review.Findings))
+            {
+                lines.Add("findings: " + review.Findings);
+            }
+        }
+
+        return lines;
+    }
+
+    private static void AddTrackingSections(
+        List<BoardDetailSectionView> sections,
+        BoardTaskDetailSnapshot detail)
+    {
         if (detail.SyncReference is not null)
         {
             sections.Add(new BoardDetailSectionView("sync", "Remote sync", [ValueOrDash(detail.SyncReference)]));
@@ -270,14 +306,12 @@ public static class BoardViewBuilder
                     })
                     .ToArray()));
         }
-
-        return new BoardTaskDetailView(detail.Id, detail.Status, detail.Title, metaGroups, sections);
     }
 
     private static string HeadValue(string? headSha)
     {
         var value = ValueOrDash(headSha);
-        return value.Length <= 16 ? value : string.Concat(value.AsSpan(0, 15), "…");
+        return value.Length <= 16 ? value : $"{value.AsSpan(0, 15)}…";
     }
 
     private static IReadOnlyList<string> DeliveryLines(BoardDeliverySnapshot delivery)

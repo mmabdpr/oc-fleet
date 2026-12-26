@@ -38,7 +38,7 @@ public static class BoardSortModel
         "archived",
     ];
 
-    private static readonly IReadOnlyList<BoardSortChoice> AllChoices =
+    public static IReadOnlyList<BoardSortChoice> All { get; } =
     [
         new("default", "Default order", "Sort"),
         new("priority", "Priority", "P"),
@@ -51,7 +51,7 @@ public static class BoardSortModel
     ];
 
     private static readonly Dictionary<string, BoardSortChoice> ChoicesByKey =
-        AllChoices.ToDictionary(choice => choice.Key, StringComparer.Ordinal);
+        All.ToDictionary(choice => choice.Key, StringComparer.Ordinal);
 
     private static readonly Dictionary<string, string> ColumnTitles =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -76,8 +76,6 @@ public static class BoardSortModel
     private static readonly string[] CompletedColumnChoices =
         [DefaultChoice, "priority", "created", "updated", "completed", "started", "title", "size"];
 
-    public static IReadOnlyList<BoardSortChoice> All => AllChoices;
-
     public static BoardSortState Default()
     {
         var active = new BoardSort("updated", "desc");
@@ -91,7 +89,7 @@ public static class BoardSortModel
             "backlog" or "ready" => BacklogReadyChoices,
             "done" or "archived" => CompletedColumnChoices,
             "doing" or "review" or "blocked" or "cancelled" => ActiveColumnChoices,
-            _ => AllChoices.Select(choice => choice.Key).ToArray(),
+            _ => All.Select(choice => choice.Key).ToArray(),
         };
         return keys.Select(key => ChoicesByKey[key]).ToArray();
     }
@@ -181,13 +179,13 @@ public static class BoardSortModel
     public static BoardSortState Flip(BoardSortState state, string column)
     {
         ArgumentNullException.ThrowIfNull(state);
-        var current = Effective(state, column);
+        BoardSort? current = Effective(state, column);
         if (current is null)
         {
             return state;
         }
 
-        var flipped = current with { Direction = current.Direction == "asc" ? "desc" : "asc" };
+        BoardSort flipped = current with { Direction = current.Direction == "asc" ? "desc" : "asc" };
         return state.Sync
             ? state with { Active = flipped, Columns = SortedColumns(flipped, state.Columns) }
             : state with { Active = flipped, Columns = WithColumnSort(state.Columns, column, flipped) };
@@ -220,7 +218,7 @@ public static class BoardSortModel
         BoardSort? sort)
     {
         ArgumentNullException.ThrowIfNull(cards);
-        var copy = cards.ToArray();
+        BoardCardSnapshot[] copy = cards.ToArray();
         if (sort is null)
         {
             return copy;
@@ -240,7 +238,7 @@ public static class BoardSortModel
             columns[column] = sort;
         }
 
-        foreach (var pair in existing)
+        foreach (KeyValuePair<string, BoardSort> pair in existing)
         {
             columns[pair.Key] = sort;
         }
@@ -260,8 +258,8 @@ public static class BoardSortModel
 
     private static int CompareCards(BoardCardSnapshot left, BoardCardSnapshot right, BoardSort sort)
     {
-        var leftValue = Value(left, sort.Key);
-        var rightValue = Value(right, sort.Key);
+        SortValue leftValue = Value(left, sort.Key);
+        SortValue rightValue = Value(right, sort.Key);
         if (!leftValue.Present && !rightValue.Present)
         {
             return StringComparer.Ordinal.Compare(left.Id, right.Id);
@@ -365,5 +363,5 @@ public static class BoardFilter
     }
 
     private static bool FieldMatches(string? value, string normalized) =>
-        value is not null && value.ToLowerInvariant().Contains(normalized, StringComparison.Ordinal);
+        value?.ToLowerInvariant().Contains(normalized, StringComparison.Ordinal) is true;
 }

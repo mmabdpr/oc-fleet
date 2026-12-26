@@ -26,7 +26,7 @@ public static class BoardProjection
         ArgumentNullException.ThrowIfNull(status);
         ArgumentNullException.ThrowIfNull(tasks);
 
-        var columns = ColumnOrder
+        BoardColumnSnapshot[] columns = ColumnOrder
             .Select(column => new BoardColumnSnapshot(
                 column.Status.ToDb(),
                 column.Label,

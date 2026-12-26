@@ -37,30 +37,10 @@ public sealed class BoardClient(
     {
         try
         {
-            var next = snapshots.Read();
+            BoardSnapshot next = snapshots.Read();
             snapshot = next;
             error = null;
-            if (selectedTaskId is not null)
-            {
-                if (!ContainsTask(next, selectedTaskId))
-                {
-                    selectedTaskId = null;
-                    detail = null;
-                }
-                else
-                {
-                    try
-                    {
-                        detail = details.Read(selectedTaskId);
-                    }
-                    catch (Exception exception) when (exception is not OutOfMemoryException)
-                    {
-                        selectedTaskId = null;
-                        detail = null;
-                        error = AsReadFailure(exception).Message;
-                    }
-                }
-            }
+            RefreshSelectedDetail(next);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -135,9 +115,35 @@ public sealed class BoardClient(
 
     private BoardView Build()
     {
-        var current = snapshot
+        BoardSnapshot current = snapshot
             ?? throw new InvalidOperationException("the board has not been loaded");
         return BoardViewBuilder.Build(current, sort, filter, detail, error);
+    }
+
+    private void RefreshSelectedDetail(BoardSnapshot next)
+    {
+        if (selectedTaskId is null)
+        {
+            return;
+        }
+
+        if (!ContainsTask(next, selectedTaskId))
+        {
+            selectedTaskId = null;
+            detail = null;
+            return;
+        }
+
+        try
+        {
+            detail = details.Read(selectedTaskId);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            selectedTaskId = null;
+            detail = null;
+            error = AsReadFailure(exception).Message;
+        }
     }
 
     private static bool ContainsTask(BoardSnapshot board, string taskId) =>
