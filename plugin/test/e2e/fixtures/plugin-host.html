@@ -48,6 +48,19 @@
         min-height: 0;
         overflow: hidden;
       }
+      /* Matches SHORT_VIEWPORT_HEIGHT (330) in the presentation regression tests.
+         A short window needs a definite height chain so the sidebar panel and
+         board dialog flex into the space below the command bar instead of
+         collapsing the board row. */
+      @media (max-height: 330px) {
+        [data-key="host-shell"] {
+          height: calc(100vh - 16px);
+        }
+        [data-key="host-panel"],
+        [data-key="host-dialog-board"] {
+          flex: 1 1 0;
+        }
+      }
       [data-key="host-dialog-task"] {
         position: fixed;
         inset: 0;
