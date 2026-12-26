@@ -136,6 +136,96 @@ public sealed class AgentPromptTests
             StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void RootAgentPromptsUsePathBasedDeclarationsForFleetAndExternalCode(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("in the fleet codebase or an external system", prompt, StringComparison.Ordinal);
+        Assert.Contains("For every task, fleet or external", prompt, StringComparison.Ordinal);
+        Assert.Contains("even when no new tests are added", prompt, StringComparison.Ordinal);
+        Assert.Contains("even when the production change adds no tests", prompt, StringComparison.Ordinal);
+        Assert.Contains("including a query-only change", prompt, StringComparison.Ordinal);
+        Assert.Contains("changes no read path, write path, or persistence", prompt, StringComparison.Ordinal);
+        Assert.Contains("a task that changes a read path, a write path, or persistence has its `CQRS:`", prompt, StringComparison.Ordinal);
+        Assert.Contains("a task that adds or changes production code or tests around an unowned boundary has its `Boundary:`", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("an external-system task", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("For a task that touches an external system", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("changes no state", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("external read/write path", prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void RootAgentPromptVerifierBriefHasSeparateCqrsAndBoundaryGuardrails(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        // Assert
+        Assert.Contains("\nCQRS GUARDRAIL:", prompt, StringComparison.Ordinal);
+        Assert.Contains("\nBOUNDARY GUARDRAIL:", prompt, StringComparison.Ordinal);
+        Assert.Contains("\nBOUNDARY TESTS:", prompt, StringComparison.Ordinal);
+        var normalized = NormalizeWhitespace(prompt);
+        Assert.Contains("run each named guardrail command (CQRS and boundary)", normalized, StringComparison.Ordinal);
+        Assert.Contains("missing, skipped, or failing guardrail is FAIL", normalized, StringComparison.Ordinal);
+        Assert.Contains("missing, skipped, failing, or excluded boundary test is FAIL", normalized, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    [InlineData("agents/fleet-verifier.md")]
+    public void RolePromptsHonorJustifiedOmissionsAndKeepRequiredTestsMandatory(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("`none — <reason>`", prompt, StringComparison.Ordinal);
+        Assert.Contains("`no new tests — <why>`", prompt, StringComparison.Ordinal);
+        Assert.Contains("needed by a port fake", prompt, StringComparison.Ordinal);
+        Assert.Contains("reviewer's acceptance", prompt, StringComparison.Ordinal);
+        Assert.Contains("declared or existing required test stays mandatory", prompt, StringComparison.Ordinal);
+        Assert.Contains("missing, skipped, failing, or excluded boundary test is FAIL", prompt, StringComparison.Ordinal);
+        Assert.Contains("Every declared test, guardrail, contract suite, and crash double must be present and green", prompt, StringComparison.Ordinal);
+        Assert.Contains("A contract suite omission is valid only as `none — <reason>` with a stated reason", prompt, StringComparison.Ordinal);
+        Assert.Contains("names a failure class clients rely on", prompt, StringComparison.Ordinal);
+        Assert.Contains("a reason cannot waive", prompt, StringComparison.Ordinal);
+        Assert.Contains("An omission without the required reason is FAIL", prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void RootAgentPromptReviewerBriefCarvesOutAcceptedOmissionsAndNamesBoundaryTestsPlaceholder(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("an accepted, justified omission is not S1", prompt, StringComparison.Ordinal);
+        Assert.Contains("the reviewer-accepted `none — <reason>` copied verbatim from the review", prompt, StringComparison.Ordinal);
+        Assert.Contains("BOUNDARY TESTS: <the required boundary test commands from the task's boundary declaration; otherwise the declaration's \"no new tests — <why>\"; \"not applicable — <reason>\" only when the task has no applicable boundary; never bare \"none\">", prompt, StringComparison.Ordinal);
+    }
+
     // Test kind: contract test of prompt text clients rely on.
 
     [Theory]
