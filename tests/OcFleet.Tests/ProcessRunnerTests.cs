@@ -25,12 +25,14 @@ public sealed class ProcessRunnerTests
     [Fact]
     public void RunCapturesStreamsExitCodeAndStartInfo()
     {
-        using var session = new FakeProcessSession(Encoding.UTF8.GetBytes("hello"), "warning", exitCode: 3);
-        var starter = new FakeProcessStarter(_ => session);
+        // Arrange
+        var starter = new FakeProcessStarter(Encoding.UTF8.GetBytes("hello"), "warning", exitCode: 3);
         var environment = new Dictionary<string, string?> { ["K"] = "V" };
 
+        // Act
         ProcessResult result = ProcessRunner.Run("tool", ["a", "b"], "/work", 5_000, environment, 1_000, starter);
 
+        // Assert
         Assert.Equal(3, result.ExitCode);
         Assert.Equal("hello", result.StdOut);
         Assert.Equal("warning", result.StdErr);
@@ -40,75 +42,94 @@ public sealed class ProcessRunnerTests
         Assert.Equal(Arguments, startInfo.ArgumentList);
         Assert.Equal("/work", startInfo.WorkingDirectory);
         Assert.Equal("V", startInfo.Environment["K"]);
+        FakeProcessSession session = Assert.Single(starter.Sessions);
         Assert.Equal(SuccessWaitCalls, session.WaitCalls);
-        Assert.True(session.Disposed);
+        Assert.Equal(1, session.DisposeCalls);
     }
 
     [Fact]
     public void RunCancelsProcessAfterTimeout()
     {
-        using var session = new FakeProcessSession(
+        // Arrange
+        var starter = new FakeProcessStarter(
             Encoding.UTF8.GetBytes("out"),
             "err",
             exitCode: 9,
             exitResults: [false, true]);
-        var starter = new FakeProcessStarter(_ => session);
 
+        // Act
         ProcessResult result = ProcessRunner.Run("tool", [], "/work", 250, null, 1_000, starter);
 
+        // Assert
         Assert.True(result.TimedOut);
         Assert.Equal(-1, result.ExitCode);
         Assert.Equal("out", result.StdOut);
         Assert.Equal("err", result.StdErr);
-        Assert.True(session.Killed);
+        FakeProcessSession session = Assert.Single(starter.Sessions);
+        Assert.Equal(1, session.KillCalls);
         Assert.Equal(TimeoutWaitCalls, session.WaitCalls);
+        Assert.Equal(1, session.DisposeCalls);
     }
 
     [Fact]
     public void RunIgnoresKillFailureAfterExit()
     {
-        using var session = new FakeProcessSession([], exitResults: [false]) { KillThrows = true };
-        var starter = new FakeProcessStarter(_ => session);
+        // Arrange
+        var starter = new FakeProcessStarter([], exitResults: [false]) { KillThrows = true };
 
+        // Act
         ProcessResult result = ProcessRunner.Run("tool", [], "/work", 250, null, 1_000, starter);
 
+        // Assert
         Assert.True(result.TimedOut);
-        Assert.True(session.Killed);
+        FakeProcessSession session = Assert.Single(starter.Sessions);
+        Assert.Equal(1, session.KillCalls);
+        Assert.Equal(1, session.DisposeCalls);
     }
 
     [Fact]
     public void RunReportsStartFailureAsFleetException()
     {
-        using var session = new FakeProcessSession([]) { StartResult = false };
+        // Arrange
+        var starter = new FakeProcessStarter([]) { StartResult = false };
 
+        // Act
         FleetException exception = Assert.Throws<FleetException>(
-            () => ProcessRunner.Run("missing-tool", [], "/work", 1_000, null, 1_000, new FakeProcessStarter(_ => session)));
+            () => ProcessRunner.Run("missing-tool", [], "/work", 1_000, null, 1_000, starter));
 
+        // Assert
         Assert.Equal("process_failed", exception.Code);
         Assert.Contains("cannot start missing-tool", exception.Message, StringComparison.Ordinal);
-        Assert.True(session.Disposed);
+        Assert.Equal(1, Assert.Single(starter.Sessions).DisposeCalls);
     }
 
     [Fact]
     public void RunWrapsStartExceptions()
     {
-        using var session = new FakeProcessSession([]) { StartThrows = true };
+        // Arrange
+        var starter = new FakeProcessStarter([]) { StartThrows = true };
 
+        // Act
         FleetException exception = Assert.Throws<FleetException>(
-            () => ProcessRunner.Run("broken", [], "/work", 1_000, null, 1_000, new FakeProcessStarter(_ => session)));
+            () => ProcessRunner.Run("broken", [], "/work", 1_000, null, 1_000, starter));
 
+        // Assert
         Assert.Equal("process_failed", exception.Code);
         Assert.Contains("cannot run broken: boom", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(1, Assert.Single(starter.Sessions).DisposeCalls);
     }
 
     [Fact]
     public void RunTruncatesOutputBeyondLimit()
     {
+        // Arrange
         var stdout = Encoding.UTF8.GetBytes(new string('a', 20_000));
-        var starter = new FakeProcessStarter(_ => new FakeProcessSession(stdout));
+        var starter = new FakeProcessStarter(stdout);
 
+        // Act
         ProcessResult result = ProcessRunner.Run("tool", [], "/work", 1_000, null, 4, starter);
 
+        // Assert
         Assert.Equal("aaaa\n… output truncated", result.StdOut);
     }
 
@@ -117,16 +138,19 @@ public sealed class ProcessRunnerTests
     [InlineData(true, "cmd.exe", "/c")]
     public void RunShellSelectsThePlatformShell(bool windows, string fileName, string flag)
     {
-        using var session = new FakeProcessSession(Encoding.UTF8.GetBytes("ok"));
-        var starter = new FakeProcessStarter(_ => session);
+        // Arrange
+        var starter = new FakeProcessStarter(Encoding.UTF8.GetBytes("ok"));
 
+        // Act
         ProcessResult result = ProcessRunner.RunShell("echo ok", "/work", 1_000, null, windows, starter);
 
+        // Assert
         Assert.Equal("ok", result.StdOut);
         ProcessStartInfo startInfo = Assert.Single(starter.StartInfos);
         Assert.Equal(fileName, startInfo.FileName);
         Assert.Equal(new[] { flag, "echo ok" }, startInfo.ArgumentList);
         Assert.Equal("/work", startInfo.WorkingDirectory);
+        Assert.Equal(1, Assert.Single(starter.Sessions).DisposeCalls);
     }
 
     [Fact]
@@ -184,91 +208,121 @@ public sealed class ProcessRunnerTests
     [Fact]
     public void ListPathsParsesDelimitedPathsAndSamplesWithinLimit()
     {
-        using var session = new FakeProcessSession(Encoding.UTF8.GetBytes("a.cs\0b.cs\0"));
-        var starter = new FakeProcessStarter(_ => session);
+        // Arrange
+        var starter = new FakeProcessStarter(Encoding.UTF8.GetBytes("a.cs\0b.cs\0"));
 
+        // Act
         PathListing listing = GitRunner.ListPaths("/repo", 1, 1_000, starter);
 
+        // Assert
         Assert.Equal(2, listing.Count);
         Assert.Equal(Sample, listing.Sample);
         ProcessStartInfo startInfo = Assert.Single(starter.StartInfos);
         Assert.Equal("git", startInfo.FileName);
         Assert.Equal(ListPathsArguments, startInfo.ArgumentList);
         Assert.Equal("/repo", startInfo.WorkingDirectory);
+        Assert.Equal(1, Assert.Single(starter.Sessions).DisposeCalls);
     }
 
     [Fact]
     public void ListPathsHandlesBufferedOverflowAndTrailingPath()
     {
+        // Arrange
         var bytes = new List<byte>();
         bytes.AddRange(Encoding.UTF8.GetBytes(new string('x', 200_000)));
         bytes.Add(0);
         bytes.AddRange(Encoding.UTF8.GetBytes("tail"));
-        using var session = new FakeProcessSession(bytes.ToArray());
-        var starter = new FakeProcessStarter(_ => session);
+        var starter = new FakeProcessStarter(bytes.ToArray());
 
+        // Act
         PathListing listing = GitRunner.ListPaths("/repo", 0, 1_000, starter);
 
+        // Assert
         Assert.Equal(2, listing.Count);
         Assert.Empty(listing.Sample);
+        Assert.Equal(1, Assert.Single(starter.Sessions).DisposeCalls);
     }
 
     [Fact]
     public void ListPathsHandlesEmptyOutput()
     {
-        PathListing listing = GitRunner.ListPaths("/repo", 2, 1_000, new FakeProcessStarter(_ => new FakeProcessSession([])));
+        // Arrange
+        var starter = new FakeProcessStarter();
 
+        // Act
+        PathListing listing = GitRunner.ListPaths("/repo", 2, 1_000, starter);
+
+        // Assert
         Assert.Equal(0, listing.Count);
         Assert.Empty(listing.Sample);
+        Assert.Equal(1, Assert.Single(starter.Sessions).DisposeCalls);
     }
 
     [Fact]
     public void ListPathsReportsGitFailure()
     {
-        using var session = new FakeProcessSession([], "fatal: boom", exitCode: 2);
+        // Arrange
+        var starter = new FakeProcessStarter([], "fatal: boom", exitCode: 2);
 
+        // Act
         FleetException exception = Assert.Throws<FleetException>(
-            () => GitRunner.ListPaths("/repo", 0, 1_000, new FakeProcessStarter(_ => session)));
+            () => GitRunner.ListPaths("/repo", 0, 1_000, starter));
 
+        // Assert
         Assert.Equal("git_failed", exception.Code);
         Assert.Contains("fatal: boom", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(1, Assert.Single(starter.Sessions).DisposeCalls);
     }
 
     [Fact]
     public void ListPathsReportsStartFailure()
     {
-        using var session = new FakeProcessSession([]) { StartResult = false };
+        // Arrange
+        var starter = new FakeProcessStarter([]) { StartResult = false };
 
+        // Act
         FleetException exception = Assert.Throws<FleetException>(
-            () => GitRunner.ListPaths("/repo", 0, 1_000, new FakeProcessStarter(_ => session)));
+            () => GitRunner.ListPaths("/repo", 0, 1_000, starter));
 
+        // Assert
         Assert.Equal("process_failed", exception.Code);
         Assert.Contains("cannot start git ls-files", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(1, Assert.Single(starter.Sessions).DisposeCalls);
     }
 
     [Fact]
     public void ListPathsReportsTimeout()
     {
-        using var session = new FakeProcessSession([], exitResults: [false]);
+        // Arrange
+        var starter = new FakeProcessStarter([], exitResults: [false]);
 
+        // Act
         FleetException exception = Assert.Throws<FleetException>(
-            () => GitRunner.ListPaths("/repo", 0, 1_000, new FakeProcessStarter(_ => session)));
+            () => GitRunner.ListPaths("/repo", 0, 1_000, starter));
 
+        // Assert
         Assert.Equal("process_failed", exception.Code);
         Assert.Contains("timed out", exception.Message, StringComparison.Ordinal);
-        Assert.True(session.Killed);
+        FakeProcessSession session = Assert.Single(starter.Sessions);
+        Assert.Equal(1, session.KillCalls);
+        Assert.Equal(1, session.DisposeCalls);
     }
 
     [Fact]
     public void ListPathsIgnoresKillFailureAfterExit()
     {
-        using var session = new FakeProcessSession([], exitResults: [false]) { KillThrows = true };
+        // Arrange
+        var starter = new FakeProcessStarter([], exitResults: [false]) { KillThrows = true };
 
+        // Act
         FleetException exception = Assert.Throws<FleetException>(
-            () => GitRunner.ListPaths("/repo", 0, 1_000, new FakeProcessStarter(_ => session)));
+            () => GitRunner.ListPaths("/repo", 0, 1_000, starter));
 
+        // Assert
         Assert.Equal("process_failed", exception.Code);
-        Assert.True(session.Killed);
+        FakeProcessSession session = Assert.Single(starter.Sessions);
+        Assert.Equal(1, session.KillCalls);
+        Assert.Equal(1, session.DisposeCalls);
     }
 
     [Fact]
@@ -373,14 +427,33 @@ public sealed class ProcessRunnerTests
         return path;
     }
 
-    private sealed class FakeProcessStarter(Func<ProcessStartInfo, IProcessSession> create) : IProcessStarter
+    private sealed class FakeProcessStarter(
+        byte[]? stdout = null,
+        string stderr = "",
+        int exitCode = 0,
+        bool[]? exitResults = null) : IProcessStarter
     {
         public List<ProcessStartInfo> StartInfos { get; } = [];
+
+        public List<FakeProcessSession> Sessions { get; } = [];
+
+        public bool StartResult { get; init; } = true;
+
+        public bool StartThrows { get; init; }
+
+        public bool KillThrows { get; init; }
 
         public IProcessSession Create(ProcessStartInfo startInfo)
         {
             StartInfos.Add(startInfo);
-            return create(startInfo);
+            var session = new FakeProcessSession(stdout ?? [], stderr, exitCode, exitResults)
+            {
+                StartResult = StartResult,
+                StartThrows = StartThrows,
+                KillThrows = KillThrows,
+            };
+            Sessions.Add(session);
+            return session;
         }
     }
 
@@ -402,9 +475,9 @@ public sealed class ProcessRunnerTests
 
         public bool KillThrows { get; init; }
 
-        public bool Killed { get; private set; }
+        public int KillCalls { get; private set; }
 
-        public bool Disposed { get; private set; }
+        public int DisposeCalls { get; private set; }
 
         public StreamReader Output { get; }
 
@@ -432,14 +505,14 @@ public sealed class ProcessRunnerTests
 
         public void Kill()
         {
-            Killed = true;
+            KillCalls++;
             if (KillThrows)
             {
                 throw new InvalidOperationException("already exited");
             }
         }
 
-        public void Dispose() => Disposed = true;
+        public void Dispose() => DisposeCalls++;
     }
 
     private sealed class TempGitRepo : IDisposable

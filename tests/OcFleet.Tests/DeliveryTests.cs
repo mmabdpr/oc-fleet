@@ -566,35 +566,20 @@ public sealed class DeliveryTests
     [Fact]
     public void RemoteFinishRequiresMergedDelivery()
     {
-        using var repo = new TestRepo();
-        GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://github.com/example/repo.git");
-        FleetBoard board = TestBoards.Open(repo.Root);
-        _ = board.AddTask(new AddTaskRequest
+        // Arrange
+        using var unmergedRepo = new TestRepo();
+        using var mergedRepo = new TestRepo();
+        (FleetBoard Board, FleetTask Task, string? Head) unmerged = ArrangeReviewedRemoteTask(unmergedRepo.Root, "remote");
+        (FleetBoard Board, FleetTask Task, string? Head) merged = ArrangeReviewedRemoteTask(mergedRepo.Root, "merged");
+        _ = new FleetDeliveries(mergedRepo.Root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
         {
-            Title = "remote delivery",
-            Acceptance = "done",
-            Touches = ["src/remote.cs"],
-            Ready = true,
-        });
-        FleetTask claimed = board.ClaimNext()!;
-        var head = Commit(claimed.Worktree!, "remote");
-        _ = board.Submit(claimed.Id, "ready", head);
-        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
-        FleetTask reviewed = board.GetTask(claimed.Id);
-        Assert.False(reviewed.CanFinish);
-
-        FleetException rejected = Assert.Throws<FleetException>(() => board.Finish(claimed.Id));
-        Assert.Equal("delivery_incomplete", rejected.Code);
-
-        _ = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
-        {
-            TaskId = claimed.Id,
-            Branch = claimed.Branch!,
+            TaskId = merged.Task.Id,
+            Branch = merged.Task.Branch!,
             Provider = "github",
             BaseBranch = "main",
             PullRequestNumber = 7,
             Url = "https://github.com/example/repo/pull/7",
-            HeadSha = head,
+            HeadSha = merged.Head,
             ChecksState = "success",
             ChecksTotal = 1,
             ChecksPassing = 1,
@@ -605,8 +590,27 @@ public sealed class DeliveryTests
             MergedAt = "2026-12-08T00:00:00Z",
             MergeSha = "merge-sha",
         });
+        var unmergedCanFinish = unmerged.Task.CanFinish;
 
-        FleetTask done = board.Finish(claimed.Id);
+        // Act
+        (FleetBoard Board, string TaskId)[] cases =
+        [
+            (unmerged.Board, unmerged.Task.Id),
+            (merged.Board, merged.Task.Id),
+        ];
+        List<(FleetTask? Result, Exception? Error)> outcomes = [];
+        foreach ((FleetBoard Board, string TaskId) finishCase in cases)
+        {
+            FleetTask? result = null;
+            Exception? error = Record.Exception(() => result = finishCase.Board.Finish(finishCase.TaskId));
+            outcomes.Add((result, error));
+        }
+
+        // Assert
+        Assert.False(unmergedCanFinish);
+        FleetException rejected = Assert.IsType<FleetException>(outcomes[0].Error);
+        Assert.Equal("delivery_incomplete", rejected.Code);
+        FleetTask done = Assert.IsType<FleetTask>(outcomes[1].Result);
         Assert.Equal(TaskStatus.Done, done.Status);
         Assert.Equal("2026-12-08T00:00:00Z", done.IntegratedAt);
         Assert.Equal("merge-sha", done.IntegrationSha);
@@ -691,6 +695,24 @@ public sealed class DeliveryTests
             CreatedAt = "2026-12-12T00:00:00Z",
             UpdatedAt = "2026-12-12T00:00:00Z",
         };
+
+    private static (FleetBoard Board, FleetTask Task, string? Head) ArrangeReviewedRemoteTask(string root, string name)
+    {
+        GitRunner.Ensure(root, "remote", "add", "origin", "https://github.com/example/repo.git");
+        FleetBoard board = TestBoards.Open(root);
+        _ = board.AddTask(new AddTaskRequest
+        {
+            Title = "remote delivery",
+            Acceptance = "done",
+            Touches = ["src/remote.cs"],
+            Ready = true,
+        });
+        FleetTask claimed = board.ClaimNext()!;
+        var head = Commit(claimed.Worktree!, name);
+        _ = board.Submit(claimed.Id, "ready", head);
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+        return (board, board.GetTask(claimed.Id), head);
+    }
 
     private static string? Commit(string worktree, string name)
     {

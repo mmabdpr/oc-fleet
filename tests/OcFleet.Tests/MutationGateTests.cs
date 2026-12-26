@@ -208,14 +208,13 @@ public sealed class MutationGateTests
     public void SelectorIgnoresOperatorsOutsideCode(string line)
     {
         // Arrange
-        MutationFileLines[] files = new[] { DiffFile("src/A.cs", (1, line)) };
+        MutationFileLines[] files = [DiffFile("src/A.cs", (1, line))];
 
         // Act
         MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
-        Assert.Empty(selection.Mutants);
-        Assert.Empty(selection.Files);
+        AssertNoMutations(selection);
     }
 
     // Test kind: state-based unit test.
@@ -229,14 +228,16 @@ public sealed class MutationGateTests
     public void SelectorIgnoresBareAngleBracketsWithoutWhitespaceOnBothSides(string line)
     {
         // Arrange
-        MutationFileLines[] files = [DiffFile("src/A.cs", (1, line))];
+        MutationFileLines[] files =
+        [
+            DiffFile("src/A.cs", (1, "var before = 1;"), (2, line), (3, "var after = 2;")),
+        ];
 
         // Act
         MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
-        Assert.Empty(selection.Mutants);
-        Assert.Empty(selection.Files);
+        AssertNoMutations(selection);
     }
 
     // Test kind: state-based unit test.
@@ -1260,20 +1261,48 @@ public sealed class MutationGateTests
     public void CleanupFailureFailsUnavailable()
     {
         // Arrange
-        var harness = new Harness(MutationGateMode.Fail, [DiffFile("src/A.cs", (2, "var a = x < y;"))]);
+        var git = new FakeGit(
+            new GitResult(0, string.Empty, string.Empty),
+            new GitResult(1, string.Empty, "remove failed"));
+        var files = new RecordingFileSystem();
+        var fixturePort = new GitWorktreeMutationFixture(git, files, "repo");
+        var root = string.Empty;
+        git.OnRun = arguments =>
+        {
+            if (arguments.Length == 5
+                && arguments[0] == "worktree"
+                && arguments[1] == "add")
+            {
+                root = arguments[3];
+                WriteFixtureFile(root, "src/A.cs", "line one\nvar a = x < y;\nline three\n");
+            }
+        };
+        var harness = new Harness(
+            MutationGateMode.Fail,
+            [DiffFile("src/A.cs", (2, "var a = x < y;"))],
+            fixturePort);
         harness.Process.TestResults.Enqueue(new MutationProcessResult(0, false));
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
-        harness.Fixtures.Fixture.DisposeException = new InvalidOperationException("remove failed");
+        try
+        {
+            // Act
+            FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
-        // Act
-        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
-
-        // Assert
-        Assert.Equal(MutationGateModes.Unavailable, error.Code);
-        Assert.Contains("clean up", error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("remove failed", error.Message, StringComparison.Ordinal);
-        Assert.Equal(1, harness.Fixtures.Fixture.Disposes);
-        Assert.Empty(harness.Reporter.Calls);
+            // Assert
+            Assert.Equal(MutationGateModes.Unavailable, error.Code);
+            Assert.Contains("clean up", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("remove failed", error.Message, StringComparison.Ordinal);
+            Assert.Equal(["build", "test", "build", "test"], harness.Process.Calls.Select(call => call.Kind));
+            Assert.Equal(3, git.Calls.Count);
+            Assert.Equal(["worktree", "add", "--detach", root, "abc123"], git.Calls[0].Arguments);
+            Assert.Equal(["worktree", "remove", "--force", root], git.Calls[1].Arguments);
+            Assert.Equal(["worktree", "prune"], git.Calls[2].Arguments);
+            Assert.Empty(harness.Reporter.Calls);
+        }
+        finally
+        {
+            DeleteFixtureRoot(root);
+        }
     }
 
     // Test kind: collaboration test.
@@ -2064,6 +2093,12 @@ public sealed class MutationGateTests
     private static MutationFileLines DiffFile(string path, params (int Number, string Text)[] lines) =>
         new(path, [.. lines.Select(line => new MutationLine(line.Number, line.Text))]);
 
+    private static void AssertNoMutations(MutationSelection selection)
+    {
+        Assert.Empty(selection.Mutants);
+        Assert.Empty(selection.Files);
+    }
+
     private static string WriteFixtureFile(string root, string relativePath, string content)
     {
         var path = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
@@ -2093,7 +2128,10 @@ public sealed class MutationGateTests
 
     private sealed class Harness
     {
-        public Harness(MutationGateMode mode, IReadOnlyList<MutationFileLines>? files)
+        public Harness(
+            MutationGateMode mode,
+            IReadOnlyList<MutationFileLines>? files,
+            IMutationFixturePort? fixturePort = null)
         {
             Clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
             Source = new FakeSource(mode);
@@ -2102,7 +2140,7 @@ public sealed class MutationGateTests
             Fixtures = new FakeFixturePort();
             Process = new FakeTestProcess(Clock);
             Reporter = new FakeReporter();
-            Gate = new MutationGate(Source, Diffs, Map, Fixtures, Process, Reporter, Clock);
+            Gate = new MutationGate(Source, Diffs, Map, fixturePort ?? Fixtures, Process, Reporter, Clock);
         }
 
         public TestClock Clock { get; }
@@ -2213,8 +2251,6 @@ public sealed class MutationGateTests
 
         public Exception? RestoreException { get; set; }
 
-        public Exception? DisposeException { get; set; }
-
         public List<(string File, int Line, string Text)> Applied { get; } = [];
 
         public int Restores { get; private set; }
@@ -2243,13 +2279,7 @@ public sealed class MutationGateTests
         public void Dispose()
         {
             Disposes++;
-            if (DisposeException is not null)
-            {
-                ThrowDisposeFailure(DisposeException);
-            }
         }
-
-        private static void ThrowDisposeFailure(Exception exception) => throw exception;
     }
 
     private sealed class FakeTestProcess(TestClock clock) : IMutationTestProcess
