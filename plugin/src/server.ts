@@ -644,7 +644,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return isLoopParentEligible(info, { projectRoot, loopIDs }) ? parentSessionID : undefined
     }
 
-    const coordinatorSession = async (
+    const orchestratorSession = async (
         projectRoot: string,
         loopIDs: ReadonlyArray<string>,
     ): Promise<string | undefined> => {
@@ -667,8 +667,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const resolveLoopParent = async (projectRoot: string, parentSessionID?: string): Promise<string | undefined> => {
         const loopIDs = await loopIDsFor(projectRoot)
         const explicit = await validParent(projectRoot, parentSessionID, loopIDs)
-        const coordinator = explicit ? undefined : await coordinatorSession(projectRoot, loopIDs)
-        return pickLoopParent(explicit, coordinator)
+        const orchestrator = explicit ? undefined : await orchestratorSession(projectRoot, loopIDs)
+        return pickLoopParent(explicit, orchestrator)
     }
 
     const prepareLoopSession = async (
@@ -687,7 +687,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             })
         } catch (error) {
             throw new Error(
-                `Fleet loop session cannot use agent ${LOOP_AGENT}: ${message(error)}. ` +
+                `Loop session cannot use agent ${LOOP_AGENT}: ${message(error)}. ` +
                     "Install agents/fleet-loop.md and reload OpenCode.",
                 { cause: error },
             )
@@ -705,10 +705,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         try {
             await enginePort(projectRoot).call("loop_fence", { session: sessionID }, projectRoot)
         } catch (error) {
-            throw new Error(
-                `Fleet loop session ${sessionID} cannot be fenced; refusing to replace it: ${message(error)}.`,
-                { cause: error },
-            )
+            throw new Error(`Loop session ${sessionID} cannot be fenced; refusing to replace it: ${message(error)}.`, {
+                cause: error,
+            })
         }
         retiredSessions.add(sessionID)
         // Abort only the slot this session owns; a replacement tick keeps its own.
@@ -1193,9 +1192,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             projectRoot,
         )
         if (reserved.action !== "reserved") {
-            throw new Error(
-                "A previous Fleet loop session create is still unresolved; no second loop session was created.",
-            )
+            throw new Error("A previous loop session create is still unresolved; no second loop session was created.")
         }
         let created: Awaited<ReturnType<typeof session.create>>
         try {
@@ -2277,7 +2274,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         editor.add({
             name: "fleet_loop_restart",
             description:
-                "Stop the background loop session and start a fresh one with empty context, even when its model already matches. Board state, checkpoints, leases, workers, and the pause marker are untouched; pass expected_session to replace only that session.",
+                "Stop the Fleet loop and start a fresh one with empty context, even when its model already matches. Board state, checkpoints, leases, workers, and the pause marker are untouched; pass expected_session to replace only that session.",
             input: schema({ expected_session: { type: "string" } }),
             execute: runTool("fleet_loop_restart"),
         })

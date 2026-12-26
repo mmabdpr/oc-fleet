@@ -45,6 +45,6 @@
 <text x="12" y="764" xml:space="preserve"> ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync</text>
 <text x="12" y="782" xml:space="preserve"></text>
 <text x="12" y="800" xml:space="preserve"></text>
-<text x="12" y="818" xml:space="preserve"> g board tags · f lane tags  t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c coordinator · click/wheel work  [ close ]</text>
+<text x="12" y="818" xml:space="preserve"> g board tags · f lane tags  t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c orchestrator · click/wheel work  [ close ]</text>
 </g>
 </svg>

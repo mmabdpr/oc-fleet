@@ -342,12 +342,12 @@ function tickLine(status, loop) {
     return `needs tick: ${status.needs_tick ? "yes" : "no"}${reasons}${loopText}`
 }
 
-function coordinatorId(loop, sessionId) {
+function orchestratorId(loop, sessionId) {
     const parent = loop && loop.parent
     return parent && parent !== sessionId ? parent : ""
 }
 
-function coordinatorLabel(loop, sessionId, openLabel, backLabel) {
+function orchestratorLabel(loop, sessionId, openLabel, backLabel) {
     return loop && loop.session === sessionId ? backLabel : openLabel
 }
 
@@ -839,8 +839,13 @@ function boardModel(state, signalVersion) {
         error,
         notice: state.notice || "",
         hasLoop: Boolean(loop && loop.session),
-        coordinator: coordinatorId(loop, state.sessionId || ""),
-        coordinatorLabel: coordinatorLabel(loop, state.sessionId || "", "Open coordinator", "Return to coordinator"),
+        orchestrator: orchestratorId(loop, state.sessionId || ""),
+        orchestratorLabel: orchestratorLabel(
+            loop,
+            state.sessionId || "",
+            "Open orchestrator",
+            "Return to orchestrator",
+        ),
         columns,
         detail,
         rules,
@@ -867,8 +872,8 @@ module.exports = {
     visibleText,
     columnSort,
     compareTasks,
-    coordinatorId,
-    coordinatorLabel,
+    orchestratorId,
+    orchestratorLabel,
     countsLine,
     defaultDirection,
     defaultSortState,

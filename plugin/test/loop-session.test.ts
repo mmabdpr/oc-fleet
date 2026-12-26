@@ -75,7 +75,7 @@ function recorder() {
     }
 }
 
-test("migrates an existing fleet loop session to the dedicated loop agent", async () => {
+test("migrates an existing loop session to the dedicated loop agent", async () => {
     const { calls, ops } = recorder()
     const result = await migrateLoopSession({ id: "ses_loop", agent: "fleet", title: "Fleet loop" }, "ses_parent", ops)
 
@@ -91,7 +91,7 @@ test("leaves an already migrated loop session alone", async () => {
     assert.deepEqual(calls, [])
 })
 
-test("never switches the coordinator session named as the loop parent", async () => {
+test("never switches the orchestrator session named as the loop parent", async () => {
     const { calls, ops } = recorder()
     const result = await migrateLoopSession(
         { id: "ses_parent", agent: "fleet", title: "Main fleet chat" },
@@ -115,7 +115,7 @@ test("updates a stale loop title without switching an already correct agent", as
     assert.deepEqual(calls, [`title:ses_loop:${LOOP_TITLE}`])
 })
 
-test("selects the most recently updated root fleet session as the loop parent", () => {
+test("selects the most recently updated root foreground fleet agent session as the loop parent", () => {
     const parent = selectLoopParent([
         { id: "ses_old", agent: "fleet", time: { updated: 10 } },
         { id: "ses_new", agent: "fleet", time: { updated: 30 } },
@@ -155,7 +155,7 @@ test("returns no parent when every session is a child or archived", () => {
     assert.equal(parent, undefined)
 })
 
-test("skips an untracked legacy fleet loop in favor of a real root fleet session", () => {
+test("skips an untracked legacy fleet loop in favor of a real root foreground fleet agent session", () => {
     // Legacy loops were created as the fleet agent with the loop title, so the
     // agent filter alone would pick the orphan and never archive it.
     const parent = selectLoopParent([
@@ -175,7 +175,7 @@ test("returns no parent when only an untracked legacy fleet loop exists", () => 
     assert.equal(parent, undefined)
 })
 
-test("excludes a tracked loop id from the root coordinator candidates", () => {
+test("excludes a tracked loop id from the root orchestrator candidates", () => {
     const parent = selectLoopParent(
         [
             { id: "ses_orphan", agent: "fleet", title: "Main fleet chat", time: { updated: 100 } },
@@ -187,7 +187,7 @@ test("excludes a tracked loop id from the root coordinator candidates", () => {
     assert.equal(parent, "ses_root")
 })
 
-test("prefers a timestamped root fleet session over one without a timestamp", () => {
+test("prefers a timestamped root foreground fleet agent session over one without a timestamp", () => {
     const parent = selectLoopParent([
         { id: "ses_untimed", agent: "fleet" },
         { id: "ses_timed", agent: "fleet", time: { updated: 1 } },
@@ -196,7 +196,7 @@ test("prefers a timestamped root fleet session over one without a timestamp", ()
     assert.equal(parent, "ses_timed")
 })
 
-test("keeps a timestamped root fleet session over an untimed later candidate", () => {
+test("keeps a timestamped root foreground fleet agent session over an untimed later candidate", () => {
     const parent = selectLoopParent([
         { id: "ses_timed", agent: "fleet", time: { updated: 10 } },
         { id: "ses_untimed", agent: "fleet" },
@@ -210,7 +210,7 @@ test("prefixes loop storage keys with the project root", () => {
     assert.equal(loopParentKey("/repo"), `${LOOP_PARENT_KEY}:/repo`)
 })
 
-test("accepts a live root fleet session in the project as a loop parent", () => {
+test("accepts a live root foreground fleet agent session in the project as a loop parent", () => {
     const eligible = isLoopParentEligible(
         {
             id: "ses_root",
@@ -225,7 +225,7 @@ test("accepts a live root fleet session in the project as a loop parent", () => 
     assert.equal(eligible, true)
 })
 
-test("accepts a root fleet session when the parent scope is omitted", () => {
+test("accepts a root foreground fleet agent session when the parent scope is omitted", () => {
     assert.equal(isLoopParentEligible({ id: "ses_root", agent: "fleet" }), true)
 })
 
@@ -260,16 +260,15 @@ test("rejects non-fleet and loop-agent sessions as loop parents", () => {
     assert.equal(isLoopParentEligible({ id: "ses_loop", agent: LOOP_AGENT, location: { directory: "/repo" } }), false)
 })
 
-test("rejects a legacy fleet loop session by its loop title", () => {
-    assert.equal(
-        isLoopParentEligible({
-            id: "ses_legacy_loop",
-            agent: "fleet",
-            title: LOOP_TITLE,
-            location: { directory: "/repo" },
-        }),
-        false,
-    )
+test("rejects a legacy loop session by its loop title", () => {
+    // Arrange
+    const candidate = { id: "ses_legacy_loop", agent: "fleet", title: LOOP_TITLE, location: { directory: "/repo" } }
+
+    // Act
+    const eligible = isLoopParentEligible(candidate)
+
+    // Assert
+    assert.equal(eligible, false)
 })
 
 test("rejects a known loop session id as a loop parent", () => {
@@ -287,15 +286,15 @@ test("rejects a root session from another project or without a location", () => 
     assert.equal(isLoopParentEligible({ id: "ses_root", agent: "fleet" }, { projectRoot: "/repo" }), false)
 })
 
-test("uses the root coordinator for a background tick with no explicit parent", () => {
-    assert.equal(pickLoopParent(undefined, "ses_coordinator"), "ses_coordinator")
+test("uses the root orchestrator for a Fleet loop tick with no explicit parent", () => {
+    assert.equal(pickLoopParent(undefined, "ses_orchestrator"), "ses_orchestrator")
 })
 
-test("keeps an explicit validated parent instead of the coordinator", () => {
-    assert.equal(pickLoopParent("ses_explicit", "ses_coordinator"), "ses_explicit")
+test("keeps an explicit validated parent instead of the orchestrator", () => {
+    assert.equal(pickLoopParent("ses_explicit", "ses_orchestrator"), "ses_explicit")
 })
 
-test("resolves no parent when a tick has neither an explicit parent nor a root coordinator", () => {
+test("resolves no parent when a tick has neither an explicit parent nor a root orchestrator", () => {
     // ensureLoopSession must fail on this result rather than create a top-level loop.
     assert.equal(pickLoopParent(undefined, undefined), undefined)
 })
@@ -310,7 +309,7 @@ test("archives a created loop session that comes back without a parent", async (
 
     assert.deepEqual(archived, ["ses_new"])
     assert.match(error.message, /ses_new/)
-    assert.match(error.message, /without a parent/)
+    assert.match(error.message, /OpenCode created the loop session ses_new without a parent/)
     assert.match(error.message, /refusing to run a top-level loop/)
     assert.equal(error.cause, undefined)
 })
@@ -331,8 +330,7 @@ test("keeps the parentless refusal and reports an archive failure with the sessi
 test("reports a failed orphan archive with the loop session id", () => {
     const error = loopSessionArchiveFailure("ses_loop", new Error("archive denied"))
 
-    assert.match(error.message, /ses_loop/)
-    assert.match(error.message, /cannot be archived/)
+    assert.match(error.message, /^Loop session ses_loop cannot be archived/)
     assert.match(error.message, /refusing to replace it/)
     assert.match(error.message, /archive denied/)
     assert.equal((error.cause as Error).message, "archive denied")
@@ -757,7 +755,10 @@ test("refuses to replace a tracked orphan loop session without a parent", async 
     fixture.live.set(LOOP_ROOT, "ses_live")
     fixture.track("ses_live", { location: { directory: LOOP_ROOT } })
 
-    await assert.rejects(ensureLoopSession(LOOP_ROOT, undefined, fixture.deps), /must be a subagent of a fleet session/)
+    await assert.rejects(
+        ensureLoopSession(LOOP_ROOT, undefined, fixture.deps),
+        /The Fleet loop must be a subagent of a foreground fleet agent session/,
+    )
     assert.deepEqual(fixture.archived, [])
     assert.deepEqual(fixture.created, [])
 })
@@ -772,7 +773,7 @@ test("refuses to create a loop session when no parent resolves", async () => {
 
     assert.deepEqual(fixture.created, [])
     assert.ok(outcome instanceof Error)
-    assert.match(outcome.message, /must be a subagent of a fleet session/)
+    assert.match(outcome.message, /The Fleet loop must be a subagent of a foreground fleet agent session/)
 })
 
 test("reuses a persisted loop session that already has a parent", async () => {
@@ -807,7 +808,10 @@ test("refuses to replace a persisted orphan loop session without a parent", asyn
     fixture.stored.set(LOOP_ROOT, "ses_orphan")
     fixture.track("ses_orphan", { location: { directory: LOOP_ROOT } })
 
-    await assert.rejects(ensureLoopSession(LOOP_ROOT, undefined, fixture.deps), /must be a subagent of a fleet session/)
+    await assert.rejects(
+        ensureLoopSession(LOOP_ROOT, undefined, fixture.deps),
+        /The Fleet loop must be a subagent of a foreground fleet agent session/,
+    )
     assert.deepEqual(fixture.archived, [])
     assert.deepEqual(fixture.created, [])
 })
@@ -855,7 +859,10 @@ test("refuses to replace a legacy orphan loop session without a parent", async (
     fixture.legacy.value = "ses_legacy"
     fixture.track("ses_legacy", { location: { directory: LOOP_ROOT } })
 
-    await assert.rejects(ensureLoopSession(LOOP_ROOT, undefined, fixture.deps), /must be a subagent of a fleet session/)
+    await assert.rejects(
+        ensureLoopSession(LOOP_ROOT, undefined, fixture.deps),
+        /The Fleet loop must be a subagent of a foreground fleet agent session/,
+    )
     assert.deepEqual(fixture.archived, [])
     assert.deepEqual(fixture.created, [])
 })
@@ -979,7 +986,7 @@ test("archives a created session that comes back without a parent before surfaci
     assert.ok(!fixture.calls.includes("retire:ses_new"))
     assert.ok(error instanceof Error)
     assert.match(error.message, /ses_new/)
-    assert.match(error.message, /without a parent/)
+    assert.match(error.message, /OpenCode created the loop session ses_new without a parent/)
     assert.match(error.message, /refusing to run a top-level loop/)
     assert.ok(!fixture.calls.includes("remember:ses_new"))
     assert.ok(!fixture.calls.includes("prepare:ses_new:ses_parent"))
@@ -999,7 +1006,7 @@ test("reports a session create failure with the loop agent requirement", async (
     )
 
     assert.ok(error instanceof Error)
-    assert.match(error.message, /require agent fleet-loop and a parent fleet session/)
+    assert.match(error.message, /The Fleet loop requires agent fleet-loop and a parent foreground fleet agent session/)
     assert.match(error.message, /agent is unavailable/)
     assert.match(error.message, /Install agents\/fleet-loop\.md/)
     assert.equal((error.cause as Error).message, "agent is unavailable")
@@ -1019,7 +1026,10 @@ test("reports a non-error object message from a session create failure", async (
     )
 
     assert.ok(error instanceof Error)
-    assert.match(error.message, /require agent fleet-loop and a parent fleet session: agent is unavailable/)
+    assert.match(
+        error.message,
+        /The Fleet loop requires agent fleet-loop and a parent foreground fleet agent session: agent is unavailable/,
+    )
     assert.equal(error.cause, cause)
 })
 
@@ -2110,7 +2120,7 @@ test("recovery leaves the loop unchanged when no replacement parent resolves", a
     // Assert
     assert.equal(result.ok, false)
     assert.equal(result.action, "failed")
-    assert.match(result.error ?? "", /no parent fleet session/)
+    assert.match(result.error ?? "", /no parent foreground fleet agent session/)
     assert.deepEqual(fixture.created, [])
 })
 

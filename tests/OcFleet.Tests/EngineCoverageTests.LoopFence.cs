@@ -53,6 +53,20 @@ public sealed partial class EngineCoverageTests
     }
 
     [Fact]
+    public void FencedSessionRefusalNamesTheLoopSession()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("loop_fence", SessionParams("ses_old"));
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Dispatch("claim_next", SessionParams("ses_old")));
+
+        // Assert
+        Assert.Equal("this loop session was retired by a restart; it may not claim tasks or report ticks", error.Message);
+    }
+
+    [Fact]
     public void UnfencedSessionStillClaims()
     {
         // Arrange

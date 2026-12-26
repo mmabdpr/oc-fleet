@@ -1062,7 +1062,7 @@ test("Fleet actions appends Open glossary after the existing actions", async () 
     assert.deepEqual((select?.options as { options?: unknown } | undefined)?.options, [
         { value: "context", label: "Repository context" },
         { value: "loop", label: "Open loop" },
-        { value: "coordinator", label: "Coordinator" },
+        { value: "orchestrator", label: "Orchestrator" },
         { value: "task", label: "Task actions" },
         { value: "open_rules", label: "Open rules panel" },
         { value: "rules", label: "Project rules" },
@@ -1593,11 +1593,11 @@ test("the open loop entry in Fleet actions opens the loop session through the ta
     assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_loop", focus: true }])
 })
 
-test("the coordinator entry in Fleet actions opens the parent session through the tab boundary", async () => {
+test("the orchestrator entry in Fleet actions opens the parent session through the tab boundary", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         rpc: rpcWith({ loop: { session: "ses_loop", parent: "ses_parent", running: true } }),
-        dialog: { select: dialogSelecting("coordinator") },
+        dialog: { select: dialogSelecting("orchestrator") },
     })
     const { task, panel } = await startedPlugin(fixture)
     fixture.tabOpenCalls.length = 0
@@ -1898,7 +1898,7 @@ function detailHandlers(): BoardViewHandlers {
         jumpDetail: noop,
         openLinkedTask: noop,
         openLoop: noop,
-        openCoordinator: noop,
+        openOrchestrator: noop,
     }
 }
 
@@ -2128,8 +2128,8 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         error: "",
         notice: "",
         hasLoop: false,
-        coordinator: "",
-        coordinatorLabel: "Open coordinator",
+        orchestrator: "",
+        orchestratorLabel: "Open orchestrator",
         columns: [],
         detail: null,
         rules: null,
@@ -2169,7 +2169,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         jumpDetail: noop,
         openLinkedTask: noop,
         openLoop: noop,
-        openCoordinator: noop,
+        openOrchestrator: noop,
     }
 
     // Act

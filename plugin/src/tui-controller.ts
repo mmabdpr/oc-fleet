@@ -179,7 +179,7 @@ export const HELP_TEXT = [
     "/fleet run           force a tick",
     "/fleet loop          focus the loop session",
     "/fleet pause/resume  pause or resume auto-ticks",
-    "/fleet restart-loop  replace the background loop session",
+    "/fleet restart-loop  replace the Fleet loop",
     "/fleet task          select a task and act",
     "/fleet rules         rules menu",
     "/fleet glossary      project glossary terms and aliases to avoid",
@@ -192,7 +192,7 @@ export const HELP_TEXT = [
     "",
     "View: /fleet view toggles centered popup and side panel; /fleet popup or /fleet panel selects one.",
     "Board: ↑↓ task · ←→ lane · enter open · a actions · r refresh/check again · / filter · v view · esc close.",
-    "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c coordinator.",
+    "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c orchestrator.",
     "Detail: esc / backspace / b back · ↑↓ scroll · a actions · [ ] select attachment · u add · o open · x remove · wheel scroll.",
     "Escape: close a dialog/prompt first, then go back from detail, then close the board.",
     "Mouse works everywhere: click a lane, card, action, or [ back ].",
@@ -842,8 +842,8 @@ export type BoardController = {
     boardTask(): BoardTask | undefined
     currentTask(): BoardTask | undefined
     openLoop(): void
-    coordinator(): string | undefined
-    openCoordinator(): void
+    orchestrator(): string | undefined
+    openOrchestrator(): void
     currentSession(): string | undefined
 }
 
@@ -1008,7 +1008,7 @@ export function filteredSelection(
     return items[0]?.id ?? null
 }
 
-export function coordinatorFor(loop: LoopInfo | null, currentSession: string | undefined): string | undefined {
+export function orchestratorFor(loop: LoopInfo | null, currentSession: string | undefined): string | undefined {
     const parent = loop?.parent
     return parent && parent !== currentSession ? parent : undefined
 }
@@ -1292,10 +1292,10 @@ export function createBoardController(ports: BoardPorts): BoardController {
         }
     }
 
-    const coordinator = () => coordinatorFor(state.loop, ports.currentSession())
+    const orchestrator = () => orchestratorFor(state.loop, ports.currentSession())
 
-    const openCoordinator = () => {
-        const parent = coordinator()
+    const openOrchestrator = () => {
+        const parent = orchestrator()
         if (!parent) return
         if (!ports.focusSession(parent)) {
             ports.navigateSession(parent)
@@ -1328,8 +1328,8 @@ export function createBoardController(ports: BoardPorts): BoardController {
         boardTask,
         currentTask,
         openLoop,
-        coordinator,
-        openCoordinator,
+        orchestrator,
+        openOrchestrator,
         currentSession: ports.currentSession,
     }
 }

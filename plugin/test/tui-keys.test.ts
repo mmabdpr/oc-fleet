@@ -89,7 +89,7 @@ function fakeBoardPorts(calls: string[]): BoardCommandPorts {
         direction: () => calls.push("direction"),
         sync: () => calls.push("sync"),
         loop: () => calls.push("loop"),
-        coordinator: () => calls.push("coordinator"),
+        orchestrator: () => calls.push("orchestrator"),
         filter: () => calls.push("filter"),
         boardTags: () => calls.push("boardTags"),
         laneTags: () => calls.push("laneTags"),
@@ -227,6 +227,20 @@ test("the restart loop command restarts the loop session without a hotkey", asyn
     // Assert
     assert.deepEqual(calls, ["restartLoop"])
     assert.equal(command.bind, undefined)
+})
+
+test("the restart loop command description names the Fleet loop", () => {
+    // Arrange
+    const command = globalCommand(
+        globalCommands(fakeActions([]), () => true),
+        "oc-fleet.restartLoop",
+    )
+
+    // Act
+    const description = command.description
+
+    // Assert
+    assert.equal(description, "Replace the Fleet loop and show the new session id")
 })
 
 test("the rules command opens the rules menu", async () => {
@@ -488,6 +502,7 @@ test("board commands keep their ids and key bindings", () => {
             "oc-fleet.board.sync",
             "oc-fleet.board.loop",
             "oc-fleet.board.coordinator",
+            "oc-fleet.board.orchestrator",
             "oc-fleet.board.filter",
             "oc-fleet.board.tags",
             "oc-fleet.board.lane-tags",
@@ -512,6 +527,7 @@ test("board commands keep their ids and key bindings", () => {
             "d",
             "y",
             "l",
+            undefined,
             "c",
             "/",
             "g",
@@ -644,7 +660,7 @@ test("the board sync command keeps the shared y shortcut and link sorts wording"
     assert.equal(command.title, "Fleet: Toggle link sorts")
     assert.ok(
         HELP_TEXT.includes(
-            "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c coordinator.",
+            "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c orchestrator.",
         ),
     )
     assert.doesNotMatch(command.title, /sort sync/i)
@@ -659,13 +675,32 @@ test("l opens the loop session", () => {
     assert.deepEqual(calls, ["loop"])
 })
 
-test("c opens the coordinator session", () => {
+test("c opens the orchestrator session through the new command id", () => {
+    // Arrange
     const calls: string[] = []
     const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.bind === "c")!
 
+    // Act
     command.run()
 
-    assert.deepEqual(calls, ["coordinator"])
+    // Assert
+    assert.equal(command.id, "oc-fleet.board.orchestrator")
+    assert.equal(command.title, "Fleet: Open orchestrator")
+    assert.deepEqual(calls, ["orchestrator"])
+})
+
+test("the legacy coordinator command stays registered, unbound, and opens the orchestrator", () => {
+    // Arrange
+    const calls: string[] = []
+    const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.id === "oc-fleet.board.coordinator")!
+
+    // Act
+    command.run()
+
+    // Assert
+    assert.equal(command.bind, undefined)
+    assert.equal(command.title, "Fleet: Open orchestrator")
+    assert.deepEqual(calls, ["orchestrator"])
 })
 
 test("slash opens the filter prompt", () => {

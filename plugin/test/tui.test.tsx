@@ -1048,7 +1048,7 @@ describe("TUI board shell (state-based render tests)", () => {
         const hints = tuiModule.footerHintLines("panel")
 
         // Assert
-        expect(hints).toContain("l loop · c coordinator · click/wheel work")
+        expect(hints).toContain("l loop · c orchestrator · click/wheel work")
         expect(hints).toContain("g board tags · f lane tags")
     })
 
@@ -1072,7 +1072,7 @@ describe("TUI board shell (state-based render tests)", () => {
             expect(rendered).toContain("[ tags ]")
             expect(items).toContain("g board tags · f lane tags")
             expect(items).toContain("t tick · p pause/resume · s sort · d direction · y link sorts")
-            expect(items).toContain("l loop · c coordinator")
+            expect(items).toContain("l loop · c orchestrator")
             expect(items.every((item) => displayWidth(item) <= contentWidth)).toBe(true)
         } finally {
             mounted.dispose()
@@ -1789,47 +1789,106 @@ describe("TUI board interaction wiring", () => {
         }
     })
 
-    it("opens the coordinator action and falls back when focus is denied", async () => {
+    it("renders the Open orchestrator action outside the loop session", async () => {
+        // Arrange
         const harness = createHarness()
         wireFullBoard(harness)
         const mounted = await mount(harness)
         try {
-            expect(text(mounted.container)).toContain("Open coordinator  [ open ]")
-            expect(text(mounted.container)).not.toContain("Return to coordinator")
-            press(mounted.container, "Open coordinator")
-            await settle()
-            expect(harness.focusCalls).toContain("s-parent")
+            // Act
+            const view = text(mounted.container)
 
-            harness.setFocusResult(false)
-            press(mounted.container, "Open coordinator")
+            // Assert
+            expect(view).toContain("Open orchestrator  [ open ]")
+            expect(view).not.toContain("Return to orchestrator")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("focuses the orchestrator parent from the Open orchestrator action", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            // Act
+            press(mounted.container, "Open orchestrator")
             await settle()
+
+            // Assert
+            expect(harness.focusCalls).toContain("s-parent")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("falls back to navigating when focus is denied from the Open orchestrator action", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.setFocusResult(false)
+        const mounted = await mount(harness)
+        try {
+            // Act
+            press(mounted.container, "Open orchestrator")
+            await settle()
+
+            // Assert
             expect(harness.navigations).toContainEqual({ type: "session", sessionID: "s-parent" })
         } finally {
             mounted.dispose()
         }
     })
 
-    it("labels the coordinator action as return inside the loop session and hides it in the coordinator", async () => {
+    it("labels the orchestrator action as Return to orchestrator inside the loop session", async () => {
+        // Arrange
         const loopSession = createHarness({ route: { type: "session", sessionID: "s-loop" } })
         wireFullBoard(loopSession)
         const insideLoop = await mount(loopSession)
         try {
-            expect(text(insideLoop.container)).toContain("Return to coordinator  [ open ]")
-            press(insideLoop.container, "Return to coordinator")
+            // Act
+            const view = text(insideLoop.container)
+
+            // Assert
+            expect(view).toContain("Return to orchestrator  [ open ]")
+            expect(view).not.toContain("Open orchestrator")
+        } finally {
+            insideLoop.dispose()
+        }
+    })
+
+    it("focuses the orchestrator parent from the Return to orchestrator action", async () => {
+        // Arrange
+        const loopSession = createHarness({ route: { type: "session", sessionID: "s-loop" } })
+        wireFullBoard(loopSession)
+        const insideLoop = await mount(loopSession)
+        try {
+            // Act
+            press(insideLoop.container, "Return to orchestrator")
             await settle()
+
+            // Assert
             expect(loopSession.focusCalls).toContain("s-parent")
         } finally {
             insideLoop.dispose()
         }
+    })
 
-        const coordinatorSession = createHarness({ route: { type: "session", sessionID: "s-parent" } })
-        wireFullBoard(coordinatorSession)
-        const insideCoordinator = await mount(coordinatorSession)
+    it("hides the orchestrator action inside the orchestrator session", async () => {
+        // Arrange
+        const orchestratorSession = createHarness({ route: { type: "session", sessionID: "s-parent" } })
+        wireFullBoard(orchestratorSession)
+        const insideOrchestrator = await mount(orchestratorSession)
         try {
-            expect(text(insideCoordinator.container)).not.toContain("Open coordinator")
-            expect(text(insideCoordinator.container)).not.toContain("Return to coordinator")
+            // Act
+            const view = text(insideOrchestrator.container)
+
+            // Assert
+            expect(view).not.toContain("Open orchestrator")
+            expect(view).not.toContain("Return to orchestrator")
         } finally {
-            insideCoordinator.dispose()
+            insideOrchestrator.dispose()
         }
     })
 
@@ -3463,7 +3522,25 @@ describe("TUI keyboard board controls (collaboration tests)", () => {
         }
     })
 
-    it("opens the coordinator session from the board keymap", async () => {
+    it("opens the orchestrator session from the board keymap", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.orchestrator").run()
+            await settle()
+
+            // Assert
+            expect(harness.focusCalls).toContain("s-parent")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the orchestrator session from the legacy coordinator keymap id", async () => {
         // Arrange
         const harness = createHarness()
         wireFullBoard(harness)
@@ -3888,7 +3965,7 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
             expect(lines).toContain("↑↓ task · ←→ lane · enter open · a actions")
             expect(lines).toContain("r refresh/check again · / filter · v view · esc close")
             expect(lines).toContain("t tick · p pause/resume · s sort · d direction · y link sorts")
-            expect(lines).toContain("l loop · c coordinator · click/wheel work")
+            expect(lines).toContain("l loop · c orchestrator · click/wheel work")
             expect(lines).toContain("/fleet maintenance · /fleet sync")
         } finally {
             mounted.dispose()

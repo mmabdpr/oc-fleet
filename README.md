@@ -97,7 +97,7 @@ verification, and rollback steps.
 `install.sh` also installs the agent prompts in `agents/*.md` and links them into
 the OpenCode config `agents/` directory; re-run it after pulling prompt changes,
 then reload OpenCode. The `fleet.md` and `fleet-loop.md` root agents are
-coordinator-only: they keep the board moving, dispatch work, review, and
+orchestrator-only: they keep the board moving, dispatch work, review, and
 integrate, and delegate every investigation, fix, test, and root-cause analysis
 to workers and scouts. See
 [Installed agents](docs/INSTALL.md#installed-agents-and-design-routing).
@@ -119,7 +119,7 @@ roles. `quota_status_keys` maps those roles to the keys emitted by your local
 custom quota probe; it applies only to custom probes, and the built-in probe
 ignores it (see [Reviewer quota probe](docs/INSTALL.md#reviewer-quota-probe)). `agent_models` is the single source of truth for the `fleet`,
 `fleet-loop`, `worker`, `verifier`, and `scout` agents: the plugin passes the
-configured `fleet-loop` model into the background loop session creation and
+configured `fleet-loop` model into the loop session creation and
 applies the other role models to the installed agent definitions. Public agent
 prompts stay model-free. All five roles are required; a missing or invalid
 `agent_models` entry fails the tick with a clear configuration error instead of

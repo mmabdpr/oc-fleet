@@ -62,7 +62,7 @@ function emptyHandlers(): BoardViewHandlers {
         backDetail: noop,
         jumpDetail: noop,
         openLoop: noop,
-        openCoordinator: noop,
+        openOrchestrator: noop,
     }
 }
 

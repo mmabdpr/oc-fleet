@@ -54,7 +54,7 @@ function createBoardController(ports) {
         applyColumnSort,
         availableTaskActions,
         columnSort,
-        coordinatorId,
+        orchestratorId,
         flipColumnSort,
         initialBoardState,
         message,
@@ -1549,7 +1549,7 @@ function createBoardController(ports) {
             options: [
                 { value: "context", label: "Repository context" },
                 { value: "loop", label: "Open loop" },
-                { value: "coordinator", label: "Coordinator" },
+                { value: "orchestrator", label: "Orchestrator" },
                 { value: "task", label: "Task actions" },
                 { value: "open_rules", label: "Open rules panel" },
                 { value: "rules", label: "Project rules" },
@@ -1561,7 +1561,7 @@ function createBoardController(ports) {
         if (typeof choice !== "string") return snapshot()
         if (choice === "context") return context()
         if (choice === "loop") return openLoop()
-        if (choice === "coordinator") return openCoordinator()
+        if (choice === "orchestrator") return openOrchestrator()
         if (choice === "open_rules") return openRules()
         if (choice === "open_glossary") return openGlossary()
         if (choice === "task") {
@@ -1583,11 +1583,11 @@ function createBoardController(ports) {
         return snapshot()
     }
 
-    function openCoordinator() {
+    function openOrchestrator() {
         const loop = board.loop || shell.state().loop
-        const parent = coordinatorId(loop, board.sessionId)
+        const parent = orchestratorId(loop, board.sessionId)
         if (!parent) {
-            ports.notify("No coordinator session.", "default")
+            ports.notify("No orchestrator session.", "default")
             return snapshot()
         }
         ports.tabs.openSession(parent)
@@ -1672,7 +1672,7 @@ function createBoardController(ports) {
         context,
         fleetActions,
         openLoop,
-        openCoordinator,
+        openOrchestrator,
         openView,
         switchView,
     }

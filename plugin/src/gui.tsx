@@ -148,8 +148,8 @@ const definition = Plugin.define({
             "board.noSession": "Open a session first.",
             "board.loop": "Fleet loop",
             "board.openLoop": "Open loop",
-            "board.openCoordinator": "Open coordinator",
-            "board.returnCoordinator": "Return to coordinator",
+            "board.openOrchestrator": "Open orchestrator",
+            "board.returnOrchestrator": "Return to orchestrator",
             "board.search": "Filter tasks…",
             "board.noTasks": "No tasks",
             "board.notInitialized": "No Fleet board in this workspace",
@@ -725,9 +725,9 @@ export function Board(props: {
         logAction("open_loop")
         navigation.openLoop()
     }
-    const openCoordinator = () => {
+    const openOrchestrator = () => {
         logAction("open_coordinator")
-        navigation.openCoordinator()
+        navigation.openOrchestrator()
     }
 
     createEffect(() => {
@@ -979,9 +979,9 @@ export function Board(props: {
                                 {ctx.t("board.openLoop")}
                             </ctx.ui.Button>
                         </Show>
-                        <Show when={navigation.coordinator()}>
-                            <ctx.ui.Button size="small" variant="ghost" onClick={openCoordinator}>
-                                {navigation.coordinatorButtonLabel()}
+                        <Show when={navigation.orchestrator()}>
+                            <ctx.ui.Button size="small" variant="ghost" onClick={openOrchestrator}>
+                                {navigation.orchestratorButtonLabel()}
                             </ctx.ui.Button>
                         </Show>
                     </Show>

@@ -205,9 +205,9 @@ use in prose.
   to avoid.
 - **Reason:** project rules, the README, and most agent prompts already say
   orchestrator.
-- **Compatibility:** the key-binding command id and port name containing
-  "coordinator" are user-visible and may be bound in user keymaps; they are kept
-  as aliases when the internal names and labels change.
+- **Compatibility:** the key-binding command id `oc-fleet.board.coordinator`
+  stays registered as an unbound alias, and the log action `open_coordinator` is
+  unchanged. Internal names, ports, and labels use "orchestrator".
 
 ### Overloaded tool names
 
