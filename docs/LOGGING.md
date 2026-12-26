@@ -505,8 +505,8 @@ event carries one closed `process` field. No `board.*` events are
 defined. Workspace, task, and session references remain top-level record
 fields, not catalog attributes, and no open free-text attribute is admitted.
 The shared golden wire fixture `tests/OcFleet.Tests/golden-ingress-batch.v1.json`
-covers every catalog v1.1 event and can be replayed unchanged by upstream
-producers and process tests.
+covers the approved plugin, UI, and ingress events in catalog v1.1 and can be
+replayed unchanged by upstream producers and process tests.
 
 ### Renamed events and catalog aliases
 
