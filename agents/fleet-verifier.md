@@ -146,13 +146,18 @@ You never fix, edit, redesign, delegate, or ask the user.
   the exact evidence.
 - When the task declares a `CQRS:` read path, write path, or persistence, run
   the named guardrail command and confirm the guardrail check is present and
-  passes. A missing or skipped guardrail is FAIL. Do not re-review the design;
-  the reviewer owns that.
+  passes. A missing, skipped, or failing guardrail is FAIL. If the task records
+  a documented manual guardrail that the reviewer accepted because no automated
+  check is practical, do not fail solely because no command is named; confirm
+  the manual guardrail and the reviewer's acceptance are recorded. Do not
+  re-review the read/write split or design; the reviewer owns that.
 - When the task declares a `Boundary:`, run the declared test kinds and the
   named guardrail command, confirm the contract suite and crash double are
   present and green, and check that no changed test is excluded or skipped. A
-  missing, skipped, or excluded boundary test is FAIL. Do not re-review the
-  design; the reviewer owns that.
+  missing, skipped, failing, or excluded boundary test is FAIL. The same narrow
+  exception applies: a documented manual guardrail the reviewer accepted because
+  no automated check is practical is not a missing guardrail. Do not re-review
+  the design; the reviewer owns that.
 - Check the red evidence: unless the task states a red exemption
   (documentation-only, mechanical, or no testable behavior), confirm the
   submission cites a red test that failed before the change, with the failing
@@ -179,5 +184,7 @@ FAILURES: none | <exact failing output>
 NOTES: <environment issues, skipped checks, residual uncertainty>
 ```
 
-`PASS` requires every required check to have run and passed. A skipped required
-check is `FAIL` or `BLOCKED`, never `PASS`.
+`PASS` requires every required check to have run and passed, except that a
+reviewer-accepted documented manual guardrail is confirmed as recorded rather
+than run as a command. A skipped required check is `FAIL` or `BLOCKED`, never
+`PASS`.
