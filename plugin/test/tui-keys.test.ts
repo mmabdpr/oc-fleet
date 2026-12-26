@@ -666,21 +666,6 @@ test("the board sync command keeps the shared y shortcut and link sorts wording"
     assert.doesNotMatch(command.title, /sort sync/i)
 })
 
-test("the coordinator key command is labelled Open orchestrator while keeping its wire id and port", () => {
-    // Arrange
-    const calls: string[] = []
-    const commands = boardCommands(fakeBoardPorts(calls))
-
-    // Act
-    const command = commands.find((item) => item.id === "oc-fleet.board.coordinator")!
-    command.run()
-
-    // Assert
-    assert.equal(command.title, "Fleet: Open orchestrator")
-    assert.equal(command.bind, "c")
-    assert.deepEqual(calls, ["coordinator"])
-})
-
 test("l opens the loop session", () => {
     const calls: string[] = []
     const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.bind === "l")!

@@ -1072,7 +1072,7 @@ test("Fleet actions appends Open glossary after the existing actions", async () 
     const select = fixture.dialogCalls.find((call) => call.kind === "select")
     assert.equal(select?.options?.title, "Fleet actions")
     assert.deepEqual((select?.options as { options?: unknown } | undefined)?.options, [
-        { value: "context", label: "Repository context" },
+        { value: "context", label: "Workspace context" },
         { value: "loop", label: "Open loop" },
         { value: "orchestrator", label: "Orchestrator" },
         { value: "task", label: "Task actions" },
@@ -1645,7 +1645,7 @@ test("the orchestrator toolbar action opens the parent session through the tab b
     fixture.tabOpenCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-open-coordinator")
+    await activateButton(panel, task, "fleet-open-orchestrator")
 
     // Assert
     assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_parent", focus: true }])

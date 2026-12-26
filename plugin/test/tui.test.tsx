@@ -1810,11 +1810,7 @@ describe("TUI board interaction wiring", () => {
         // Arrange
         const harness = createHarness()
         wireFullBoard(harness)
-
-        // Act
         const mounted = await mount(harness)
-
-        // Assert
         try {
             // Act
             press(mounted.container, "Open orchestrator")
@@ -1866,11 +1862,7 @@ describe("TUI board interaction wiring", () => {
         // Arrange
         const loopSession = createHarness({ route: { type: "session", sessionID: "s-loop" } })
         wireFullBoard(loopSession)
-
-        // Act
         const insideLoop = await mount(loopSession)
-
-        // Assert
         try {
             // Act
             press(insideLoop.container, "Return to orchestrator")

@@ -834,7 +834,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             // Assert
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
             expect(await wideHost.exists("fleet-open-loop")).toBe(false)
-            expect(await wideHost.exists("fleet-open-coordinator")).toBe(false)
+            expect(await wideHost.exists("fleet-open-orchestrator")).toBe(false)
             expect(await wideHost.text("fleet-tick-line")).toBe("needs tick: no")
         },
         TEST_TIMEOUT_MS,
@@ -850,14 +850,14 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const capture = await captureGui(wideHost, url, [
                 "fleet-title",
                 "fleet-card-T-0101",
-                "fleet-open-coordinator",
+                "fleet-open-orchestrator",
             ])
             await recordGuiEvidence("gui-orchestrator-open", capture)
 
             // Assert
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
             expect(await wideHost.text("fleet-open-loop")).toBe("Open loop")
-            expect(await wideHost.text("fleet-open-coordinator")).toBe("Open orchestrator")
+            expect(await wideHost.text("fleet-open-orchestrator")).toBe("Open orchestrator")
         },
         TEST_TIMEOUT_MS,
     )
@@ -872,13 +872,13 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const capture = await captureGui(wideHost, url, [
                 "fleet-title",
                 "fleet-card-T-0101",
-                "fleet-open-coordinator",
+                "fleet-open-orchestrator",
             ])
             await recordGuiEvidence("gui-orchestrator-return", capture)
 
             // Assert
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
-            expect(await wideHost.text("fleet-open-coordinator")).toBe("Return to orchestrator")
+            expect(await wideHost.text("fleet-open-orchestrator")).toBe("Return to orchestrator")
         },
         TEST_TIMEOUT_MS,
     )

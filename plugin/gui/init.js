@@ -85,7 +85,7 @@ module.exports = plugin.defineWindow((ctx) => {
             backDetail: () => host.spawn(() => controller.backDetail()),
             jumpDetail: (id, index) => host.spawn(() => controller.jumpDetail(id, index)),
             openLoop: () => controller.openLoop(),
-            openCoordinator: () => controller.openCoordinator(),
+            openOrchestrator: () => controller.openOrchestrator(),
         }
     }
 

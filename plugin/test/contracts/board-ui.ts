@@ -386,7 +386,7 @@ const controls: readonly ControlCase[] = [
         derivedArgs: ["ready"],
     },
     { key: "fleet-open-loop", handler: "openLoop" },
-    { key: "fleet-open-coordinator", handler: "openCoordinator" },
+    { key: "fleet-open-orchestrator", handler: "openOrchestrator" },
     { key: "fleet-sort-link", handler: "toggleSync" },
     { key: "fleet-clear-filter", handler: "clearFilter", model: boardModelFor({ filter: "worker" }) },
     { key: "fleet-sort-ready", handler: "chooseSort", derivedArgs: ["ready"] },
@@ -1771,7 +1771,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
 
             // Assert
             assert.equal(findUiNode(rendered.node, "fleet-open-loop")?.props.text, "Open loop")
-            assert.equal(findUiNode(rendered.node, "fleet-open-coordinator")?.props.text, "Open orchestrator")
+            assert.equal(findUiNode(rendered.node, "fleet-open-orchestrator")?.props.text, "Open orchestrator")
         },
     },
     {
@@ -1788,7 +1788,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const rendered = subject.render(model, handlers)
 
             // Assert
-            assert.equal(findUiNode(rendered.node, "fleet-open-coordinator")?.props.text, "Return to orchestrator")
+            assert.equal(findUiNode(rendered.node, "fleet-open-orchestrator")?.props.text, "Return to orchestrator")
         },
     },
 ]

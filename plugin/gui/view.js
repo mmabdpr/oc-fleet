@@ -134,17 +134,17 @@ function actionRows(ui, view, model, handlers) {
     if (model.hasLoop) {
         actions.push(btn(ui, view, "fleet-open-loop", "Open loop", "ghost", false, false, handlers.openLoop))
     }
-    if (model.coordinator) {
+    if (model.orchestrator) {
         actions.push(
             btn(
                 ui,
                 view,
-                "fleet-open-coordinator",
-                model.coordinatorLabel,
+                "fleet-open-orchestrator",
+                model.orchestratorLabel,
                 "ghost",
                 false,
                 false,
-                handlers.openCoordinator,
+                handlers.openOrchestrator,
             ),
         )
     }

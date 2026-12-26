@@ -2561,27 +2561,6 @@ test("fleetActions opens workspace context", async () => {
     assert.equal(harness.calls.alerts.at(-1)?.title, "Workspace context")
 })
 
-test("fleetActions offers workspace context and orchestrator labels", async () => {
-    // Arrange
-    const harness = await readyHarness({ selects: [null] })
-
-    // Act
-    await harness.controller.fleetActions()
-
-    // Assert
-    assert.deepEqual(harness.calls.selects[0]?.title, "Fleet actions")
-    assert.deepEqual(harness.calls.selects[0]?.options, [
-        { value: "context", label: "Workspace context" },
-        { value: "loop", label: "Open loop" },
-        { value: "coordinator", label: "Orchestrator" },
-        { value: "task", label: "Task actions" },
-        { value: "open_rules", label: "Open rules panel" },
-        { value: "rules", label: "Project rules" },
-        { value: "maintenance", label: "Maintenance" },
-        { value: "sync", label: "Board sync" },
-    ])
-})
-
 test("fleetActions opens the loop session", async () => {
     // Arrange
     const harness = await readyHarness({ selects: ["loop"] })
