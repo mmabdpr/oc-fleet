@@ -18,7 +18,7 @@ public sealed class RuleReviewTests : IDisposable
         rules.Add("Memory discipline", "Do not introduce unnecessary allocations.");
         var reviews = new FleetRuleReviews(_root, TestClocks.Real(), TestFiles.FileSystem);
 
-        var initial = reviews.Status();
+        RuleReviewStatus initial = reviews.Status();
         Assert.True(initial.Due);
         Assert.Null(initial.LastReviewedAt);
         Assert.NotNull(initial.NextReviewAt);
@@ -26,12 +26,12 @@ public sealed class RuleReviewTests : IDisposable
         reviews.SetTask("T-0001");
         Assert.Equal("T-0001", reviews.Status().TaskId);
 
-        var reviewed = reviews.MarkReviewed();
+        RuleReviewStatus reviewed = reviews.MarkReviewed();
         Assert.False(reviewed.Due);
         Assert.NotNull(reviewed.LastReviewedAt);
         Assert.Null(reviewed.TaskId);
 
-        var reloaded = new FleetRuleReviews(_root, TestClocks.Real(), TestFiles.FileSystem).Status();
+        RuleReviewStatus reloaded = new FleetRuleReviews(_root, TestClocks.Real(), TestFiles.FileSystem).Status();
         Assert.False(reloaded.Due);
         Assert.Equal(reviewed.NextReviewAt, reloaded.NextReviewAt);
     }
@@ -43,7 +43,7 @@ public sealed class RuleReviewTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "{broken");
 
-        var error = Assert.Throws<FleetException>(() => new FleetRuleReviews(_root, TestClocks.Real(), TestFiles.FileSystem).Status());
+        FleetException error = Assert.Throws<FleetException>(() => new FleetRuleReviews(_root, TestClocks.Real(), TestFiles.FileSystem).Status());
         Assert.Equal("invalid_rule_reviews", error.Code);
         Assert.Equal("{broken", File.ReadAllText(path));
     }

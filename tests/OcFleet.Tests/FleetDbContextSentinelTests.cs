@@ -21,9 +21,9 @@ public sealed class FleetDbContextSentinelTests : IDisposable
     [Fact]
     public void AddTaskPersistsSentinelEqualSizeRiskReviewCountAndPriority()
     {
-        var board = TestBoards.Open(_root);
+        FleetBoard board = TestBoards.Open(_root);
 
-        var task = board.AddTask(new AddTaskRequest
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "trivial extra small task",
             Size = TaskSize.Xs,
@@ -37,8 +37,8 @@ public sealed class FleetDbContextSentinelTests : IDisposable
         Assert.Equal(0, task.ReviewCount);
         Assert.Equal(0, task.Priority);
 
-        using var database = new FleetDbContextFactory(_root).Create();
-        var stored = database.Tasks.AsNoTracking().Single(entry => entry.Id == task.Id);
+        using FleetDbContext database = new FleetDbContextFactory(_root).Create();
+        TaskEntity stored = database.Tasks.AsNoTracking().Single(entry => entry.Id == task.Id);
         Assert.Equal(TaskRisk.Trivial, stored.Risk);
         Assert.Equal(TaskSize.Xs, stored.Size);
         Assert.Equal(0, stored.ReviewCount);

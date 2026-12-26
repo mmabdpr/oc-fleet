@@ -32,7 +32,7 @@ public sealed class FleetSyncStoreTests : IDisposable
     [Fact]
     public void LoadConfigDefaultsAndRepairsMissingSections()
     {
-        var defaults = _store.LoadConfig();
+        FleetSyncConfig defaults = _store.LoadConfig();
         Assert.Equal("github", defaults.Provider);
         Assert.NotNull(defaults.Board);
         Assert.Equal(6, defaults.Mapping.Count);
@@ -42,7 +42,7 @@ public sealed class FleetSyncStoreTests : IDisposable
             Board = null!,
             Mapping = null!,
         });
-        var repaired = _store.LoadConfig();
+        FleetSyncConfig repaired = _store.LoadConfig();
         Assert.NotNull(repaired.Board);
         Assert.Equal(6, repaired.Mapping.Count);
 
@@ -59,7 +59,7 @@ public sealed class FleetSyncStoreTests : IDisposable
             ImportNew = false,
         };
         _store.SaveConfig(custom);
-        var loaded = _store.LoadConfig();
+        FleetSyncConfig loaded = _store.LoadConfig();
         Assert.True(loaded.Enabled);
         Assert.Equal("gitlab", loaded.Provider);
         Assert.Equal("pull", loaded.Mode);
@@ -83,8 +83,8 @@ public sealed class FleetSyncStoreTests : IDisposable
             RemoteUrl = "https://github.com/acme/repo/issues/24",
         };
         _store.SaveLinks(new SyncLinkBook { Links = [link] });
-        var loaded = _store.LoadLinks();
-        var single = Assert.Single(loaded.Links);
+        SyncLinkBook loaded = _store.LoadLinks();
+        SyncLink single = Assert.Single(loaded.Links);
         Assert.Equal("T-1", single.TaskId);
         Assert.Equal("24", single.RemoteNumber);
 
@@ -107,7 +107,7 @@ public sealed class FleetSyncStoreTests : IDisposable
             LastResult = "ok",
             Conflicts = 3,
         });
-        var loaded = _store.LoadState();
+        SyncState loaded = _store.LoadState();
         Assert.Equal("2026-12-10T00:00:00Z", loaded.LastRunAt);
         Assert.Equal("ok", loaded.LastResult);
         Assert.Equal(3, loaded.Conflicts);
@@ -247,7 +247,7 @@ public sealed class FleetSyncStoreTests : IDisposable
     {
         _store.SaveConfig(new FleetSyncConfig());
         using var held = new FileStream(_store.ConfigPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        var error = Assert.Throws<FleetException>(() => _store.LoadConfig());
+        FleetException error = Assert.Throws<FleetException>(() => _store.LoadConfig());
         Assert.Equal("sync_io", error.Code);
     }
 
@@ -256,15 +256,15 @@ public sealed class FleetSyncStoreTests : IDisposable
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_store.ConfigPath)!);
         File.WriteAllText(_store.ConfigPath, "{not-json");
-        var config = Assert.Throws<FleetException>(() => _store.LoadConfig());
+        FleetException config = Assert.Throws<FleetException>(() => _store.LoadConfig());
         Assert.Equal("invalid_sync", config.Code);
 
         File.WriteAllText(_store.LinksPath, "{not-json");
-        var links = Assert.Throws<FleetException>(() => _store.LoadLinks());
+        FleetException links = Assert.Throws<FleetException>(() => _store.LoadLinks());
         Assert.Equal("invalid_sync", links.Code);
 
         File.WriteAllText(_store.StatePath, "{not-json");
-        var state = Assert.Throws<FleetException>(() => _store.LoadState());
+        FleetException state = Assert.Throws<FleetException>(() => _store.LoadState());
         Assert.Equal("invalid_sync", state.Code);
     }
 
@@ -295,7 +295,7 @@ public sealed class FleetSyncStoreTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
         Directory.CreateDirectory(store.ConfigPath);
 
-        var error = Assert.ThrowsAny<IOException>(() => store.SaveConfig(new FleetSyncConfig()));
+        IOException error = Assert.ThrowsAny<IOException>(() => store.SaveConfig(new FleetSyncConfig()));
 
         Assert.DoesNotContain("simulated delete failure", error.Message, StringComparison.Ordinal);
         var temporary = Assert.Single(attempted);
@@ -306,13 +306,13 @@ public sealed class FleetSyncStoreTests : IDisposable
     [Fact]
     public void AcquireLockCreatesAFileAndReleasesItOnDispose()
     {
-        using (var stream = _store.AcquireLock())
+        using (Stream stream = _store.AcquireLock())
         {
             Assert.True(stream.CanWrite);
             Assert.True(File.Exists(FleetRoot.SyncLockPath(_root)));
         }
 
-        using var again = _store.AcquireLock();
+        using Stream again = _store.AcquireLock();
         Assert.True(again.CanWrite);
     }
 
@@ -323,7 +323,7 @@ public sealed class FleetSyncStoreTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
 
         using var held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        var error = Assert.Throws<FleetException>(() => _store.AcquireLock());
+        FleetException error = Assert.Throws<FleetException>(() => _store.AcquireLock());
         Assert.Equal("sync_locked", error.Code);
     }
 

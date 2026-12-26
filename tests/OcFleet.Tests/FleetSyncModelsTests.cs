@@ -30,7 +30,7 @@ public sealed class FleetSyncModelsTests
         Assert.False(config.CloseRemoteOnDone);
         Assert.Equal("skip", config.ConflictPolicy);
 
-        var first = FleetSyncConfig.DefaultMapping();
+        Dictionary<string, string> first = FleetSyncConfig.DefaultMapping();
         first["backlog"] = "Changed";
         Assert.Equal("Todo", FleetSyncConfig.DefaultMapping()["backlog"]);
     }

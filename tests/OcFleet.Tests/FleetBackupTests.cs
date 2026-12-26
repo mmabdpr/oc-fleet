@@ -160,7 +160,7 @@ public sealed class FleetBackupTests
         ];
 
         // Act
-        var plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
+        ExportFleetPlan plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
 
         // Assert
         Assert.Equal(
@@ -208,7 +208,7 @@ public sealed class FleetBackupTests
         ];
 
         // Act
-        var plan = BackupArchivePlan.Create(
+        ExportFleetPlan plan = BackupArchivePlan.Create(
             entries,
             includesConfig: true,
             warnings: [FleetBackupFormat.ConfigWarning]);
@@ -236,7 +236,7 @@ public sealed class FleetBackupTests
         BackupArchiveEntry[] entries = [new(path, "data"u8.ToArray())];
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => BackupArchivePlan.Create(entries, includesConfig: false, warnings: []));
 
         // Assert
@@ -251,7 +251,7 @@ public sealed class FleetBackupTests
         BackupArchiveEntry[] entries = [new(FleetRoot.RulesName, null!)];
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => BackupArchivePlan.Create(entries, includesConfig: false, warnings: []));
 
         // Assert
@@ -270,7 +270,7 @@ public sealed class FleetBackupTests
         ];
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => BackupArchivePlan.Create(entries, includesConfig: false, warnings: []));
 
         // Assert

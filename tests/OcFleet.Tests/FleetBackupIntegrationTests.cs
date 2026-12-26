@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using OcFleet.Core;
+using OcFleet.Engine;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
 namespace OcFleet.Tests;
@@ -26,22 +27,22 @@ public sealed class FleetBackupIntegrationTests
         // Arrange
         using var temp = new TempDirectory();
         var root = temp.Root;
-        var board = CreateBoard(root);
-        var task = board.AddTask(new AddTaskRequest
+        FleetBoard board = CreateBoard(root);
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "Portable task",
             Acceptance = "exported",
             Ready = true,
             Touches = ["src/App.cs"],
         });
-        var second = board.AddTask(new AddTaskRequest
+        FleetTask second = board.AddTask(new AddTaskRequest
         {
             Title = "Second task",
             Acceptance = "archived",
             Ready = true,
         });
         _ = board.AddAssumption("Keep exports read-only", "query boundary", task.Id, true, "fleet");
-        var attachment = board.AddAttachment(new AddAttachmentRequest
+        FleetAttachment attachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
             FileName = "note.txt",
@@ -49,8 +50,8 @@ public sealed class FleetBackupIntegrationTests
             Content = "attachment bytes"u8.ToArray(),
         });
 
-        var clock = TestClocks.Real();
-        var files = TestFiles.FileSystem;
+        IClock clock = TestClocks.Real();
+        IFleetFileSystem files = TestFiles.FileSystem;
         _ = new FleetRules(root, clock, files).Add("Backup rule", "Keep exports portable.");
         _ = new FleetRuleReviews(root, clock, files).MarkReviewed();
         _ = new FleetBoardReviews(root, clock, TestBoards.Source(new SystemGitProbe()), files).SetTask(task.Id);
@@ -82,9 +83,9 @@ public sealed class FleetBackupIntegrationTests
         const string reviewSession = "ses_review";
         const string verifySession = "ses_verify";
         var worktree = Path.Combine(root, ".fleet", "worktrees", task.Id);
-        using (var database = new FleetDbContextFactory(root).Create())
+        using (FleetDbContext database = new FleetDbContextFactory(root).Create())
         {
-            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            TaskEntity entity = database.Tasks.Single(item => item.Id == task.Id);
             entity.Owner = owner;
             entity.OwnerSession = ownerSession;
             entity.LeaseUntil = "2026-01-01T01:00:00Z";
@@ -134,7 +135,7 @@ public sealed class FleetBackupIntegrationTests
         using (var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(root)};Pooling=False"))
         {
             connection.Open();
-            using var command = connection.CreateCommand();
+            using SqliteCommand command = connection.CreateCommand();
             command.CommandText =
                 """
                 INSERT INTO events (task_id, at, kind, actor, data)
@@ -164,10 +165,10 @@ public sealed class FleetBackupIntegrationTests
         ClearBoardPool(FleetRoot.BoardPath(root));
         var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
         var archive = Path.Combine(root, "exports", "fleet.zip");
-        var handler = CreateHandler();
+        ExportFleetHandler handler = CreateHandler();
 
         // Act
-        var result = FleetBackupExport.Execute(
+        ExportFleetResult result = FleetBackupExport.Execute(
             archive,
             new ExportFleetQuery { Root = root },
             handler,
@@ -196,7 +197,7 @@ public sealed class FleetBackupIntegrationTests
             Assert.Contains("session", (string)Scalar(source, "SELECT data FROM events WHERE kind = 'rich'")!, StringComparison.Ordinal);
         }
 
-        using var archiveFile = ZipFile.OpenRead(archive);
+        using ZipArchive archiveFile = ZipFile.OpenRead(archive);
         var names = archiveFile.Entries.Select(entry => entry.FullName).ToArray();
         Assert.Equal(FleetBackupFormat.ManifestPath, names[0]);
         var expectedPayload = new[]
@@ -230,14 +231,14 @@ public sealed class FleetBackupIntegrationTests
 
         var manifestBytes = ReadEntry(archiveFile, FleetBackupFormat.ManifestPath);
         using var manifestDocument = JsonDocument.Parse(manifestBytes);
-        var manifestRoot = manifestDocument.RootElement;
+        JsonElement manifestRoot = manifestDocument.RootElement;
         Assert.Equal(FleetBackupFormat.Schema, manifestRoot.GetProperty("schema").GetInt32());
         Assert.Equal(FleetBackupFormat.Format, manifestRoot.GetProperty("format").GetString());
         Assert.False(manifestRoot.GetProperty("includes_config").GetBoolean());
         Assert.Empty(manifestRoot.GetProperty("warnings").EnumerateArray());
-        var manifestEntries = manifestRoot.GetProperty("entries").EnumerateArray().ToArray();
+        JsonElement[] manifestEntries = manifestRoot.GetProperty("entries").EnumerateArray().ToArray();
         Assert.Equal(expectedPayload, manifestEntries.Select(entry => entry.GetProperty("path").GetString()!).ToArray());
-        foreach (var manifestEntry in manifestEntries)
+        foreach (JsonElement manifestEntry in manifestEntries)
         {
             var path = manifestEntry.GetProperty("path").GetString()!;
             var bytes = ReadEntry(archiveFile, path);
@@ -268,10 +269,10 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(DBNull.Value, Scalar(snapshot.Connection, "SELECT session FROM reviews"));
         Assert.Equal(DBNull.Value, Scalar(snapshot.Connection, "SELECT session FROM verifications"));
 
-        var rich = EventRow(snapshot.Connection, "rich");
+        (object Actor, string? Data) rich = EventRow(snapshot.Connection, "rich");
         Assert.Equal("fleet", rich.Actor);
         using var richData = JsonDocument.Parse(rich.Data!);
-        var richRoot = richData.RootElement;
+        JsonElement richRoot = richData.RootElement;
         Assert.Equal("visible", richRoot.GetProperty("keep").GetString());
         Assert.False(richRoot.TryGetProperty("session", out _));
         Assert.False(richRoot.TryGetProperty("lease_until", out _));
@@ -299,14 +300,14 @@ public sealed class FleetBackupIntegrationTests
         var root = temp.Root;
         _ = CreateBoard(root);
         _ = new FleetRules(root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "Text");
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         new FleetConfig { BaseBranch = "main", OpencodeBin = "/workspace/tools/opencode" }.Save(root, files);
         var archive = Path.Combine(root, "exports", "configured.zip");
-        var handler = CreateHandler();
+        ExportFleetHandler handler = CreateHandler();
         ClearBoardPool(FleetRoot.BoardPath(root));
 
         // Act
-        var result = FleetBackupExport.Execute(
+        ExportFleetResult result = FleetBackupExport.Execute(
             archive,
             new ExportFleetQuery { Root = root, IncludeConfig = true },
             handler,
@@ -315,8 +316,8 @@ public sealed class FleetBackupIntegrationTests
         // Assert
         Assert.True(result.IncludesConfig);
         Assert.Equal([FleetBackupFormat.ConfigWarning], result.Warnings);
-        using var archiveFile = ZipFile.OpenRead(archive);
-        var entry = Assert.Single(archiveFile.Entries, item => item.FullName == "config.json");
+        using ZipArchive archiveFile = ZipFile.OpenRead(archive);
+        ZipArchiveEntry entry = Assert.Single(archiveFile.Entries, item => item.FullName == "config.json");
         var bytes = ReadEntry(entry);
         Assert.Equal(File.ReadAllBytes(FleetRoot.ConfigPath(root)), bytes);
         using var manifestDocument = JsonDocument.Parse(ReadEntry(archiveFile, FleetBackupFormat.ManifestPath));
@@ -346,7 +347,7 @@ public sealed class FleetBackupIntegrationTests
         var source = new FleetBackupSource();
 
         // Act
-        var entries = source.ReadDurableState(root, includeConfig: false);
+        IReadOnlyList<BackupArchiveEntry> entries = source.ReadDurableState(root, includeConfig: false);
 
         // Assert
         Assert.Empty(entries);
@@ -358,19 +359,19 @@ public sealed class FleetBackupIntegrationTests
     {
         // Arrange
         using var temp = new TempDirectory();
-        var board = CreateBoard(temp.Root);
-        var first = board.AddTask(new AddTaskRequest { Title = "First" });
-        var second = board.AddTask(new AddTaskRequest { Title = "Second" });
+        FleetBoard board = CreateBoard(temp.Root);
+        FleetTask first = board.AddTask(new AddTaskRequest { Title = "First" });
+        FleetTask second = board.AddTask(new AddTaskRequest { Title = "Second" });
         var secondBytes = "second attachment"u8.ToArray();
         var firstBytes = "first attachment"u8.ToArray();
-        var secondAttachment = board.AddAttachment(new AddAttachmentRequest
+        FleetAttachment secondAttachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = second.Id,
             FileName = "second.txt",
             MediaType = "text/plain",
             Content = secondBytes,
         });
-        var firstAttachment = board.AddAttachment(new AddAttachmentRequest
+        FleetAttachment firstAttachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = first.Id,
             FileName = "first.txt",
@@ -379,7 +380,7 @@ public sealed class FleetBackupIntegrationTests
         });
 
         // Act
-        var entries = board.ReadAllAttachmentEntries();
+        IReadOnlyList<BackupArchiveEntry> entries = board.ReadAllAttachmentEntries();
 
         // Assert
         Assert.Equal(
@@ -399,11 +400,11 @@ public sealed class FleetBackupIntegrationTests
     {
         // Arrange
         using var temp = new TempDirectory();
-        var board = CreateBoard(temp.Root);
+        FleetBoard board = CreateBoard(temp.Root);
         _ = board.AddTask(new AddTaskRequest { Title = "Empty" });
 
         // Act
-        var entries = board.ReadAllAttachmentEntries();
+        IReadOnlyList<BackupArchiveEntry> entries = board.ReadAllAttachmentEntries();
 
         // Assert
         Assert.Empty(entries);
@@ -416,9 +417,9 @@ public sealed class FleetBackupIntegrationTests
         // Arrange
         using var temp = new TempDirectory();
         var root = temp.Root;
-        var board = CreateBoard(root);
-        var task = board.AddTask(new AddTaskRequest { Title = "Missing attachment" });
-        var attachment = board.AddAttachment(new AddAttachmentRequest
+        FleetBoard board = CreateBoard(root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Missing attachment" });
+        FleetAttachment attachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
             FileName = "missing.txt",
@@ -429,10 +430,10 @@ public sealed class FleetBackupIntegrationTests
         File.Delete(Path.Combine(root, attachment.StoragePath));
         var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
         var archive = Path.Combine(root, "missing.zip");
-        var handler = CreateHandler();
+        ExportFleetHandler handler = CreateHandler();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetBackupExport.Execute(
+        FleetException error = Assert.Throws<FleetException>(() => FleetBackupExport.Execute(
             archive,
             new ExportFleetQuery { Root = root },
             handler,
@@ -451,9 +452,9 @@ public sealed class FleetBackupIntegrationTests
         // Arrange
         using var temp = new TempDirectory();
         var root = temp.Root;
-        var board = CreateBoard(root);
-        var task = board.AddTask(new AddTaskRequest { Title = "Corrupt attachment" });
-        var attachment = board.AddAttachment(new AddAttachmentRequest
+        FleetBoard board = CreateBoard(root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Corrupt attachment" });
+        FleetAttachment attachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
             FileName = "corrupt.txt",
@@ -464,10 +465,10 @@ public sealed class FleetBackupIntegrationTests
         File.WriteAllBytes(Path.Combine(root, attachment.StoragePath), "tampered bytes!!"u8.ToArray());
         var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
         var archive = Path.Combine(root, "corrupt.zip");
-        var handler = CreateHandler();
+        ExportFleetHandler handler = CreateHandler();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetBackupExport.Execute(
+        FleetException error = Assert.Throws<FleetException>(() => FleetBackupExport.Execute(
             archive,
             new ExportFleetQuery { Root = root },
             handler,
@@ -488,7 +489,7 @@ public sealed class FleetBackupIntegrationTests
         var destination = Path.Combine(temp.Root, "exports", "fleet.zip");
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         File.WriteAllText(destination, "stale archive");
-        var plan = BackupArchivePlan.Create(
+        ExportFleetPlan plan = BackupArchivePlan.Create(
             [
                 new BackupArchiveEntry("rules.json", "rules"u8.ToArray()),
                 new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()),
@@ -508,13 +509,13 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(baseline, second);
         Assert.Equal(baseline, File.ReadAllBytes(destination));
         Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(destination)!, "*.tmp-*"));
-        using var archiveFile = ZipFile.OpenRead(destination);
+        using ZipArchive archiveFile = ZipFile.OpenRead(destination);
         Assert.Equal(
             ["manifest.json", "attachments/T-0001/A-abc123", "board.sqlite3", "rules.json"],
             archiveFile.Entries.Select(entry => entry.FullName));
         Assert.All(
             archiveFile.Entries,
-            entry => Assert.Equal(new DateTime(1980, 1, 1, 0, 0, 0), entry.LastWriteTime.DateTime));
+            entry => Assert.Equal(new DateTime(1980, 1, 1, 0, 0, 0, DateTimeKind.Unspecified), entry.LastWriteTime.DateTime));
     }
 
     // Test kind: true external-boundary integration test.
@@ -522,14 +523,14 @@ public sealed class FleetBackupIntegrationTests
     public void ZipArchiveRejectsABlankDestination()
     {
         // Arrange
-        var plan = BackupArchivePlan.Create(
+        ExportFleetPlan plan = BackupArchivePlan.Create(
             [new BackupArchiveEntry("rules.json", "rules"u8.ToArray())],
             includesConfig: false,
             warnings: []);
         var writer = new ZipBackupArchive();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => writer.Write("  ", plan));
+        FleetException error = Assert.Throws<FleetException>(() => writer.Write("  ", plan));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -543,14 +544,14 @@ public sealed class FleetBackupIntegrationTests
         using var temp = new TempDirectory();
         var destination = Path.Combine(temp.Root, "occupied");
         Directory.CreateDirectory(destination);
-        var plan = BackupArchivePlan.Create(
+        ExportFleetPlan plan = BackupArchivePlan.Create(
             [new BackupArchiveEntry("rules.json", "rules"u8.ToArray())],
             includesConfig: false,
             warnings: []);
         var writer = new ZipBackupArchive();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => writer.Write(destination, plan));
+        FleetException error = Assert.Throws<FleetException>(() => writer.Write(destination, plan));
 
         // Assert
         Assert.Equal("backup_write_failed", error.Code);
@@ -567,14 +568,14 @@ public sealed class FleetBackupIntegrationTests
         var blocker = Path.Combine(temp.Root, "blocker");
         File.WriteAllText(blocker, "file");
         var destination = Path.Combine(blocker, "out.zip");
-        var plan = BackupArchivePlan.Create(
+        ExportFleetPlan plan = BackupArchivePlan.Create(
             [new BackupArchiveEntry("rules.json", "rules"u8.ToArray())],
             includesConfig: false,
             warnings: []);
         var writer = new ZipBackupArchive();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => writer.Write(destination, plan));
+        FleetException error = Assert.Throws<FleetException>(() => writer.Write(destination, plan));
 
         // Assert
         Assert.Equal("backup_write_failed", error.Code);
@@ -591,7 +592,7 @@ public sealed class FleetBackupIntegrationTests
         var port = new SqliteBoardSnapshotPort();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Capture(temp.Root));
+        FleetException error = Assert.Throws<FleetException>(() => port.Capture(temp.Root));
 
         // Assert
         Assert.Equal("not_initialized", error.Code);
@@ -607,7 +608,7 @@ public sealed class FleetBackupIntegrationTests
         var port = new SqliteBoardSnapshotPort();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Capture(temp.Root));
+        FleetException error = Assert.Throws<FleetException>(() => port.Capture(temp.Root));
 
         // Assert
         Assert.Equal("backup_snapshot_failed", error.Code);
@@ -665,8 +666,8 @@ public sealed class FleetBackupIntegrationTests
         // Arrange
         using var temp = new TempDirectory();
         var root = temp.Root;
-        var board = CreateBoard(root);
-        var task = board.AddTask(new AddTaskRequest
+        FleetBoard board = CreateBoard(root);
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "Committed task",
             Acceptance = "captured while contended",
@@ -675,7 +676,7 @@ public sealed class FleetBackupIntegrationTests
         BoardPool.Clear(root);
         var fixture = new BoardLockFixture(root);
         var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
-        using var blocker = fixture.AcquireExclusive();
+        using IBoardLockLease blocker = fixture.AcquireExclusive();
         var clock = new LockReleasingClock(blocker.Release);
         var port = new SqliteBoardSnapshotPort(new SystemBackupFileSystem(), clock, busyTimeoutSeconds: 0);
 
@@ -685,7 +686,7 @@ public sealed class FleetBackupIntegrationTests
         // Assert
         Assert.Equal([TimeSpan.FromMilliseconds(25)], clock.Sleeps);
         using var snapshot = BoardSnapshotFixture.Open(snapshotBytes);
-        var committed = snapshot.ReadTask(task.Id);
+        BoardSnapshotFixture.SnapshotTask committed = snapshot.ReadTask(task.Id);
         Assert.Equal(task.Id, committed.Id);
         Assert.Equal("Committed task", committed.Title);
         Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
@@ -700,13 +701,13 @@ public sealed class FleetBackupIntegrationTests
         var root = temp.Root;
         _ = CreateBoard(root).AddTask(new AddTaskRequest { Title = "Always locked" });
         BoardPool.Clear(root);
-        using var blocker = new BoardLockFixture(root).AcquireExclusive();
-        var clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
+        using IBoardLockLease blocker = new BoardLockFixture(root).AcquireExclusive();
+        TestClock clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
         var files = new TrackingBackupFileSystem();
         var port = new SqliteBoardSnapshotPort(files, clock, busyTimeoutSeconds: 0);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Capture(root));
+        FleetException error = Assert.Throws<FleetException>(() => port.Capture(root));
 
         // Assert
         Assert.Equal("backup_snapshot_failed", error.Code);
@@ -724,8 +725,8 @@ public sealed class FleetBackupIntegrationTests
         // Arrange
         using var temp = new TempDirectory();
         var root = temp.Root;
-        var board = CreateBoard(root);
-        var task = board.AddTask(new AddTaskRequest
+        FleetBoard board = CreateBoard(root);
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "Committed task",
             Acceptance = "captured after long contention",
@@ -734,7 +735,7 @@ public sealed class FleetBackupIntegrationTests
         BoardPool.Clear(root);
         var fixture = new BoardLockFixture(root);
         var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
-        using var blocker = fixture.AcquireExclusive();
+        using IBoardLockLease blocker = fixture.AcquireExclusive();
         var clock = new AdvancingLockClock(blocker.Release, TimeSpan.FromSeconds(5));
         var port = new SqliteBoardSnapshotPort(
             new SystemBackupFileSystem(),
@@ -748,7 +749,7 @@ public sealed class FleetBackupIntegrationTests
         // Assert
         Assert.True(clock.Elapsed >= TimeSpan.FromSeconds(5));
         using var snapshot = BoardSnapshotFixture.Open(snapshotBytes);
-        var committed = snapshot.ReadTask(task.Id);
+        BoardSnapshotFixture.SnapshotTask committed = snapshot.ReadTask(task.Id);
         Assert.Equal(task.Id, committed.Id);
         Assert.Equal("Committed task", committed.Title);
         Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
@@ -763,13 +764,13 @@ public sealed class FleetBackupIntegrationTests
         var root = temp.Root;
         _ = CreateBoard(root).AddTask(new AddTaskRequest { Title = "Always locked" });
         BoardPool.Clear(root);
-        using var blocker = new BoardLockFixture(root).AcquireExclusive();
+        using IBoardLockLease blocker = new BoardLockFixture(root).AcquireExclusive();
         var clock = new AdvancingClock();
         var files = new TrackingBackupFileSystem();
         var port = new SqliteBoardSnapshotPort(files, clock, busyTimeoutSeconds: 1, clock);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Capture(root));
+        FleetException error = Assert.Throws<FleetException>(() => port.Capture(root));
 
         // Assert
         Assert.Equal("backup_snapshot_failed", error.Code);
@@ -789,7 +790,7 @@ public sealed class FleetBackupIntegrationTests
         var root = temp.Root;
         _ = CreateBoard(root).AddTask(new AddTaskRequest { Title = "Released after deadline" });
         BoardPool.Clear(root);
-        using var blocker = new BoardLockFixture(root).AcquireExclusive();
+        using IBoardLockLease blocker = new BoardLockFixture(root).AcquireExclusive();
         var clock = new OverrunningLockClock(
             blocker.Release,
             overrun: TimeSpan.FromSeconds(2),
@@ -798,7 +799,7 @@ public sealed class FleetBackupIntegrationTests
         var port = new SqliteBoardSnapshotPort(files, clock, busyTimeoutSeconds: 1, clock);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Capture(root));
+        FleetException error = Assert.Throws<FleetException>(() => port.Capture(root));
 
         // Assert
         Assert.Equal("backup_snapshot_failed", error.Code);
@@ -824,7 +825,7 @@ public sealed class FleetBackupIntegrationTests
         var port = new SqliteBoardSnapshotPort(files, clock, busyTimeoutSeconds: 1, clock);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Capture(root));
+        FleetException error = Assert.Throws<FleetException>(() => port.Capture(root));
 
         // Assert
         Assert.Equal("backup_snapshot_failed", error.Code);
@@ -843,23 +844,23 @@ public sealed class FleetBackupIntegrationTests
         // Arrange
         using var temp = new TempDirectory();
         var root = temp.Root;
-        var board = CreateBoard(root);
-        var task = board.AddTask(new AddTaskRequest
+        FleetBoard board = CreateBoard(root);
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "Cleared owner",
             Acceptance = "history preserved",
         });
         const string formerOwner = "former-owner";
         const string formerSession = "ses_former";
-        using (var database = new FleetDbContextFactory(root).Create())
+        using (FleetDbContext database = new FleetDbContextFactory(root).Create())
         {
-            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            TaskEntity entity = database.Tasks.Single(item => item.Id == task.Id);
             entity.Owner = formerOwner;
             entity.OwnerSession = formerSession;
             _ = database.SaveChanges();
             entity.Owner = null;
             entity.OwnerSession = null;
-            var clock = TestClocks.Real();
+            IClock clock = TestClocks.Real();
             database.LogEvent(clock, task.Id, "promoted", formerOwner, new { from = "backlog", priority = 1 });
             database.LogEvent(clock, task.Id, "claimed", formerOwner, new { session = formerSession });
             database.LogEvent(clock, task.Id, "worktree_ready", formerOwner, new { branch = "fleet/example" });
@@ -868,7 +869,7 @@ public sealed class FleetBackupIntegrationTests
         }
 
         var archive = Path.Combine(root, "exports", "cleared-owner.zip");
-        var handler = CreateHandler();
+        ExportFleetHandler handler = CreateHandler();
         ClearBoardPool(FleetRoot.BoardPath(root));
 
         // Act
@@ -879,7 +880,7 @@ public sealed class FleetBackupIntegrationTests
             new ZipBackupArchive());
 
         // Assert
-        using var archiveFile = ZipFile.OpenRead(archive);
+        using ZipArchive archiveFile = ZipFile.OpenRead(archive);
         var snapshotBytes = ReadEntry(archiveFile, FleetBackupFormat.BoardSnapshotPath);
         var snapshotText = Encoding.UTF8.GetString(snapshotBytes);
         Assert.DoesNotContain(formerOwner, snapshotText, StringComparison.Ordinal);
@@ -899,10 +900,10 @@ public sealed class FleetBackupIntegrationTests
         // Arrange
         using var temp = new TempDirectory();
         var root = temp.Root;
-        var board = CreateBoard(root);
-        var task = board.AddTask(new AddTaskRequest { Title = "Snapshot attachments" });
+        FleetBoard board = CreateBoard(root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Snapshot attachments" });
         var firstBytes = "first attachment"u8.ToArray();
-        var first = board.AddAttachment(new AddAttachmentRequest
+        FleetAttachment first = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
             FileName = "first.txt",
@@ -920,11 +921,11 @@ public sealed class FleetBackupIntegrationTests
         var reader = new SqliteBackupAttachmentReader();
 
         // Act
-        var entries = reader.ReadAll(root, snapshotBytes);
+        IReadOnlyList<BackupArchiveEntry> entries = reader.ReadAll(root, snapshotBytes);
 
         // Assert
         Assert.Equal(2, board.ListAttachments(task.Id).Count);
-        var entry = Assert.Single(entries);
+        BackupArchiveEntry entry = Assert.Single(entries);
         Assert.Equal($"attachments/{task.Id}/{first.Id}", entry.Path);
         Assert.Equal(firstBytes, entry.Content);
     }
@@ -943,10 +944,10 @@ public sealed class FleetBackupIntegrationTests
         var source = new FleetBackupSource();
 
         // Act
-        var entries = source.ReadDurableState(root, includeConfig: false);
+        IReadOnlyList<BackupArchiveEntry> entries = source.ReadDurableState(root, includeConfig: false);
 
         // Assert
-        var entry = Assert.Single(entries);
+        BackupArchiveEntry entry = Assert.Single(entries);
         Assert.Equal(FleetRoot.RulesName, entry.Path);
         Assert.Equal(bytes, entry.Content);
     }
@@ -959,21 +960,21 @@ public sealed class FleetBackupIntegrationTests
         using var temp = new TempDirectory();
         var sourceRoot = Path.Combine(temp.Root, "source");
         Directory.CreateDirectory(sourceRoot);
-        var board = CreateBoard(sourceRoot);
-        var active = board.AddTask(new AddTaskRequest
+        FleetBoard board = CreateBoard(sourceRoot);
+        FleetTask active = board.AddTask(new AddTaskRequest
         {
             Title = "Active claim",
             Acceptance = "imported",
             Ready = true,
             Touches = ["src/App.cs"],
         });
-        var done = board.AddTask(new AddTaskRequest
+        FleetTask done = board.AddTask(new AddTaskRequest
         {
             Title = "Completed work",
             Acceptance = "verified",
             Ready = true,
         });
-        var archived = board.AddTask(new AddTaskRequest
+        FleetTask archived = board.AddTask(new AddTaskRequest
         {
             Title = "Archived work",
             Acceptance = "cancelled",
@@ -981,7 +982,7 @@ public sealed class FleetBackupIntegrationTests
         });
         _ = board.AddAssumption("Keep import validation read-only", "boundary", active.Id, true, "fleet");
         var activeAttachmentBytes = "active attachment"u8.ToArray();
-        var activeAttachment = board.AddAttachment(new AddAttachmentRequest
+        FleetAttachment activeAttachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = active.Id,
             FileName = "active.txt",
@@ -989,19 +990,19 @@ public sealed class FleetBackupIntegrationTests
             Content = activeAttachmentBytes,
         });
         var doneAttachmentBytes = "done attachment"u8.ToArray();
-        var doneAttachment = board.AddAttachment(new AddAttachmentRequest
+        FleetAttachment doneAttachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = done.Id,
             FileName = "done.txt",
             MediaType = "text/plain",
             Content = doneAttachmentBytes,
         });
-        var clock = TestClocks.Real();
-        var files = TestFiles.FileSystem;
-        var rule = new FleetRules(sourceRoot, clock, files).Add("Import rule", "Restore durable state exactly.");
+        IClock clock = TestClocks.Real();
+        IFleetFileSystem files = TestFiles.FileSystem;
+        ProjectRule rule = new FleetRules(sourceRoot, clock, files).Add("Import rule", "Restore durable state exactly.");
         _ = new FleetRuleReviews(sourceRoot, clock, files).MarkReviewed();
         _ = new FleetBoardReviews(sourceRoot, clock, TestBoards.Source(new SystemGitProbe()), files).SetTask(active.Id);
-        var postmortem = new FleetPostmortems(sourceRoot, clock, files).Add(new PostmortemInput
+        Postmortem postmortem = new FleetPostmortems(sourceRoot, clock, files).Add(new PostmortemInput
         {
             Title = "Import postmortem",
             RootCause = "missing validation",
@@ -1030,9 +1031,9 @@ public sealed class FleetBackupIntegrationTests
         const string reviewSession = "ses_review";
         const string verifySession = "ses_verify";
         var worktree = Path.Combine(sourceRoot, ".fleet", "worktrees", active.Id);
-        using (var database = new FleetDbContextFactory(sourceRoot).Create())
+        using (FleetDbContext database = new FleetDbContextFactory(sourceRoot).Create())
         {
-            var activeEntity = database.Tasks.Single(item => item.Id == active.Id);
+            TaskEntity activeEntity = database.Tasks.Single(item => item.Id == active.Id);
             activeEntity.Status = TaskStatus.Doing;
             activeEntity.Owner = owner;
             activeEntity.OwnerSession = ownerSession;
@@ -1040,7 +1041,7 @@ public sealed class FleetBackupIntegrationTests
             activeEntity.Worktree = worktree;
             activeEntity.Branch = $"fleet/{active.Id}";
             activeEntity.Attempts = 2;
-            var doneEntity = database.Tasks.Single(item => item.Id == done.Id);
+            TaskEntity doneEntity = database.Tasks.Single(item => item.Id == done.Id);
             doneEntity.Status = TaskStatus.Done;
             doneEntity.CompletedAt = "2026-01-01T02:00:00Z";
             doneEntity.Branch = $"fleet/{done.Id}";
@@ -1072,7 +1073,7 @@ public sealed class FleetBackupIntegrationTests
 
         var archive = Path.Combine(temp.Root, "exports", "fleet.zip");
         ClearBoardPool(FleetRoot.BoardPath(sourceRoot));
-        var exportResult = FleetBackupExport.Execute(
+        ExportFleetResult exportResult = FleetBackupExport.Execute(
             archive,
             new ExportFleetQuery { Root = sourceRoot, IncludeConfig = true },
             CreateHandler(),
@@ -1088,7 +1089,7 @@ public sealed class FleetBackupIntegrationTests
         }
 
         byte[] snapshotBytes;
-        using (var archiveFile = ZipFile.OpenRead(archive))
+        using (ZipArchive archiveFile = ZipFile.OpenRead(archive))
         {
             snapshotBytes = ReadEntry(archiveFile, FleetBackupFormat.BoardSnapshotPath);
         }
@@ -1099,7 +1100,7 @@ public sealed class FleetBackupIntegrationTests
         Directory.CreateDirectory(targetRoot);
 
         // Act
-        var result = ExecuteImport(archive, targetRoot);
+        ImportFleetResult result = ExecuteImport(archive, targetRoot);
 
         // Assert
         Assert.Equal(archive, result.Archive);
@@ -1128,8 +1129,8 @@ public sealed class FleetBackupIntegrationTests
             }
         }
 
-        var imported = TestBoards.Open(targetRoot);
-        var importedActive = imported.GetTask(active.Id, includeReviews: true, includeAttachments: true);
+        FleetBoard imported = TestBoards.Open(targetRoot);
+        FleetTask importedActive = imported.GetTask(active.Id, includeReviews: true, includeAttachments: true);
         Assert.Equal(TaskStatus.Ready, importedActive.Status);
         Assert.Null(importedActive.Owner);
         Assert.Null(importedActive.OwnerSession);
@@ -1139,17 +1140,17 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(2, importedActive.Attempts);
         Assert.Equal("Active claim", importedActive.Title);
 
-        var importedDone = imported.GetTask(done.Id, includeReviews: true, includeAttachments: true);
+        FleetTask importedDone = imported.GetTask(done.Id, includeReviews: true, includeAttachments: true);
         Assert.Equal(TaskStatus.Done, importedDone.Status);
         Assert.Equal("abc123", importedDone.HeadSha);
         Assert.Equal("2026-01-01T02:00:00Z", importedDone.CompletedAt);
         Assert.Equal($"fleet/{done.Id}", importedDone.Branch);
-        var review = Assert.Single(importedDone.Reviews!);
+        ReviewRecord review = Assert.Single(importedDone.Reviews!);
         Assert.Equal(ReviewVerdict.Approve, review.Verdict);
         Assert.Equal("looks good", review.Summary);
         Assert.Equal("none", review.Findings);
         Assert.Null(review.Session);
-        var verification = Assert.Single(importedDone.Verifications!);
+        VerificationRecord verification = Assert.Single(importedDone.Verifications!);
         Assert.Equal(VerificationStatus.Pass, verification.Status);
         Assert.Equal("tests pass", verification.Evidence);
         Assert.Null(verification.Session);
@@ -1157,13 +1158,13 @@ public sealed class FleetBackupIntegrationTests
         Assert.DoesNotContain(imported.ListTasks(includeArchived: false), item => item.Id == archived.Id);
         Assert.Contains(imported.ListTasks(includeArchived: true), item => item.Id == archived.Id);
 
-        var assumptions = imported.ListAssumptions();
+        IReadOnlyList<AssumptionRecord> assumptions = imported.ListAssumptions();
         Assert.Contains(assumptions, item => item.Text == "Keep import validation read-only" && item.TaskId == active.Id);
         Assert.Equal("Import postmortem", Assert.Single(new FleetPostmortems(targetRoot, clock, files).List()).Title);
         Assert.Equal("Restore durable state exactly.", Assert.Single(new FleetRules(targetRoot, clock, files).List()).Text);
         Assert.Equal(postmortem.Id, new FleetPostmortems(targetRoot, clock, files).Get(postmortem.Id).Id);
         Assert.Equal(rule.Id, new FleetRules(targetRoot, clock, files).Get(rule.Id).Id);
-        var delivery = imported.GetTask(done.Id).Delivery!;
+        DeliveryRecord delivery = imported.GetTask(done.Id).Delivery!;
         Assert.Equal(done.Id, delivery.TaskId);
         Assert.Equal($"fleet/{done.Id}", delivery.Branch);
 
@@ -1192,8 +1193,8 @@ public sealed class FleetBackupIntegrationTests
 
         Assert.Equal(activeAttachmentBytes, imported.OpenAttachment(active.Id, activeAttachment.Id));
         Assert.Equal(doneAttachmentBytes, imported.OpenAttachment(done.Id, doneAttachment.Id));
-        var stored = imported.ListAttachments(active.Id);
-        var storedAttachment = Assert.Single(stored);
+        IReadOnlyList<FleetAttachment> stored = imported.ListAttachments(active.Id);
+        FleetAttachment storedAttachment = Assert.Single(stored);
         Assert.Equal(activeAttachment.Id, storedAttachment.Id);
         Assert.Equal(AttachmentRules.StoragePath(active.Id, activeAttachment.Id), storedAttachment.StoragePath);
         Assert.Equal(activeAttachmentBytes, File.ReadAllBytes(Path.Combine(targetRoot, storedAttachment.StoragePath)));
@@ -1207,11 +1208,11 @@ public sealed class FleetBackupIntegrationTests
         using var temp = new TempDirectory();
         var sourceRoot = Path.Combine(temp.Root, "source");
         Directory.CreateDirectory(sourceRoot);
-        var board = CreateBoard(sourceRoot);
-        var task = board.AddTask(new AddTaskRequest { Title = "Legacy task", Acceptance = "kept", Ready = true });
-        using (var database = new FleetDbContextFactory(sourceRoot).Create())
+        FleetBoard board = CreateBoard(sourceRoot);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Legacy task", Acceptance = "kept", Ready = true });
+        using (FleetDbContext database = new FleetDbContextFactory(sourceRoot).Create())
         {
-            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            TaskEntity entity = database.Tasks.Single(item => item.Id == task.Id);
             entity.Status = TaskStatus.Doing;
             entity.Owner = "legacy-owner";
             entity.OwnerSession = "ses_legacy";
@@ -1248,7 +1249,7 @@ public sealed class FleetBackupIntegrationTests
         File.Copy(FleetRoot.BoardPath(sourceRoot), sourceDatabase);
         ExecuteSql(sourceDatabase, "DROP TABLE IF EXISTS attachments; DELETE FROM meta WHERE key = 'schema'");
         var boardBytes = File.ReadAllBytes(sourceDatabase);
-        var plan = BackupArchivePlan.Create(
+        ExportFleetPlan plan = BackupArchivePlan.Create(
             [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, boardBytes)],
             includesConfig: false,
             warnings: []);
@@ -1257,12 +1258,12 @@ public sealed class FleetBackupIntegrationTests
         Directory.CreateDirectory(targetRoot);
 
         // Act
-        var result = ExecuteImport(archive, targetRoot);
+        ImportFleetResult result = ExecuteImport(archive, targetRoot);
 
         // Assert
         Assert.Equal(FleetBackupFormat.Schema, result.Schema);
-        var imported = TestBoards.Open(targetRoot);
-        var importedTask = Assert.Single(imported.ListTasks(), item => item.Id == task.Id);
+        FleetBoard imported = TestBoards.Open(targetRoot);
+        FleetTask importedTask = Assert.Single(imported.ListTasks(), item => item.Id == task.Id);
         Assert.Equal("Legacy task", importedTask.Title);
         Assert.Equal(TaskStatus.Ready, importedTask.Status);
         Assert.Null(importedTask.Owner);
@@ -1271,11 +1272,11 @@ public sealed class FleetBackupIntegrationTests
         Assert.Null(importedTask.Worktree);
         Assert.Equal($"fleet/{task.Id}", importedTask.Branch);
         Assert.Equal(3, importedTask.Attempts);
-        var detail = imported.GetTask(task.Id, includeReviews: true, includeAttachments: true);
-        var review = Assert.Single(detail.Reviews!);
+        FleetTask detail = imported.GetTask(task.Id, includeReviews: true, includeAttachments: true);
+        ReviewRecord review = Assert.Single(detail.Reviews!);
         Assert.Equal("legacy review", review.Summary);
         Assert.Null(review.Session);
-        var verification = Assert.Single(detail.Verifications!);
+        VerificationRecord verification = Assert.Single(detail.Verifications!);
         Assert.Equal("legacy evidence", verification.Evidence);
         Assert.Null(verification.Session);
         using var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(targetRoot)};Mode=ReadOnly;Pooling=False");
@@ -1307,7 +1308,7 @@ public sealed class FleetBackupIntegrationTests
         Directory.CreateDirectory(targetRoot);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
+        FleetException error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
 
         // Assert
         Assert.Equal(expectedCode, error.Code);
@@ -1331,14 +1332,14 @@ public sealed class FleetBackupIntegrationTests
         // Arrange
         using var temp = new TempDirectory();
         var validArchive = CreateValidArchive(temp.Root);
-        var entries = ReadArchiveEntries(validArchive);
+        List<(string Name, byte[] Content, int Attributes)> entries = ReadArchiveEntries(validArchive);
         var boardBytes = entries.Single(entry => entry.Name == FleetBackupFormat.BoardSnapshotPath).Content;
         var database = Path.Combine(temp.Root, "future.sqlite3");
         File.WriteAllBytes(database, boardBytes);
         ExecuteSql(
             database,
             "INSERT INTO meta (key, value) VALUES ('schema', '999') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
-        var rebuilt = entries
+        BackupArchiveEntry[] rebuilt = entries
             .Where(entry => entry.Name != FleetBackupFormat.ManifestPath)
             .Select(entry => entry.Name == FleetBackupFormat.BoardSnapshotPath
                 ? new BackupArchiveEntry(entry.Name, File.ReadAllBytes(database))
@@ -1352,7 +1353,7 @@ public sealed class FleetBackupIntegrationTests
         Directory.CreateDirectory(targetRoot);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
+        FleetException error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
 
         // Assert
         Assert.Equal("unsupported_board_schema", error.Code);
@@ -1398,7 +1399,7 @@ public sealed class FleetBackupIntegrationTests
         var before = HashTree(targetRoot);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
+        FleetException error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
 
         // Assert
         Assert.Equal("target_not_empty", error.Code);
@@ -1415,8 +1416,8 @@ public sealed class FleetBackupIntegrationTests
         using var temp = new TempDirectory();
         var sourceRoot = Path.Combine(temp.Root, "source");
         Directory.CreateDirectory(sourceRoot);
-        var board = CreateBoard(sourceRoot);
-        var task = board.AddTask(new AddTaskRequest { Title = "Attachment task" });
+        FleetBoard board = CreateBoard(sourceRoot);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Attachment task" });
         _ = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
@@ -1431,12 +1432,12 @@ public sealed class FleetBackupIntegrationTests
             new ExportFleetQuery { Root = sourceRoot },
             CreateHandler(),
             new ZipBackupArchive());
-        var entries = ReadArchiveEntries(exportArchive);
+        List<(string Name, byte[] Content, int Attributes)> entries = ReadArchiveEntries(exportArchive);
         var boardBytes = entries.Single(entry => entry.Name == FleetBackupFormat.BoardSnapshotPath).Content;
         var database = Path.Combine(temp.Root, "tampered.sqlite3");
         File.WriteAllBytes(database, boardBytes);
         ExecuteSql(database, "UPDATE attachments SET storage_path = '.fleet/attachments/wrong/A-1'");
-        var rebuilt = entries
+        BackupArchiveEntry[] rebuilt = entries
             .Where(entry => entry.Name != FleetBackupFormat.ManifestPath)
             .Select(entry => entry.Name == FleetBackupFormat.BoardSnapshotPath
                 ? new BackupArchiveEntry(entry.Name, File.ReadAllBytes(database))
@@ -1450,7 +1451,7 @@ public sealed class FleetBackupIntegrationTests
         Directory.CreateDirectory(targetRoot);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
+        FleetException error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1471,11 +1472,11 @@ public sealed class FleetBackupIntegrationTests
         Directory.CreateDirectory(targetRoot);
         var lockDirectory = Path.Combine(temp.Root, "backup-locks");
         var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
-        using var held = lockPort.Acquire(targetRoot);
+        using IDisposable held = lockPort.Acquire(targetRoot);
         var lockPath = FleetRoot.BackupLockPath(targetRoot, lockDirectory);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot, lockDirectory));
+        FleetException error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot, lockDirectory));
 
         // Assert
         Assert.Equal("backup_locked", error.Code);
@@ -1499,7 +1500,7 @@ public sealed class FleetBackupIntegrationTests
         var stagingBoard = Path.Combine(
             FleetRoot.BackupStagingPath(targetRoot),
             FleetBackupFormat.BoardSnapshotPath);
-        var port = OcFleet.Engine.FleetEngineFactory.CreateImportPort(targetRoot, files);
+        IEngineImportPort port = OcFleet.Engine.FleetEngineFactory.CreateImportPort(targetRoot, files);
 
         // Act
         _ = port.Import(archive);
@@ -1523,14 +1524,14 @@ public sealed class FleetBackupIntegrationTests
         using var temp = new TempDirectory();
         var sourceRoot = Path.Combine(temp.Root, "source");
         Directory.CreateDirectory(sourceRoot);
-        var sourceBoard = CreateBoard(sourceRoot);
-        var sourceTask = sourceBoard.AddTask(new AddTaskRequest
+        FleetBoard sourceBoard = CreateBoard(sourceRoot);
+        FleetTask sourceTask = sourceBoard.AddTask(new AddTaskRequest
         {
             Title = "Replacement task",
             Acceptance = "replaced",
             Ready = true,
         });
-        var sourceAttachment = sourceBoard.AddAttachment(new AddAttachmentRequest
+        FleetAttachment sourceAttachment = sourceBoard.AddAttachment(new AddAttachmentRequest
         {
             TaskId = sourceTask.Id,
             FileName = "new.txt",
@@ -1549,14 +1550,14 @@ public sealed class FleetBackupIntegrationTests
 
         var targetRoot = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(targetRoot);
-        var targetBoard = CreateBoard(targetRoot);
-        var oldTask = targetBoard.AddTask(new AddTaskRequest
+        FleetBoard targetBoard = CreateBoard(targetRoot);
+        FleetTask oldTask = targetBoard.AddTask(new AddTaskRequest
         {
             Title = "Old task",
             Acceptance = "old",
             Ready = true,
         });
-        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        FleetAttachment oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
         {
             TaskId = oldTask.Id,
             FileName = "old.txt",
@@ -1569,8 +1570,8 @@ public sealed class FleetBackupIntegrationTests
         WriteFile(targetRoot, ".fleet/config.json", """{"local":true}""");
         WriteFile(targetRoot, ".fleet/sync/config.json", """{"sync":"local"}""");
         WriteFile(targetRoot, ".fleet/loop/state.json", """{"paused":true}""");
-        var host = OcFleet.Engine.Composition.CreateHost();
-        var engine = host.Factory.Create(targetRoot);
+        using EngineHost host = OcFleet.Engine.Composition.CreateHost();
+        IEngine engine = host.Factory.Create(targetRoot);
         using var parameters = JsonDocument.Parse(JsonSerializer.Serialize(new { archive, replace = true }));
 
         // Act
@@ -1581,7 +1582,7 @@ public sealed class FleetBackupIntegrationTests
         // Assert
         Assert.Equal(archive, result.GetProperty("archive").GetString());
         Assert.Equal(FleetBackupFormat.Schema, result.GetProperty("schema").GetInt32());
-        var restored = TestBoards.Open(targetRoot);
+        FleetBoard restored = TestBoards.Open(targetRoot);
         Assert.Contains(restored.ListTasks(), task => task.Id == sourceTask.Id && task.Title == "Replacement task");
         Assert.DoesNotContain(restored.ListTasks(), task => task.Title == "Old task");
         Assert.Equal("Replacement rule", Assert.Single(new FleetRules(targetRoot, TestClocks.Real(), TestFiles.FileSystem).List()).Title);
@@ -1631,10 +1632,10 @@ public sealed class FleetBackupIntegrationTests
         _ = CreateBoard(targetRoot);
         WriteFile(targetRoot, ".fleet/config.json", """{"target":true}""");
         WriteFile(targetRoot, ".fleet/sync/config.json", """{"sync":"target"}""");
-        var port = OcFleet.Engine.FleetEngineFactory.CreateImportPort(targetRoot, TestFiles.FileSystem);
+        IEngineImportPort port = OcFleet.Engine.FleetEngineFactory.CreateImportPort(targetRoot, TestFiles.FileSystem);
 
         // Act
-        var result = port.Import(archive, replace: true);
+        ImportFleetResult result = port.Import(archive, replace: true);
 
         // Assert
         Assert.True(result.IncludesConfig);
@@ -1656,12 +1657,12 @@ public sealed class FleetBackupIntegrationTests
         WriteFile(targetRoot, ".fleet/rules.json", "old rules");
         ClearBoardPool(FleetRoot.BoardPath(targetRoot));
         var before = HashTree(targetRoot);
-        var files = TestFiles.FileSystem;
-        using var held = new FileBackupLock(files).Acquire(targetRoot);
-        var port = OcFleet.Engine.FleetEngineFactory.CreateImportPort(targetRoot, files);
+        IFleetFileSystem files = TestFiles.FileSystem;
+        using IDisposable held = new FileBackupLock(files).Acquire(targetRoot);
+        IEngineImportPort port = OcFleet.Engine.FleetEngineFactory.CreateImportPort(targetRoot, files);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Import(archive, replace: true));
+        FleetException error = Assert.Throws<FleetException>(() => port.Import(archive, replace: true));
 
         // Assert
         Assert.Equal("backup_locked", error.Code);
@@ -1678,12 +1679,12 @@ public sealed class FleetBackupIntegrationTests
         var root = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(root);
         var archive = Path.Combine(temp.Root, "blocked.zip");
-        var files = TestFiles.FileSystem;
-        using var held = new FileBackupLock(files).Acquire(root);
-        var port = OcFleet.Engine.FleetEngineFactory.CreateBackupPort(root, files);
+        IFleetFileSystem files = TestFiles.FileSystem;
+        using IDisposable held = new FileBackupLock(files).Acquire(root);
+        IEngineBackupPort port = OcFleet.Engine.FleetEngineFactory.CreateBackupPort(root, files);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Export(archive, includeConfig: false));
+        FleetException error = Assert.Throws<FleetException>(() => port.Export(archive, includeConfig: false));
 
         // Assert
         Assert.Equal("backup_locked", error.Code);
@@ -1699,9 +1700,9 @@ public sealed class FleetBackupIntegrationTests
         var archive = CreateReplaceArchiveWithAttachment(temp.Root);
         var targetRoot = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(targetRoot);
-        var targetBoard = CreateBoard(targetRoot);
-        var oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
-        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        FleetBoard targetBoard = CreateBoard(targetRoot);
+        FleetTask oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
+        FleetAttachment oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
         {
             TaskId = oldTask.Id,
             FileName = "old.txt",
@@ -1740,14 +1741,14 @@ public sealed class FleetBackupIntegrationTests
             new FileBackupLock(files));
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupRestore.Execute(archive, new RestoreFleetQuery { Root = targetRoot, Replace = true }, handler));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
         Assert.Equal(oldBoardBytes, File.ReadAllBytes(FleetRoot.BoardPath(targetRoot)));
         Assert.Equal(oldAttachmentBytes, File.ReadAllBytes(oldAttachmentPath));
-        var restored = TestBoards.Open(targetRoot);
+        FleetBoard restored = TestBoards.Open(targetRoot);
         Assert.Equal("Old board task", restored.GetTask(oldTask.Id).Title);
         Assert.Equal("old attachment"u8.ToArray(), restored.OpenAttachment(oldTask.Id, oldAttachment.Id));
         Assert.Equal("""{"local":true}""", File.ReadAllText(FleetRoot.ConfigPath(targetRoot)));
@@ -1765,9 +1766,9 @@ public sealed class FleetBackupIntegrationTests
         var archive = CreateReplaceArchiveWithAttachment(temp.Root);
         var targetRoot = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(targetRoot);
-        var targetBoard = CreateBoard(targetRoot);
-        var oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
-        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        FleetBoard targetBoard = CreateBoard(targetRoot);
+        FleetTask oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
+        FleetAttachment oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
         {
             TaskId = oldTask.Id,
             FileName = "old.txt",
@@ -1779,7 +1780,7 @@ public sealed class FleetBackupIntegrationTests
         var oldAttachmentPath = Path.Combine(targetRoot, AttachmentRules.StoragePath(oldTask.Id, oldAttachment.Id));
         var oldAttachmentBytes = File.ReadAllBytes(oldAttachmentPath);
         var restoreDirectory = Path.Combine(temp.Root, "restore");
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var validator = new ScriptedStagedBoardValidator
         {
             Failure = (call, _, _) => call == 2
@@ -1796,14 +1797,14 @@ public sealed class FleetBackupIntegrationTests
             new FileBackupLock(files));
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupRestore.Execute(archive, new RestoreFleetQuery { Root = targetRoot, Replace = true }, handler));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
         Assert.Equal(oldBoardBytes, File.ReadAllBytes(FleetRoot.BoardPath(targetRoot)));
         Assert.Equal(oldAttachmentBytes, File.ReadAllBytes(oldAttachmentPath));
-        var restored = TestBoards.Open(targetRoot);
+        FleetBoard restored = TestBoards.Open(targetRoot);
         Assert.Equal("Old board task", restored.GetTask(oldTask.Id).Title);
         Assert.Equal("old attachment"u8.ToArray(), restored.OpenAttachment(oldTask.Id, oldAttachment.Id));
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(targetRoot, restoreDirectory, false)));
@@ -1820,9 +1821,9 @@ public sealed class FleetBackupIntegrationTests
         var archive = CreateReplaceArchiveWithAttachment(temp.Root);
         var targetRoot = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(targetRoot);
-        var targetBoard = CreateBoard(targetRoot);
-        var oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
-        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        FleetBoard targetBoard = CreateBoard(targetRoot);
+        FleetTask oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
+        FleetAttachment oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
         {
             TaskId = oldTask.Id,
             FileName = "old.txt",
@@ -1846,15 +1847,15 @@ public sealed class FleetBackupIntegrationTests
             new FileBackupLock(files));
 
         // Act
-        var result = FleetBackupRestore.Execute(
+        ImportFleetResult result = FleetBackupRestore.Execute(
             archive,
             new RestoreFleetQuery { Root = targetRoot, Replace = true },
             handler);
 
         // Assert
         Assert.Equal(archive, result.Archive);
-        var restored = TestBoards.Open(targetRoot);
-        var replacement = Assert.Single(restored.ListTasks(), task => task.Title == "Replacement board task");
+        FleetBoard restored = TestBoards.Open(targetRoot);
+        FleetTask replacement = Assert.Single(restored.ListTasks(), task => task.Title == "Replacement board task");
         Assert.DoesNotContain(restored.ListTasks(), task => task.Title == "Old board task");
         Assert.Equal("Replacement board task", restored.GetTask(replacement.Id).Title);
         var installedAttachments = Directory.GetFiles(
@@ -1879,9 +1880,9 @@ public sealed class FleetBackupIntegrationTests
         var archive = CreateReplaceArchiveWithAttachment(temp.Root);
         var targetRoot = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(targetRoot);
-        var targetBoard = CreateBoard(targetRoot);
-        var oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
-        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        FleetBoard targetBoard = CreateBoard(targetRoot);
+        FleetTask oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
+        FleetAttachment oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
         {
             TaskId = oldTask.Id,
             FileName = "old.txt",
@@ -1912,7 +1913,7 @@ public sealed class FleetBackupIntegrationTests
             new FileBackupLock(files));
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupRestore.Execute(
                 archive,
                 new RestoreFleetQuery { Root = targetRoot, Replace = true },
@@ -1922,7 +1923,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("restore_failed", error.Code);
         Assert.Equal(oldBoardBytes, File.ReadAllBytes(FleetRoot.BoardPath(targetRoot)));
         Assert.Equal(oldAttachmentBytes, File.ReadAllBytes(oldAttachmentPath));
-        var restored = TestBoards.Open(targetRoot);
+        FleetBoard restored = TestBoards.Open(targetRoot);
         Assert.Equal("Old board task", restored.GetTask(oldTask.Id).Title);
         Assert.Equal("old attachment"u8.ToArray(), restored.OpenAttachment(oldTask.Id, oldAttachment.Id));
         Assert.Equal("""{"local":true}""", File.ReadAllText(FleetRoot.ConfigPath(targetRoot)));
@@ -1941,9 +1942,9 @@ public sealed class FleetBackupIntegrationTests
         var newRoot = Path.Combine(temp.Root, "new");
         Directory.CreateDirectory(targetRoot);
         Directory.CreateDirectory(newRoot);
-        var targetBoard = CreateBoard(targetRoot);
-        var oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
-        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        FleetBoard targetBoard = CreateBoard(targetRoot);
+        FleetTask oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
+        FleetAttachment oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
         {
             TaskId = oldTask.Id,
             FileName = "old.txt",
@@ -1953,9 +1954,9 @@ public sealed class FleetBackupIntegrationTests
         _ = new FleetRules(targetRoot, TestClocks.Real(), TestFiles.FileSystem).Add("Old rule", "Old rule text.");
         WriteFile(targetRoot, ".fleet/config.json", """{"local":true}""");
 
-        var newBoard = CreateBoard(newRoot);
-        var newTask = newBoard.AddTask(new AddTaskRequest { Title = "New board task", Acceptance = "new", Ready = true });
-        var newAttachment = newBoard.AddAttachment(new AddAttachmentRequest
+        FleetBoard newBoard = CreateBoard(newRoot);
+        FleetTask newTask = newBoard.AddTask(new AddTaskRequest { Title = "New board task", Acceptance = "new", Ready = true });
+        FleetAttachment newAttachment = newBoard.AddAttachment(new AddAttachmentRequest
         {
             TaskId = newTask.Id,
             FileName = "new.txt",
@@ -1983,7 +1984,7 @@ public sealed class FleetBackupIntegrationTests
             Path.Combine(FleetRoot.FleetDirPath(newRoot), AttachmentRules.DirectoryName),
             Path.Combine(FleetRoot.FleetDirPath(targetRoot), AttachmentRules.DirectoryName));
         File.Copy(FleetRoot.RulesPath(newRoot), FleetRoot.RulesPath(targetRoot));
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         store.Write(targetRoot, new BackupRestoreJournal
         {
@@ -2002,7 +2003,7 @@ public sealed class FleetBackupIntegrationTests
             new FileBackupLock(files, Path.Combine(temp.Root, "backup-locks")));
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupImport.Execute(archive, new ImportFleetQuery { Root = targetRoot }, handler));
 
         // Assert
@@ -2027,14 +2028,14 @@ public sealed class FleetBackupIntegrationTests
         Directory.CreateDirectory(root);
         _ = CreateBoard(root);
         var archive = Path.Combine(temp.Root, "blocked.zip");
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var store = new FileBackupRestoreJournalStore(files);
         store.Write(root, new BackupRestoreJournal
         {
             Phase = RestorePhase.Installed,
             Paths = ["board.sqlite3"],
         });
-        var port = OcFleet.Engine.FleetEngineFactory.CreateBackupPort(root, files);
+        IEngineBackupPort port = OcFleet.Engine.FleetEngineFactory.CreateBackupPort(root, files);
 
         FleetException error;
         try
@@ -2063,9 +2064,9 @@ public sealed class FleetBackupIntegrationTests
         var newRoot = Path.Combine(temp.Root, "new");
         Directory.CreateDirectory(targetRoot);
         Directory.CreateDirectory(newRoot);
-        var targetBoard = CreateBoard(targetRoot);
-        var oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
-        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        FleetBoard targetBoard = CreateBoard(targetRoot);
+        FleetTask oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
+        FleetAttachment oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
         {
             TaskId = oldTask.Id,
             FileName = "old.txt",
@@ -2075,9 +2076,9 @@ public sealed class FleetBackupIntegrationTests
         _ = new FleetRules(targetRoot, TestClocks.Real(), TestFiles.FileSystem).Add("Old rule", "Old rule text.");
         WriteFile(targetRoot, ".fleet/config.json", """{"local":true}""");
 
-        var newBoard = CreateBoard(newRoot);
-        var newTask = newBoard.AddTask(new AddTaskRequest { Title = "New board task", Acceptance = "new", Ready = true });
-        var newAttachment = newBoard.AddAttachment(new AddAttachmentRequest
+        FleetBoard newBoard = CreateBoard(newRoot);
+        FleetTask newTask = newBoard.AddTask(new AddTaskRequest { Title = "New board task", Acceptance = "new", Ready = true });
+        FleetAttachment newAttachment = newBoard.AddAttachment(new AddAttachmentRequest
         {
             TaskId = newTask.Id,
             FileName = "new.txt",
@@ -2105,7 +2106,7 @@ public sealed class FleetBackupIntegrationTests
             Path.Combine(FleetRoot.FleetDirPath(newRoot), AttachmentRules.DirectoryName),
             Path.Combine(FleetRoot.FleetDirPath(targetRoot), AttachmentRules.DirectoryName));
         File.Copy(FleetRoot.RulesPath(newRoot), FleetRoot.RulesPath(targetRoot));
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         store.Write(targetRoot, new BackupRestoreJournal
         {
@@ -2127,7 +2128,7 @@ public sealed class FleetBackupIntegrationTests
             new FileBackupLock(files));
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupRestore.Execute(
                 corruptArchive,
                 new RestoreFleetQuery { Root = targetRoot, Replace = true },
@@ -2149,7 +2150,7 @@ public sealed class FleetBackupIntegrationTests
     {
         var resolvedLockDirectory = lockDirectory
                                    ?? Path.Combine(Path.GetDirectoryName(root)!, "backup-locks");
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var handler = new ImportFleetHandler(
             new ZipBackupArchiveReader(files),
             new BackupArchiveValidator(),
@@ -2163,7 +2164,7 @@ public sealed class FleetBackupIntegrationTests
     {
         var sourceRoot = Path.Combine(directory, "source-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(sourceRoot);
-        var board = CreateBoard(sourceRoot);
+        FleetBoard board = CreateBoard(sourceRoot);
         _ = board.AddTask(new AddTaskRequest { Title = "Base task", Acceptance = "base", Ready = true });
         _ = new FleetRules(sourceRoot, TestClocks.Real(), TestFiles.FileSystem).Add("Base rule", "Base rule text.");
         ClearBoardPool(FleetRoot.BoardPath(sourceRoot));
@@ -2193,8 +2194,8 @@ public sealed class FleetBackupIntegrationTests
     {
         var sourceRoot = Path.Combine(directory, "replace-source-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(sourceRoot);
-        var board = CreateBoard(sourceRoot);
-        var task = board.AddTask(new AddTaskRequest { Title = "Replacement board task", Acceptance = "replacement", Ready = true });
+        FleetBoard board = CreateBoard(sourceRoot);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Replacement board task", Acceptance = "replacement", Ready = true });
         _ = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
@@ -2232,7 +2233,7 @@ public sealed class FleetBackupIntegrationTests
     private static string CreateRejectedArchive(TempDirectory temp, string caseName)
     {
         var valid = CreateValidArchive(temp.Root);
-        var entries = ReadArchiveEntries(valid);
+        List<(string Name, byte[] Content, int Attributes)> entries = ReadArchiveEntries(valid);
         var archive = Path.Combine(temp.Root, caseName + ".zip");
         switch (caseName)
         {
@@ -2241,7 +2242,7 @@ public sealed class FleetBackupIntegrationTests
                     var index = entries.FindIndex(entry => entry.Name == "rules.json");
                     var original = entries[index].Content;
                     var changed = original.ToArray();
-                    changed[0] = (byte)(changed[0] == (byte)'{' ? (byte)'[' : (byte)'{');
+                    changed[0] = changed[0] == (byte)'{' ? (byte)'[' : (byte)'{';
                     entries[index] = (entries[index].Name, changed, 0);
                     WriteZipEntries(archive, entries);
                     return archive;
@@ -2262,9 +2263,22 @@ public sealed class FleetBackupIntegrationTests
                 entries.Add(("link", "target"u8.ToArray(), unchecked((int)(0xA000u << 16))));
                 WriteZipEntries(archive, entries);
                 return archive;
+        }
+
+        return CreateRejectedArchiveRemaining(valid, entries, archive, caseName);
+    }
+
+    private static string CreateRejectedArchiveRemaining(
+        string valid,
+        List<(string Name, byte[] Content, int Attributes)> entries,
+        string archive,
+        string caseName)
+    {
+        switch (caseName)
+        {
             case "duplicate":
                 {
-                    var existing = entries.First(entry => entry.Name == "rules.json");
+                    (string Name, byte[] Content, int Attributes) existing = entries.First(entry => entry.Name == "rules.json");
                     entries.Add(existing);
                     WriteZipEntries(archive, entries);
                     return archive;
@@ -2276,7 +2290,7 @@ public sealed class FleetBackupIntegrationTests
             case "unsupported-schema":
                 {
                     var manifestIndex = entries.FindIndex(entry => entry.Name == FleetBackupFormat.ManifestPath);
-                    var node = JsonNode.Parse(entries[manifestIndex].Content)!;
+                    JsonNode node = JsonNode.Parse(entries[manifestIndex].Content)!;
                     node["schema"] = 2;
                     var manifest = JsonSerializer.SerializeToUtf8Bytes(node, FleetJson.Options);
                     entries[manifestIndex] = (FleetBackupFormat.ManifestPath, manifest, 0);
@@ -2296,7 +2310,7 @@ public sealed class FleetBackupIntegrationTests
 
     private static List<(string Name, byte[] Content, int Attributes)> ReadArchiveEntries(string archive)
     {
-        using var stream = File.OpenRead(archive);
+        using FileStream stream = File.OpenRead(archive);
         using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
         return zip.Entries
             .Select(entry => (entry.FullName, ReadEntry(entry), entry.ExternalAttributes))
@@ -2307,13 +2321,13 @@ public sealed class FleetBackupIntegrationTests
         string path,
         IReadOnlyList<(string Name, byte[] Content, int Attributes)> entries)
     {
-        using var stream = File.Create(path);
+        using FileStream stream = File.Create(path);
         using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
-        foreach (var entry in entries)
+        foreach ((string Name, byte[] Content, int Attributes) entry in entries)
         {
-            var archiveEntry = zip.CreateEntry(entry.Name);
+            ZipArchiveEntry archiveEntry = zip.CreateEntry(entry.Name);
             archiveEntry.ExternalAttributes = entry.Attributes;
-            using var output = archiveEntry.Open();
+            using Stream output = archiveEntry.Open();
             output.Write(entry.Content, 0, entry.Content.Length);
         }
     }
@@ -2322,7 +2336,7 @@ public sealed class FleetBackupIntegrationTests
     {
         using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = sql;
         _ = command.ExecuteNonQuery();
     }
@@ -2341,9 +2355,9 @@ public sealed class FleetBackupIntegrationTests
 
     private static byte[] ReadEntry(ZipArchive archive, string path)
     {
-        var entry = archive.GetEntry(path)
+        ZipArchiveEntry entry = archive.GetEntry(path)
                     ?? throw new InvalidOperationException($"missing archive entry {path}");
-        using var input = entry.Open();
+        using Stream input = entry.Open();
         using var output = new MemoryStream();
         input.CopyTo(output);
         return output.ToArray();
@@ -2351,7 +2365,7 @@ public sealed class FleetBackupIntegrationTests
 
     private static byte[] ReadEntry(ZipArchiveEntry entry)
     {
-        using var input = entry.Open();
+        using Stream input = entry.Open();
         using var output = new MemoryStream();
         input.CopyTo(output);
         return output.ToArray();
@@ -2377,11 +2391,11 @@ public sealed class FleetBackupIntegrationTests
         string sql,
         params (string Name, object Value)[] parameters)
     {
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = sql;
-        foreach (var (name, value) in parameters)
+        foreach ((string Name, object Value) parameter in parameters)
         {
-            command.Parameters.AddWithValue(name, value);
+            command.Parameters.AddWithValue(parameter.Name, parameter.Value);
         }
 
         return command.ExecuteScalar()!;
@@ -2389,10 +2403,10 @@ public sealed class FleetBackupIntegrationTests
 
     private static (object Actor, string? Data) EventRow(SqliteConnection connection, string kind)
     {
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT actor, data FROM events WHERE kind = $kind ORDER BY id DESC LIMIT 1";
         command.Parameters.AddWithValue("$kind", kind);
-        using var reader = command.ExecuteReader();
+        using SqliteDataReader reader = command.ExecuteReader();
         Assert.True(reader.Read());
         return (reader.GetValue(0), reader.IsDBNull(1) ? null : reader.GetString(1));
     }
