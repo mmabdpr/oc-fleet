@@ -4,10 +4,10 @@ import { createMutable } from "solid-js/store"
 import { render } from "solid-js/web"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { PluginContextProvider } from "@opencode/plugin/tui"
-import plugin from "../src/tui.tsx"
+import plugin, * as tuiModule from "../src/tui.tsx"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
 import { PAGE_SIZE, createFleetActions, type DialogPort, type FleetActionPorts } from "../src/tui-controller.ts"
-import { CARD_CONTENT_WIDTH, displayWidth } from "../src/tui-view.ts"
+import { CARD_CONTENT_WIDTH, displayWidth, popupSize } from "../src/tui-view.ts"
 import {
     defaultSortState,
     type AttachmentMetadata,
@@ -819,6 +819,32 @@ function textLines(container: ParentNode): string[] {
     return [...container.querySelectorAll("text")].map((node) => node.textContent ?? "")
 }
 
+// The footer is a wrapping flex row with gap 2; wrap its rendered items the
+// same way at the popup content width (popup width minus border and padding).
+function wrapFooterItems(items: readonly string[], width: number, gap: number): string[][] {
+    const rows: string[][] = [[]]
+    let used = 0
+    for (const item of items) {
+        const itemWidth = displayWidth(item)
+        if (used > 0 && used + gap + itemWidth > width) {
+            rows.push([item])
+            used = itemWidth
+        } else {
+            rows[rows.length - 1].push(item)
+            used = used > 0 ? used + gap + itemWidth : itemWidth
+        }
+    }
+    return rows
+}
+
+function footerItems(container: ParentNode): string[] {
+    const close = [...container.querySelectorAll("text")].find(
+        (node) => node.textContent === "[ close ]" && node.parentElement?.textContent?.includes("↑↓ task"),
+    )
+    if (!close?.parentElement) throw new Error(`missing footer close action\n${text(container)}`)
+    return [...close.parentElement.children].map((child) => child.textContent ?? "")
+}
+
 // A split surrogate pair is invisible to displayWidth but paints a broken
 // glyph, so rendered lines must also be well formed.
 function hasLoneSurrogate(value: string): boolean {
@@ -995,6 +1021,59 @@ describe("TUI board shell (state-based render tests)", () => {
         const mounted = await mount(harness)
         try {
             expect(text(mounted.container)).toContain("WIP 0/0 · ready 0 · review 0 · blocked 0 · done 0")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    // State-based unit test of a pure layout helper.
+    it("fits the popup footer hints and close action in two wrapped rows", () => {
+        // Arrange: the popup content width and flex gap the view uses at 150x45.
+        const contentWidth = popupSize(150, 45).width - 4
+        const gap = 2
+
+        // Act
+        const hints = tuiModule.footerHintLines("popup")
+
+        // Assert: every hint stays intact and the close action shares the second row.
+        const rows = wrapFooterItems([...hints, "[ close ]"], contentWidth, gap)
+        expect(rows).toHaveLength(2)
+        expect(rows[1]).toContain("[ close ]")
+        expect(hints).toContain("g board tags · f lane tags")
+        expect(hints.every((hint) => displayWidth(hint) <= contentWidth)).toBe(true)
+    })
+
+    it("keeps the mouse hint in the panel footer", () => {
+        // Arrange / Act
+        const hints = tuiModule.footerHintLines("panel")
+
+        // Assert
+        expect(hints).toContain("l loop · c coordinator · click/wheel work")
+        expect(hints).toContain("g board tags · f lane tags")
+    })
+
+    // Collaboration test through the TUI composition root.
+    it("renders the popup footer in two rows without wrapping the close action", async () => {
+        // Arrange
+        const harness = createHarness({ viewMode: "popup", width: 150, height: 45 })
+        wireFullBoard(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const rendered = text(mounted.container)
+            const contentWidth = popupSize(150, 45).width - 4
+            const items = footerItems(mounted.container)
+            const rows = wrapFooterItems(items, contentWidth, 2)
+            expect(rows).toHaveLength(2)
+            expect(rows[1]).toContain("[ close ]")
+            expect(rendered).toContain("[ tags ]")
+            expect(items).toContain("g board tags · f lane tags")
+            expect(items).toContain("t tick · p pause/resume · s sort · d direction · y link sorts")
+            expect(items).toContain("l loop · c coordinator")
+            expect(items.every((item) => displayWidth(item) <= contentWidth)).toBe(true)
         } finally {
             mounted.dispose()
         }
