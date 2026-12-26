@@ -269,17 +269,17 @@ public sealed class DeliveryCoverageTests
         using var repo = new RepoFixture();
         var process = new SystemDeliveryProcess(TestProcesses.Runner(), new SystemGitProbe());
 
-        Assert.True(process.HasCommand("git"));
-        Assert.False(process.HasCommand("oc-fleet-delivery-missing-command"));
-
+        var gitAvailable = process.HasCommand("git");
+        var missingAvailable = process.HasCommand("oc-fleet-delivery-missing-command");
         GitResult git = process.Git(repo.Root, ["rev-parse", "HEAD"]);
+        var output = process.GitOutput(repo.Root, ["rev-parse", "HEAD"]);
+        ProcessResult provider = process.Provider("git", repo.Root, ["rev-parse", "HEAD"]);
+
+        Assert.True(gitAvailable);
+        Assert.False(missingAvailable);
         Assert.Equal(0, git.ExitCode);
         Assert.False(string.IsNullOrWhiteSpace(git.StdOut));
-
-        var output = process.GitOutput(repo.Root, ["rev-parse", "HEAD"]);
         Assert.False(string.IsNullOrWhiteSpace(output));
-
-        ProcessResult provider = process.Provider("git", repo.Root, ["rev-parse", "HEAD"]);
         Assert.Equal(0, provider.ExitCode);
         Assert.False(string.IsNullOrWhiteSpace(provider.StdOut));
     }

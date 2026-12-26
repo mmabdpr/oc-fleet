@@ -849,22 +849,19 @@ public sealed class FleetBoardArchiveCoverageTests
         _ = board.CancelTask(task.Id, "obsolete");
 
         FleetTask archived = board.ArchiveTask(task.Id, "cleanup");
+        IReadOnlyList<BoardTask> boardAfterArchive = board.BoardTasks();
+        FleetTask again = board.ArchiveTask(task.Id, "again");
+        ArchiveRecord? record = new FleetArchives(temp.Root, TestClocks.Real(), TestFiles.FileSystem).Find(task.Id);
+        FleetTask restored = board.RestoreTask(task.Id);
+        FleetTask missing = board.RestoreTask(task.Id);
 
         Assert.NotNull(archived.ArchivedAt);
-        Assert.Empty(board.BoardTasks());
-
-        FleetTask again = board.ArchiveTask(task.Id, "again");
+        Assert.Empty(boardAfterArchive);
         Assert.Equal(archived.ArchivedAt, again.ArchivedAt);
-
-        ArchiveRecord? record = new FleetArchives(temp.Root, TestClocks.Real(), TestFiles.FileSystem).Find(task.Id);
         Assert.NotNull(record);
         Assert.Equal("cancelled", record.PreviousStatus);
         Assert.Equal("cleanup", record.Reason);
-
-        FleetTask restored = board.RestoreTask(task.Id);
         Assert.Null(restored.ArchivedAt);
-
-        FleetTask missing = board.RestoreTask(task.Id);
         Assert.Null(missing.ArchivedAt);
     }
 

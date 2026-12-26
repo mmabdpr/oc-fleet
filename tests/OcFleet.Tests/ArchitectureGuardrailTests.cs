@@ -934,172 +934,80 @@ public sealed class ArchitectureGuardrailTests
             .ToArray();
     }
 
-    internal sealed class DeliberateQueryWithWritePort(IBoardWritePort write)
+    private class ShapeProbe
     {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+        protected ShapeProbe(params object[] dependencies) =>
+            ArgumentNullException.ThrowIfNull(dependencies);
     }
 
-    internal sealed class DeliberateQueryWithReadPort(IBoardReadPort read)
-    {
-        public BoardStatusReadModel Status() => new(read.ReadStatus());
-    }
+    private sealed class DeliberateQueryWithWritePort(IBoardWritePort write) : ShapeProbe(write);
 
-    internal sealed class DeliberateCommandWithWritePort(IBoardWritePort write)
-    {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
-    }
+    private sealed class DeliberateQueryWithReadPort(IBoardReadPort read) : ShapeProbe(read);
 
-    internal sealed class DeliberateCommandWithConcreteStore(FleetBoard board)
-    {
-        public FleetTask Add(AddTaskRequest request) => board.AddTask(request);
-    }
+    private sealed class DeliberateCommandWithWritePort(IBoardWritePort write) : ShapeProbe(write);
 
-    internal sealed class DeliberateCoordinationConsumerWithCommandPort(
+    private sealed class DeliberateCommandWithConcreteStore(FleetBoard board) : ShapeProbe(board);
+
+    private sealed class DeliberateCoordinationConsumerWithCommandPort(
         IClock clock,
-        IBoardWritePort write)
-    {
-        public string Now() => FleetTime.Format(clock.UtcNow);
+        IBoardWritePort write) : ShapeProbe(clock, write);
 
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
-    }
+    private sealed class DeliberateLoggingProducerWithBoardPort(ILogSink sink, IBoardWritePort write)
+        : ShapeProbe(sink, write);
 
-    internal sealed class DeliberateLoggingProducerWithBoardPort(ILogSink sink, IBoardWritePort write)
-    {
-        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
-            sink.AppendBatchAsync(records, token);
+    private sealed class DeliberateLoggingProducerWithQueryPort(ILogQueue queue, ILogQuery query)
+        : ShapeProbe(queue, query);
 
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
-    }
+    private sealed class DeliberateLoggingProducerWithWritePort(ILogSink sink) : ShapeProbe(sink);
 
-    internal sealed class DeliberateLoggingProducerWithQueryPort(ILogQueue queue, ILogQuery query)
-    {
-        public LogQueueSnapshot Snapshot() => queue.Snapshot();
+    private sealed class DeliberateQueryWithLogWritePort(ILogWrite write) : ShapeProbe(write);
 
-        public LogPage Page() => query.ReadPage(new LogFilter(), null, 10);
-    }
+    private sealed class DeliberateCommandWithLogWritePort(ILogWrite write) : ShapeProbe(write);
 
-    internal sealed class DeliberateLoggingProducerWithWritePort(ILogSink sink)
-    {
-        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
-            sink.AppendBatchAsync(records, token);
-    }
+    private sealed class DeliberateCommandWithLogSink(ILogSink sink) : ShapeProbe(sink);
 
-    internal sealed class DeliberateQueryWithLogWritePort(ILogWrite write)
-    {
-        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
-            write.TryEmit(spec, context);
-    }
+    private sealed class DeliberateCommandWithLogQueue(ILogQueue queue) : ShapeProbe(queue);
 
-    internal sealed class DeliberateCommandWithLogWritePort(ILogWrite write)
-    {
-        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
-            write.TryEmit(spec, context);
-    }
-
-    internal sealed class DeliberateCommandWithLogSink(ILogSink sink)
-    {
-        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
-            sink.AppendBatchAsync(records, token);
-    }
-
-    internal sealed class DeliberateCommandWithLogQueue(ILogQueue queue)
-    {
-        public LogQueueSnapshot Snapshot() => queue.Snapshot();
-    }
-
-    internal sealed class DeliberateCommandWithWritePortAndLogWrite(
+    private sealed class DeliberateCommandWithWritePortAndLogWrite(
         IBoardWritePort write,
-        ILogWrite log)
-    {
-        public IBoardWritePort Port => write;
-
-        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
-            log.TryEmit(spec, context);
-    }
+        ILogWrite log) : ShapeProbe(write, log);
 
     private interface IDeliberateUnimplementedPort;
 
-    internal sealed class DeliberateUndiscoveredCommandHandler(FleetBoard board)
-    {
-        public FleetTask Add(AddTaskRequest request) => board.AddTask(request);
-    }
+    private sealed class DeliberateUndiscoveredCommandHandler(FleetBoard board) : ShapeProbe(board);
 
-    internal sealed class DeliberateQueryAdapterWithSink(ILogSegmentReader reader, ILogSink sink)
-    {
-        public Stream Open(LogSegmentInfo segment) => reader.OpenRead(segment);
+    private sealed class DeliberateQueryAdapterWithSink(ILogSegmentReader reader, ILogSink sink)
+        : ShapeProbe(reader, sink);
 
-        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
-            sink.AppendBatchAsync(records, token);
-    }
+    private sealed class DeliberateQueryWithSegmentReader(ILogSegmentReader reader) : ShapeProbe(reader);
 
-    internal sealed class DeliberateQueryWithSegmentReader(ILogSegmentReader reader)
-    {
-        public IReadOnlyList<LogSegmentInfo> Segments() =>
-            reader.List(new LogStoreDescriptor("root"));
-    }
+    private sealed class DeliberateQueryWithLogMaintenance(ILogMaintenance maintenance)
+        : ShapeProbe(maintenance);
 
-    internal sealed class DeliberateQueryWithLogMaintenance(ILogMaintenance maintenance)
-    {
-        public ValueTask Run(CancellationToken token) => maintenance.RunOnceAsync(token);
-    }
-
-    internal sealed class DeliberateCommandWithLogMaintenance(
+    private sealed class DeliberateCommandWithLogMaintenance(
         IBoardWritePort write,
-        ILogMaintenance maintenance)
-    {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+        ILogMaintenance maintenance) : ShapeProbe(write, maintenance);
 
-        public ValueTask Run(CancellationToken token) => maintenance.RunOnceAsync(token);
-    }
-
-    internal sealed class DeliberateCommandWithSegmentReader(
+    private sealed class DeliberateCommandWithSegmentReader(
         IBoardWritePort write,
-        ILogSegmentReader reader)
-    {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+        ILogSegmentReader reader) : ShapeProbe(write, reader);
 
-        public IReadOnlyList<LogSegmentInfo> Segments() =>
-            reader.List(new LogStoreDescriptor("root"));
-    }
+    private sealed class DeliberateQueryWithEngineLog(OcFleet.Engine.IEngineLog log)
+        : ShapeProbe(log);
 
-    internal sealed class DeliberateQueryWithEngineLog(OcFleet.Engine.IEngineLog log)
-    {
-        public void Started() => log.HostStarted(1);
-    }
-
-    internal sealed class DeliberateCommandWithEngineLog(
+    private sealed class DeliberateCommandWithEngineLog(
         IBoardWritePort write,
-        OcFleet.Engine.IEngineLog log)
-    {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+        OcFleet.Engine.IEngineLog log) : ShapeProbe(write, log);
 
-        public void Started() => log.HostStarted(1);
-    }
+    private sealed class DeliberateCompositionRootWithLogWrite(ILogWrite log) : ShapeProbe(log);
 
-    internal sealed class DeliberateCompositionRootWithLogWrite(ILogWrite log)
-    {
-        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
-            log.TryEmit(spec, context);
-    }
+    private sealed class DeliberateQueryWithEngineLogIngress(
+        OcFleet.Engine.IEngineLogIngress ingress) : ShapeProbe(ingress);
 
-    internal sealed class DeliberateQueryWithEngineLogIngress(
-        OcFleet.Engine.IEngineLogIngress ingress)
-    {
-        public OcFleet.Engine.IEngineLogIngress Port => ingress;
-    }
-
-    internal sealed class DeliberateCommandWithEngineLogIngress(
+    private sealed class DeliberateCommandWithEngineLogIngress(
         IBoardWritePort write,
-        OcFleet.Engine.IEngineLogIngress ingress)
-    {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+        OcFleet.Engine.IEngineLogIngress ingress) : ShapeProbe(write, ingress);
 
-        public OcFleet.Engine.IEngineLogIngress Port => ingress;
-    }
-
-    internal sealed class DeliberateCompositionRootWithEngineLogIngress(
-        OcFleet.Engine.IEngineLogIngress ingress)
-    {
-        public OcFleet.Engine.IEngineLogIngress Port => ingress;
-    }
+    private sealed class DeliberateCompositionRootWithEngineLogIngress(
+        OcFleet.Engine.IEngineLogIngress ingress) : ShapeProbe(ingress);
 }

@@ -42,7 +42,7 @@ public sealed class ProcessRunnerTests
         Assert.Equal(Arguments, startInfo.ArgumentList);
         Assert.Equal("/work", startInfo.WorkingDirectory);
         Assert.Equal("V", startInfo.Environment["K"]);
-        FakeProcessSession session = Assert.Single(starter.Sessions);
+        SessionObservation session = Assert.Single(starter.Sessions);
         Assert.Equal(SuccessWaitCalls, session.WaitCalls);
         Assert.Equal(1, session.DisposeCalls);
     }
@@ -65,7 +65,7 @@ public sealed class ProcessRunnerTests
         Assert.Equal(-1, result.ExitCode);
         Assert.Equal("out", result.StdOut);
         Assert.Equal("err", result.StdErr);
-        FakeProcessSession session = Assert.Single(starter.Sessions);
+        SessionObservation session = Assert.Single(starter.Sessions);
         Assert.Equal(1, session.KillCalls);
         Assert.Equal(TimeoutWaitCalls, session.WaitCalls);
         Assert.Equal(1, session.DisposeCalls);
@@ -82,7 +82,7 @@ public sealed class ProcessRunnerTests
 
         // Assert
         Assert.True(result.TimedOut);
-        FakeProcessSession session = Assert.Single(starter.Sessions);
+        SessionObservation session = Assert.Single(starter.Sessions);
         Assert.Equal(1, session.KillCalls);
         Assert.Equal(1, session.DisposeCalls);
     }
@@ -303,7 +303,7 @@ public sealed class ProcessRunnerTests
         // Assert
         Assert.Equal("process_failed", exception.Code);
         Assert.Contains("timed out", exception.Message, StringComparison.Ordinal);
-        FakeProcessSession session = Assert.Single(starter.Sessions);
+        SessionObservation session = Assert.Single(starter.Sessions);
         Assert.Equal(1, session.KillCalls);
         Assert.Equal(1, session.DisposeCalls);
     }
@@ -320,7 +320,7 @@ public sealed class ProcessRunnerTests
 
         // Assert
         Assert.Equal("process_failed", exception.Code);
-        FakeProcessSession session = Assert.Single(starter.Sessions);
+        SessionObservation session = Assert.Single(starter.Sessions);
         Assert.Equal(1, session.KillCalls);
         Assert.Equal(1, session.DisposeCalls);
     }
@@ -435,7 +435,7 @@ public sealed class ProcessRunnerTests
     {
         public List<ProcessStartInfo> StartInfos { get; } = [];
 
-        public List<FakeProcessSession> Sessions { get; } = [];
+        public List<SessionObservation> Sessions { get; } = [];
 
         public bool StartResult { get; init; } = true;
 
@@ -446,23 +446,44 @@ public sealed class ProcessRunnerTests
         public IProcessSession Create(ProcessStartInfo startInfo)
         {
             StartInfos.Add(startInfo);
-            var session = new FakeProcessSession(stdout ?? [], stderr, exitCode, exitResults)
+            var observation = new SessionObservation();
+            Sessions.Add(observation);
+            return new FakeProcessSession(
+                observation,
+                stdout ?? [],
+                stderr,
+                exitCode,
+                exitResults)
             {
                 StartResult = StartResult,
                 StartThrows = StartThrows,
                 KillThrows = KillThrows,
             };
-            Sessions.Add(session);
-            return session;
         }
+    }
+
+    private sealed class SessionObservation
+    {
+        public List<int> WaitCalls { get; } = [];
+
+        public int KillCalls { get; set; }
+
+        public int DisposeCalls { get; set; }
     }
 
     private sealed class FakeProcessSession : IProcessSession
     {
         private readonly Queue<bool> _exitResults;
+        private readonly SessionObservation _observation;
 
-        public FakeProcessSession(byte[] stdout, string stderr = "", int exitCode = 0, bool[]? exitResults = null)
+        public FakeProcessSession(
+            SessionObservation observation,
+            byte[] stdout,
+            string stderr = "",
+            int exitCode = 0,
+            bool[]? exitResults = null)
         {
+            _observation = observation;
             Output = new StreamReader(new MemoryStream(stdout));
             Error = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(stderr)));
             ExitCode = exitCode;
@@ -475,17 +496,11 @@ public sealed class ProcessRunnerTests
 
         public bool KillThrows { get; init; }
 
-        public int KillCalls { get; private set; }
-
-        public int DisposeCalls { get; private set; }
-
         public StreamReader Output { get; }
 
         public StreamReader Error { get; }
 
         public int ExitCode { get; }
-
-        public List<int> WaitCalls { get; } = [];
 
         public bool Start()
         {
@@ -499,20 +514,20 @@ public sealed class ProcessRunnerTests
 
         public bool WaitForExit(int milliseconds)
         {
-            WaitCalls.Add(milliseconds);
+            _observation.WaitCalls.Add(milliseconds);
             return _exitResults.Count == 0 || _exitResults.Dequeue();
         }
 
         public void Kill()
         {
-            KillCalls++;
+            _observation.KillCalls++;
             if (KillThrows)
             {
                 throw new InvalidOperationException("already exited");
             }
         }
 
-        public void Dispose() => DisposeCalls++;
+        public void Dispose() => _observation.DisposeCalls++;
     }
 
     private sealed class TempGitRepo : IDisposable
