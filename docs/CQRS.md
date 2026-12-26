@@ -68,11 +68,11 @@ queue, pipeline, and redaction adapters are wired only at the logging
 composition root in `OcFleet.Diagnostics`.
 
 A command or query handler must not take `ILogWrite`, `ILogSink`,
-`ILogQueue`, `ILogMaintenance`, `ILogRefHasher`, `IEngineLog`, or
+`ILogBuffer`, `ILogMaintenance`, `ILogRefHasher`, `IEngineLog`, or
 `IEngineLogIngress`. Logging records are emitted by the producer pipeline
 through the owned `ILogWrite` port; a handler is not a logging producer, and
 handing it a logging port would let it emit outside its own command or query
-path. The collector ports `ILogSink` and `ILogQueue` remain owner-only as well.
+path. The collector ports `ILogSink` and `ILogBuffer` remain owner-only as well.
 The architecture guardrail rejects any handler that depends on a logging port
 and pins `LogPipeline`, `NullLogSink`, `JsonlSegmentSink`, `EngineLog`, and
 `EngineLogIngress` to the separate logging-producer rule.
@@ -89,7 +89,7 @@ read-only.
 #### Engine host composition root
 
 `EngineHost` takes an engine-owned `IEngineLogging` facade, not `ILogWrite`,
-`ILogSink`, `ILogQueue`, `ILogRefHasher`, `IEngineLogIngress`, or
+`ILogSink`, `ILogBuffer`, `ILogRefHasher`, `IEngineLogIngress`, or
 `ILogMaintenance`; the runtime behind the facade owns the one pipeline and the
 JSONL store and is built by `Composition.CreateHost`. The `EngineLog` adapter
 is the logging producer: it converts host lifecycle, dispatch outcome,
@@ -114,7 +114,7 @@ ports and `ILogRefHasher` as a logging port. A query or command handler that
 takes any of them is rejected exactly like one that takes `ILogWrite`, and the
 engine host composition root is checked separately: it may take `IEngineLogging`
 but never a terminal logging port (`ILogWrite`, `ILogSink`, `ILogMaintenance`,
-`ILogQueue`, `ILogSegmentReader`, `ILogQuery`, `ILogRefHasher`, `IEngineLog`,
+`ILogBuffer`, `ILogSegmentReader`, `ILogQuery`, `ILogRefHasher`, `IEngineLog`,
 or `IEngineLogIngress`). `EngineLog` and `EngineLogIngress` are pinned as
 logging producers, so they can reach only owned logging ports and the ambient
 clock.
@@ -299,7 +299,7 @@ production assemblies:
 1. Every query handler's constructor dependencies must be query ports.
 2. Every command handler must have at least one command port and may add only
    command or coordination ports; a logging port fails the handler rule.
-   Logging ports include `ILogWrite`, `ILogSink`, `ILogMaintenance`, `ILogQueue`,
+   Logging ports include `ILogWrite`, `ILogSink`, `ILogMaintenance`, `ILogBuffer`,
    `ILogRedactor`, `ILogRefHasher`, `IEngineLog`, and `IEngineLogIngress`.
 3. The handler set and the coordination-port consumers are pinned. A production
    type is guardrail-relevant when its name ends in `CommandHandler` or
@@ -325,7 +325,7 @@ actual constructor dependency graph, and the deliberate probe types run through
 the same rule functions: a query handler that depends on `IBoardWritePort`
 fails, a command handler that depends on `FleetBoard` instead of a write port
 fails, a pinned coordination consumer that depends on a query or command port
-fails, a handler that depends on `ILogWrite`, `ILogSink`, or `ILogQueue` fails,
+fails, a handler that depends on `ILogWrite`, `ILogSink`, or `ILogBuffer` fails,
 a catalog port with no concrete implementer fails, and a type named
 `*CommandHandler` whose constructor takes only a concrete store fails the
 pinned-set check. Negative controls show that a query handler over a read port

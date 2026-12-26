@@ -153,7 +153,7 @@ internal sealed class SerializedLogQueueGate : ILogQueueGate
 }
 
 /// <summary>Test kind: owned queue double for deterministic admission and empty-batch paths.</summary>
-internal sealed class StubLogQueue : ILogQueue
+internal sealed class StubLogQueue : ILogBuffer
 {
     public LogQueueAdmission Admission { get; set; } = LogQueueAdmission.Accepted;
 

@@ -368,7 +368,7 @@ public sealed class EngineLoggingTests
         };
         await using var pipeline = new LogPipeline(
             sink,
-            new BoundedLogQueue(LogQueueLimits.Producer, new SerializedLogQueueGate()),
+            new BoundedLogBuffer(LogQueueLimits.Producer, new SerializedLogQueueGate()),
             LogCatalog.CreateCore(),
             new FleetRedactor(),
             TestClocks.Fixed(LoggingFixtures.Timestamp),
@@ -1598,7 +1598,7 @@ public sealed class EngineLoggingTests
         BuildBackend(() => new EngineLoggingBackend(
             new LogPipeline(
                 sink,
-                new BoundedLogQueue(LogQueueLimits.Producer, new MonitorLogQueueGate()),
+                new BoundedLogBuffer(LogQueueLimits.Producer, new MonitorLogQueueGate()),
                 LogCatalog.CreateCore(),
                 new FleetRedactor(),
                 TestClocks.Fixed(LoggingFixtures.Timestamp),

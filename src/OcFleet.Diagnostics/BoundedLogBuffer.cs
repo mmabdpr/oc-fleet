@@ -3,7 +3,7 @@ using OcFleet.Core.Logging;
 namespace OcFleet.Diagnostics;
 
 /// <summary>
-/// Bounded producer queue. Every admission first checks the total record and
+/// Bounded producer buffer. Every admission first checks the total record and
 /// retained-byte caps, then trace through info records additionally check the
 /// normal lane so warn through fatal can use the reserved share. Admission is a
 /// bounded try: the caller drops on contention instead of waiting for the gate.
@@ -21,9 +21,7 @@ namespace OcFleet.Diagnostics;
 /// is still assigned by the pump in dispatch order and stays strictly increasing
 /// within and across batches.
 /// </summary>
-#pragma warning disable CA1711 // Queue is the domain term fixed by the logging contract.
-public sealed class BoundedLogQueue : ILogQueue
-#pragma warning restore CA1711
+public sealed class BoundedLogBuffer : ILogBuffer
 {
     private readonly LogQueueLimits limits;
     private readonly ILogQueueGate gate;
@@ -46,7 +44,7 @@ public sealed class BoundedLogQueue : ILogQueue
     private bool closed;
     private bool drained;
 
-    public BoundedLogQueue(LogQueueLimits limits, ILogQueueGate gate)
+    public BoundedLogBuffer(LogQueueLimits limits, ILogQueueGate gate)
     {
         this.limits = limits ?? throw new ArgumentNullException(nameof(limits));
         this.gate = gate ?? throw new ArgumentNullException(nameof(gate));

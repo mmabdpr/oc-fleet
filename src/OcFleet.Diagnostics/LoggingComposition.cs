@@ -5,7 +5,7 @@ namespace OcFleet.Diagnostics;
 
 /// <summary>
 /// Logging composition root. Entry points call this factory and inject the
-/// resulting write port; concrete queue, gate, catalog, and redactor choices
+/// resulting write port; concrete buffer, gate, catalog, and redactor choices
 /// stay here instead of leaking into producers.
 /// </summary>
 public static class LoggingComposition
@@ -22,7 +22,7 @@ public static class LoggingComposition
         ArgumentNullException.ThrowIfNull(clock);
         return new LogPipeline(
             sink,
-            new BoundedLogQueue(LogQueueLimits.Producer, new MonitorLogQueueGate()),
+            new BoundedLogBuffer(LogQueueLimits.Producer, new MonitorLogQueueGate()),
             catalog ?? LogCatalog.CreateCore(),
             redactor ?? new FleetRedactor(),
             clock,
@@ -31,11 +31,11 @@ public static class LoggingComposition
     }
 
     /// <summary>
-    /// Collector FIFO factory for the collector host. The queue is bounded at
+    /// Collector FIFO factory for the collector host. The buffer is bounded at
     /// 2,048 records / 4 MiB with the same reserved fraction as a producer.
     /// </summary>
-    public static BoundedLogQueue CreateCollectorQueue()
+    public static BoundedLogBuffer CreateCollectorQueue()
     {
-        return new BoundedLogQueue(LogQueueLimits.Collector, new MonitorLogQueueGate());
+        return new BoundedLogBuffer(LogQueueLimits.Collector, new MonitorLogQueueGate());
     }
 }

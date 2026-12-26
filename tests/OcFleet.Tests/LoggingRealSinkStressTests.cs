@@ -386,7 +386,7 @@ public sealed class LoggingRealSinkStressTests
     {
         return new LogPipeline(
             sink,
-            new BoundedLogQueue(LogQueueLimits.Producer, new MonitorLogQueueGate()),
+            new BoundedLogBuffer(LogQueueLimits.Producer, new MonitorLogQueueGate()),
             catalog,
             new FleetRedactor(),
             clock,
