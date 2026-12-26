@@ -19,9 +19,11 @@ import {
     type ProcessRunner,
 } from "./e2e/harness/runtime-isolation.ts"
 
-// Boundary kinds (R-0003): state-based unit tests for the owned verifier and
-// the production kernel-fact adapters, which are narrow filesystem and process
-// ports. The live channel adapter has its own true external-boundary test in
+// Boundary kinds (R-0001): state-based unit tests cover the verifier and
+// platform probes with injected facts; collaboration tests record the channel
+// and process-runner calls made by the verifier and default sysctl query; real
+// symlink, file, and generated-process cases are true external-boundary
+// integration tests. The live channel adapter also has a boundary test in
 // isolation-channel.test.ts.
 
 const VM_REPO = "/tmp/oc-fleet-ui/run-1/repo"
