@@ -244,10 +244,11 @@ public sealed class ConfigSnapshotTests : IDisposable
         File.WriteAllText(ConfigPath, Json("team/one"));
         FleetConfigLoader loader = Loader();
         using IDisposable outer = loader.Pin(_root);
-        IDisposable inner = loader.Pin(_root);
-        File.WriteAllText(ConfigPath, Json("team/two"));
-        inner.Dispose();
-        DisposePin(inner);
+        using (IDisposable inner = loader.Pin(_root))
+        {
+            File.WriteAllText(ConfigPath, Json("team/two"));
+            inner.Dispose();
+        }
 
         var stillPinned = loader.Load(_root).ReviewModels.Primary;
 
@@ -461,8 +462,6 @@ public sealed class ConfigSnapshotTests : IDisposable
 
         Assert.Equal("team/two", config.ReviewModels.Primary);
     }
-
-    private static void DisposePin(IDisposable pin) => pin.Dispose();
 
     private sealed class RecordingReloadLog : IConfigReloadLog
     {
