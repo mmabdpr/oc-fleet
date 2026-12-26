@@ -1129,6 +1129,46 @@ public sealed class HandleLocatorTests
     }
 
     [Fact]
+    public void Vnode_ClosedHandle_ThrowsWithoutCallingNativeQuery()
+    {
+        // Arrange
+        var handle = new SafeFileHandle(new IntPtr(3), ownsHandle: false);
+        handle.Dispose();
+        var calls = 0;
+        var locator = new VnodePathHandleLocator((int pid, int fd, int flavor, byte[] buffer, int size) =>
+        {
+            calls++;
+            return 0;
+        });
+
+        // Act
+        var thrown = Record.Exception(() => locator.Locate(handle));
+
+        // Assert
+        Assert.IsType<ObjectDisposedException>(thrown);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public void Vnode_OpenHandle_PassesItsDescriptorToTheNativeQuery()
+    {
+        // Arrange
+        using var handle = new SafeFileHandle(new IntPtr(3), ownsHandle: false);
+        var observed = 0;
+        var locator = new VnodePathHandleLocator((int pid, int fd, int flavor, byte[] buffer, int size) =>
+        {
+            observed = fd;
+            return 0;
+        });
+
+        // Act
+        _ = locator.Locate(handle);
+
+        // Assert
+        Assert.Equal(3, observed);
+    }
+
+    [Fact]
     public void ProcFd_DescriptorLink_ReturnsItsTarget()
     {
         // Arrange
@@ -1615,6 +1655,31 @@ public sealed class UnixAnchorOpsTests : IDisposable
         Assert.Equal(ChildOutcome.Opened, child.Outcome);
         Assert.Equal(_scratch.FilePath, child.Node!.Location);
         child.Node.Dispose();
+    }
+
+    [Fact]
+    public void OpenChild_OpenAt_ReceivesTheHeldRootDescriptor()
+    {
+        // Arrange
+        var rootDescriptor = _scratch.DetachedDescriptor();
+        var observed = -1;
+        var ops = Ops(
+            open: (_, _) => rootDescriptor,
+            openAt: (directory, _, _) =>
+            {
+                observed = directory;
+                return _scratch.DetachedDescriptor();
+            },
+            location: _scratch.FilePath);
+        using var root = ops.OpenRoot("/given");
+
+        // Act
+        var child = ops.OpenChild(root, "file.bin", wantDirectory: false);
+
+        // Assert
+        Assert.Equal(rootDescriptor, observed);
+        Assert.Equal(ChildOutcome.Opened, child.Outcome);
+        child.Node!.Dispose();
     }
 
     [Fact]

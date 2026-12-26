@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -383,11 +384,33 @@ public interface IHandleLocator
     string Locate(SafeFileHandle handle);
 }
 
+/// <summary>Runs a native call with a ref-counted descriptor borrowed from a safe handle.</summary>
+internal static class HandleReference
+{
+    internal static TResult WithDescriptor<TResult>(SafeFileHandle handle, Func<int, TResult> call)
+    {
+        SafeHandleMarshaller<SafeFileHandle>.ManagedToUnmanagedIn marshaller = default;
+        marshaller.FromManaged(handle);
+        try
+        {
+            return call((int)marshaller.ToUnmanaged());
+        }
+        finally
+        {
+            marshaller.Free();
+        }
+    }
+}
+
 /// <summary>Linux locator: reads the descriptor link under a proc-style directory.</summary>
 public sealed class ProcFdHandleLocator(string descriptorDirectory) : IHandleLocator
 {
     public string Locate(SafeFileHandle handle) =>
-        new FileInfo(Path.Combine(descriptorDirectory, handle.DangerousGetHandle().ToString(System.Globalization.CultureInfo.InvariantCulture))).LinkTarget ?? string.Empty;
+        HandleReference.WithDescriptor(
+            handle,
+            descriptor => new FileInfo(Path.Combine(
+                descriptorDirectory,
+                descriptor.ToString(System.Globalization.CultureInfo.InvariantCulture))).LinkTarget ?? string.Empty);
 }
 
 /// <summary>Native call shape of <c>proc_pidfdinfo</c>: pid, descriptor, flavor, buffer, size; returns the bytes written or a negative value.</summary>
@@ -411,7 +434,9 @@ public sealed class VnodePathHandleLocator(ProcPidFdInfo query) : IHandleLocator
         int returned;
         try
         {
-            returned = query(Environment.ProcessId, (int)handle.DangerousGetHandle(), VnodePathInfoFlavor, buffer, buffer.Length);
+            returned = HandleReference.WithDescriptor(
+                handle,
+                descriptor => query(Environment.ProcessId, descriptor, VnodePathInfoFlavor, buffer, buffer.Length));
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
@@ -459,10 +484,10 @@ public sealed class FinalPathHandleLocator(FinalPathQuery query) : IHandleLocato
 public delegate SafeFileHandle CreateFileCall(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
 
 /// <summary>Direct system imports; body-less declarations invoked through the delegate shapes above.</summary>
-internal static class NativeCalls
+internal static partial class NativeCalls
 {
-    [DllImport("libproc", EntryPoint = "proc_pidfdinfo")]
-    internal static extern int ProcPidFdInfo(
+    [LibraryImport("libproc", EntryPoint = "proc_pidfdinfo")]
+    internal static partial int ProcPidFdInfo(
         int pid,
         int descriptor,
         int flavor,
@@ -475,15 +500,15 @@ internal static class NativeCalls
     [DllImport("libc", EntryPoint = "openat", SetLastError = true, CharSet = CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
     internal static extern int OpenAt(int directory, string name, int flags);
 
-    [DllImport("kernel32", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode)]
-    internal static extern int GetFinalPathNameByHandle(
+    [LibraryImport("kernel32", EntryPoint = "GetFinalPathNameByHandleW", StringMarshalling = StringMarshalling.Utf16)]
+    internal static partial int GetFinalPathNameByHandle(
         SafeFileHandle handle,
         [Out] char[] buffer,
         int size,
         int flags);
 
-    [DllImport("kernel32", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
-    internal static extern SafeFileHandle CreateFile(
+    [LibraryImport("kernel32", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    internal static partial SafeFileHandle CreateFile(
         string path,
         uint access,
         uint share,
@@ -672,21 +697,30 @@ internal sealed class UnixAnchorOps(
 
     public ChildOpen OpenChild(IAnchorNode directory, string name, bool wantDirectory)
     {
-        var descriptor = openAt((int)((HandleNode)directory).Handle.DangerousGetHandle(), name, flags.Child);
-        if (descriptor >= 0)
+        (int Descriptor, int Errno) attempt = HandleReference.WithDescriptor(
+            ((HandleNode)directory).Handle,
+            held => OpenChildDescriptor(held, name));
+        if (attempt.Descriptor >= 0)
         {
             return HandleNode.ClassifyOwned(
-                () => new HandleNode(descriptor, locator),
+                () => new HandleNode(attempt.Descriptor, locator),
                 node => node.ClassifyOutcome(wantDirectory, lengthOf));
         }
 
-        var errno = Marshal.GetLastPInvokeError();
-        return errno switch
+        return attempt.Errno switch
         {
             NativeErrors.NoEntry or NativeErrors.NotDirectory => new ChildOpen(ChildOutcome.Missing, null),
-            _ when NativeErrors.IsLinkLoop(platform, errno) => new ChildOpen(ChildOutcome.Link, null),
-            _ => throw new IOException($"openat failed with error {errno}", errno),
+            _ when NativeErrors.IsLinkLoop(platform, attempt.Errno) => new ChildOpen(ChildOutcome.Link, null),
+            _ => throw new IOException($"openat failed with error {attempt.Errno}", attempt.Errno),
         };
+    }
+
+    private (int Descriptor, int Errno) OpenChildDescriptor(int directory, string name)
+    {
+        var descriptor = openAt(directory, name, flags.Child);
+        return descriptor >= 0
+            ? (descriptor, 0)
+            : (descriptor, Marshal.GetLastPInvokeError());
     }
 
     public string? ReadLink(IAnchorNode directory, string name) => links.Read(directory, name);
