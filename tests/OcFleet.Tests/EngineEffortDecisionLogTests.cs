@@ -37,7 +37,7 @@ public sealed class EngineEffortDecisionLogTests : IDisposable
         var logs = Path.Combine(_root, FleetRoot.FleetDir, "logs");
         Directory.CreateDirectory(logs);
         var target = Path.Combine(logs, "loading.jsonl");
-        File.WriteAllText(target, new string('x', 5 * 1024 * 1024 + 1));
+        File.WriteAllText(target, new string('x', (5 * 1024 * 1024) + 1));
         var log = new EngineEffortDecisionLog(TestFiles.FileSystem, TestClocks.Fixed("2026-12-08T00:00:00Z"));
         var decision = new EffortDecision { Role = "architect", Level = "low", Reason = "pinned" };
 
@@ -58,7 +58,7 @@ public sealed class EngineEffortDecisionLogTests : IDisposable
         var decision = new EffortDecision { Role = "architect", Level = "low", Reason = "pinned" };
 
         // Act
-        var exception = Record.Exception(() => log.Record(_root, null, decision));
+        Exception exception = Record.Exception(() => log.Record(_root, null, decision));
 
         // Assert
         Assert.Null(exception);

@@ -64,7 +64,7 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
         var line = Assert.Single(File.ReadAllLines(path));
         Assert.DoesNotContain("secret123", line, StringComparison.Ordinal);
         using var document = JsonDocument.Parse(line);
-        var entry = document.RootElement;
+        JsonElement entry = document.RootElement;
         Assert.Equal("2026-12-08T00:00:00Z", entry.GetProperty("ts").GetString());
         Assert.Equal("quota_probe", entry.GetProperty("event").GetString());
         Assert.Equal(_root, entry.GetProperty("root").GetString());
@@ -75,10 +75,9 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
         Assert.Equal(2, entry.GetProperty("attempts").GetInt32());
         Assert.Contains(
             entry.GetProperty("config_errors").EnumerateArray().Select(item => item.GetString()),
-            item => item is not null
-                && item.Contains("[redacted]", StringComparison.Ordinal)
+            item => item?.Contains("[redacted]", StringComparison.Ordinal) == true
                 && item.Contains("quota_status_keys.primary", StringComparison.Ordinal));
-        var models = entry.GetProperty("models").EnumerateArray().ToArray();
+        JsonElement[] models = entry.GetProperty("models").EnumerateArray().ToArray();
         Assert.Equal(2, models.Length);
         Assert.Equal("primary", models[0].GetProperty("family").GetString());
         Assert.Equal("unknown", models[0].GetProperty("status").GetString());
@@ -164,7 +163,7 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
         };
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             (Action)(() => log.Record(_root, new QuotaProbeDiagnostics(plan, 1))));
 
         // Assert

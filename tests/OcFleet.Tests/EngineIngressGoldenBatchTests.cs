@@ -25,8 +25,8 @@ public sealed class EngineIngressGoldenBatchTests
         int expectedRecords)
     {
         // Arrange
-        var fixture = JsonNode.Parse(File.ReadAllText(FixturePath()))!;
-        var batch = fixture["batches"]!.AsArray()[batchIndex]!.AsObject();
+        JsonNode fixture = JsonNode.Parse(File.ReadAllText(FixturePath()))!;
+        JsonObject batch = fixture["batches"]!.AsArray()[batchIndex]!.AsObject();
         var root = batch["root"]!.GetValue<string>();
         var parameters = new JsonObject
         {
@@ -40,7 +40,7 @@ public sealed class EngineIngressGoldenBatchTests
         var ingress = new EngineLogIngress(write, hasher, LogCatalog.CreateCore(), new TestLogSink());
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace-root");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace-root");
 
         // Assert
         Assert.Equal(expectedRecords, result.Accepted);
@@ -54,7 +54,7 @@ public sealed class EngineIngressGoldenBatchTests
             write.Specs,
             spec =>
             {
-                Assert.True(LogCatalog.CreateCore().TryGet(spec.EventCode, out var definition));
+                Assert.True(LogCatalog.CreateCore().TryGet(spec.EventCode, out LogEventDefinition? definition));
                 Assert.True(definition!.AcceptsFields(spec.Fields));
                 Assert.Equal(expectedOrigin, spec.Fields.Values["origin"].Text);
             });

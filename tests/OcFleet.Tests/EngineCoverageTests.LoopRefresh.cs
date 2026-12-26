@@ -54,7 +54,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = Json(harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", ThreeHoursMs)));
+        JsonElement result = Json(harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", ThreeHoursMs)));
 
         // Assert
         Assert.Equal(("keep", "fresh", false), (
@@ -84,12 +84,12 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var created = Json(harness.Dispatch("add", AddReadyTask));
+        JsonElement created = Json(harness.Dispatch("add", AddReadyTask));
         _ = harness.Dispatch("claim", $$"""{"id":"{{created.GetProperty("id").GetString()}}","owner":"worker"}""");
         var port = new RecordingRestartPort();
 
         // Act
-        var verdict = Json(harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", SixHoursMs)));
+        JsonElement verdict = Json(harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", SixHoursMs)));
         port.Carry(verdict);
 
         // Assert
@@ -106,7 +106,7 @@ public sealed partial class EngineCoverageTests
         var parameters = $$"""{"session":"ses-1","context_age_ms":{{SixHoursMs}},"context_tokens":10}""";
 
         // Act
-        var verdict = Json(harness.Dispatch("loop_refresh_observe", parameters));
+        JsonElement verdict = Json(harness.Dispatch("loop_refresh_observe", parameters));
         port.Carry(verdict);
 
         // Assert
@@ -121,7 +121,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = Json(harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", SixHoursMs)));
+        JsonElement result = Json(harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", SixHoursMs)));
 
         // Assert
         var names = result.EnumerateObject().Select(property => property.Name).Order().ToArray();
@@ -138,7 +138,7 @@ public sealed partial class EngineCoverageTests
         harness.StallClock.Now = harness.StallClock.Now.AddMinutes(61);
 
         // Act
-        var refresh = Json(harness.Dispatch("status")).GetProperty("loop_refresh");
+        JsonElement refresh = Json(harness.Dispatch("status")).GetProperty("loop_refresh");
 
         // Assert
         Assert.Equal(("tool_in_flight", true), (
@@ -157,7 +157,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", SixHoursMs));
 
         // Act
-        var refresh = Json(harness.Dispatch("status")).GetProperty("loop_refresh");
+        JsonElement refresh = Json(harness.Dispatch("status")).GetProperty("loop_refresh");
 
         // Assert
         Assert.Equal(JsonValueKind.Null, refresh.GetProperty("last_deferral_reason").ValueKind);
@@ -170,12 +170,12 @@ public sealed partial class EngineCoverageTests
         // Arrange
         using var harness = new Harness();
         _ = harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", ThreeHoursMs));
-        var created = Json(harness.Dispatch("add", AddReadyTask));
+        JsonElement created = Json(harness.Dispatch("add", AddReadyTask));
         _ = harness.Dispatch("block", $$"""{"id":"{{created.GetProperty("id").GetString()}}","reason":"needs input"}""");
         var port = new RecordingRestartPort();
 
         // Act
-        var verdict = Json(harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", ThreeHoursMs)));
+        JsonElement verdict = Json(harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", ThreeHoursMs)));
         port.Carry(verdict);
 
         // Assert
@@ -191,7 +191,7 @@ public sealed partial class EngineCoverageTests
         var parameters = $$"""{"context_age_ms":{{SixHoursMs}},"context_tokens":10,"tool_in_flight":false}""";
 
         // Act
-        var result = Json(harness.Dispatch("loop_refresh_observe", parameters));
+        JsonElement result = Json(harness.Dispatch("loop_refresh_observe", parameters));
 
         // Assert
         Assert.Equal("unknown_field", result.GetProperty("reason").GetString());

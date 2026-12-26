@@ -125,7 +125,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        var gate = new TrackingGate();
+        using TrackingGate gate = new();
         var host = new EngineHost(
             harness.Console,
             harness.Environment,
@@ -147,7 +147,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        var gate = new TrackingGate();
+        using TrackingGate gate = new();
         var host = new EngineHost(
             harness.Console,
             harness.Environment,
@@ -176,13 +176,13 @@ public sealed partial class EngineTests
         harness.Paths.Resolver = _ => throw new InvalidOperationException("bad root");
 
         // Act
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
             () => harness.Run("--root", "/bad"));
 
         // Assert
         Assert.Equal("bad root", error.Message);
         Assert.Equal(0, harness.Console.OpenCount);
-        var stop = Assert.Single(logging.Stops);
+        (int Protocol, TimeSpan Uptime) stop = Assert.Single(logging.Stops);
         Assert.Equal(12, stop.Protocol);
     }
 
@@ -203,7 +203,7 @@ public sealed partial class EngineTests
         // Assert
         Assert.Equal(0, code);
         Assert.Equal(["/cwd", "/one", "/two"], harness.Factory.Created);
-        var responses = harness.Console.Responses();
+        JsonElement[] responses = harness.Console.Responses();
         Assert.Equal(4, responses.Length);
         Assert.Equal(["a", "b", "c", "d"], responses.Select(item => item.GetProperty("id").GetString()));
         Assert.All(responses, item => Assert.True(item.GetProperty("result").GetProperty("ok").GetBoolean()));
@@ -249,7 +249,7 @@ public sealed partial class EngineTests
 
         public Task<int> Start()
         {
-            var run = Task.Run(() => Harness.Run());
+            Task<int> run = Task.Run(() => Harness.Run());
             Assert.True(Entered.Wait(GateTimeout), "engine never received the first request");
             return run;
         }
@@ -327,7 +327,7 @@ public sealed partial class EngineTests
         // Assert
         Assert.Equal(0, code);
         Assert.Equal(["/one", "/two"], harness.Factory.Created);
-        var responses = harness.Console.Responses();
+        JsonElement[] responses = harness.Console.Responses();
         Assert.Equal("/one", responses[0].GetProperty("result").GetProperty("root").GetString());
         Assert.Equal(1, responses[0].GetProperty("result").GetProperty("backlog").GetInt32());
         Assert.Equal(
@@ -371,7 +371,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var responses = harness.Console.Responses();
+        JsonElement[] responses = harness.Console.Responses();
         Assert.Equal("named", responses[0].GetProperty("id").GetString());
         Assert.Equal(JsonValueKind.Null, responses[1].GetProperty("id").ValueKind);
         Assert.Equal(JsonValueKind.Null, responses[2].GetProperty("id").ValueKind);
@@ -385,10 +385,10 @@ public sealed partial class EngineTests
         harness.Console.Enqueue("not json");
 
         // Act
-        var exception = await Record.ExceptionAsync(() => harness.Run());
+        Exception exception = await Record.ExceptionAsync(() => harness.Run());
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("request must be a JSON object", fleetException.Message);
         Assert.Equal("invalid_request", fleetException.Code);
         Assert.Empty(harness.Console.Responses());
@@ -408,7 +408,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("missing method", error.GetProperty("message").GetString());
         Assert.Equal("invalid_request", error.GetProperty("code").GetString());
     }
@@ -427,7 +427,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("broken", error.GetProperty("message").GetString());
         Assert.Equal("broken_code", error.GetProperty("code").GetString());
     }
@@ -445,7 +445,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("invalid request: bad payload", error.GetProperty("message").GetString());
         Assert.Equal("invalid_request", error.GetProperty("code").GetString());
     }
@@ -463,7 +463,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("kaput", error.GetProperty("message").GetString());
         Assert.Equal("engine_error", error.GetProperty("code").GetString());
     }
@@ -484,7 +484,7 @@ public sealed partial class EngineTests
         // Assert
         Assert.Equal(0, code);
         Assert.Equal([12], logging.StartProtocols);
-        var stop = Assert.Single(logging.Stops);
+        (int Protocol, TimeSpan Uptime) stop = Assert.Single(logging.Stops);
         Assert.Equal(12, stop.Protocol);
         Assert.True(stop.Uptime >= TimeSpan.Zero);
         Assert.Equal(
@@ -508,10 +508,10 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
         Assert.Equal("add", dispatch.Method);
         Assert.Equal(LogOutcome.Ok, dispatch.Outcome);
-        var action = Assert.Single(logging.Events.Events, call => call.Event == "user");
+        EngineLogCall action = Assert.Single(logging.Events.Events, call => call.Event == "user");
         Assert.Equal("add", action.Method);
         Assert.Equal(LogOutcome.Ok, action.Outcome);
         Assert.Same(dispatch.Operation, action.Operation);
@@ -534,7 +534,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
         Assert.Equal("list", dispatch.Method);
         Assert.Equal(LogOutcome.Ok, dispatch.Outcome);
         Assert.DoesNotContain(logging.Events.Events, call => call.Event is "command" or "user");
@@ -558,10 +558,10 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
         Assert.Equal(LogOutcome.Error, dispatch.Outcome);
         Assert.Equal("invalid_task", dispatch.Detail);
-        var action = Assert.Single(logging.Events.Events, call => call.Event == "user");
+        EngineLogCall action = Assert.Single(logging.Events.Events, call => call.Event == "user");
         Assert.Equal(LogOutcome.Error, action.Outcome);
         Assert.DoesNotContain(logging.Events.Events, call => call.Event == "rejected");
     }
@@ -584,11 +584,11 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
         Assert.Equal(LogOutcome.Error, dispatch.Outcome);
         Assert.Equal("invalid_params", dispatch.Detail);
         Assert.DoesNotContain(logging.Events.Events, call => call.Event == "user");
-        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        EngineLogCall rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
         Assert.Equal("invalid_params", rejected.Detail);
     }
 
@@ -604,11 +604,11 @@ public sealed partial class EngineTests
         harness.Console.Enqueue("not json");
 
         // Act
-        var exception = await Record.ExceptionAsync(() => harness.Run());
+        Exception exception = await Record.ExceptionAsync(() => harness.Run());
 
         // Assert
         Assert.IsType<FleetException>(exception);
-        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        EngineLogCall rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
         Assert.Null(rejected.Method);
         Assert.Equal("invalid_request", rejected.Detail);
         Assert.Single(logging.Stops);
@@ -630,7 +630,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        EngineLogCall rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
         Assert.Null(rejected.Method);
         Assert.Equal("invalid_request", rejected.Detail);
         Assert.DoesNotContain(
@@ -656,7 +656,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
         Assert.Equal("internal_error", dispatch.Detail);
         Assert.DoesNotContain(logging.Events.Events, call => call.Event == "rejected");
     }
@@ -678,9 +678,9 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
         Assert.Equal("invalid_request", dispatch.Detail);
-        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        EngineLogCall rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
         Assert.Equal("invalid_request", rejected.Detail);
     }
 
@@ -703,9 +703,9 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("invalid_request", error.GetProperty("code").GetString());
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
         Assert.Equal("invalid_request", dispatch.Detail);
         Assert.Single(logging.Events.Events, call => call.Event == "rejected");
     }
@@ -728,9 +728,9 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("engine_error", error.GetProperty("code").GetString());
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
         Assert.Equal("internal_error", dispatch.Detail);
         Assert.DoesNotContain(logging.Events.Events, call => call.Event == "rejected");
     }
@@ -754,10 +754,10 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
         Assert.Equal("add", dispatch.Method);
         Assert.Equal(LogOutcome.Ok, dispatch.Outcome);
-        var action = Assert.Single(logging.Events.Events, call => call.Event == "user");
+        EngineLogCall action = Assert.Single(logging.Events.Events, call => call.Event == "user");
         Assert.Equal("add", action.Method);
         Assert.Same(dispatch.Operation, action.Operation);
         Assert.DoesNotContain(logging.Events.Events, call => call.Event == "query");
@@ -781,7 +781,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
         Assert.Equal("list", dispatch.Method);
         Assert.DoesNotContain(logging.Events.Events, call => call.Event is "command" or "user");
     }
@@ -805,9 +805,9 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("engine_error", error.GetProperty("code").GetString());
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
         Assert.Equal("tool", dispatch.Method);
         Assert.Equal("internal_error", dispatch.Detail);
     }
@@ -893,15 +893,15 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var response = harness.Console.Responses().Single();
+        JsonElement response = harness.Console.Responses().Single();
         Assert.Equal("l", response.GetProperty("id").GetString());
-        var result = response.GetProperty("result");
+        JsonElement result = response.GetProperty("result");
         Assert.Equal(1, result.GetProperty("accepted").GetInt32());
         Assert.Equal(0, result.GetProperty("filtered").GetInt32());
         Assert.Equal(0, result.GetProperty("dropped").GetInt32());
         Assert.True(result.GetProperty("stored").GetBoolean());
         Assert.Equal("debug", result.GetProperty("min_level").GetString());
-        var ingest = Assert.Single(logging.Ingests);
+        (JsonElement Parameters, string WorkspaceRoot, EngineLogIngressResult Result) ingest = Assert.Single(logging.Ingests);
         Assert.Equal("/params", ingest.WorkspaceRoot);
         Assert.Equal("plugin", ingest.Parameters.GetProperty("origin").GetString());
         Assert.Empty(harness.Factory.Created);
@@ -928,13 +928,13 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var result = harness.Console.Responses().Single().GetProperty("result");
+        JsonElement result = harness.Console.Responses().Single().GetProperty("result");
         Assert.Equal(0, result.GetProperty("accepted").GetInt32());
         Assert.Equal(2, result.GetProperty("filtered").GetInt32());
         Assert.Equal(3, result.GetProperty("dropped").GetInt32());
         Assert.False(result.GetProperty("stored").GetBoolean());
         Assert.Equal("fatal", result.GetProperty("min_level").GetString());
-        var ingest = Assert.Single(logging.Ingests);
+        (JsonElement Parameters, string WorkspaceRoot, EngineLogIngressResult Result) ingest = Assert.Single(logging.Ingests);
         Assert.Equal(JsonValueKind.Undefined, ingest.Parameters.ValueKind);
         Assert.Equal("/cwd", ingest.WorkspaceRoot);
         Assert.Equal(
@@ -1080,7 +1080,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("bad batch", error.GetProperty("message").GetString());
         Assert.Equal("invalid_params", error.GetProperty("code").GetString());
         Assert.Empty(logging.Ingests);
@@ -1106,7 +1106,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("kaput", error.GetProperty("message").GetString());
         Assert.Equal("engine_error", error.GetProperty("code").GetString());
         Assert.Empty(logging.Ingests);
@@ -1136,7 +1136,7 @@ public sealed partial class EngineTests
         Assert.NotEqual(
             logging.Events.Operations[0].CorrelationId,
             logging.Events.Operations[1].CorrelationId);
-        var queries = logging.Events.Events.Where(call => call.Event == "query").ToArray();
+        EngineLogCall[] queries = logging.Events.Events.Where(call => call.Event == "query").ToArray();
         Assert.Same(logging.Events.Operations[0], queries[0].Operation);
         Assert.Same(logging.Events.Operations[1], queries[1].Operation);
     }
@@ -1161,11 +1161,11 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var request = Assert.Single(logging.Events.OperationRequests);
+        (string? CorrelationId, string? Workspace, string? TaskId, string? SessionId) request = Assert.Single(logging.Events.OperationRequests);
         Assert.Equal((correlation, "/workspace", "task-raw", "session-raw"), request);
-        var operation = Assert.Single(logging.Events.Operations);
+        OperationContext operation = Assert.Single(logging.Events.Operations);
         Assert.Equal(correlation, operation.CorrelationId);
-        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        EngineLogCall dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
         Assert.Same(operation, dispatch.Operation);
     }
 
@@ -1190,7 +1190,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var request = Assert.Single(logging.Events.OperationRequests);
+        (string? CorrelationId, string? Workspace, string? TaskId, string? SessionId) request = Assert.Single(logging.Events.OperationRequests);
         Assert.Equal(
             (correlation, "/workspace", "task-tool", "input-session"),
             request);
@@ -1216,7 +1216,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var request = Assert.Single(logging.Events.OperationRequests);
+        (string? CorrelationId, string? Workspace, string? TaskId, string? SessionId) request = Assert.Single(logging.Events.OperationRequests);
         Assert.Equal((null, "/workspace", "task-assume", "top-session"), request);
     }
 
@@ -1239,9 +1239,9 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var request = Assert.Single(logging.Events.OperationRequests);
+        (string? CorrelationId, string? Workspace, string? TaskId, string? SessionId) request = Assert.Single(logging.Events.OperationRequests);
         Assert.Null(request.CorrelationId);
-        var operation = Assert.Single(logging.Events.Operations);
+        OperationContext operation = Assert.Single(logging.Events.Operations);
         Assert.Matches("^[0-9a-f]{32}$", operation.CorrelationId);
         Assert.NotEqual(new string('0', 32), operation.CorrelationId);
     }
@@ -1266,7 +1266,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        EngineLogCall rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
         Assert.Null(rejected.Method);
         Assert.Equal("invalid_request", rejected.Detail);
         Assert.DoesNotContain(
@@ -1338,8 +1338,8 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var engine = Assert.Single(harness.Factory.Engines);
-        var call = Assert.Single(engine.Calls);
+        FakeEngine engine = Assert.Single(harness.Factory.Engines);
+        (string Method, JsonElement Parameters) call = Assert.Single(engine.Calls);
         Assert.Equal("tool", call.Method);
         Assert.Equal("fleet_ping", call.Parameters.GetProperty("name").GetString());
     }
@@ -1356,7 +1356,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var call = Assert.Single(Assert.Single(harness.Factory.Engines).Calls);
+        (string Method, JsonElement Parameters) call = Assert.Single(Assert.Single(harness.Factory.Engines).Calls);
         Assert.Equal(JsonValueKind.Undefined, call.Parameters.ValueKind);
     }
 
@@ -1371,11 +1371,11 @@ public sealed partial class EngineTests
         var args = new[] { "--help" };
 
         // Act
-        var (code, error) = RunMain(args);
+        (int Code, string Error) run = RunMain(args);
 
         // Assert
-        Assert.Equal(0, code);
-        Assert.Equal("oc-fleet-engine [--root PATH]" + Environment.NewLine, error);
+        Assert.Equal(0, run.Code);
+        Assert.Equal("oc-fleet-engine [--root PATH]" + Environment.NewLine, run.Error);
     }
 
     [Fact]
@@ -1385,10 +1385,10 @@ public sealed partial class EngineTests
         var args = Array.Empty<string>();
 
         // Act
-        var (code, _) = RunMain(args);
+        (int Code, string Error) run = RunMain(args);
 
         // Assert
-        Assert.Equal(0, code);
+        Assert.Equal(0, run.Code);
     }
 
     [Fact]
@@ -1398,10 +1398,10 @@ public sealed partial class EngineTests
         var args = new[] { "--root=" + Path.GetTempPath() };
 
         // Act
-        var (code, _) = RunMain(args);
+        (int Code, string Error) run = RunMain(args);
 
         // Assert
-        Assert.Equal(0, code);
+        Assert.Equal(0, run.Code);
     }
 
 
@@ -1415,7 +1415,7 @@ public sealed partial class EngineTests
         // Arrange
         lock (ConsoleGate)
         {
-            var originalInput = Console.In;
+            TextReader originalInput = Console.In;
             using var input = new StringReader("first\n");
             try
             {
@@ -1441,7 +1441,7 @@ public sealed partial class EngineTests
         // Arrange
         lock (ConsoleGate)
         {
-            var originalInput = Console.In;
+            TextReader originalInput = Console.In;
             using var input = new StringReader(string.Empty);
             try
             {
@@ -1467,7 +1467,7 @@ public sealed partial class EngineTests
         // Arrange
         lock (ConsoleGate)
         {
-            var originalError = Console.Error;
+            TextWriter originalError = Console.Error;
             using var error = new StringWriter();
             try
             {
@@ -1494,7 +1494,7 @@ public sealed partial class EngineTests
         var console = new SystemEngineConsole();
 
         // Act
-        var output = console.OpenOutput();
+        Stream output = console.OpenOutput();
 
         // Assert
         Assert.NotNull(output);
@@ -1671,7 +1671,7 @@ public sealed partial class EngineTests
         var git = new FleetGitRunner(new SystemGitProbe());
 
         // Act
-        var listing = git.ListPaths(repo.Root, 10);
+        PathListing listing = git.ListPaths(repo.Root, 10);
 
         // Assert
         Assert.True(listing.Count >= 1);
@@ -1721,7 +1721,7 @@ public sealed partial class EngineTests
         var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem, new SystemGitProbe());
 
         // Act
-        var board = source.Open(plain.Root);
+        IEngineBoard? board = source.Open(plain.Root);
 
         // Assert
         Assert.Null(board);
@@ -1736,7 +1736,7 @@ public sealed partial class EngineTests
         _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
 
         // Act
-        var board = source.Open(repo.Root);
+        IEngineBoard? board = source.Open(repo.Root);
 
         // Assert
         Assert.NotNull(board);
@@ -1747,10 +1747,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var task = board.AddTask(new AddTaskRequest { Title = "First" });
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "First" });
 
         // Assert
         Assert.Equal("First", task.Title);
@@ -1761,11 +1761,11 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
 
         // Act
-        var task = board.Refine(
+        FleetTask task = board.Refine(
             "T-0001",
             ready: false,
             actor: "tester",
@@ -1780,14 +1780,14 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => board.Refine("T-9999", ready: false, actor: "tester", new UpdateTaskRequest()));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -1796,12 +1796,12 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
         _ = board.AddTask(new AddTaskRequest { Title = "Second" });
 
         // Act
-        var task = board.AddDependency("T-0001", "T-0002");
+        FleetTask task = board.AddDependency("T-0001", "T-0002");
 
         // Assert
         Assert.Equal("T-0001", task.Id);
@@ -1812,13 +1812,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.AddDependency("T-9999", "T-0001"));
+        Exception exception = Record.Exception(() => board.AddDependency("T-9999", "T-0001"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -1827,12 +1827,12 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
         _ = board.AddTask(new AddTaskRequest { Title = "Second" });
 
         // Act
-        var tasks = board.ListTasks(
+        IReadOnlyList<FleetTask> tasks = board.ListTasks(
             status: null,
             ready: false,
             limit: null,
@@ -1848,12 +1848,12 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
         _ = board.AddTask(new AddTaskRequest { Title = "Second" });
 
         // Act
-        var tasks = board.ListTasks(
+        IReadOnlyList<FleetTask> tasks = board.ListTasks(
             status: null,
             ready: false,
             limit: 1,
@@ -1869,11 +1869,11 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
 
         // Act
-        var task = board.GetTask("T-0001", includeReviews: true, includeAttachments: false);
+        FleetTask task = board.GetTask("T-0001", includeReviews: true, includeAttachments: false);
 
         // Assert
         Assert.Equal("T-0001", task.Id);
@@ -1884,13 +1884,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.GetTask("T-9999", includeReviews: false, includeAttachments: false));
+        Exception exception = Record.Exception(() => board.GetTask("T-9999", includeReviews: false, includeAttachments: false));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -1899,10 +1899,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.NotNull(status);
@@ -1913,11 +1913,11 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
 
         // Act
-        var tasks = board.BoardTasks();
+        IReadOnlyList<BoardTask> tasks = board.BoardTasks();
 
         // Assert
         Assert.NotEmpty(tasks);
@@ -1928,10 +1928,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var task = board.ClaimNext("worker", session: null, leaseMinutes: null);
+        FleetTask? task = board.ClaimNext("worker", session: null, leaseMinutes: null);
 
         // Assert
         Assert.Null(task);
@@ -1942,14 +1942,14 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => board.ClaimTask("T-9999", "worker", session: null, leaseMinutes: null));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -1958,13 +1958,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.AttachSession("T-9999", "session"));
+        Exception exception = Record.Exception(() => board.AttachSession("T-9999", "session"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -1973,13 +1973,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.Heartbeat("T-9999", minutes: null));
+        Exception exception = Record.Exception(() => board.Heartbeat("T-9999", minutes: null));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -1988,14 +1988,14 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => board.Checkpoint("T-9999", "note", string.Empty, "worker", extendLease: true));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2004,13 +2004,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.Handoff("T-9999", "note", "next"));
+        Exception exception = Record.Exception(() => board.Handoff("T-9999", "note", "next"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2019,14 +2019,14 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => board.Submit("T-9999", string.Empty, head: null, string.Empty, []));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2035,10 +2035,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => board.RecordReview(
                 "T-9999",
                 "primary",
@@ -2049,7 +2049,7 @@ public sealed partial class EngineTests
                 session: null));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2058,14 +2058,14 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => board.RecordVerification("T-9999", VerificationStatus.Pass, string.Empty, session: null));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2074,14 +2074,14 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => board.Finish("T-9999", string.Empty, degradedReview: null, force: false));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2090,13 +2090,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.Deliver("T-9999", "tester"));
+        Exception exception = Record.Exception(() => board.Deliver("T-9999", "tester"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2105,13 +2105,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.RefreshDelivery("T-9999", "tester"));
+        Exception exception = Record.Exception(() => board.RefreshDelivery("T-9999", "tester"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2120,10 +2120,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => board.RecordDeliveryReview(
                 "T-9999",
                 ReviewVerdict.Approve,
@@ -2132,7 +2132,7 @@ public sealed partial class EngineTests
                 "tester"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2141,13 +2141,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.MergeDelivery("T-9999", "tester"));
+        Exception exception = Record.Exception(() => board.MergeDelivery("T-9999", "tester"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2156,10 +2156,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var result = board.Integrate(
+        IntegrationResult result = board.Integrate(
             tasks: null,
             auto: false,
             test: null,
@@ -2176,10 +2176,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var result = board.GarbageCollect(force: false, dryRun: true, actor: "tester");
+        GcResult result = board.GarbageCollect(force: false, dryRun: true, actor: "tester");
 
         // Assert
         Assert.NotNull(result);
@@ -2190,13 +2190,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.BlockTask("T-9999", "reason", "tester"));
+        Exception exception = Record.Exception(() => board.BlockTask("T-9999", "reason", "tester"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2205,13 +2205,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.CancelTask("T-9999", "reason", "tester"));
+        Exception exception = Record.Exception(() => board.CancelTask("T-9999", "reason", "tester"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2220,13 +2220,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.Unblock("T-9999", "tester"));
+        Exception exception = Record.Exception(() => board.Unblock("T-9999", "tester"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2235,13 +2235,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.Retry("T-9999", "tester"));
+        Exception exception = Record.Exception(() => board.Retry("T-9999", "tester"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2250,10 +2250,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var recovered = board.Recover("tester");
+        IReadOnlyList<RecoveredTask> recovered = board.Recover("tester");
 
         // Assert
         Assert.Empty(recovered);
@@ -2264,10 +2264,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var recovered = board.RecoverDeadOwners(SessionLivenessMap.Empty, "tester");
+        IReadOnlyList<RecoveredTask> recovered = board.RecoverDeadOwners(SessionLivenessMap.Empty, "tester");
 
         // Assert
         Assert.Empty(recovered);
@@ -2278,10 +2278,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var assumptions = board.ListAssumptions();
+        IReadOnlyList<AssumptionRecord> assumptions = board.ListAssumptions();
 
         // Assert
         Assert.Empty(assumptions);
@@ -2292,13 +2292,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var core = TestBoards.Open(repo.Root);
-        var added = core.AddTask(new AddTaskRequest { Title = "work", Acceptance = "done", Ready = true });
+        FleetBoard core = TestBoards.Open(repo.Root);
+        FleetTask added = core.AddTask(new AddTaskRequest { Title = "work", Acceptance = "done", Ready = true });
         _ = core.ClaimTask(added.Id);
-        var board = BoardAdapter(core);
+        FleetBoardAdapter board = BoardAdapter(core);
 
         // Act
-        var task = board.RecordTdd(added.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
+        FleetTask task = board.RecordTdd(added.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
 
         // Assert
         Assert.Equal("skipped", task.TddPhase);
@@ -2309,10 +2309,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var assumption = board.AddAssumption("text", string.Empty, taskId: null, reversible: true, actor: "tester");
+        AssumptionRecord assumption = board.AddAssumption("text", string.Empty, taskId: null, reversible: true, actor: "tester");
 
         // Assert
         Assert.Equal("text", assumption.Text);
@@ -2323,13 +2323,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.ArchiveTask("T-9999", "reason", "tester"));
+        Exception exception = Record.Exception(() => board.ArchiveTask("T-9999", "reason", "tester"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2338,13 +2338,13 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.RestoreTask("T-9999", "tester"));
+        Exception exception = Record.Exception(() => board.RestoreTask("T-9999", "tester"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -2353,10 +2353,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var stats = board.Stats();
+        StatsResult stats = board.Stats();
 
         // Assert
         Assert.NotNull(stats);
@@ -2367,7 +2367,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var text = board.Render("text");
@@ -2381,7 +2381,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = BoardAdapter(TestBoards.Open(repo.Root));
+        FleetBoardAdapter board = BoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var text = board.Render("markdown");
@@ -2395,12 +2395,12 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
         var adapter = new FleetBoardTaskCommandAdapter(board);
 
         // Act
-        var attachment = adapter.AddAttachment(new AddAttachmentRequest
+        FleetAttachment attachment = adapter.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
             FileName = "notes.txt",
@@ -2419,9 +2419,9 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
-        var attachment = board.AddAttachment(new AddAttachmentRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
+        FleetAttachment attachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
             FileName = "notes.txt",
@@ -2442,9 +2442,9 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
-        var attachment = board.AddAttachment(new AddAttachmentRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
+        FleetAttachment attachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
             FileName = "notes.txt",
@@ -2454,7 +2454,7 @@ public sealed partial class EngineTests
         var adapter = new FleetBoardDetailReadAdapter(board);
 
         // Act
-        var attachments = adapter.ReadAttachments(task.Id);
+        IReadOnlyList<FleetAttachment> attachments = adapter.ReadAttachments(task.Id);
 
         // Assert
         Assert.Equal(attachment.Id, Assert.Single(attachments).Id);
@@ -2465,9 +2465,9 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
-        var attachment = board.AddAttachment(new AddAttachmentRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
+        FleetAttachment attachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
             FileName = "notes.txt",
@@ -2477,7 +2477,7 @@ public sealed partial class EngineTests
         var adapter = new FleetBoardDetailReadAdapter(board);
 
         // Act
-        var loaded = adapter.ReadAttachment(task.Id, attachment.Id);
+        FleetAttachment loaded = adapter.ReadAttachment(task.Id, attachment.Id);
 
         // Assert
         Assert.Equal(attachment.Id, loaded.Id);
@@ -2489,9 +2489,9 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
-        var attachment = board.AddAttachment(new AddAttachmentRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
+        FleetAttachment attachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
             FileName = "notes.txt",
@@ -2515,7 +2515,7 @@ public sealed partial class EngineTests
         var rules = new FleetRulesPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var list = rules.List(includeInactive: false, touches: null);
+        IReadOnlyList<ProjectRule> list = rules.List(includeInactive: false, touches: null);
 
         // Assert
         Assert.Empty(list);
@@ -2543,7 +2543,7 @@ public sealed partial class EngineTests
         var rules = new FleetRulesPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var added = rules.Add(
+        ProjectRule added = rules.Add(
             "Rule",
             "Text",
             "requirement",
@@ -2578,7 +2578,7 @@ public sealed partial class EngineTests
             preventionTask: null);
 
         // Act
-        var rule = rules.Get("R-0001");
+        ProjectRule rule = rules.Get("R-0001");
 
         // Assert
         Assert.Equal("R-0001", rule.Id);
@@ -2603,7 +2603,7 @@ public sealed partial class EngineTests
             preventionTask: null);
 
         // Act
-        var list = rules.List(includeInactive: false, touches: ["src"]);
+        IReadOnlyList<ProjectRule> list = rules.List(includeInactive: false, touches: ["src"]);
 
         // Assert
         Assert.Single(list);
@@ -2628,7 +2628,7 @@ public sealed partial class EngineTests
             preventionTask: null);
 
         // Act
-        var updated = rules.Update("R-0001", new RuleUpdate { Title = "updated" });
+        ProjectRule updated = rules.Update("R-0001", new RuleUpdate { Title = "updated" });
 
         // Assert
         Assert.Equal("updated", updated.Title);
@@ -2653,7 +2653,7 @@ public sealed partial class EngineTests
             preventionTask: null);
 
         // Act
-        var archived = rules.Archive("R-0001");
+        ProjectRule archived = rules.Archive("R-0001");
 
         // Assert
         Assert.False(archived.Active);
@@ -2667,7 +2667,7 @@ public sealed partial class EngineTests
         var postmortems = new FleetPostmortemsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var list = postmortems.List(includeClosed: false);
+        IReadOnlyList<Postmortem> list = postmortems.List(includeClosed: false);
 
         // Assert
         Assert.Empty(list);
@@ -2681,7 +2681,7 @@ public sealed partial class EngineTests
         var postmortems = new FleetPostmortemsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var added = postmortems.Add(new PostmortemInput
+        Postmortem added = postmortems.Add(new PostmortemInput
         {
             Title = "Outage",
             RootCause = "cause",
@@ -2706,7 +2706,7 @@ public sealed partial class EngineTests
         });
 
         // Act
-        var postmortem = postmortems.Get("PM-0001");
+        Postmortem postmortem = postmortems.Get("PM-0001");
 
         // Assert
         Assert.Equal("PM-0001", postmortem.Id);
@@ -2726,7 +2726,7 @@ public sealed partial class EngineTests
         });
 
         // Act
-        var list = postmortems.List(includeClosed: true);
+        IReadOnlyList<Postmortem> list = postmortems.List(includeClosed: true);
 
         // Assert
         Assert.Single(list);
@@ -2738,7 +2738,7 @@ public sealed partial class EngineTests
         // Arrange
         using var repo = new TempRepo(initialize: false);
         var postmortems = new FleetPostmortemsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
-        var added = postmortems.Add(new PostmortemInput
+        Postmortem added = postmortems.Add(new PostmortemInput
         {
             Title = "Outage",
             RootCause = "cause",
@@ -2766,7 +2766,7 @@ public sealed partial class EngineTests
         });
 
         // Act
-        var updated = postmortems.Update("PM-0001", new PostmortemUpdate { Status = "closed" });
+        Postmortem updated = postmortems.Update("PM-0001", new PostmortemUpdate { Status = "closed" });
 
         // Assert
         Assert.Equal("closed", updated.Status);
@@ -2780,7 +2780,7 @@ public sealed partial class EngineTests
         var reviews = new FleetRuleReviewsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var status = reviews.Status();
+        RuleReviewStatus status = reviews.Status();
 
         // Assert
         Assert.False(status.Due);
@@ -2794,7 +2794,7 @@ public sealed partial class EngineTests
         var reviews = new FleetRuleReviewsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var status = reviews.SetTask("T-0001");
+        RuleReviewStatus status = reviews.SetTask("T-0001");
 
         // Assert
         Assert.Equal("T-0001", status.TaskId);
@@ -2809,7 +2809,7 @@ public sealed partial class EngineTests
         _ = reviews.SetTask("T-0001");
 
         // Act
-        var status = reviews.MarkReviewed(3);
+        RuleReviewStatus status = reviews.MarkReviewed(3);
 
         // Assert
         Assert.NotNull(status);
@@ -2823,7 +2823,7 @@ public sealed partial class EngineTests
         var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem, new SqliteBoardTaskProbe(TestFiles.FileSystem, TestClocks.Real()));
 
         // Act
-        var status = reviews.Status(false);
+        BoardReviewStatus status = reviews.Status(false);
 
         // Assert
         Assert.False(status.Due);
@@ -2837,7 +2837,7 @@ public sealed partial class EngineTests
         var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem, new SqliteBoardTaskProbe(TestFiles.FileSystem, TestClocks.Real()));
 
         // Act
-        var status = reviews.SetTask("T-0002", hasTasks: true);
+        BoardReviewStatus status = reviews.SetTask("T-0002", hasTasks: true);
 
         // Assert
         Assert.Equal("T-0002", status.TaskId);
@@ -2852,7 +2852,7 @@ public sealed partial class EngineTests
         _ = reviews.SetTask("T-0002", hasTasks: true);
 
         // Act
-        var status = reviews.MarkReviewed(4);
+        BoardReviewStatus status = reviews.MarkReviewed(4);
 
         // Assert
         Assert.NotNull(status);
@@ -2894,7 +2894,7 @@ public sealed partial class EngineTests
         var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var status = loop.Status(force: false, new StubLoopBoardReads());
+        BoardStatus status = loop.Status(force: false, new StubLoopBoardReads());
 
         // Assert
         Assert.NotNull(status);
@@ -2908,7 +2908,7 @@ public sealed partial class EngineTests
         var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var decision = loop.Decide(new LoopObservation(), new LoopPauseState(), new StubLoopBoardReads());
+        LoopDecision decision = loop.Decide(new LoopObservation(), new LoopPauseState(), new StubLoopBoardReads());
 
         // Assert
         Assert.NotNull(decision);
@@ -2922,7 +2922,7 @@ public sealed partial class EngineTests
         var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var info = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null, new StubLoopBoardReads());
+        LoopStatusInfo info = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null, new StubLoopBoardReads());
 
         // Assert
         Assert.NotNull(info);
@@ -2936,7 +2936,7 @@ public sealed partial class EngineTests
         var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var info = loop.StatusInfo(new LoopObservation());
+        LoopStatusInfo info = loop.StatusInfo(new LoopObservation());
 
         // Assert
         Assert.NotNull(info);
@@ -2950,7 +2950,7 @@ public sealed partial class EngineTests
         var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var info = loop.Reset();
+        LoopStatusInfo info = loop.Reset();
 
         // Assert
         Assert.NotNull(info);
@@ -3008,7 +3008,7 @@ public sealed partial class EngineTests
         var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
-        var plan = sync.Plan(null, TestBoards.Source(new SystemGitProbe()));
+        SyncPlan plan = sync.Plan(null, TestBoards.Source(new SystemGitProbe()));
 
         // Assert
         Assert.False(plan.Enabled);
@@ -3022,7 +3022,7 @@ public sealed partial class EngineTests
         var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
-        var status = sync.Status();
+        SyncStatus status = sync.Status();
 
         // Assert
         Assert.False(status.Config.Enabled);
@@ -3036,7 +3036,7 @@ public sealed partial class EngineTests
         var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
-        var status = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
+        SyncStatus status = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
 
         // Assert
         Assert.True(status.Config.Enabled);
@@ -3051,7 +3051,7 @@ public sealed partial class EngineTests
         _ = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
 
         // Act
-        var status = sync.Disable();
+        SyncStatus status = sync.Disable();
 
         // Assert
         Assert.False(status.Config.Enabled);
@@ -3065,10 +3065,10 @@ public sealed partial class EngineTests
         var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
-        var exception = Record.Exception(() => sync.Now(dryRun: true, TestBoards.Source(new SystemGitProbe())));
+        Exception exception = Record.Exception(() => sync.Now(dryRun: true, TestBoards.Source(new SystemGitProbe())));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("sync_disabled", fleetException.Code);
     }
 
@@ -3080,7 +3080,7 @@ public sealed partial class EngineTests
         var initializer = new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem, TestClocks.Real());
 
         // Act
-        var result = initializer.Initialize(repo.Root, "main", 1, force: false);
+        InitResult result = initializer.Initialize(repo.Root, "main", 1, force: false);
 
         // Assert
         Assert.True(File.Exists(result.Board));
@@ -3094,7 +3094,7 @@ public sealed partial class EngineTests
         var capacity = new FleetCapacityProbe(new SystemGitProbe(), TestFiles.FileSystem, TestClocks.Real());
 
         // Act
-        var plan = capacity.Plan(repo.Root, new FleetConfig());
+        CapacityPlan plan = capacity.Plan(repo.Root, new FleetConfig());
 
         // Assert
         Assert.NotNull(plan);
@@ -3108,7 +3108,7 @@ public sealed partial class EngineTests
         var configs = new FleetConfigLoader(TestFiles.FileSystem);
 
         // Act
-        var config = configs.Load(repo.Root);
+        FleetConfig config = configs.Load(repo.Root);
 
         // Assert
         Assert.NotNull(config);
@@ -3138,7 +3138,7 @@ public sealed partial class EngineTests
             var quota = new FleetQuotaPort(TestProcesses.Runner(), new SystemClock(), TestFiles.FileSystem);
 
             // Act
-            var plan = quota.Probe(plain, refresh: false, maxAgeSeconds: null);
+            QuotaPlan plan = quota.Probe(plain, refresh: false, maxAgeSeconds: null);
 
             // Assert
             Assert.False(plan.ProbeOk);
@@ -3159,7 +3159,7 @@ public sealed partial class EngineTests
             var quota = new FleetQuotaPort(TestProcesses.Runner(), new SystemClock(), TestFiles.FileSystem);
 
             // Act
-            var plan = quota.Cached(plain);
+            QuotaPlan plan = quota.Cached(plain);
 
             // Assert
             Assert.False(plan.ProbeOk);
@@ -3178,10 +3178,10 @@ public sealed partial class EngineTests
         try
         {
             var quota = new FleetQuotaPort(TestProcesses.Runner(), new SystemClock(), TestFiles.FileSystem);
-            var plan = quota.Probe(plain, refresh: false, maxAgeSeconds: null);
+            QuotaPlan plan = quota.Probe(plain, refresh: false, maxAgeSeconds: null);
 
             // Act
-            var choices = quota.PickReviewers(plan, 1);
+            IReadOnlyList<ReviewerChoice> choices = quota.PickReviewers(plan, 1);
 
             // Assert
             Assert.NotNull(choices);
@@ -3200,7 +3200,7 @@ public sealed partial class EngineTests
         var processes = new SystemEngineProcesses(TestProcesses.Runner());
 
         // Act
-        var result = processes.Run("git", ["--version"], repo.Root, 30_000);
+        ProcessResult result = processes.Run("git", ["--version"], repo.Root, 30_000);
 
         // Assert
         Assert.Equal(0, result.ExitCode);
@@ -3213,7 +3213,7 @@ public sealed partial class EngineTests
         // Arrange
         using var repo = new TempRepo();
         var git = new SystemGitProbe();
-        var runner = TestProcesses.Runner();
+        IProcessRunner runner = TestProcesses.Runner();
         var clock = new SystemClock();
         var factory = new FleetEngineFactory(
             new FleetRootPaths(TestFiles.FileSystem),
@@ -3228,10 +3228,10 @@ public sealed partial class EngineTests
             git,
             git,
             TestFiles.FileSystem);
-        var engine = factory.Create(repo.Root);
+        IEngine engine = factory.Create(repo.Root);
 
         // Act
-        var result = Json(engine.Dispatch("ping", default));
+        JsonElement result = Json(engine.Dispatch("ping", default));
 
         // Assert
         Assert.True(result.GetProperty("ok").GetBoolean());
@@ -3245,7 +3245,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var engine = harness.CreateEngine();
+        FleetEngine engine = harness.CreateEngine();
         engine.Dispatch("board_tasks", default);
         var edited = new FleetConfig { MaxAttempts = 9 };
         harness.Configs.Config = edited;
@@ -3264,7 +3264,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var engine = harness.CreateEngine();
+        FleetEngine engine = harness.CreateEngine();
         engine.Dispatch("board_tasks", default);
 
         // Act
@@ -3287,7 +3287,7 @@ public sealed partial class EngineTests
         harness.Paths.BoardExists = false;
 
         // Act
-        var result = Json(harness.Dispatch("ping"));
+        JsonElement result = Json(harness.Dispatch("ping"));
 
         // Assert
         Assert.True(result.GetProperty("ok").GetBoolean());
@@ -3308,7 +3308,7 @@ public sealed partial class EngineTests
         harness.Paths.BoardExists = true;
 
         // Act
-        var result = Json(harness.Dispatch("ping"));
+        JsonElement result = Json(harness.Dispatch("ping"));
 
         // Assert
         Assert.True(result.GetProperty("initialized").GetBoolean());
@@ -3321,7 +3321,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("init", Parse("{\"base_branch\":\"main\",\"wip\":3,\"force\":true}")));
+        JsonElement result = Json(harness.Dispatch("init", Parse("{\"base_branch\":\"main\",\"wip\":3,\"force\":true}")));
 
         // Assert
         Assert.Equal("main", harness.Initializer.LastBaseBranch);
@@ -3362,7 +3362,7 @@ public sealed partial class EngineTests
         harness.Quota.CachedResult = MakeQuota([selected]);
 
         // Act
-        var result = Json(harness.Dispatch("status"));
+        JsonElement result = Json(harness.Dispatch("status"));
 
         // Assert
         Assert.Equal("0.8.1", result.GetProperty("engine_version").GetString());
@@ -3380,7 +3380,7 @@ public sealed partial class EngineTests
         harness.Board.Status = MakeStatus(new StatusCounts { Backlog = 1 });
 
         // Act
-        var result = Json(harness.Dispatch("status"));
+        JsonElement result = Json(harness.Dispatch("status"));
 
         // Assert
         Assert.Equal("/root", result.GetProperty("root").GetString());
@@ -3397,7 +3397,7 @@ public sealed partial class EngineTests
         harness.Paths.ExistingFiles.Add(Path.Combine(harness.Root, "pause"));
 
         // Act
-        var result = Json(harness.Dispatch("status"));
+        JsonElement result = Json(harness.Dispatch("status"));
 
         // Assert
         Assert.True(result.GetProperty("paused").GetBoolean());
@@ -3414,7 +3414,7 @@ public sealed partial class EngineTests
         harness.Clock.UtcNow = new DateTimeOffset(2026, 2, 3, 4, 5, 6, TimeSpan.Zero);
 
         // Act
-        var quota = Json(harness.Dispatch("status")).GetProperty("quota");
+        JsonElement quota = Json(harness.Dispatch("status")).GetProperty("quota");
 
         // Assert
         Assert.True(quota.GetProperty("degraded").GetBoolean());
@@ -3433,7 +3433,7 @@ public sealed partial class EngineTests
         harness.Quota.CachedError = new InsufficientMemoryException("out of memory");
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("status"));
+        Exception exception = Record.Exception(() => harness.Dispatch("status"));
 
         // Assert
         Assert.IsType<InsufficientMemoryException>(exception);
@@ -3447,10 +3447,10 @@ public sealed partial class EngineTests
         harness.Boards.Board = null;
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("status"));
+        Exception exception = Record.Exception(() => harness.Dispatch("status"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("not_initialized", fleetException.Code);
         Assert.Contains("fleet is not initialized at /root", fleetException.Message, StringComparison.Ordinal);
     }
@@ -3483,7 +3483,7 @@ public sealed partial class EngineTests
         ];
 
         // Act
-        var result = Json(harness.Dispatch("board_tasks"));
+        JsonElement result = Json(harness.Dispatch("board_tasks"));
 
         // Assert
         Assert.Equal("T-0001", result[0].GetProperty("id").GetString());
@@ -3501,8 +3501,8 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var created = board.AddTask(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask created = board.AddTask(new AddTaskRequest
         {
             Title = "Timestamped",
             Acceptance = "done",
@@ -3510,19 +3510,19 @@ public sealed partial class EngineTests
             Touches = ["src/timestamped.cs"],
             Ready = true,
         });
-        var claimed = board.ClaimTask(created.Id, owner: "worker");
-        using (var database = board.NewContext())
+        FleetTask claimed = board.ClaimTask(created.Id, owner: "worker");
+        using (FleetDbContext database = board.NewContext())
         {
-            var entity = database.Tasks.Single(item => item.Id == created.Id);
+            TaskEntity entity = database.Tasks.Single(item => item.Id == created.Id);
             entity.CompletedAt = "2026-02-03T04:05:06Z";
             database.SaveChanges();
         }
 
         // Act
-        var rows = board.BoardTasks();
+        IReadOnlyList<BoardTask> rows = board.BoardTasks();
 
         // Assert
-        var row = Assert.Single(rows);
+        BoardTask row = Assert.Single(rows);
         Assert.Equal(created.CreatedAt, row.CreatedAt);
         Assert.Equal("2026-02-03T04:05:06Z", row.CompletedAt);
         Assert.NotNull(claimed.StartedAt);
@@ -3534,8 +3534,8 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var created = board.AddTask(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask created = board.AddTask(new AddTaskRequest
         {
             Title = "Claimed twice",
             Acceptance = "done",
@@ -3543,8 +3543,8 @@ public sealed partial class EngineTests
             Touches = ["src/claimed-twice.cs"],
             Ready = true,
         });
-        var firstClaim = board.ClaimTask(created.Id, owner: "worker");
-        using (var database = board.NewContext())
+        FleetTask firstClaim = board.ClaimTask(created.Id, owner: "worker");
+        using (FleetDbContext database = board.NewContext())
         {
             database.Events.Add(new EventEntity
             {
@@ -3558,10 +3558,10 @@ public sealed partial class EngineTests
         }
 
         // Act
-        var rows = board.BoardTasks();
+        IReadOnlyList<BoardTask> rows = board.BoardTasks();
 
         // Assert
-        var row = Assert.Single(rows);
+        BoardTask row = Assert.Single(rows);
         Assert.NotNull(firstClaim.StartedAt);
         Assert.Equal(firstClaim.StartedAt, row.StartedAt);
         Assert.NotEqual("2999-01-01T00:00:00Z", row.StartedAt);
@@ -3576,7 +3576,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("context"));
+        JsonElement result = Json(harness.Dispatch("context"));
 
         // Assert
         Assert.False(result.GetProperty("initialized").GetBoolean());
@@ -3606,7 +3606,7 @@ public sealed partial class EngineTests
         // Arrange
         using var repo = new TempRepo();
         var git = new SystemGitProbe();
-        var runner = TestProcesses.Runner();
+        IProcessRunner runner = TestProcesses.Runner();
         var clock = new SystemClock();
         var factory = new FleetEngineFactory(
             new FleetRootPaths(TestFiles.FileSystem),
@@ -3621,10 +3621,10 @@ public sealed partial class EngineTests
             git,
             git,
             TestFiles.FileSystem);
-        var engine = factory.Create(repo.Root);
+        IEngine engine = factory.Create(repo.Root);
 
         // Act
-        var result = Json(engine.Dispatch("context", default));
+        JsonElement result = Json(engine.Dispatch("context", default));
 
         // Assert
         Assert.False(File.Exists(Path.Combine(repo.Root, FleetRoot.FleetDir, "GOAL.md")));
@@ -3658,7 +3658,7 @@ public sealed partial class EngineTests
         harness.Git.ListPathsHandler = (_, _) => new PathListing(3, ["a.cs", "b.cs"]);
 
         // Act
-        var result = Json(harness.Dispatch("context"));
+        JsonElement result = Json(harness.Dispatch("context"));
 
         // Assert
         Assert.True(result.GetProperty("initialized").GetBoolean());
@@ -3727,7 +3727,7 @@ public sealed partial class EngineTests
         harness.Git.ListPathsHandler = (_, _) => throw new InvalidOperationException("listing failed");
 
         // Act
-        var result = Json(harness.Dispatch("context"));
+        JsonElement result = Json(harness.Dispatch("context"));
 
         // Assert
         Assert.Equal(JsonValueKind.Null, result.GetProperty("git").GetProperty("branch").ValueKind);
@@ -3735,7 +3735,7 @@ public sealed partial class EngineTests
         Assert.Equal("M file.cs", result.GetProperty("git").GetProperty("status").GetString());
         Assert.Equal("one", result.GetProperty("git").GetProperty("recent_commits")[0].GetString());
         Assert.Equal(0, result.GetProperty("repo").GetProperty("tracked_files").GetInt32());
-        Assert.Contains("Working tree:\nM file.cs", result.GetProperty("text").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("Working tree:\nM file.cs", result.GetProperty("text").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -3746,10 +3746,10 @@ public sealed partial class EngineTests
         harness.Git.OutQueue.Enqueue(_ => throw new ArgumentException("unexpected"));
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("context"));
+        Exception exception = Record.Exception(() => harness.Dispatch("context"));
 
         // Assert
-        var argumentException = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argumentException = Assert.IsType<ArgumentException>(exception);
         Assert.Equal("unexpected", argumentException.Message);
     }
 
@@ -3767,7 +3767,7 @@ public sealed partial class EngineTests
             pausedReason: "maintenance");
 
         // Act
-        var result = Json(harness.Dispatch("needs_tick", Parse("{\"force\":true}")));
+        JsonElement result = Json(harness.Dispatch("needs_tick", Parse("{\"force\":true}")));
 
         // Assert
         Assert.True(harness.Loop.LastForce);
@@ -3797,7 +3797,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "loop_decision",
             Parse("""
             {
@@ -3818,7 +3818,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal("tick", result.GetProperty("action").GetString());
-        var observation = harness.Loop.LastObservation!;
+        LoopObservation observation = harness.Loop.LastObservation!;
         Assert.True(observation.Force);
         Assert.Equal(123, observation.ContextTokens);
         Assert.True(observation.CompactionFailed);
@@ -3841,7 +3841,7 @@ public sealed partial class EngineTests
         _ = harness.Dispatch("loop_decision");
 
         // Assert
-        var observation = harness.Loop.LastObservation!;
+        LoopObservation observation = harness.Loop.LastObservation!;
         Assert.False(observation.Force);
         Assert.Null(observation.ContextTokens);
         Assert.False(observation.CompactionFailed);
@@ -3864,7 +3864,7 @@ public sealed partial class EngineTests
         _ = harness.Dispatch("loop_decision", Parse("{\"session\":5}"));
 
         // Assert
-        var observation = harness.Loop.LastObservation!;
+        LoopObservation observation = harness.Loop.LastObservation!;
         Assert.True(observation.SessionExists);
         Assert.Equal(0, observation.PendingForms);
     }
@@ -3876,11 +3876,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("loop_decision", Parse("{\"session\":{\"busy\":\"soon\"}}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("busy must be an integer", fleetException.Message);
         Assert.Equal("invalid_params", fleetException.Code);
     }
@@ -3972,7 +3972,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("loop_status", Parse("{\"context_tokens\":10}")));
+        JsonElement result = Json(harness.Dispatch("loop_status", Parse("{\"context_tokens\":10}")));
 
         // Assert
         Assert.Equal(10, harness.Loop.LastObservation!.ContextTokens);
@@ -3986,7 +3986,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("loop_reset"));
+        JsonElement result = Json(harness.Dispatch("loop_reset"));
 
         // Assert
         Assert.Equal(1, result.GetProperty("ticks").GetInt32());
@@ -4001,7 +4001,7 @@ public sealed partial class EngineTests
         harness.Loop.PausedResult = true;
 
         // Act
-        var preflight = Json(harness.Dispatch("loop_preflight"));
+        JsonElement preflight = Json(harness.Dispatch("loop_preflight"));
 
         // Assert
         Assert.True(preflight.GetProperty("initialized").GetBoolean());
@@ -4015,7 +4015,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("loop_pause"));
+        JsonElement result = Json(harness.Dispatch("loop_pause"));
 
         // Assert
         Assert.True(result.GetProperty("paused").GetBoolean());
@@ -4028,7 +4028,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("loop_resume"));
+        JsonElement result = Json(harness.Dispatch("loop_resume"));
 
         // Assert
         Assert.False(result.GetProperty("paused").GetBoolean());
@@ -4056,11 +4056,11 @@ public sealed partial class EngineTests
         harness.Paths.BoardExists = true;
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("loop_ticker", Parse("{\"action\":\"claim\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing owner", fleetException.Message);
     }
 
@@ -4124,11 +4124,11 @@ public sealed partial class EngineTests
         harness.Paths.BoardExists = true;
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("loop_ticker", Parse("{\"action\":\"steal\",\"owner\":\"worker\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("invalid_params", fleetException.Code);
         Assert.Equal("ticker action must be claim or release", fleetException.Message);
     }
@@ -4142,7 +4142,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("sync_plan"));
+        JsonElement result = Json(harness.Dispatch("sync_plan"));
 
         // Assert
         Assert.True(harness.Sync.PlanCalled);
@@ -4158,11 +4158,11 @@ public sealed partial class EngineTests
         // Arrange
         var harness = new EngineHarness();
         _ = harness.Dispatch(method, Parse("{}"));
-        var deferred = harness.Sync.LastBoards!;
+        IBoardSource deferred = harness.Sync.LastBoards!;
         var beforeResolve = harness.Board.Recorder.Opens;
 
         // Act
-        var error = Record.Exception(() => deferred.Open("root"));
+        Exception error = Record.Exception(() => deferred.Open("root"));
 
         // Assert
         Assert.IsType<InvalidOperationException>(error);
@@ -4194,7 +4194,7 @@ public sealed partial class EngineTests
             """));
 
         // Assert
-        var config = harness.Sync.LastPlanConfig!;
+        FleetSyncConfig config = harness.Sync.LastPlanConfig!;
         Assert.Equal("github", config.Provider);
         Assert.Equal("import", config.Mode);
         Assert.Equal("o", config.Board.Owner);
@@ -4224,7 +4224,7 @@ public sealed partial class EngineTests
             Parse("{\"config\":{\"mapping\":{\" Ready \":\"To Do\",\" \":\"skip\",\"Review\":null}}}"));
 
         // Assert
-        var config = harness.Sync.LastPlanConfig!;
+        FleetSyncConfig config = harness.Sync.LastPlanConfig!;
         Assert.Equal("To Do", config.Mapping["ready"]);
         Assert.False(config.Mapping.ContainsKey(""));
         Assert.Equal(string.Empty, config.Mapping["review"]);
@@ -4255,7 +4255,7 @@ public sealed partial class EngineTests
             """));
 
         // Assert
-        var config = harness.Sync.LastPlanConfig!;
+        FleetSyncConfig config = harness.Sync.LastPlanConfig!;
         Assert.Equal("gitlab", config.Provider);
         Assert.Equal("export", config.Mode);
         Assert.Equal("flat", config.Board.Owner);
@@ -4276,7 +4276,7 @@ public sealed partial class EngineTests
             Parse("{\"config\":{\"board\":null,\"mapping\":null},\"board\":{\"repo\":\"only\"}}"));
 
         // Assert
-        var config = harness.Sync.LastPlanConfig!;
+        FleetSyncConfig config = harness.Sync.LastPlanConfig!;
         Assert.Equal("only", config.Board.Repo);
         Assert.Null(config.Board.Owner);
         Assert.Empty(config.Mapping);
@@ -4304,11 +4304,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("sync_plan", Parse("{\"provider\":\"jira\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("sync_unsupported", fleetException.Code);
         Assert.Contains("unsupported kanban provider 'jira'", fleetException.Message, StringComparison.Ordinal);
     }
@@ -4340,11 +4340,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("sync_plan", Parse("{\"mode\":\"sideways\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("invalid_params", fleetException.Code);
         Assert.Equal("sync mode must be plan, pull, push, or bidirectional", fleetException.Message);
     }
@@ -4358,11 +4358,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("sync_plan", Parse(parameters)));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("invalid_params", fleetException.Code);
         Assert.Equal("invalid sync configuration", fleetException.Message);
     }
@@ -4405,7 +4405,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("sync_status"));
+        JsonElement result = Json(harness.Dispatch("sync_status"));
 
         // Assert
         Assert.Equal("github", result.GetProperty("config").GetProperty("provider").GetString());
@@ -4444,7 +4444,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("sync_disable"));
+        JsonElement result = Json(harness.Dispatch("sync_disable"));
 
         // Assert
         Assert.Equal("github", result.GetProperty("config").GetProperty("provider").GetString());
@@ -4459,7 +4459,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("tool", Parse("{\"name\":\"fleet_board\"}")));
+        JsonElement result = Json(harness.Dispatch("tool", Parse("{\"name\":\"fleet_board\"}")));
 
         // Assert
         Assert.Equal("board text", result.GetProperty("content").GetString());
@@ -4474,7 +4474,7 @@ public sealed partial class EngineTests
         harness.Board.Tasks = [MakeTask()];
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "tool",
             Parse("{\"name\":\"fleet_list\",\"input\":{\"limit\":1}}")));
 
@@ -4522,7 +4522,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "tool",
             Parse("{\"name\":\"fleet_ping\",\"input\":5,\"session\":\"session-1\"}")));
 
@@ -4537,10 +4537,10 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("tool"));
+        Exception exception = Record.Exception(() => harness.Dispatch("tool"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing name", fleetException.Message);
     }
 
@@ -4551,11 +4551,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("tool", Parse("{\"name\":\"board\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("invalid_params", fleetException.Code);
         Assert.Equal("tool name must start with fleet_", fleetException.Message);
     }
@@ -4567,11 +4567,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("tool", Parse("{\"name\":\"fleet_nope\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_method", fleetException.Code);
     }
 
@@ -4582,7 +4582,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("board"));
+        JsonElement result = Json(harness.Dispatch("board"));
 
         // Assert
         Assert.Equal("markdown", result.GetProperty("format").GetString());
@@ -4597,7 +4597,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("board", Parse("{\"format\":\"text\"}")));
+        JsonElement result = Json(harness.Dispatch("board", Parse("{\"format\":\"text\"}")));
 
         // Assert
         Assert.Equal("text", result.GetProperty("format").GetString());
@@ -4612,7 +4612,7 @@ public sealed partial class EngineTests
         harness.Board.Tasks = [MakeTask()];
 
         // Act
-        var result = Json(harness.Dispatch("list"));
+        JsonElement result = Json(harness.Dispatch("list"));
 
         // Assert
         Assert.Null(harness.Board.LastStatusFilter);
@@ -4650,11 +4650,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("list", Parse("{\"status\":\"nope\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("invalid_task", fleetException.Code);
     }
 
@@ -4665,11 +4665,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("list", Parse("{\"limit\":\"many\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("limit must be an integer", fleetException.Message);
     }
 
@@ -4695,7 +4695,7 @@ public sealed partial class EngineTests
     {
         var harness = new EngineHarness();
 
-        var exception = Record.Exception(() => harness.Dispatch("list", Parse(parameters)));
+        Exception exception = Record.Exception(() => harness.Dispatch("list", Parse(parameters)));
 
         Assert.Equal("invalid_params", Assert.IsType<FleetException>(exception).Code);
         Assert.Empty(harness.Board.Calls);
@@ -4735,7 +4735,7 @@ public sealed partial class EngineTests
     {
         var harness = new EngineHarness();
 
-        var exception = Record.Exception(() => harness.Dispatch("refine", Parse(parameters)));
+        Exception exception = Record.Exception(() => harness.Dispatch("refine", Parse(parameters)));
 
         Assert.Equal("invalid_params", Assert.IsType<FleetException>(exception).Code);
         Assert.Empty(harness.Board.Calls);
@@ -4747,7 +4747,7 @@ public sealed partial class EngineTests
     {
         var harness = new EngineHarness();
 
-        var exception = Record.Exception(() => harness.Dispatch("add", Parse("{\"title\":\"T\",\"tags\":null}")));
+        Exception exception = Record.Exception(() => harness.Dispatch("add", Parse("{\"title\":\"T\",\"tags\":null}")));
 
         Assert.Equal("invalid_params", Assert.IsType<FleetException>(exception).Code);
         Assert.Empty(harness.Board.Calls);
@@ -4762,10 +4762,10 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("add", Parse(parameters)));
+        Exception exception = Record.Exception(() => harness.Dispatch("add", Parse(parameters)));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("invalid_params", fleetException.Code);
         Assert.Null(harness.Board.LastAdd);
     }
@@ -4777,7 +4777,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
+        JsonElement result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
 
         // Assert
         Assert.Equal("T-0001", result.GetProperty("id").GetString());
@@ -4805,10 +4805,10 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("show"));
+        Exception exception = Record.Exception(() => harness.Dispatch("show"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing id", fleetException.Message);
     }
 
@@ -4822,7 +4822,7 @@ public sealed partial class EngineTests
         _ = harness.Dispatch("add", Parse("{\"title\":\"New task\"}"));
 
         // Assert
-        var request = harness.Board.LastAdd!;
+        AddTaskRequest request = harness.Board.LastAdd!;
         Assert.Equal("New task", request.Title);
         Assert.Equal(string.Empty, request.Body);
         Assert.Equal(string.Empty, request.Acceptance);
@@ -4868,7 +4868,7 @@ public sealed partial class EngineTests
             """));
 
         // Assert
-        var request = harness.Board.LastAdd!;
+        AddTaskRequest request = harness.Board.LastAdd!;
         Assert.Equal("5", request.Body);
         Assert.Equal("true", request.Acceptance);
         Assert.Equal(["src/a", "src/b"], request.Touches!);
@@ -4910,11 +4910,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("add", Parse(parameters)));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.NotNull(fleetException.Code);
     }
 
@@ -4962,7 +4962,7 @@ public sealed partial class EngineTests
             """));
 
         // Assert
-        var changes = harness.Board.LastUpdate!;
+        UpdateTaskRequest changes = harness.Board.LastUpdate!;
         Assert.False(harness.Board.LastReady);
         Assert.Equal("worker", harness.Board.LastActor);
         Assert.Equal("Better title", changes.Title);
@@ -4985,10 +4985,10 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("refine"));
+        Exception exception = Record.Exception(() => harness.Dispatch("refine"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing id", fleetException.Message);
     }
 
@@ -4999,11 +4999,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("refine", Parse("{\"id\":\"T-1\",\"size\":\"huge\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.NotNull(fleetException.Code);
     }
 
@@ -5028,11 +5028,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("dep", Parse("{\"id\":\"T-0001\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing depends_on", fleetException.Message);
     }
 
@@ -5046,7 +5046,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("claim_next"));
+        JsonElement result = Json(harness.Dispatch("claim_next"));
 
         // Assert
         Assert.Equal(JsonValueKind.Null, result.GetProperty("task").ValueKind);
@@ -5064,7 +5064,7 @@ public sealed partial class EngineTests
         harness.Board.ClaimNextResult = MakeTask();
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "claim_next",
             Parse("{\"owner\":\"worker\",\"session\":\"session-1\",\"lease_minutes\":30}")));
 
@@ -5129,11 +5129,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("attach", Parse("{\"id\":\"T-1\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing session", fleetException.Message);
     }
 
@@ -5145,14 +5145,14 @@ public sealed partial class EngineTests
         var content = Convert.ToBase64String(Encoding.UTF8.GetBytes("hello"));
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "attach_file",
             Parse($$"""
             {"id":"T-0001","file_name":"notes.txt","media_type":"text/plain","content":"{{content}}"}
             """)));
 
         // Assert
-        var request = harness.Board.LastAttachmentRequest!;
+        AddAttachmentRequest request = harness.Board.LastAttachmentRequest!;
         Assert.Equal("T-0001", request.TaskId);
         Assert.Equal("notes.txt", request.FileName);
         Assert.Equal("text/plain", request.MediaType);
@@ -5182,7 +5182,7 @@ public sealed partial class EngineTests
                 Parse("""{"id":"T-0001","media_type":"image/png","path":"shot.png"}"""));
 
             // Assert
-            var request = harness.Board.LastAttachmentRequest!;
+            AddAttachmentRequest request = harness.Board.LastAttachmentRequest!;
             Assert.Equal("shot.png", request.FileName);
             Assert.Equal(new byte[] { 1, 2, 3 }, request.Content);
             Assert.Equal(1, harness.Board.Calls.Count(call => call == "attach_file"));
@@ -5229,7 +5229,7 @@ public sealed partial class EngineTests
             harness.Board.WorktreeRoot = root;
 
             // Act
-            var exception = Assert.Throws<FleetException>(() => harness.Dispatch(
+            FleetException exception = Assert.Throws<FleetException>(() => harness.Dispatch(
                 "attach_file",
                 Parse("""{"id":"T-0001","media_type":"image/png","path":"../x.png"}""")));
 
@@ -5252,7 +5252,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => harness.Dispatch("attach_file", Parse(json)));
+        FleetException exception = Assert.Throws<FleetException>(() => harness.Dispatch("attach_file", Parse(json)));
 
         // Assert
         Assert.Equal("invalid_params", exception.Code);
@@ -5266,7 +5266,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => harness.Dispatch(
+        FleetException exception = Assert.Throws<FleetException>(() => harness.Dispatch(
             "attach_file",
             Parse("""{"id":"T-0001","media_type":"text/plain","content":"aGk="}""")));
 
@@ -5281,7 +5281,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => harness.Dispatch(
+        FleetException exception = Assert.Throws<FleetException>(() => harness.Dispatch(
             "attach_file",
             Parse("""{"id":"T-0001","file_name":"a.txt","media_type":"text/plain","content":"!!"}""")));
 
@@ -5297,12 +5297,12 @@ public sealed partial class EngineTests
         harness.Board.AttachmentList = [MakeAttachment()];
 
         // Act
-        var result = Json(harness.Dispatch("attachments", Parse("{\"id\":\"T-0001\"}")));
+        JsonElement result = Json(harness.Dispatch("attachments", Parse("{\"id\":\"T-0001\"}")));
 
         // Assert
         Assert.Equal(["attachments"], harness.Board.Calls);
         Assert.Equal("T-0001", harness.Board.LastId);
-        var item = Assert.Single(result.EnumerateArray());
+        JsonElement item = Assert.Single(result.EnumerateArray());
         Assert.Equal("notes.txt", item.GetProperty("original_file_name").GetString());
         Assert.Equal("text/plain", item.GetProperty("media_type").GetString());
     }
@@ -5315,7 +5315,7 @@ public sealed partial class EngineTests
         harness.Board.AttachmentContent = "hello"u8.ToArray();
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "open_attachment",
             Parse("{\"id\":\"T-0001\",\"attachment_id\":\"A-1\"}")));
 
@@ -5337,7 +5337,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "remove_attachment",
             Parse("{\"id\":\"T-0001\",\"attachment_id\":\"A-1\"}")));
 
@@ -5357,7 +5357,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch(
                 "attach_file",
                 Parse("""
@@ -5365,7 +5365,7 @@ public sealed partial class EngineTests
                 """)));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("invalid_params", fleetException.Code);
         Assert.Equal("content must be base64", fleetException.Message);
         Assert.Empty(harness.Board.Calls);
@@ -5383,7 +5383,7 @@ public sealed partial class EngineTests
         };
 
         // Act
-        var result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
+        JsonElement result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
 
         // Assert
         Assert.True(harness.Board.LastIncludeAttachments);
@@ -5406,7 +5406,7 @@ public sealed partial class EngineTests
         };
 
         // Act
-        var result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
+        JsonElement result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
 
         // Assert
         Assert.Equal(0, result.GetProperty("attachment_count").GetInt32());
@@ -5449,14 +5449,14 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var parameters = Parse(
+        JsonElement parameters = Parse(
             "{\"id\":\"T-0001\",\"command\":\"dotnet test\",\"tests\":[\"A.B\"],\"reason\":\"why\",\"actor\":\"w2\"}");
 
         // Act
         _ = harness.Dispatch(method, parameters);
 
         // Assert
-        var recorded = harness.Board.LastTdd!;
+        TddRecordRequest recorded = harness.Board.LastTdd!;
         Assert.Equal(kind, recorded.Kind);
         Assert.Equal("dotnet test", recorded.Command);
         Assert.Equal(["A.B"], recorded.Tests);
@@ -5474,7 +5474,7 @@ public sealed partial class EngineTests
         _ = harness.Dispatch("tdd_skip", Parse("{\"id\":\"T-0001\"}"));
 
         // Assert
-        var recorded = harness.Board.LastTdd!;
+        TddRecordRequest recorded = harness.Board.LastTdd!;
         Assert.Equal(string.Empty, recorded.Command);
         Assert.Empty(recorded.Tests);
         Assert.Equal("worker", recorded.Actor);
@@ -5519,11 +5519,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("checkpoint", Parse("{\"id\":\"T-1\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing note", fleetException.Message);
     }
 
@@ -5532,17 +5532,17 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var parameters = Parse(JsonSerializer.Serialize(new
+        JsonElement parameters = Parse(JsonSerializer.Serialize(new
         {
             id = "T-0001",
             note = "ARCHITECT DECIDED tok\nDECISION: MAYBE\nWHY: x\nSTATUS: DONE",
         }));
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("checkpoint", parameters));
+        Exception exception = Record.Exception(() => harness.Dispatch("checkpoint", parameters));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal(
             "architect decision rejected: DECISION must be exactly one of DESIGN, NO_DESIGN_NEEDED, SPLIT, NEEDS_DECISION; got 'MAYBE'",
             fleetException.Message);
@@ -5554,8 +5554,8 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var note = "ARCHITECT DECIDED tok\n" + ArchitectReplyValidatorTests.ValidDesign;
-        var parameters = Parse(JsonSerializer.Serialize(new { id = "T-0001", note }));
+        const string note = "ARCHITECT DECIDED tok\n" + ArchitectReplyValidatorTests.ValidDesign;
+        JsonElement parameters = Parse(JsonSerializer.Serialize(new { id = "T-0001", note }));
 
         // Act
         _ = harness.Dispatch("checkpoint", parameters);
@@ -5600,11 +5600,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("handoff", Parse("{\"id\":\"T-1\",\"note\":\"n\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing next", fleetException.Message);
     }
 
@@ -5825,7 +5825,7 @@ public sealed partial class EngineTests
         var result = harness.Dispatch("delivery_status", Parse("{\"id\":\"T-0001\"}"));
 
         // Assert
-        var model = Assert.IsType<DeliveryStatusReadModel>(result);
+        DeliveryStatusReadModel model = Assert.IsType<DeliveryStatusReadModel>(result);
         Assert.Equal("T-0001", model.Delivery?.TaskId);
         Assert.Contains("delivery_status", harness.Board.Calls);
         Assert.Equal("T-0001", harness.Board.LastId);
@@ -5841,7 +5841,7 @@ public sealed partial class EngineTests
         var result = harness.Dispatch("delivery_list", Parse("{}"));
 
         // Assert
-        var model = Assert.IsType<DeliveryListReadModel>(result);
+        DeliveryListReadModel model = Assert.IsType<DeliveryListReadModel>(result);
         Assert.Single(model.Deliveries);
         Assert.Contains("delivery_list", harness.Board.Calls);
     }
@@ -6070,10 +6070,10 @@ public sealed partial class EngineTests
         harness.Board.Recovered = [new RecoveredTask { Id = "T-1", Status = TaskStatus.Ready }];
         harness.Board.DeadRecovered =
             [new RecoveredTask { Id = "T-2", Status = TaskStatus.Ready, Cause = "dead_owner_requeued" }];
-        var parameters = Parse("""{ "owner_liveness": { "T-2": { "state": "missing" } } }""");
+        JsonElement parameters = Parse("""{ "owner_liveness": { "T-2": { "state": "missing" } } }""");
 
         // Act
-        var result = Json(harness.Dispatch("recover", parameters));
+        JsonElement result = Json(harness.Dispatch("recover", parameters));
 
         // Assert
         Assert.Equal(2, result.GetArrayLength());
@@ -6090,10 +6090,10 @@ public sealed partial class EngineTests
         {
             InFlight = [new InFlightTask { Id = "T-1", Title = "a", Size = TaskSize.Xs, OwnerSession = "s1", LeaseUntil = "L", Attempts = 1 }],
         };
-        var parameters = Parse("""{ "owner_liveness": { "T-1": { "state": "alive", "owner_session": "s1", "lease_until": "L", "attempts": 1 } } }""");
+        JsonElement parameters = Parse("""{ "owner_liveness": { "T-1": { "state": "alive", "owner_session": "s1", "lease_until": "L", "attempts": 1 } } }""");
 
         // Act
-        var result = Json(harness.Dispatch("status", parameters));
+        JsonElement result = Json(harness.Dispatch("status", parameters));
 
         // Assert
         Assert.Equal("alive", result.GetProperty("in_flight")[0].GetProperty("owner_liveness").GetString());
@@ -6117,7 +6117,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var parameters = Parse("""{"id":"T-0001","role":"reviewer","stage":"review","reason":"exhausted"}""");
+        JsonElement parameters = Parse("""{"id":"T-0001","role":"reviewer","stage":"review","reason":"exhausted"}""");
 
         // Act
         _ = harness.Dispatch("quota_wait", parameters);
@@ -6250,7 +6250,7 @@ public sealed partial class EngineTests
         harness.Quota.ProbeError = new InsufficientMemoryException("oom");
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("recover"));
+        Exception exception = Record.Exception(() => harness.Dispatch("recover"));
 
         // Assert
         Assert.IsType<InsufficientMemoryException>(exception);
@@ -6300,7 +6300,7 @@ public sealed partial class EngineTests
         harness.Board.Assumptions = [new AssumptionRecord { Id = 1, At = "2026-01-01T00:00:00Z", Text = "assumption" }];
 
         // Act
-        var result = Json(harness.Dispatch("assume", Parse("{\"list\":true}")));
+        JsonElement result = Json(harness.Dispatch("assume", Parse("{\"list\":true}")));
 
         // Assert
         Assert.Equal("assumption", result[0].GetProperty("text").GetString());
@@ -6348,10 +6348,10 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("assume"));
+        Exception exception = Record.Exception(() => harness.Dispatch("assume"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing text", fleetException.Message);
     }
 
@@ -6367,7 +6367,7 @@ public sealed partial class EngineTests
         };
 
         // Act
-        var result = Json(harness.Dispatch("stats"));
+        JsonElement result = Json(harness.Dispatch("stats"));
 
         // Assert
         Assert.Equal(5, result.GetProperty("total").GetInt32());
@@ -6458,11 +6458,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var invalid = Record.Exception(
+        Exception invalid = Record.Exception(
             () => harness.Dispatch("add", Parse("{\"title\":\"T\",\"ready\":\"maybe\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(invalid);
+        FleetException fleetException = Assert.IsType<FleetException>(invalid);
         Assert.Equal("ready must be a boolean", fleetException.Message);
     }
 
@@ -6476,7 +6476,7 @@ public sealed partial class EngineTests
         harness.Rules.Rules = [MakeRule()];
 
         // Act
-        var result = Json(harness.Dispatch("rules"));
+        JsonElement result = Json(harness.Dispatch("rules"));
 
         // Assert
         Assert.Equal(1, result.GetProperty("count").GetInt32());
@@ -6523,10 +6523,10 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("rule_show"));
+        Exception exception = Record.Exception(() => harness.Dispatch("rule_show"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing id", fleetException.Message);
     }
 
@@ -6628,7 +6628,7 @@ public sealed partial class EngineTests
             """));
 
         // Assert
-        var update = harness.Rules.LastUpdate!;
+        RuleUpdate update = harness.Rules.LastUpdate!;
         Assert.Equal("T", update.Title);
         Assert.Equal("X", update.Text);
         Assert.Equal("policy", update.Kind);
@@ -6647,10 +6647,10 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("rule_update"));
+        Exception exception = Record.Exception(() => harness.Dispatch("rule_update"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing id", fleetException.Message);
     }
 
@@ -6677,7 +6677,7 @@ public sealed partial class EngineTests
         harness.Postmortems.Items = [MakePostmortem()];
 
         // Act
-        var result = Json(harness.Dispatch("postmortems"));
+        JsonElement result = Json(harness.Dispatch("postmortems"));
 
         // Assert
         Assert.Equal(1, result.GetProperty("count").GetInt32());
@@ -6718,10 +6718,10 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("postmortem_show"));
+        Exception exception = Record.Exception(() => harness.Dispatch("postmortem_show"));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing id", fleetException.Message);
     }
 
@@ -6737,7 +6737,7 @@ public sealed partial class EngineTests
             Parse("{\"title\":\"Outage\",\"root_cause\":\"cause\",\"resolution\":\"fixed\"}"));
 
         // Assert
-        var input = harness.Postmortems.LastInput!;
+        PostmortemInput input = harness.Postmortems.LastInput!;
         Assert.Equal(string.Empty, input.Summary);
         Assert.Equal(string.Empty, input.Impact);
         Assert.Equal(string.Empty, input.Detection);
@@ -6776,7 +6776,7 @@ public sealed partial class EngineTests
             """));
 
         // Assert
-        var input = harness.Postmortems.LastInput!;
+        PostmortemInput input = harness.Postmortems.LastInput!;
         Assert.Equal("summary", input.Summary);
         Assert.Equal("impact", input.Impact);
         Assert.Equal("detection", input.Detection);
@@ -6830,7 +6830,7 @@ public sealed partial class EngineTests
             """));
 
         // Assert
-        var update = harness.Postmortems.LastUpdate!;
+        PostmortemUpdate update = harness.Postmortems.LastUpdate!;
         Assert.Equal("T", update.Title);
         Assert.Equal("s", update.Summary);
         Assert.Equal("i", update.Impact);
@@ -6868,7 +6868,7 @@ public sealed partial class EngineTests
         harness.RuleReviews.StatusResult = MakeRuleReviewStatus(due: false, taskId: "T-0001");
 
         // Act
-        var result = Json(harness.Dispatch("rules_review"));
+        JsonElement result = Json(harness.Dispatch("rules_review"));
 
         // Assert
         Assert.False(result.GetProperty("due").GetBoolean());
@@ -6885,7 +6885,7 @@ public sealed partial class EngineTests
         harness.RuleReviews.Statuses.Enqueue(MakeRuleReviewStatus(due: true, taskId: "T-0001"));
 
         // Act
-        var result = Json(harness.Dispatch("rules_review"));
+        JsonElement result = Json(harness.Dispatch("rules_review"));
 
         // Assert
         Assert.True(result.GetProperty("created").GetBoolean());
@@ -6905,7 +6905,7 @@ public sealed partial class EngineTests
         harness.Board.Task = MakeTask(status: status);
 
         // Act
-        var result = Json(harness.Dispatch("rules_review"));
+        JsonElement result = Json(harness.Dispatch("rules_review"));
 
         // Assert
         Assert.False(result.GetProperty("created").GetBoolean());
@@ -6923,7 +6923,7 @@ public sealed partial class EngineTests
         harness.Board.Task = MakeTask(status: status);
 
         // Act
-        var result = Json(harness.Dispatch("rules_review"));
+        JsonElement result = Json(harness.Dispatch("rules_review"));
 
         // Assert
         Assert.True(result.GetProperty("created").GetBoolean());
@@ -6938,7 +6938,7 @@ public sealed partial class EngineTests
         harness.Board.GetTaskError = new FleetException("gone", "unknown_task");
 
         // Act
-        var result = Json(harness.Dispatch("rules_review"));
+        JsonElement result = Json(harness.Dispatch("rules_review"));
 
         // Assert
         Assert.True(result.GetProperty("created").GetBoolean());
@@ -6952,7 +6952,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("rules_review_status"));
+        JsonElement result = Json(harness.Dispatch("rules_review_status"));
 
         // Assert
         Assert.Equal("2026-02-01T00:00:00Z", result.GetProperty("next_review_at").GetString());
@@ -6992,7 +6992,7 @@ public sealed partial class EngineTests
         harness.BoardReviews.StatusResult = MakeBoardReviewStatus(due: false, taskId: "T-0001");
 
         // Act
-        var result = Json(harness.Dispatch("board_review"));
+        JsonElement result = Json(harness.Dispatch("board_review"));
 
         // Assert
         Assert.False(result.GetProperty("due").GetBoolean());
@@ -7009,7 +7009,7 @@ public sealed partial class EngineTests
         harness.BoardReviews.Statuses.Enqueue(MakeBoardReviewStatus(due: true, taskId: "T-0002"));
 
         // Act
-        var result = Json(harness.Dispatch("board_review"));
+        JsonElement result = Json(harness.Dispatch("board_review"));
 
         // Assert
         Assert.True(result.GetProperty("created").GetBoolean());
@@ -7027,7 +7027,7 @@ public sealed partial class EngineTests
         harness.Board.Task = MakeTask(status: TaskStatus.Ready);
 
         // Act
-        var result = Json(harness.Dispatch("board_review"));
+        JsonElement result = Json(harness.Dispatch("board_review"));
 
         // Assert
         Assert.False(result.GetProperty("created").GetBoolean());
@@ -7042,7 +7042,7 @@ public sealed partial class EngineTests
         harness.Board.Task = MakeTask(status: TaskStatus.Done);
 
         // Act
-        var result = Json(harness.Dispatch("board_review"));
+        JsonElement result = Json(harness.Dispatch("board_review"));
 
         // Assert
         Assert.True(result.GetProperty("created").GetBoolean());
@@ -7057,7 +7057,7 @@ public sealed partial class EngineTests
         harness.Board.GetTaskError = new FleetException("gone", "unknown_task");
 
         // Act
-        var result = Json(harness.Dispatch("board_review"));
+        JsonElement result = Json(harness.Dispatch("board_review"));
 
         // Assert
         Assert.True(result.GetProperty("created").GetBoolean());
@@ -7070,7 +7070,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("board_review_status"));
+        JsonElement result = Json(harness.Dispatch("board_review_status"));
 
         // Assert
         Assert.Equal("2026-02-01T00:00:00Z", result.GetProperty("next_review_at").GetString());
@@ -7112,7 +7112,7 @@ public sealed partial class EngineTests
         harness.Quota.ProbeResult = MakeQuota();
 
         // Act
-        var result = Json(harness.Dispatch("quota"));
+        JsonElement result = Json(harness.Dispatch("quota"));
 
         // Assert
         Assert.False(harness.Quota.LastRefresh);
@@ -7130,10 +7130,10 @@ public sealed partial class EngineTests
         harness.Quota.RoleSelectionsResult = [new RoleSelection("architect", "primary", "m", "usable")];
 
         // Act
-        var result = Json(harness.Dispatch("quota"));
+        JsonElement result = Json(harness.Dispatch("quota"));
 
         // Assert
-        var selection = result.GetProperty("role_selections")[0];
+        JsonElement selection = result.GetProperty("role_selections")[0];
         Assert.Equal(("architect", "m", "usable"), (selection.GetProperty("role").GetString(), selection.GetProperty("model").GetString(), selection.GetProperty("reason").GetString()));
     }
 
@@ -7149,7 +7149,7 @@ public sealed partial class EngineTests
         ];
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "quota",
             Parse("{\"refresh\":true,\"max_age\":60,\"for_review\":2}")));
 
@@ -7174,12 +7174,12 @@ public sealed partial class EngineTests
         ];
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "quota",
             Parse("{\"for_review\":1,\"task\":\"T-0001\",\"diff_lines\":900}")));
 
         // Assert
-        var selected = result.GetProperty("selected")[0];
+        JsonElement selected = result.GetProperty("selected")[0];
         Assert.Equal("p/m#medium", selected.GetProperty("model").GetString());
         Assert.Equal("review_secondary", selected.GetProperty("effort").GetProperty("role").GetString());
         Assert.Equal(("T-0001", "medium"), (log.Entries[0].Task, log.Entries[0].Decision.Level));
@@ -7197,12 +7197,12 @@ public sealed partial class EngineTests
         ];
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "quota",
             Parse("{\"for_review\":1,\"task\":\"T-0001\",\"role\":\"architect\"}")));
 
         // Assert
-        var selected = result.GetProperty("selected")[0];
+        JsonElement selected = result.GetProperty("selected")[0];
         Assert.Equal("p/m#high", selected.GetProperty("model").GetString());
         Assert.Equal("pinned", selected.GetProperty("effort").GetProperty("reason").GetString());
     }
@@ -7214,10 +7214,10 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
+        JsonElement result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
 
         // Assert
-        var effort = result.GetProperty("effort");
+        JsonElement effort = result.GetProperty("effort");
         Assert.Equal("architect", effort.GetProperty("role").GetString());
         Assert.Equal("low", effort.GetProperty("level").GetString());
     }
@@ -7230,10 +7230,10 @@ public sealed partial class EngineTests
         harness.Configs.Config = new FleetConfig { EffortPins = new EffortPins { ReviewPrimary = "low" } };
 
         // Act
-        var result = Json(harness.Dispatch("status"));
+        JsonElement result = Json(harness.Dispatch("status"));
 
         // Assert
-        var effort = result.GetProperty("effort");
+        JsonElement effort = result.GetProperty("effort");
         Assert.Equal(3, effort.GetProperty("levels").GetArrayLength());
         Assert.Equal("low", effort.GetProperty("pins").GetProperty("review_primary").GetString());
     }
@@ -7253,11 +7253,11 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => harness.Dispatch("quota", Parse("{\"for_review\":\"many\"}")));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("for_review must be an integer", fleetException.Message);
     }
 
@@ -7299,14 +7299,14 @@ public sealed partial class EngineTests
         harness.Configs.Config = new FleetConfig { AgentModels = new AgentModels { Worker = "a/b" } };
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
         Assert.False(result.GetProperty("ok").GetBoolean());
-        var conflict = result.GetProperty("conflicts")[0];
+        JsonElement conflict = result.GetProperty("conflicts")[0];
         Assert.Equal("/cfg/opencode.json", conflict.GetProperty("source_path").GetString());
         Assert.Equal("other/model", conflict.GetProperty("model").GetString());
-        var worker = result.GetProperty("roles").EnumerateArray()
+        JsonElement worker = result.GetProperty("roles").EnumerateArray()
             .Single(role => role.GetProperty("role").GetString() == "worker");
         Assert.Equal("a/b", worker.GetProperty("effective").GetString());
     }
@@ -7321,10 +7321,10 @@ public sealed partial class EngineTests
         harness.Capacity.Result = MakeCapacity();
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
-        var check = result.GetProperty("checks").EnumerateArray()
+        JsonElement check = result.GetProperty("checks").EnumerateArray()
             .Single(item => item.GetProperty("check").GetString() == "agent_model_overrides");
         Assert.True(check.GetProperty("ok").GetBoolean());
         Assert.Equal(0, result.GetProperty("conflicts").GetArrayLength());
@@ -7342,10 +7342,10 @@ public sealed partial class EngineTests
             new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()));
 
         // Act
-        var result = Json(engine.Dispatch("doctor", default));
+        JsonElement result = Json(engine.Dispatch("doctor", default));
 
         // Assert
-        var check = result.GetProperty("checks").EnumerateArray()
+        JsonElement check = result.GetProperty("checks").EnumerateArray()
             .Single(item => item.GetProperty("check").GetString() == "agent_model_overrides");
         Assert.False(check.GetProperty("ok").GetBoolean());
         Assert.Contains("invalid fleet config", check.GetProperty("detail").GetString(), StringComparison.Ordinal);
@@ -7359,7 +7359,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(scan) };
 
         // Act
-        var result = Json(harness.Dispatch("quota"));
+        JsonElement result = Json(harness.Dispatch("quota"));
 
         // Assert
         Assert.True(result.GetProperty("degraded").GetBoolean());
@@ -7376,7 +7376,7 @@ public sealed partial class EngineTests
         harness.Configs.Config = new FleetConfig { AgentModels = new AgentModels { Fleet = "a/b" } };
 
         // Act
-        var result = Json(harness.Dispatch("quota"));
+        JsonElement result = Json(harness.Dispatch("quota"));
 
         // Assert
         Assert.Contains(
@@ -7391,7 +7391,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
 
         // Act
-        var result = Json(harness.Dispatch("quota"));
+        JsonElement result = Json(harness.Dispatch("quota"));
 
         // Assert
         Assert.Equal(0, result.GetProperty("config_errors").GetArrayLength());
@@ -7408,7 +7408,7 @@ public sealed partial class EngineTests
             new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()));
 
         // Act
-        var result = Json(engine.Dispatch("quota", default));
+        JsonElement result = Json(engine.Dispatch("quota", default));
 
         // Assert
         Assert.Equal(0, result.GetProperty("config_errors").GetArrayLength());
@@ -7434,10 +7434,10 @@ public sealed partial class EngineTests
         };
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
-        var logging = result.GetProperty("checks").EnumerateArray()
+        JsonElement logging = result.GetProperty("checks").EnumerateArray()
             .Single(check => check.GetProperty("check").GetString() == "logging");
         Assert.False(result.GetProperty("ok").GetBoolean());
         Assert.False(logging.GetProperty("ok").GetBoolean());
@@ -7455,10 +7455,10 @@ public sealed partial class EngineTests
         };
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
-        var logging = result.GetProperty("checks").EnumerateArray()
+        JsonElement logging = result.GetProperty("checks").EnumerateArray()
             .Single(check => check.GetProperty("check").GetString() == "logging");
         Assert.True(logging.GetProperty("ok").GetBoolean());
         Assert.Equal("written and read back", logging.GetProperty("detail").GetString());
@@ -7474,11 +7474,11 @@ public sealed partial class EngineTests
         harness.Capacity.Result = MakeCapacity();
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
         Assert.True(result.GetProperty("ok").GetBoolean());
-        var checks = result.GetProperty("checks");
+        JsonElement checks = result.GetProperty("checks");
         Assert.Equal(6, checks.GetArrayLength());
         Assert.Equal("capacity", checks[3].GetProperty("check").GetString());
         Assert.True(checks[3].GetProperty("ok").GetBoolean());
@@ -7496,11 +7496,11 @@ public sealed partial class EngineTests
         harness.Git.InsideWorkTree = false;
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
         Assert.False(result.GetProperty("ok").GetBoolean());
-        var checks = result.GetProperty("checks");
+        JsonElement checks = result.GetProperty("checks");
         Assert.Equal(5, checks.GetArrayLength());
         Assert.False(checks[0].GetProperty("ok").GetBoolean());
         Assert.False(checks[1].GetProperty("ok").GetBoolean());
@@ -7519,11 +7519,11 @@ public sealed partial class EngineTests
         harness.Capacity.Result = MakeCapacity(hardBlock: true, reason: "no memory");
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
         Assert.False(result.GetProperty("ok").GetBoolean());
-        var capacity = result.GetProperty("checks")[3];
+        JsonElement capacity = result.GetProperty("checks")[3];
         Assert.False(capacity.GetProperty("ok").GetBoolean());
         Assert.Equal("no memory", capacity.GetProperty("detail").GetString());
     }
@@ -7540,7 +7540,7 @@ public sealed partial class EngineTests
             string.Empty);
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
         Assert.False(result.GetProperty("ok").GetBoolean());
@@ -7562,7 +7562,7 @@ public sealed partial class EngineTests
             string.Empty);
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
         var detail = result.GetProperty("checks")[3].GetProperty("detail").GetString()!;
@@ -7579,7 +7579,7 @@ public sealed partial class EngineTests
         harness.Processes.Result = new ProcessResult(2, "opencode serve --service", string.Empty);
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
         Assert.Equal(
@@ -7599,7 +7599,7 @@ public sealed partial class EngineTests
         harness.Processes.Error = (Exception)Activator.CreateInstance(exceptionType)!;
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
         Assert.True(result.GetProperty("ok").GetBoolean());
@@ -7616,10 +7616,10 @@ public sealed partial class EngineTests
         harness.Processes.Error = new ArgumentException("bad argv");
 
         // Act
-        var exception = Record.Exception(() => harness.Dispatch("doctor"));
+        Exception exception = Record.Exception(() => harness.Dispatch("doctor"));
 
         // Assert
-        var argumentException = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argumentException = Assert.IsType<ArgumentException>(exception);
         Assert.Equal("bad argv", argumentException.Message);
     }
 
@@ -7633,7 +7633,7 @@ public sealed partial class EngineTests
         harness.Environment.IsWindows = true;
 
         // Act
-        var result = Json(harness.Dispatch("doctor"));
+        JsonElement result = Json(harness.Dispatch("doctor"));
 
         // Assert
         Assert.Empty(harness.Processes.Calls);
@@ -7651,9 +7651,9 @@ public sealed partial class EngineTests
     {
         lock (ConsoleGate)
         {
-            var originalInput = Console.In;
-            var originalError = Console.Error;
-            var originalOutput = Console.Out;
+            TextReader originalInput = Console.In;
+            TextWriter originalError = Console.Error;
+            TextWriter originalOutput = Console.Out;
             using var input = new StringReader(string.Empty);
             using var error = new StringWriter();
             using var output = new StringWriter();
@@ -8005,7 +8005,7 @@ public sealed partial class EngineTests
     {
         public bool BoardExists { get; set; }
 
-        public HashSet<string> ExistingFiles { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> ExistingFiles { get; } = [with(StringComparer.Ordinal)];
 
         public List<string> Resolved { get; } = [];
 
@@ -8028,7 +8028,7 @@ public sealed partial class EngineTests
 
     private sealed class FakeEngineFactory : IEngineFactory
     {
-        private readonly Dictionary<string, FakeEngine> _engines = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, FakeEngine> _engines = [with(StringComparer.Ordinal)];
 
         public List<string> Created { get; } = [];
 
@@ -8044,7 +8044,7 @@ public sealed partial class EngineTests
 
         public FakeEngine EngineFor(string root)
         {
-            if (!_engines.TryGetValue(root, out var engine))
+            if (!_engines.TryGetValue(root, out FakeEngine? engine))
             {
                 engine = new FakeEngine(root);
                 _engines[root] = engine;
@@ -8056,7 +8056,7 @@ public sealed partial class EngineTests
         public IEngine Create(string root)
         {
             Created.Add(root);
-            var engine = EngineFor(root);
+            FakeEngine engine = EngineFor(root);
             Engines.Add(engine);
             return engine;
         }
@@ -8816,7 +8816,8 @@ public sealed partial class EngineTests
         public ProjectRule Archive(string id)
         {
             LastId = id;
-            return Rule;
+            ProjectRule archived = Rule;
+            return archived;
         }
     }
 
@@ -8927,7 +8928,8 @@ public sealed partial class EngineTests
         public GlossaryTerm Archive(string term)
         {
             LastTerm = term;
-            return Term;
+            GlossaryTerm archived = Term;
+            return archived;
         }
     }
 
@@ -9519,7 +9521,7 @@ public sealed partial class EngineTests
 
         public EngineLogIngressResult Ingest(JsonElement parameters, string workspaceRoot)
         {
-            var result = IngestHandler?.Invoke(parameters, workspaceRoot)
+            EngineLogIngressResult result = IngestHandler?.Invoke(parameters, workspaceRoot)
                 ?? new EngineLogIngressResult(1, 0, 0, true, "debug");
             Ingests.Add((
                 parameters.ValueKind == JsonValueKind.Undefined ? default : parameters.Clone(),
@@ -9580,7 +9582,7 @@ public sealed partial class EngineTests
             }
 
             OperationRequests.Add((correlationId, workspace, taskId, sessionId));
-            var operation = string.IsNullOrWhiteSpace(correlationId)
+            OperationContext operation = string.IsNullOrWhiteSpace(correlationId)
                 ? LogCorrelation.NewRoot()
                 : new OperationContext(correlationId, LogCorrelation.NewSpanId());
             Operations.Add(operation);

@@ -27,7 +27,7 @@ public sealed partial class EngineCoverageTests
     public void LoopLeaseArbiterGrantsAFreeLease()
     {
         // Act
-        var decision = LoopLeaseArbiter.Acquire(null, " a ", LeaseStart, LeaseTtl);
+        LoopLeaseDecision decision = LoopLeaseArbiter.Acquire(null, " a ", LeaseStart, LeaseTtl);
 
         // Assert
         Assert.Equal(LoopLeaseOutcome.Granted, decision.Outcome);
@@ -45,7 +45,7 @@ public sealed partial class EngineCoverageTests
         var held = new LoopLease("a", LeaseStart + LeaseTtl);
 
         // Act
-        var decision = LoopLeaseArbiter.Acquire(held, "b", LeaseStart, LeaseTtl);
+        LoopLeaseDecision decision = LoopLeaseArbiter.Acquire(held, "b", LeaseStart, LeaseTtl);
 
         // Assert
         Assert.Equal(LoopLeaseOutcome.Held, decision.Outcome);
@@ -61,7 +61,7 @@ public sealed partial class EngineCoverageTests
         var held = new LoopLease("a", LeaseStart + LeaseTtl);
 
         // Act
-        var decision = LoopLeaseArbiter.Acquire(held, "a", LeaseStart + TimeSpan.FromMinutes(1), LeaseTtl);
+        LoopLeaseDecision decision = LoopLeaseArbiter.Acquire(held, "a", LeaseStart + TimeSpan.FromMinutes(1), LeaseTtl);
 
         // Assert
         Assert.Equal(LoopLeaseOutcome.Granted, decision.Outcome);
@@ -76,7 +76,7 @@ public sealed partial class EngineCoverageTests
         var held = new LoopLease("a", LeaseStart);
 
         // Act
-        var decision = LoopLeaseArbiter.Acquire(held, "b", LeaseStart, LeaseTtl);
+        LoopLeaseDecision decision = LoopLeaseArbiter.Acquire(held, "b", LeaseStart, LeaseTtl);
 
         // Assert
         Assert.Equal(LoopLeaseOutcome.Granted, decision.Outcome);
@@ -91,7 +91,7 @@ public sealed partial class EngineCoverageTests
         var held = new LoopLease("a", LeaseStart);
 
         // Act
-        var decision = LoopLeaseArbiter.Acquire(held, "a", LeaseStart, LeaseTtl);
+        LoopLeaseDecision decision = LoopLeaseArbiter.Acquire(held, "a", LeaseStart, LeaseTtl);
 
         // Assert
         Assert.Equal(LoopLeaseOutcome.Granted, decision.Outcome);
@@ -106,9 +106,9 @@ public sealed partial class EngineCoverageTests
         var held = new LoopLease("a", LeaseStart + LeaseTtl);
 
         // Act
-        var byHolder = LoopLeaseArbiter.Release(held, "a");
-        var byOther = LoopLeaseArbiter.Release(held, "b");
-        var whenFree = LoopLeaseArbiter.Release(null, "a");
+        LoopLeaseDecision byHolder = LoopLeaseArbiter.Release(held, "a");
+        LoopLeaseDecision byOther = LoopLeaseArbiter.Release(held, "b");
+        LoopLeaseDecision whenFree = LoopLeaseArbiter.Release(null, "a");
 
         // Assert
         Assert.Equal(LoopLeaseOutcome.Released, byHolder.Outcome);
@@ -143,10 +143,10 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         var tracker = new LoopLeaseTracker(new SteppingClock(LeaseStart), LeaseTtl);
-        var requests = Enumerable.Range(0, 16).Select(i => Task.Run(() => tracker.Acquire($"owner-{i}"))).ToArray();
+        Task<LoopLeaseDecision>[] requests = Enumerable.Range(0, 16).Select(i => Task.Run(() => tracker.Acquire($"owner-{i}"))).ToArray();
 
         // Act
-        var decisions = await Task.WhenAll(requests);
+        LoopLeaseDecision[] decisions = await Task.WhenAll(requests);
 
         // Assert
         Assert.Equal(1, decisions.Count(d => d.Outcome == LoopLeaseOutcome.Granted));
@@ -161,12 +161,12 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var first = Json(harness.Dispatch("loop_lease_acquire", LeaseOwner("a")));
-        var second = Json(harness.Dispatch("loop_lease_acquire", LeaseOwner("b")));
-        var status = Json(harness.Dispatch("loop_lease_status"));
-        var stale = Json(harness.Dispatch("loop_lease_release", LeaseOwner("b")));
-        var released = Json(harness.Dispatch("loop_lease_release", LeaseOwner("a")));
-        var freed = Json(harness.Dispatch("loop_lease_status"));
+        JsonElement first = Json(harness.Dispatch("loop_lease_acquire", LeaseOwner("a")));
+        JsonElement second = Json(harness.Dispatch("loop_lease_acquire", LeaseOwner("b")));
+        JsonElement status = Json(harness.Dispatch("loop_lease_status"));
+        JsonElement stale = Json(harness.Dispatch("loop_lease_release", LeaseOwner("b")));
+        JsonElement released = Json(harness.Dispatch("loop_lease_release", LeaseOwner("a")));
+        JsonElement freed = Json(harness.Dispatch("loop_lease_status"));
 
         // Assert
         Assert.Equal("granted", first.GetProperty("action").GetString());
@@ -184,7 +184,7 @@ public sealed partial class EngineCoverageTests
     public void LoopLeaseStatusIsAQueryAndAcquireAndReleaseAreCommands()
     {
         // Act
-        var kinds = LeaseMethods
+        EngineDispatchKind[] kinds = LeaseMethods
             .Select(EngineMethods.Classify)
             .ToArray();
 

@@ -38,7 +38,7 @@ public sealed partial class EngineCoverageTests
         var expected = JsonSerializer.Deserialize<string[]>(touches)!;
 
         // Act
-        var result = ToolContent(harness.Dispatch(
+        JsonElement result = ToolContent(harness.Dispatch(
             "tool",
             ToolCall("fleet_add", "t", touches)));
 
@@ -51,7 +51,7 @@ public sealed partial class EngineCoverageTests
             Assert.Contains("bare directory", warnings[index], StringComparison.Ordinal);
         }
 
-        var stored = ((FleetTask)harness.Dispatch("show", $$"""{"id":"{{result.GetProperty("id").GetString()}}"}""")).Touches;
+        IReadOnlyList<string> stored = ((FleetTask)harness.Dispatch("show", $$"""{"id":"{{result.GetProperty("id").GetString()}}"}""")).Touches;
         Assert.Equal(FleetValues.NormalizeTouches(expected), stored);
     }
 
@@ -66,7 +66,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = ToolContent(harness.Dispatch(
+        JsonElement result = ToolContent(harness.Dispatch(
             "tool",
             ToolCall("fleet_add", "t", touches)));
 
@@ -87,7 +87,7 @@ public sealed partial class EngineCoverageTests
         var expected = JsonSerializer.Deserialize<string[]>(touches)!;
 
         // Act
-        var result = ToolContent(harness.Dispatch(
+        JsonElement result = ToolContent(harness.Dispatch(
             "tool",
             ToolCall("fleet_refine", id, touches)));
 
@@ -114,7 +114,7 @@ public sealed partial class EngineCoverageTests
         var id = ((FleetTask)harness.Dispatch("add", """{"title":"t"}""")).Id;
 
         // Act
-        var result = ToolContent(harness.Dispatch(
+        JsonElement result = ToolContent(harness.Dispatch(
             "tool",
             ToolCall("fleet_refine", id, touches)));
 
@@ -137,7 +137,7 @@ public sealed partial class EngineCoverageTests
         var result = harness.Dispatch(method, parameters);
 
         // Assert
-        var task = Assert.IsType<FleetTask>(result);
+        FleetTask task = Assert.IsType<FleetTask>(result);
         Assert.False(Json(task).TryGetProperty("warnings", out _));
     }
 }

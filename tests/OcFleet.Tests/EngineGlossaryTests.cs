@@ -1,3 +1,4 @@
+using System.Text.Json;
 using OcFleet.Core;
 
 namespace OcFleet.Tests;
@@ -12,7 +13,7 @@ public sealed partial class EngineTests
         var harness = new EngineHarness();
 
         // Act
-        var result = Json(harness.Dispatch("glossary", Parse("{\"touches\":[\"src\"],\"include_archived\":true}")));
+        JsonElement result = Json(harness.Dispatch("glossary", Parse("{\"touches\":[\"src\"],\"include_archived\":true}")));
 
         // Assert
         Assert.Equal(1, result.GetProperty("count").GetInt32());

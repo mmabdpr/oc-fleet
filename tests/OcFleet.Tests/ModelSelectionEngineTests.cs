@@ -34,10 +34,10 @@ public sealed partial class EngineTests
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(Pinned("worker", "prov/other")) };
         harness.Configs.Config = new FleetConfig { AgentModels = new AgentModels { Worker = "prov/model-a" } };
-        var engine = ModelSelectionEngine(harness, null, null);
+        FleetEngine engine = ModelSelectionEngine(harness, null, null);
 
         // Act
-        var result = Json(engine.Dispatch("model_selections", default));
+        JsonElement result = Json(engine.Dispatch("model_selections", default));
 
         // Assert
         Assert.Equal(10, result.GetProperty("roles").GetArrayLength());
@@ -51,10 +51,10 @@ public sealed partial class EngineTests
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
         harness.Configs.Config = new FleetConfig { AgentModels = new AgentModels { FleetLoop = "prov/model-a" } };
-        var engine = ModelSelectionEngine(harness, null, null);
+        FleetEngine engine = ModelSelectionEngine(harness, null, null);
 
         // Act
-        var result = Json(engine.Dispatch("model_selections", Params("""{"loop_model":"prov/model-b"}""")));
+        JsonElement result = Json(engine.Dispatch("model_selections", Params("""{"loop_model":"prov/model-b"}""")));
 
         // Assert
         Assert.True(result.GetProperty("needs_recovery").GetBoolean());
@@ -67,10 +67,10 @@ public sealed partial class EngineTests
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
         var writer = new RecordingWriter();
-        var engine = ModelSelectionEngine(harness, writer, new FixedCatalog("prov/model-a"));
+        FleetEngine engine = ModelSelectionEngine(harness, writer, new FixedCatalog("prov/model-a"));
 
         // Act
-        var result = Json(engine.Dispatch("set_model_selections", Params("""{"models":{"worker":"prov/model-a"}}""")));
+        JsonElement result = Json(engine.Dispatch("set_model_selections", Params("""{"models":{"worker":"prov/model-a"}}""")));
 
         // Assert
         Assert.Equal("prov/model-a", Assert.Single(writer.Replaced).ModelOf("worker"));
@@ -83,10 +83,10 @@ public sealed partial class EngineTests
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
         var writer = new RecordingWriter();
-        var engine = ModelSelectionEngine(harness, writer, new FixedCatalog("prov/model-a"));
+        FleetEngine engine = ModelSelectionEngine(harness, writer, new FixedCatalog("prov/model-a"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() =>
+        FleetException error = Assert.Throws<FleetException>(() =>
             engine.Dispatch("set_model_selections", Params("""{"models":{"worker":"prov/missing"}}""")));
 
         // Assert
@@ -99,10 +99,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
-        var engine = ModelSelectionEngine(harness, null, null);
+        FleetEngine engine = ModelSelectionEngine(harness, null, null);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => engine.Dispatch("set_model_selections", default));
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch("set_model_selections", default));
 
         // Assert
         Assert.Equal("model_selection_unavailable", error.Code);
@@ -113,10 +113,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
-        var engine = ModelSelectionEngine(harness, new RecordingWriter(), new FixedCatalog("prov/model-a"));
+        FleetEngine engine = ModelSelectionEngine(harness, new RecordingWriter(), new FixedCatalog("prov/model-a"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => engine.Dispatch("set_model_selections", Params("""{"models":[]}""")));
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch("set_model_selections", Params("""{"models":[]}""")));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);

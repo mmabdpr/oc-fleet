@@ -15,12 +15,12 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var board = TestBoards.Open(harness.Root);
-        var task = board.AddTask(new AddTaskRequest { Title = "no touches", Acceptance = "done", Ready = true });
+        FleetBoard board = TestBoards.Open(harness.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "no touches", Acceptance = "done", Ready = true });
 
         // Act
-        var status = Json(harness.Dispatch("status"));
-        var tick = Json(harness.Dispatch("needs_tick"));
+        JsonElement status = Json(harness.Dispatch("status"));
+        JsonElement tick = Json(harness.Dispatch("needs_tick"));
 
         // Assert
         Assert.Equal(task.Id, status.GetProperty("claimable_ready")[0].GetString());
@@ -39,21 +39,21 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var board = TestBoards.Open(harness.Root);
+        FleetBoard board = TestBoards.Open(harness.Root);
         _ = board.AddTask(new AddTaskRequest { Title = "ready", Acceptance = "done", Ready = true });
         _ = harness.Dispatch("loop_decision", "{}");
         _ = harness.Dispatch("loop_tick", """{"success":true}""");
-        var flagged = Json(harness.Dispatch("loop_status", "{}"));
+        JsonElement flagged = Json(harness.Dispatch("loop_status", "{}"));
         _ = harness.Dispatch("loop_decision", "{\"force\":true}");
 
         // Act
         _ = Assert.ThrowsAny<Exception>(() => harness.Dispatch("claim", """{"id":"T-9999"}"""));
         _ = harness.Dispatch("loop_tick", """{"success":true}""");
-        var cleared = Json(harness.Dispatch("loop_status", "{}"));
+        JsonElement cleared = Json(harness.Dispatch("loop_status", "{}"));
 
         // Assert
         Assert.Equal("claim_not_attempted", flagged.GetProperty("claim_violation").GetString());
-        Assert.False(cleared.TryGetProperty("claim_violation", out var violation) && violation.ValueKind != JsonValueKind.Null);
+        Assert.False(cleared.TryGetProperty("claim_violation", out JsonElement violation) && violation.ValueKind != JsonValueKind.Null);
     }
 
     // Test kind: contract test over the engine claim_next handler.
@@ -68,10 +68,10 @@ public sealed partial class EngineCoverageTests
         // Act
         _ = harness.Dispatch("claim_next", """{"owner":"w"}""");
         _ = harness.Dispatch("loop_tick", """{"success":true}""");
-        var status = Json(harness.Dispatch("loop_status", "{}"));
+        JsonElement status = Json(harness.Dispatch("loop_status", "{}"));
 
         // Assert
-        Assert.False(status.TryGetProperty("claim_violation", out var violation) && violation.ValueKind != JsonValueKind.Null);
+        Assert.False(status.TryGetProperty("claim_violation", out JsonElement violation) && violation.ValueKind != JsonValueKind.Null);
     }
 
     [Fact]
@@ -79,14 +79,14 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var board = TestBoards.Open(harness.Root);
-        var task = board.AddTask(new AddTaskRequest { Title = "paused", Acceptance = "done", Ready = true });
+        FleetBoard board = TestBoards.Open(harness.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "paused", Acceptance = "done", Ready = true });
         _ = harness.Loop.Pause("maintenance");
 
         // Act
-        var status = Json(harness.Dispatch("status"));
-        var tick = Json(harness.Dispatch("needs_tick"));
-        var forced = Json(harness.Dispatch("needs_tick", "{\"force\":true}"));
+        JsonElement status = Json(harness.Dispatch("status"));
+        JsonElement tick = Json(harness.Dispatch("needs_tick"));
+        JsonElement forced = Json(harness.Dispatch("needs_tick", "{\"force\":true}"));
 
         // Assert
         Assert.Equal(task.Id, status.GetProperty("claimable_ready")[0].GetString());

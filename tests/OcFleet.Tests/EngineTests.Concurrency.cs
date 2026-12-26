@@ -41,8 +41,15 @@ public sealed partial class EngineTests
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Records which admission entry point every request used.</summary>
-    private sealed class RecordingGate(IRootGate inner) : IRootGate
+    private sealed class RecordingGate : IRootGate, IDisposable
     {
+        private readonly RootGate inner;
+
+        public RecordingGate(TimeSpan wait)
+        {
+            inner = new RootGate(StringComparer.Ordinal, wait);
+        }
+
         public ConcurrentQueue<(string Kind, string Method)> Entries { get; } = new();
 
         public TaskCompletionSource Rejected { get; } = NewConcurrencySignal();
@@ -72,10 +79,12 @@ public sealed partial class EngineTests
             Entries.Enqueue(("exclusive", method));
             return inner.RunExclusiveAsync(root, method, work);
         }
+
+        public void Dispose() => inner.Dispose();
     }
 
     private static RecordingGate NewRecordingGate(TimeSpan? wait = null) =>
-        new(new RootGate(StringComparer.Ordinal, wait ?? TimeSpan.FromSeconds(30)));
+        new(wait ?? TimeSpan.FromSeconds(30));
 
     [Theory]
     [MemberData(nameof(GateRouting))]
@@ -83,7 +92,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        var gate = NewRecordingGate();
+        using RecordingGate gate = NewRecordingGate();
         harness.Gate = gate;
         harness.Console.Enqueue($"{{\"id\":\"x\",\"method\":\"{method}\"}}");
 
@@ -103,7 +112,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        var gate = NewRecordingGate();
+        using RecordingGate gate = NewRecordingGate();
         harness.Gate = gate;
         harness.Console.Enqueue($"{{\"id\":\"x\",\"method\":\"tool\",\"params\":{{\"name\":\"{name}\"}}}}");
 
@@ -120,9 +129,9 @@ public sealed partial class EngineTests
         // Arrange
         const int Queries = 8;
         var harness = new HostHarness();
-        var started = NewConcurrencySignal();
-        var release = NewConcurrencySignal();
-        var queriesAnswered = NewConcurrencySignal();
+        TaskCompletionSource started = NewConcurrencySignal();
+        TaskCompletionSource release = NewConcurrencySignal();
+        TaskCompletionSource queriesAnswered = NewConcurrencySignal();
         harness.Console.OnResponseWritten = count =>
         {
             // The warm-up reply plus every query reply, so the slow reply cannot overtake one.
@@ -151,7 +160,7 @@ public sealed partial class EngineTests
             harness.Console.Enqueue($"{{\"id\":\"q{index}\",\"method\":\"status\",\"concurrent\":true}}");
         }
 
-        var run = Task.Run(() => harness.Run());
+        Task<int> run = Task.Run(() => harness.Run());
 
         // Act
         await started.Task.WaitAsync(ConcurrencyBudget);
@@ -190,8 +199,8 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        var started = NewConcurrencySignal();
-        var release = NewConcurrencySignal();
+        TaskCompletionSource started = NewConcurrencySignal();
+        TaskCompletionSource release = NewConcurrencySignal();
         harness.Factory.EngineFor("/cwd").Handler = (method, _) =>
         {
             if (method == "tick")
@@ -204,7 +213,7 @@ public sealed partial class EngineTests
         };
         harness.Console.Enqueue("{\"id\":\"slow\",\"method\":\"tick\",\"concurrent\":true}");
         harness.Console.Enqueue("{\"id\":\"plain\",\"method\":\"status\"}");
-        var run = Task.Run(() => harness.Run());
+        Task<int> run = Task.Run(() => harness.Run());
         await started.Task.WaitAsync(ConcurrencyBudget);
         Assert.True(SpinWait.SpinUntil(() => harness.Console.ReadCount >= 2, ConcurrencyBudget));
         var callsWhileWaiting = harness.Factory.EngineFor("/cwd").Calls.Count;
@@ -227,8 +236,8 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        var started = NewConcurrencySignal();
-        var release = NewConcurrencySignal();
+        TaskCompletionSource started = NewConcurrencySignal();
+        TaskCompletionSource release = NewConcurrencySignal();
         harness.Factory.EngineFor("/cwd").Handler = (_, _) =>
         {
             started.SetResult();
@@ -236,7 +245,7 @@ public sealed partial class EngineTests
             return new { done = true };
         };
         harness.Console.Enqueue("{\"id\":\"slow\",\"method\":\"tick\",\"concurrent\":true}");
-        var run = Task.Run(() => harness.Run());
+        Task<int> run = Task.Run(() => harness.Run());
         await started.Task.WaitAsync(ConcurrencyBudget);
         Assert.True(SpinWait.SpinUntil(() => harness.Console.ReadCount >= 2, ConcurrencyBudget));
         var finishedEarly = run.IsCompleted;
@@ -256,9 +265,9 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        var gate = NewRecordingGate(TimeSpan.FromMilliseconds(100));
+        using RecordingGate gate = NewRecordingGate(TimeSpan.FromMilliseconds(100));
         harness.Gate = gate;
-        var release = NewConcurrencySignal();
+        TaskCompletionSource release = NewConcurrencySignal();
         var firstMethod = string.Empty;
         var calls = 0;
         harness.Factory.EngineFor("/cwd").Handler = (method, _) =>
@@ -273,7 +282,7 @@ public sealed partial class EngineTests
         };
         harness.Console.Enqueue("{\"id\":\"one\",\"method\":\"tick\",\"concurrent\":true}");
         harness.Console.Enqueue("{\"id\":\"two\",\"method\":\"add\",\"concurrent\":true}");
-        var run = Task.Run(() => harness.Run());
+        Task<int> run = Task.Run(() => harness.Run());
 
         // Act
         await gate.Rejected.Task.WaitAsync(ConcurrencyBudget);
@@ -281,7 +290,7 @@ public sealed partial class EngineTests
         await run.WaitAsync(ConcurrencyBudget);
 
         // Assert
-        var rejected = harness.Console.Responses().Single(item => item.TryGetProperty("error", out _));
+        JsonElement rejected = harness.Console.Responses().Single(item => item.TryGetProperty("error", out _));
         Assert.Equal("busy", rejected.GetProperty("error").GetProperty("code").GetString());
         Assert.Equal(
             $"engine busy running {firstMethod}",
@@ -303,7 +312,7 @@ public sealed partial class EngineTests
         await harness.Run();
 
         // Assert
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("not_in_progress", error.GetProperty("code").GetString());
         Assert.Equal(
             ["not_in_progress", "task_not_in_progress"],
@@ -325,7 +334,7 @@ public sealed partial class EngineTests
         await harness.Run();
 
         // Assert
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("bad input", error.GetProperty("message").GetString());
         Assert.Equal("invalid_params", error.GetProperty("code").GetString());
         Assert.Equal(
@@ -349,7 +358,7 @@ public sealed partial class EngineTests
         await harness.Run();
 
         // Assert
-        var error = harness.Console.Responses().Single().GetProperty("error");
+        JsonElement error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("not_in_progress", error.GetProperty("code").GetString());
         Assert.Equal(
             ["not_in_progress", "task_not_in_progress"],
@@ -394,7 +403,7 @@ public sealed partial class EngineTests
         await harness.Run();
 
         // Assert
-        var response = Assert.Single(harness.Console.Responses());
+        JsonElement response = Assert.Single(harness.Console.Responses());
         Assert.Equal("bad", response.GetProperty("id").GetString());
         Assert.Equal("engine_error", response.GetProperty("error").GetProperty("code").GetString());
         Assert.Equal("log sink broke", response.GetProperty("error").GetProperty("message").GetString());
@@ -404,7 +413,7 @@ public sealed partial class EngineTests
     public async Task ResponseWriter_WithConcurrentWriters_WritesWholeLines()
     {
         // Arrange
-        using var output = new MemoryStream();
+        await using var output = new MemoryStream();
         using var writer = new ResponseWriter(output);
         var payload = new string('x', 5000);
 
