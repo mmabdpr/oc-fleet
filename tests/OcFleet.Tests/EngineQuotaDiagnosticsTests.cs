@@ -75,8 +75,7 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
         Assert.Equal(2, entry.GetProperty("attempts").GetInt32());
         Assert.Contains(
             entry.GetProperty("config_errors").EnumerateArray().Select(item => item.GetString()),
-            item => item is not null
-                && item.Contains("[redacted]", StringComparison.Ordinal)
+            item => item?.Contains("[redacted]", StringComparison.Ordinal) == true
                 && item.Contains("quota_status_keys.primary", StringComparison.Ordinal));
         JsonElement[] models = entry.GetProperty("models").EnumerateArray().ToArray();
         Assert.Equal(2, models.Length);
