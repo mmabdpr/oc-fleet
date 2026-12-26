@@ -59,7 +59,11 @@ The script is repeatable and performs the full local release/install:
    obsolete `fleetctl`/`fleetd` symlinks from earlier installations.
 
 `install.sh` never edits `opencode.json(c)`, changes the default agent, or
-touches an existing board. It requires .NET SDK 11 and Node.js 25+/npm 11+.
+touches an existing board. It requires .NET SDK 11.0.101 and Node.js 25+/npm
+11+. The repository pins that exact SDK in `global.json` with roll-forward
+disabled, so install 11.0.101 from the official .NET downloads and verify it
+appears in `dotnet --list-sdks` before running `install.sh`; hosts with a
+different 11.0.x SDK fail fast.
 
 ### Model routing
 

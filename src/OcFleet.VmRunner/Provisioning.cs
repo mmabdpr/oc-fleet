@@ -20,12 +20,13 @@ internal sealed record ProvisionStep(
 /// </summary>
 internal static class ProvisionCatalog
 {
-    public const int Version = 5;
+    public const int Version = 6;
 
     // The single Node.js requirement (the engines range of the TUI toolkit): the provisioning probe, the
     // install pin, and the pre-launch preflight all derive from these constants.
     public const string RequiredNodeVersion = "26.4.0";
     public const string InstalledNodeVersion = "26.15.1";
+    public const string RequiredDotnetVersion = "11.0.101";
 
     private const string AptPrefix = "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends ";
 
@@ -64,12 +65,11 @@ internal static class ProvisionCatalog
         + " && tar -xJf \"$d/$f\" -C /usr/local --strip-components=1 --no-same-owner;"
         + " r=$?; rm -rf \"$d\"; exit $r";
 
-    // The isolation proof builds the checkout under test with the SDK pinned by global.json (11.0.100, roll
-    // forward to the latest feature band), so any stable 11.0.1xx or newer SDK satisfies the probe.
+    // The isolation proof builds the checkout under test with the exact SDK pinned by global.json (11.0.101,
+    // roll-forward disabled), so only that stable SDK satisfies the probe.
     private const string DotnetProbe =
         "p=$(command -v dotnet) && case \"$p\" in /*) ;; *) exit 1;; esac"
-        + " && v=$(\"$p\" --list-sdks | awk '{ split($1, n, \".\");"
-        + " if ($1 !~ /-/ && (n[1] > 11 || (n[1] == 11 && (n[2] > 0 || n[3] >= 100)))) { print $1; exit } }')"
+        + " && v=$(\"$p\" --list-sdks | awk -v r=" + RequiredDotnetVersion + " '$1 == r { print $1; exit }')"
         + " && [ -n \"$v\" ] && echo \"dotnet sdk $v at $p\"";
 
     // Official SDK archive pinned by version and per-architecture SHA-512, taken from the published release
@@ -77,7 +77,7 @@ internal static class ProvisionCatalog
     // verified before extraction, extracted into a staging directory next to the final location, and moved into
     // place only when complete, so a partial install is never probed. To bump: update the version and both hashes.
     private const string DotnetAction =
-        "export DEBIAN_FRONTEND=noninteractive; v=11.0.101; set -e;"
+        "export DEBIAN_FRONTEND=noninteractive; v=" + RequiredDotnetVersion + "; set -e;"
         + " case \"$(uname -m)\" in"
         + " aarch64|arm64) a=arm64; s=cb8d2352cd729ecfdbf77df0f4fcd35304913bf4a6ad446c07a83b88190a51ec95a643372deca51e5d5ae24a7e539f347daefb7f8b3a20daf7c84d7d6847de7e;;"
         + " x86_64|amd64) a=x64; s=295c0ef8402bc44557afca3ec502aae5cff0fd3b0311e3aa617b15b04d5346bec039012c109fc27f116ab4db2b96f3af0846d72b38dfc5fd7d1aa2c0fc2d6c06;;"
@@ -132,7 +132,7 @@ internal static class ProvisionCatalog
             _ => Script(NodeAction)),
         new(
             "dotnet",
-            ".NET SDK 11.0.1xx or newer at an absolute path",
+            $".NET SDK {RequiredDotnetVersion} at an absolute path",
             Probe(DotnetProbe),
             _ => Script(DotnetAction)),
         new(
