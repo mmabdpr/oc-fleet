@@ -137,13 +137,8 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
             _beforeMoveDirectory?.Invoke(source, destination);
             Directory.Move(source, destination);
         }
-        catch (IOException)
+        catch (IOException) when (!Directory.Exists(destination) && !File.Exists(destination))
         {
-            if (Directory.Exists(destination) || File.Exists(destination))
-            {
-                throw;
-            }
-
             CopyAndDeleteDirectory(source, destination);
         }
     }
@@ -333,4 +328,10 @@ internal sealed class SystemAttachmentFileSystem : IAttachmentFileSystem
     public bool IsDirectorySymbolicLink(string path) => new DirectoryInfo(path).LinkTarget is not null;
 
     public DateTime GetLastWriteTimeUtc(string path) => File.GetLastWriteTimeUtc(path);
+}
+
+internal static class AttachmentStreamExtensions
+{
+    internal static void Flush(this Stream stream, bool flushToDisk) =>
+        ((FileStream)stream).Flush(flushToDisk);
 }

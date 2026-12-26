@@ -47,23 +47,17 @@ public static class BackupPaths
             return false;
         }
 
-        foreach (var segment in path.Split('/'))
-        {
-            if (segment.Length == 0 || segment is "." or ".." || segment.Contains(':', StringComparison.Ordinal))
-            {
-                return false;
-            }
+        return Array.TrueForAll(path.Split('/'), IsValidSegment);
+    }
 
-            foreach (var character in segment)
-            {
-                if (char.IsControl(character))
-                {
-                    return false;
-                }
-            }
+    private static bool IsValidSegment(string segment)
+    {
+        if (segment.Length == 0 || segment is "." or ".." || segment.Contains(':', StringComparison.Ordinal))
+        {
+            return false;
         }
 
-        return true;
+        return !segment.Any(char.IsControl);
     }
 
     public static bool IsAllowedEntryPath(string path, bool includeConfig)
@@ -177,7 +171,7 @@ public static class BackupArchivePlan
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var sorted = new List<BackupArchiveEntry>(entries.Count);
-        foreach (var entry in entries)
+        foreach (BackupArchiveEntry entry in entries)
         {
             var path = BackupPaths.RequireAllowedEntryPath(entry.Path, includesConfig);
             if (entry.Content is null)
@@ -194,7 +188,7 @@ public static class BackupArchivePlan
         }
 
         sorted.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Path, right.Path));
-        var manifestEntries = sorted
+        BackupManifestEntry[] manifestEntries = sorted
             .Select(static entry => new BackupManifestEntry
             {
                 Path = entry.Path,
@@ -239,7 +233,7 @@ public sealed class ExportFleetHandler(
         };
         entries.AddRange(source.ReadDurableState(query.Root, query.IncludeConfig));
         entries.AddRange(attachments.ReadAll(query.Root, snapshot));
-        var includesConfig = entries.Any(static entry =>
+        var includesConfig = entries.Exists(static entry =>
             string.Equals(entry.Path, FleetBackupFormat.ConfigPath, StringComparison.Ordinal));
         if (includesConfig && !query.IncludeConfig)
         {
@@ -272,7 +266,7 @@ public static class FleetBackupExport
         IBackupArchiveWriter writer)
     {
         ValidateArchive(archive);
-        var plan = handler.Execute(query);
+        ExportFleetPlan plan = handler.Execute(query);
         return WriteResult(archive, plan, writer);
     }
 
@@ -285,7 +279,7 @@ public static class FleetBackupExport
         IBackupRestoreJournalStore? journal = null)
     {
         ValidateArchive(archive);
-        using var held = locks.Acquire(query.Root);
+        using IDisposable held = locks.Acquire(query.Root);
         if (journal?.Read(query.Root) is not null)
         {
             throw new FleetException(
@@ -293,7 +287,7 @@ public static class FleetBackupExport
                 "restore_failed");
         }
 
-        var plan = handler.Execute(query);
+        ExportFleetPlan plan = handler.Execute(query);
         return WriteResult(archive, plan, writer);
     }
 
@@ -412,9 +406,9 @@ public sealed class BackupArchiveValidator
             throw InvalidManifest("contents are required");
         }
 
-        var manifest = ParseManifest(contents.ManifestBytes);
-        var manifestEntries = ValidateManifestEntries(manifest);
-        var entries = ValidateArchiveEntries(contents.Entries, manifest, manifestEntries);
+        BackupManifest manifest = ParseManifest(contents.ManifestBytes);
+        Dictionary<string, BackupManifestEntry> manifestEntries = ValidateManifestEntries(manifest);
+        List<BackupArchiveEntry> entries = ValidateArchiveEntries(contents.Entries, manifest, manifestEntries);
         return new BackupImportPlan
         {
             Manifest = manifest,
@@ -446,14 +440,14 @@ public sealed class BackupArchiveValidator
 
         using (document)
         {
-            var root = document.RootElement;
+            JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
                 throw InvalidManifest("manifest must be a JSON object");
             }
 
             EnsureNoDuplicateProperties(root);
-            if (!root.TryGetProperty("schema", out var schemaElement))
+            if (!root.TryGetProperty("schema", out JsonElement schemaElement))
             {
                 throw InvalidManifest("schema is required");
             }
@@ -478,8 +472,8 @@ public sealed class BackupArchiveValidator
             }
 
             var includesConfig = RequireBool(root, "includes_config");
-            var warnings = ParseWarnings(root);
-            var entries = ParseManifestEntries(root, includesConfig);
+            List<string> warnings = ParseWarnings(root);
+            List<BackupManifestEntry> entries = ParseManifestEntries(root, includesConfig);
             return new BackupManifest
             {
                 Schema = schema,
@@ -515,7 +509,7 @@ public sealed class BackupArchiveValidator
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var validated = new List<BackupArchiveEntry>();
         long total = 0;
-        foreach (var entry in archiveEntries)
+        foreach (BackupArchiveEntry entry in archiveEntries)
         {
             if (entry.Content is null)
             {
@@ -528,7 +522,7 @@ public sealed class BackupArchiveValidator
                 throw InvalidEntry($"duplicate backup entry: {path}");
             }
 
-            if (!manifestEntries.TryGetValue(path, out var expected))
+            if (!manifestEntries.TryGetValue(path, out BackupManifestEntry? expected))
             {
                 throw InvalidEntry($"unexpected backup entry: {path}");
             }
@@ -565,7 +559,7 @@ public sealed class BackupArchiveValidator
 
     private static List<BackupManifestEntry> ParseManifestEntries(JsonElement root, bool includesConfig)
     {
-        var entriesElement = root.GetProperty("entries");
+        JsonElement entriesElement = root.GetProperty("entries");
         if (entriesElement.ValueKind != JsonValueKind.Array)
         {
             throw InvalidManifest("entries must be an array");
@@ -573,7 +567,7 @@ public sealed class BackupArchiveValidator
 
         var entries = new List<BackupManifestEntry>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in entriesElement.EnumerateArray())
+        foreach (JsonElement item in entriesElement.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object)
             {
@@ -623,14 +617,14 @@ public sealed class BackupArchiveValidator
 
     private static List<string> ParseWarnings(JsonElement root)
     {
-        var warningsElement = root.GetProperty("warnings");
+        JsonElement warningsElement = root.GetProperty("warnings");
         if (warningsElement.ValueKind != JsonValueKind.Array)
         {
             throw InvalidManifest("warnings must be an array");
         }
 
         var warnings = new List<string>();
-        foreach (var item in warningsElement.EnumerateArray())
+        foreach (JsonElement item in warningsElement.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.String)
             {
@@ -645,7 +639,7 @@ public sealed class BackupArchiveValidator
 
     private static string RequireString(JsonElement element, string name)
     {
-        var value = element.GetProperty(name);
+        JsonElement value = element.GetProperty(name);
         return value.ValueKind == JsonValueKind.String
             ? value.GetString()!
             : throw InvalidManifest($"{name} must be a string");
@@ -653,7 +647,7 @@ public sealed class BackupArchiveValidator
 
     private static bool RequireBool(JsonElement element, string name)
     {
-        var value = element.GetProperty(name);
+        JsonElement value = element.GetProperty(name);
         return value.ValueKind switch
         {
             JsonValueKind.True => true,
@@ -664,7 +658,7 @@ public sealed class BackupArchiveValidator
 
     private static long RequireInt64(JsonElement element, string name)
     {
-        var value = element.GetProperty(name);
+        JsonElement value = element.GetProperty(name);
         return value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number)
             ? number
             : throw InvalidManifest($"{name} must be an integer");
@@ -673,22 +667,22 @@ public sealed class BackupArchiveValidator
     private static void EnsureNoDuplicateProperties(JsonElement element)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var property in element.EnumerateObject())
+        foreach (var name in element.EnumerateObject().Select(static property => property.Name))
         {
-            if (!seen.Add(property.Name))
+            if (!seen.Add(name))
             {
-                throw InvalidManifest($"duplicate property: {property.Name}");
+                throw InvalidManifest($"duplicate property: {name}");
             }
         }
     }
 
     private static void EnsureExactProperties(JsonElement element, string[] expected)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var name in element.EnumerateObject().Select(static property => property.Name))
         {
-            if (!expected.Contains(property.Name, StringComparer.Ordinal))
+            if (!expected.Contains(name, StringComparer.Ordinal))
             {
-                throw InvalidManifest($"unexpected property: {property.Name}");
+                throw InvalidManifest($"unexpected property: {name}");
             }
         }
 
@@ -728,13 +722,13 @@ public sealed class ImportFleetHandler(
             throw new FleetException("root is required", "invalid_params");
         }
 
-        using var held = locks.Acquire(query.Root);
+        using IDisposable held = locks.Acquire(query.Root);
         if (target is IBackupRestoreRecovery recovery)
         {
             recovery.RecoverInterruptedRestore(query.Root);
         }
 
-        var state = target.Inspect(query.Root);
+        BackupImportTargetState state = target.Inspect(query.Root);
         if (!state.IsEmpty)
         {
             throw new FleetException(
@@ -745,8 +739,8 @@ public sealed class ImportFleetHandler(
         var staging = FleetRoot.BackupStagingPath(query.Root);
         try
         {
-            var contents = reader.Read(archive);
-            var plan = validator.Validate(contents);
+            BackupArchiveContents contents = reader.Read(archive);
+            BackupImportPlan plan = validator.Validate(contents);
             reader.Extract(plan, staging);
             stagedBoards.Validate(staging, plan);
             target.Apply(query.Root, staging, plan);
@@ -827,8 +821,8 @@ public sealed class VerifyFleetHandler(
             throw new FleetException("archive path is required", "invalid_params");
         }
 
-        var contents = reader.Read(query.Archive);
-        var plan = validator.Validate(contents);
+        BackupArchiveContents contents = reader.Read(query.Archive);
+        BackupImportPlan plan = validator.Validate(contents);
         var attachments = plan.Manifest.Entries
             .Where(static entry => BackupPaths.IsAttachmentEntryPath(entry.Path))
             .Select(static entry => entry.Path)
@@ -946,7 +940,7 @@ public static class BackupRestoreJournalCodec
 
         using (document)
         {
-            var root = document.RootElement;
+            JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
                 throw Invalid("restore journal must be a JSON object");
@@ -954,91 +948,12 @@ public static class BackupRestoreJournalCodec
 
             EnsureNoDuplicateProperties(root);
             EnsureExactProperties(root);
-            var schemaElement = root.GetProperty("schema");
-            if (schemaElement.ValueKind != JsonValueKind.Number
-                || !schemaElement.TryGetInt32(out var schema)
-                || schema != BackupRestoreJournal.CurrentSchema)
-            {
-                throw Invalid("unsupported restore journal schema");
-            }
-
-            var phaseElement = root.GetProperty("phase");
-            if (phaseElement.ValueKind != JsonValueKind.String)
-            {
-                throw Invalid("restore phase must be a string");
-            }
-
-            var phase = ParsePhase(phaseElement.GetString());
-            var pathsElement = root.GetProperty("paths");
-            if (pathsElement.ValueKind != JsonValueKind.Array)
-            {
-                throw Invalid("restore paths must be an array");
-            }
-
+            var schema = ParseSchema(root);
+            RestorePhase phase = ParsePhaseElement(root.GetProperty("phase"));
             var paths = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var item in pathsElement.EnumerateArray())
-            {
-                if (item.ValueKind != JsonValueKind.String)
-                {
-                    throw Invalid("restore paths must contain strings");
-                }
-
-                var path = item.GetString()!;
-                if (!IsJournalPath(path))
-                {
-                    throw Invalid($"restore path is not allowed: {path}");
-                }
-
-                if (!seen.Add(path))
-                {
-                    throw Invalid($"duplicate restore path: {path}");
-                }
-
-                paths.Add(path);
-            }
-
-            if (paths.Count == 0)
-            {
-                throw Invalid("restore paths are required");
-            }
-
-            var backedUpPaths = new List<string>();
-            if (root.TryGetProperty("backed_up", out var backedUpElement))
-            {
-                if (backedUpElement.ValueKind != JsonValueKind.Array)
-                {
-                    throw Invalid("restore backed_up paths must be an array");
-                }
-
-                var backedUpSeen = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var item in backedUpElement.EnumerateArray())
-                {
-                    if (item.ValueKind != JsonValueKind.String)
-                    {
-                        throw Invalid("restore backed_up paths must contain strings");
-                    }
-
-                    var path = item.GetString()!;
-                    if (!IsJournalPath(path))
-                    {
-                        throw Invalid($"restore backed_up path is not allowed: {path}");
-                    }
-
-                    if (!backedUpSeen.Add(path))
-                    {
-                        throw Invalid($"duplicate restore backed_up path: {path}");
-                    }
-
-                    if (!seen.Contains(path))
-                    {
-                        throw Invalid($"restore backed_up path is not listed in paths: {path}");
-                    }
-
-                    backedUpPaths.Add(path);
-                }
-            }
-
+            ParsePaths(root.GetProperty("paths"), paths, seen);
+            List<string> backedUpPaths = ParseBackedUpPaths(root, seen);
             return new BackupRestoreJournal
             {
                 Schema = schema,
@@ -1047,6 +962,106 @@ public static class BackupRestoreJournalCodec
                 BackedUpPaths = backedUpPaths,
             };
         }
+    }
+
+    private static int ParseSchema(JsonElement root)
+    {
+        JsonElement schemaElement = root.GetProperty("schema");
+        if (schemaElement.ValueKind != JsonValueKind.Number
+            || !schemaElement.TryGetInt32(out var schema)
+            || schema != BackupRestoreJournal.CurrentSchema)
+        {
+            throw Invalid("unsupported restore journal schema");
+        }
+
+        return schema;
+    }
+
+    private static RestorePhase ParsePhaseElement(JsonElement phaseElement)
+    {
+        if (phaseElement.ValueKind != JsonValueKind.String)
+        {
+            throw Invalid("restore phase must be a string");
+        }
+
+        return ParsePhase(phaseElement.GetString());
+    }
+
+    private static void ParsePaths(JsonElement pathsElement, List<string> paths, HashSet<string> seen)
+    {
+        if (pathsElement.ValueKind != JsonValueKind.Array)
+        {
+            throw Invalid("restore paths must be an array");
+        }
+
+        foreach (JsonElement item in pathsElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+            {
+                throw Invalid("restore paths must contain strings");
+            }
+
+            var path = item.GetString()!;
+            if (!IsJournalPath(path))
+            {
+                throw Invalid($"restore path is not allowed: {path}");
+            }
+
+            if (!seen.Add(path))
+            {
+                throw Invalid($"duplicate restore path: {path}");
+            }
+
+            paths.Add(path);
+        }
+
+        if (paths.Count == 0)
+        {
+            throw Invalid("restore paths are required");
+        }
+    }
+
+    private static List<string> ParseBackedUpPaths(JsonElement root, HashSet<string> seen)
+    {
+        var backedUpPaths = new List<string>();
+        if (!root.TryGetProperty("backed_up", out JsonElement backedUpElement))
+        {
+            return backedUpPaths;
+        }
+
+        if (backedUpElement.ValueKind != JsonValueKind.Array)
+        {
+            throw Invalid("restore backed_up paths must be an array");
+        }
+
+        var backedUpSeen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonElement item in backedUpElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+            {
+                throw Invalid("restore backed_up paths must contain strings");
+            }
+
+            var path = item.GetString()!;
+            if (!IsJournalPath(path))
+            {
+                throw Invalid($"restore backed_up path is not allowed: {path}");
+            }
+
+            if (!backedUpSeen.Add(path))
+            {
+                throw Invalid($"duplicate restore backed_up path: {path}");
+            }
+
+            if (!seen.Contains(path))
+            {
+                throw Invalid($"restore backed_up path is not listed in paths: {path}");
+            }
+
+            backedUpPaths.Add(path);
+        }
+
+        return backedUpPaths;
     }
 
     internal static string PhaseCode(RestorePhase phase) =>
@@ -1083,23 +1098,23 @@ public static class BackupRestoreJournalCodec
     private static void EnsureNoDuplicateProperties(JsonElement element)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var property in element.EnumerateObject())
+        foreach (var name in element.EnumerateObject().Select(static property => property.Name))
         {
-            if (!seen.Add(property.Name))
+            if (!seen.Add(name))
             {
-                throw Invalid($"duplicate restore journal property: {property.Name}");
+                throw Invalid($"duplicate restore journal property: {name}");
             }
         }
     }
 
     private static void EnsureExactProperties(JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var name in element.EnumerateObject().Select(static property => property.Name))
         {
-            if (!JournalProperties.Contains(property.Name, StringComparer.Ordinal)
-                && !OptionalJournalProperties.Contains(property.Name, StringComparer.Ordinal))
+            if (!JournalProperties.Contains(name, StringComparer.Ordinal)
+                && !OptionalJournalProperties.Contains(name, StringComparer.Ordinal))
             {
-                throw Invalid($"unexpected restore journal property: {property.Name}");
+                throw Invalid($"unexpected restore journal property: {name}");
             }
         }
 
@@ -1229,9 +1244,9 @@ public sealed class RestoreFleetHandler(
             throw new FleetException("root is required", "invalid_params");
         }
 
-        using var held = locks.Acquire(query.Root);
+        using IDisposable held = locks.Acquire(query.Root);
         target.RecoverInterruptedRestore(query.Root);
-        var state = target.Inspect(query.Root);
+        BackupImportTargetState state = target.Inspect(query.Root);
         if (!state.IsEmpty && !query.Replace)
         {
             throw new FleetException(
@@ -1242,8 +1257,8 @@ public sealed class RestoreFleetHandler(
         var staging = FleetRoot.BackupStagingPath(query.Root);
         try
         {
-            var contents = reader.Read(archive);
-            var plan = validator.Validate(contents);
+            BackupArchiveContents contents = reader.Read(archive);
+            BackupImportPlan plan = validator.Validate(contents);
             reader.Extract(plan, staging);
             stagedBoards.Validate(staging, plan);
             target.ApplyReplace(query.Root, staging, plan);

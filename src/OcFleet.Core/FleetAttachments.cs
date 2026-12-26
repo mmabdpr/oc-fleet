@@ -15,8 +15,9 @@ public static class AttachmentRules
 
     private static readonly char[] WindowsReservedCharacters = [':', '*', '?', '"', '<', '>', '|'];
 
-    private static readonly HashSet<string> AllowedMediaTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> AllowedMediaTypes =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "image/png",
         "image/jpeg",
         "image/gif",
@@ -27,7 +28,7 @@ public static class AttachmentRules
         "text/plain",
         "text/markdown",
         "text/csv",
-    };
+    ];
 
     public static IReadOnlyCollection<string> AllowedMediaTypeNames =>
         Array.AsReadOnly(AllowedMediaTypes.ToArray());
@@ -83,15 +84,9 @@ public static class AttachmentRules
         for (var index = 0; index < characters.Length; index++)
         {
             var character = characters[index];
-            if (char.IsControl(character))
-            {
-                characters[index] = '_';
-            }
-            else if (Array.IndexOf(Path.GetInvalidFileNameChars(), character) >= 0)
-            {
-                characters[index] = '_';
-            }
-            else if (Array.IndexOf(WindowsReservedCharacters, character) >= 0)
+            if (char.IsControl(character)
+                || Array.IndexOf(Path.GetInvalidFileNameChars(), character) >= 0
+                || Array.IndexOf(WindowsReservedCharacters, character) >= 0)
             {
                 characters[index] = '_';
             }
@@ -240,7 +235,6 @@ public interface IAttachmentFileStore : IAttachmentFileReader, IAttachmentFileWr
 /// </summary>
 public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 {
-    private readonly string _root;
     private readonly IAttachmentFileSystem _files;
 
     public FileSystemAttachmentStore(string root)
@@ -250,11 +244,11 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     internal FileSystemAttachmentStore(string root, IAttachmentFileSystem files)
     {
-        _root = Path.GetFullPath(Path.Combine(root, FleetRoot.FleetDir, AttachmentRules.DirectoryName));
+        Root = Path.GetFullPath(Path.Combine(root, FleetRoot.FleetDir, AttachmentRules.DirectoryName));
         _files = files;
     }
 
-    public string Root => _root;
+    public string Root { get; }
 
     public void Write(string taskId, string attachmentId, byte[] content)
     {
@@ -265,7 +259,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
         var temporary = Path.Combine(directory, $".{attachmentId}.{Guid.NewGuid():N}.tmp");
         try
         {
-            using (var stream = _files.CreateNew(temporary))
+            using (Stream stream = _files.CreateNew(temporary))
             {
                 stream.Write(content);
                 stream.Flush(flushToDisk: true);
@@ -338,14 +332,14 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     public IReadOnlyList<AttachmentFileEntry> ListFiles()
     {
-        if (!_files.DirectoryExists(_root))
+        if (!_files.DirectoryExists(Root))
         {
             return [];
         }
 
         EnsureRootSafe();
         var entries = new List<AttachmentFileEntry>();
-        foreach (var directoryPath in EnumerateDirectoriesOrEmpty(_root, _files))
+        foreach (var directoryPath in EnumerateDirectoriesOrEmpty(Root, _files))
         {
             if (_files.IsDirectorySymbolicLink(directoryPath)
                 || !AttachmentRules.IsSafeSegment(Path.GetFileName(directoryPath)))
@@ -374,13 +368,13 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     public IReadOnlyList<string> ListTaskDirectories()
     {
-        if (!_files.DirectoryExists(_root))
+        if (!_files.DirectoryExists(Root))
         {
             return [];
         }
 
         EnsureRootSafe();
-        return EnumerateDirectoriesOrEmpty(_root, _files)
+        return EnumerateDirectoriesOrEmpty(Root, _files)
             .Where(path => !_files.IsDirectorySymbolicLink(path)
                            && AttachmentRules.IsSafeSegment(Path.GetFileName(path)))
             .Select(path => Path.GetFileName(path))
@@ -425,14 +419,14 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     public int RemoveStaleTemporaryFiles(DateTimeOffset olderThan)
     {
-        if (!_files.DirectoryExists(_root))
+        if (!_files.DirectoryExists(Root))
         {
             return 0;
         }
 
         EnsureRootSafe();
         var removed = 0;
-        foreach (var directoryPath in EnumerateDirectoriesOrEmpty(_root, _files))
+        foreach (var directoryPath in EnumerateDirectoriesOrEmpty(Root, _files))
         {
             if (_files.IsDirectorySymbolicLink(directoryPath)
                 || !AttachmentRules.IsSafeSegment(Path.GetFileName(directoryPath)))
@@ -440,13 +434,8 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
                 continue;
             }
 
-            foreach (var filePath in EnumerateFilesOrEmpty(directoryPath, _files))
-            {
-                if (TryRemoveStaleTemporaryFile(filePath, olderThan.UtcDateTime, _files))
-                {
-                    removed++;
-                }
-            }
+            removed += EnumerateFilesOrEmpty(directoryPath, _files)
+                .Count(filePath => TryRemoveStaleTemporaryFile(filePath, olderThan.UtcDateTime, _files));
         }
 
         return removed;
@@ -534,7 +523,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     private void EnsureRootSafe()
     {
-        if (_files.DirectoryExists(_root) && _files.IsDirectorySymbolicLink(_root))
+        if (_files.DirectoryExists(Root) && _files.IsDirectorySymbolicLink(Root))
         {
             throw PathError("attachments root must not be a symbolic link");
         }
@@ -556,8 +545,8 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
     {
         var segment = AttachmentRules.ValidateSegment(taskId, "task id");
         EnsureRootSafe();
-        var path = Path.GetFullPath(Path.Combine(_root, segment));
-        AttachmentRules.EnsureContained(_root, path);
+        var path = Path.GetFullPath(Path.Combine(Root, segment));
+        AttachmentRules.EnsureContained(Root, path);
         if (_files.DirectoryExists(path) && _files.IsDirectorySymbolicLink(path))
         {
             throw PathError("attachment task directory must not be a symbolic link");
@@ -571,7 +560,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
         var directory = TaskDirectory(taskId);
         var attachment = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
         var path = Path.GetFullPath(Path.Combine(directory, attachment));
-        AttachmentRules.EnsureContained(_root, path);
+        AttachmentRules.EnsureContained(Root, path);
         if (_files.IsFileSymbolicLink(path))
         {
             throw PathError("attachment target must not be a symbolic link");

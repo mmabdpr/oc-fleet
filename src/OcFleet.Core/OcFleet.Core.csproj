@@ -3,6 +3,7 @@
   <PropertyGroup>
     <RootNamespace>OcFleet.Core</RootNamespace>
     <AssemblyName>OcFleet.Core</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

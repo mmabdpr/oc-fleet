@@ -181,7 +181,7 @@ public sealed class ZipBackupArchive : IBackupArchiveWriter
             using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
             {
                 WriteEntry(archive, FleetBackupFormat.ManifestPath, plan.ManifestBytes);
-                foreach (var entry in plan.Entries)
+                foreach (BackupArchiveEntry entry in plan.Entries)
                 {
                     WriteEntry(archive, entry.Path, entry.Content);
                 }
@@ -204,9 +204,9 @@ public sealed class ZipBackupArchive : IBackupArchiveWriter
 
     private static void WriteEntry(ZipArchive archive, string path, byte[] content)
     {
-        var entry = archive.CreateEntry(path, CompressionLevel.Optimal);
+        ZipArchiveEntry entry = archive.CreateEntry(path, CompressionLevel.Optimal);
         entry.LastWriteTime = FixedTimestamp;
-        using var output = entry.Open();
+        using Stream output = entry.Open();
         output.Write(content, 0, content.Length);
     }
 }
@@ -307,7 +307,7 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
             _files.CreatePrivateDirectory(Path.GetDirectoryName(root)!);
             _files.CreatePrivateDirectory(root);
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var entry in plan.Entries)
+            foreach (BackupArchiveEntry entry in plan.Entries)
             {
                 var path = BackupPaths.RequireAllowedEntryPath(entry.Path, plan.Manifest.IncludesConfig);
                 if (!seen.Add(path))
@@ -387,7 +387,7 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
         byte[]? manifest = null;
         var entries = new List<BackupArchiveEntry>();
         long total = 0;
-        foreach (var archiveEntry in zip.Entries)
+        foreach (ZipArchiveEntry archiveEntry in zip.Entries)
         {
             var path = archiveEntry.FullName;
             var mode = (archiveEntry.ExternalAttributes >> 16) & 0xF000;
@@ -436,7 +436,7 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
 
     private static byte[] ReadEntry(ZipArchiveEntry entry, string path, long maxBytes)
     {
-        using var input = entry.Open();
+        using Stream input = entry.Open();
         return ReadEntry(input, path, maxBytes);
     }
 
