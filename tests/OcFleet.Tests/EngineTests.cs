@@ -8005,7 +8005,7 @@ public sealed partial class EngineTests
     {
         public bool BoardExists { get; set; }
 
-        public HashSet<string> ExistingFiles { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> ExistingFiles { get; } = [with(StringComparer.Ordinal)];
 
         public List<string> Resolved { get; } = [];
 
@@ -8028,7 +8028,7 @@ public sealed partial class EngineTests
 
     private sealed class FakeEngineFactory : IEngineFactory
     {
-        private readonly Dictionary<string, FakeEngine> _engines = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, FakeEngine> _engines = [with(StringComparer.Ordinal)];
 
         public List<string> Created { get; } = [];
 
