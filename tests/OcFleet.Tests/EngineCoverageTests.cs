@@ -560,7 +560,7 @@ public sealed partial class EngineCoverageTests
 
         public List<bool> ReplaceFlags { get; } = [];
 
-        public ImportFleetResult Import(string archive, bool replace)
+        public ImportFleetResult Import(string archive, bool replace = false)
         {
             Calls.Add(archive);
             ReplaceFlags.Add(replace);
