@@ -55,7 +55,13 @@ public sealed class FileLogSegmentReader : ILogSegmentReader
     {
         ArgumentNullException.ThrowIfNull(segment);
         var path = Path.Combine(layout.SegmentsDirectory, segment.MetaFileName);
-        if (!File.Exists(path))
+        string json;
+        try
+        {
+            json = File.ReadAllText(path);
+        }
+        catch (Exception exception) when (
+            exception is FileNotFoundException or DirectoryNotFoundException)
         {
             var dataPath = Path.Combine(layout.SegmentsDirectory, segment.FileName);
             if (!File.Exists(dataPath))
@@ -70,7 +76,7 @@ public sealed class FileLogSegmentReader : ILogSegmentReader
         // A missing or disappearing sidecar is a seal-race signal that the
         // query retries. Permission, sharing, and other I/O failures propagate
         // so the query reports Unavailable instead of skipping published data.
-        return JsonlSegmentMeta.TryParse(File.ReadAllText(path), segment.FileName);
+        return JsonlSegmentMeta.TryParse(json, segment.FileName);
     }
 
     public LogPositionState? ReadState(LogStoreDescriptor store)
@@ -98,9 +104,15 @@ public sealed class FileLogSegmentReader : ILogSegmentReader
 
     private string? ReadPositionsJson()
     {
-        return File.Exists(layout.PositionsStatePath)
-            ? File.ReadAllText(layout.PositionsStatePath)
-            : null;
+        try
+        {
+            return File.ReadAllText(layout.PositionsStatePath);
+        }
+        catch (Exception exception) when (
+            exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
     }
 
     private static LogPositionState? RetiredState(bool retired) =>

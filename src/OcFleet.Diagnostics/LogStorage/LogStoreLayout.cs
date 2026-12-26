@@ -3,12 +3,22 @@ using OcFleet.Core.Logging;
 namespace OcFleet.Diagnostics.LogStorage;
 
 /// <summary>
+/// Owner-only file restriction applied when a writer creates or seals a
+/// segment. Implemented by the standard layout and by test layouts that inject
+/// restriction failures.
+/// </summary>
+internal interface ILogFileRestrictor
+{
+    void RestrictFile(string path);
+}
+
+/// <summary>
 /// Operating-system path resolution for the user-local log store. The store is
 /// owner-only and lives outside the repository, the board directory, backups,
 /// and sync state. Path resolution is pure; directory creation is a writer-only
 /// operation.
 /// </summary>
-public sealed class LogStoreLayout : ILogStoreLayout
+public sealed class LogStoreLayout : ILogStoreLayout, ILogFileRestrictor
 {
     public LogStoreLayout(string root, bool? windows = null)
     {

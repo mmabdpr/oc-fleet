@@ -435,13 +435,28 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         var fileName = stem + ".ndjson.open";
         var path = Path.Combine(layout.SegmentsDirectory, fileName);
         ActiveSegment segment = OpenActiveSegment(path, stem, record, fileName);
-        if (layout is LogStoreLayout concrete)
+        return RegisterActive(segment, () =>
         {
-            concrete.RestrictFile(path);
-        }
+            if (layout is ILogFileRestrictor restrictor)
+            {
+                restrictor.RestrictFile(path);
+            }
+        });
+    }
 
-        active[record.Instance] = segment;
-        return segment;
+    private ActiveSegment RegisterActive(ActiveSegment segment, Action prepare)
+    {
+        try
+        {
+            prepare();
+            active[segment.Instance] = segment;
+            return segment;
+        }
+        catch
+        {
+            segment.Dispose();
+            throw;
+        }
     }
 
     private static ActiveSegment OpenActiveSegment(
@@ -705,9 +720,9 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         Volatile.Write(ref publishedThrough, lastPosition);
         try
         {
-            if (layout is LogStoreLayout concrete)
+            if (layout is ILogFileRestrictor restrictor)
             {
-                concrete.RestrictFile(path);
+                restrictor.RestrictFile(path);
             }
 
             LogStoreDurability.FsyncDirectory(layout.Root, windows);
@@ -1223,9 +1238,9 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         WriteFileBytes(temp, bytes);
         var directory = Path.GetDirectoryName(path)!;
         File.Move(temp, path, overwrite: true);
-        if (layout is LogStoreLayout concrete)
+        if (layout is ILogFileRestrictor restrictor)
         {
-            concrete.RestrictFile(path);
+            restrictor.RestrictFile(path);
         }
 
         LogStoreDurability.FsyncDirectory(directory, windows);
@@ -1515,23 +1530,24 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         LogSegmentMeta narrowed,
         ScannedPrefix scanned)
     {
-        ActiveSegment segment = CreateRecoveredSegment(path, name, narrowed, scanned);
-        ApplyPrefix(segment, scanned);
-        active[narrowed.Instance] = segment;
+        ActiveSegment segment = CreateRecoveredSegment(path, name, narrowed);
+        RegisterActive(segment, () =>
+        {
+            segment.Stream.Position = scanned.Bytes;
+            ApplyPrefix(segment, scanned);
+        });
     }
 
     private ActiveSegment CreateRecoveredSegment(
         string path,
         string name,
-        LogSegmentMeta narrowed,
-        ScannedPrefix scanned)
+        LogSegmentMeta narrowed)
     {
         var stream = new FileStream(
             path,
             FileMode.Open,
             FileAccess.Write,
             FileShare.ReadWrite | FileShare.Delete);
-        stream.Position = scanned.Bytes;
         return new ActiveSegment(
             name[..^".ndjson.open".Length],
             narrowed.Process,

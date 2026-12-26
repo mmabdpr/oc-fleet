@@ -513,6 +513,71 @@ public sealed class LogStorageBoundaryTests
         }
     }
 
+    // Test kind: true external-boundary integration test. The native bridge
+    // passes non-ASCII POSIX paths as UTF-8 so directory fsync reaches it.
+    [Fact]
+    public void DirectoryFlushAcceptsANonAsciiPath()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows directory flush is a no-op at this seam; the existing
+            // seam test covers that host.
+            return;
+        }
+
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var directory = Path.Combine(root, "café-日志-é");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            // Act
+            var failure = Record.Exception(
+                () => LogStoreDurability.FsyncDirectory(directory, windows: false));
+
+            // Assert
+            Assert.Null(failure);
+            Assert.True(Directory.Exists(directory));
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: true external-boundary integration test. A failed native open
+    // surfaces the captured POSIX errno in the durability error.
+    [Fact]
+    public void DirectoryFlushReportsTheFailedOpenErrno()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows directory flush is a no-op at this seam; the existing
+            // seam test covers that host.
+            return;
+        }
+
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var missing = Path.Combine(root, "café-missing-日志");
+        try
+        {
+            // Act
+            var failure = Record.Exception(
+                () => LogStoreDurability.FsyncDirectory(missing, windows: false));
+
+            // Assert
+            var io = Assert.IsType<IOException>(failure);
+            Assert.Equal(
+                "could not open the log store directory for fsync (errno 2)",
+                io.Message);
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
     private static JsonlSegmentSink CreateSink(
         TestClock clock,
         LogStoreLayout layout,
