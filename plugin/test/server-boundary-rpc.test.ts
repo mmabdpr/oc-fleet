@@ -5188,6 +5188,64 @@ test("fleet_model_selections reports host-only override conflicts with row marke
     }
 })
 
+test("fleet_model_selections retains host-only unreadable override files when host routing cannot be resolved", async () => {
+    // Arrange
+    const hostReadError = { source_path: "/broken/opencode.jsonc", error: "permission denied" }
+    const scan = {
+        overrides: [SELECTIONS_PIN],
+        unreadable: [{ sourcePath: hostReadError.source_path, error: hostReadError.error }],
+    }
+    const engineView = {
+        roles: [{ role: "worker", model: "provider-x/worker-model", effort: "low", conflicts: [] }],
+        conflicts: [],
+        effort_levels: ["low"],
+        needs_recovery: false,
+    }
+    const h = await harness({ config: JSON.stringify({ agent_models: { worker: "bad" } }), overrides: scan })
+    try {
+        let overrideSamples = 0
+        h.deps.overrides = () => {
+            overrideSamples += 1
+            return scan
+        }
+        h.setEngine("model_selections", () => engineView)
+
+        // Act
+        const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { ...engineView, conflicts: [hostReadError] })
+        assert.equal(overrideSamples, 1)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_selections deduplicates duplicate host pins once globally and once on the role row", async () => {
+    // Arrange
+    const h = await harness({
+        config: ROUTED_CONFIG,
+        overrides: { overrides: [SELECTIONS_PIN, SELECTIONS_PIN], unreadable: [] },
+    })
+    try {
+        const engineView = { roles: [{ role: "worker" }], conflicts: [], effort_levels: ["low"], needs_recovery: false }
+        const hostConflict = { role: "worker", source_path: "/user/opencode.jsonc", model: "other/pinned" }
+        h.setEngine("model_selections", () => engineView)
+
+        // Act
+        const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), {
+            ...engineView,
+            roles: [{ role: "worker", conflicts: [hostConflict] }],
+            conflicts: [hostConflict],
+        })
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("fleet_model_selections merges mixed engine and host diagnostics without replacing engine values", async () => {
     // Arrange
     const engineWorkerConflict = {

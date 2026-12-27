@@ -82,6 +82,10 @@ Global-override conflicts are shown with their full explanation and source file
 in the menu title; a conflicted role carries the compact `· override` marker,
 and an override file that cannot be read is shown as
 `Could not read <file>: <error>` for that file instead of an override line.
+The server scans host override files once for each successful Settings read or
+save reply. When the host routing config cannot be resolved, unreadable override
+files are still reported as roleless diagnostics without marking any role row;
+duplicate host pins appear once globally and once on their matching role row.
 When recovery is needed the menu offers `Model differs` with the full recovery
 hint kept in the confirmation prompt. The view reports when the live Fleet loop
 needs recovery and offers a confirmation to run model recovery or a Fleet loop
@@ -122,7 +126,9 @@ successful recovery with action `noop` is informational and shows the engine
 restart uses the shared loop restart wording, for example "Loop restarted. New
 session ...".
 
-The Desktop GUI Settings menu lives in the shipped host-loaded GUI runtime, and
-the terminal board reaches the same flow through its `/fleet settings` command.
-Both surfaces send the same selection shape to the same validated engine
-operation.
+The Desktop GUI Settings menu uses the shared TypeScript Settings workflow:
+`plugin/src/psychoscript-settings.ts` binds the Desktop dialog, toast, and
+query/command bridge ports, and `plugin/gui/settings.generated.js` is its
+checked-in self-contained CommonJS copy. The terminal board reaches the same
+flow through its `/fleet settings` command. Both surfaces send the same
+selection shape to the same validated engine operation.

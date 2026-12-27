@@ -18,6 +18,7 @@ import { join, relative, resolve, sep } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import vm from "node:vm"
+import { checkPsychoscriptSettings, renderPsychoscriptSettings } from "../scripts/generate-psychoscript-settings.ts"
 
 // Boundary kind (R-0003): contract tests for the packaged Psychoscript plugin
 // and its exports. They assert the semantic packaging contract clients and the
@@ -144,6 +145,7 @@ test("the plugin folder contains only plugin.toml and plain developer JS modules
         "host.js",
         "init.js",
         "plugin.toml",
+        "settings.generated.js",
         "shell.js",
         "view.js",
     ])
@@ -169,6 +171,59 @@ test("every Psychoscript module is valid zero-build CommonJS source", () => {
 
     // Assert
     assert.equal(zeroBuild, true, problems.join("; "))
+})
+
+test("the packaged Settings CommonJS module exports the shared workflow and restart mapper", () => {
+    // Arrange
+    const source = readFileSync(join(guiRoot, "settings.generated.js"), "utf8")
+    const generatedModule = { exports: {} as Record<string, unknown> }
+    const load = vm.compileFunction(source, ["exports", "require", "module"], {
+        filename: "settings.generated.js",
+    })
+    const unexpectedRequire = (specifier: string): never => {
+        throw new Error(`generated Settings module required ${specifier}`)
+    }
+
+    // Act
+    load(generatedModule.exports, unexpectedRequire, generatedModule)
+
+    // Assert
+    assert.equal(typeof generatedModule.exports.runPsychoscriptSettings, "function")
+    assert.equal(typeof generatedModule.exports.settingsMenu, "function")
+    assert.equal(typeof generatedModule.exports.loopRestartToast, "function")
+})
+
+test("the checked-in Settings CommonJS module matches the TypeScript generator byte-for-byte", async () => {
+    // Arrange
+    const outputPath = join(guiRoot, "settings.generated.js")
+    const checkedIn = readFileSync(outputPath, "utf8")
+
+    // Act
+    const rendered = await renderPsychoscriptSettings()
+
+    // Assert
+    assert.equal(checkedIn, rendered)
+})
+
+test("the generator parity check rejects a stale copy without rewriting it", async () => {
+    // Arrange
+    const directory = mkdtempSync(join(tmpdir(), "oc-fleet-settings-parity-"))
+    const stale = join(directory, "settings.generated.js")
+    writeFileSync(stale, "stale generated copy\n")
+    try {
+        // Act
+        const error = await checkPsychoscriptSettings(stale).then(
+            () => undefined,
+            (reason: unknown) => reason,
+        )
+
+        // Assert
+        assert.ok(error instanceof Error)
+        assert.match(error.message, /out of date/)
+        assert.equal(readFileSync(stale, "utf8"), "stale generated copy\n")
+    } finally {
+        rmSync(directory, { recursive: true, force: true })
+    }
 })
 
 test("Psychoscript modules require only host packages or local packaged modules", () => {
@@ -214,12 +269,13 @@ test("the boundary manifest classifies every Psychoscript module exactly once", 
     assert.deepEqual(classified, modules)
     assert.deepEqual(overlap, [])
     assert.deepEqual(manifest.pureCore.filter((name) => name.startsWith("gui/")).sort(), [
-        "gui/board-controller.js",
-        "gui/board-model.js",
         "gui/bridge.js",
+        "gui/settings.generated.js",
         "gui/shell.js",
     ])
     assert.deepEqual(manifest.adapters.filter((name) => name.startsWith("gui/")).sort(), [
+        "gui/board-controller.js",
+        "gui/board-model.js",
         "gui/host.js",
         "gui/init.js",
         "gui/view.js",

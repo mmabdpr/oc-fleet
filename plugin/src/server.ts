@@ -1724,11 +1724,23 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
-    const withSelectionConflicts = (projectRoot: string, view: JsonObject): JsonObject => {
-        const report = withOverrideReport(projectRoot, {}) as {
-            conflicts?: Array<Record<string, unknown>>
+    // Settings diagnostics sample the host override scan once per successful
+    // engine reply. When local routing cannot be resolved only unreadable files
+    // are knowable, and they stay roleless so they never mark a role row.
+    const selectionHostConflicts = (projectRoot: string): Array<Record<string, unknown>> => {
+        const scan = deps.overrides(projectRoot)
+        const unreadable = scan.unreadable.map((file) => ({ source_path: file.sourcePath, error: file.error }))
+        let routing: AgentModelRouting
+        try {
+            routing = resolveRouting(projectRoot)
+        } catch {
+            return unreadable
         }
-        const hostConflicts = report.conflicts ?? []
+        return detectOverrides(routing, scan).conflicts.map((conflict) => ({ ...conflict }))
+    }
+
+    const withSelectionConflicts = (projectRoot: string, view: JsonObject): JsonObject => {
+        const hostConflicts = selectionHostConflicts(projectRoot)
         const engineConflicts = Array.isArray(view.conflicts) ? (view.conflicts as Array<Record<string, unknown>>) : []
         const conflictKey = (entry: Record<string, unknown>, enclosingRole?: unknown): string =>
             JSON.stringify([entry.role ?? enclosingRole ?? null, entry.source_path, entry.model, entry.error])
@@ -1743,12 +1755,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         const roles = (view.roles as Array<Record<string, unknown>>).map((row) => {
             const role = row.role as string
             const existing = Array.isArray(row.conflicts) ? (row.conflicts as Array<Record<string, unknown>>) : []
-            const additions = hostConflicts.filter(
-                (entry) =>
-                    typeof entry.role === "string" &&
-                    entry.role === role &&
-                    !existing.some((current) => conflictKey(current, role) === conflictKey(entry)),
-            )
+            const known = new Set(existing.map((current) => conflictKey(current, role)))
+            const additions: Array<Record<string, unknown>> = []
+            for (const entry of hostConflicts) {
+                if (typeof entry.role !== "string" || entry.role !== role) continue
+                const key = conflictKey(entry, role)
+                if (known.has(key)) continue
+                known.add(key)
+                additions.push(entry)
+            }
             return additions.length === 0 ? row : { ...row, conflicts: [...existing, ...additions] }
         })
         return { ...view, conflicts: merged, roles }

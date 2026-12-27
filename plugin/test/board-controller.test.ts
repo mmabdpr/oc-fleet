@@ -6183,19 +6183,67 @@ test("settingsMenu skips a cancelled effort choice", async () => {
     assert.equal(harness.calls.command.length, 0)
 })
 
-test("settingsMenu ignores unknown roles and fields", async () => {
+const SETTINGS_MENU_TITLE =
+    "Fleet settings\nGlobal override for architect (p/x-model) in global/opencode.jsonc is ignored; the fleet config wins.\nGlobal override for a role (unknown model) in an unknown file is ignored; the fleet config wins."
+
+test("settingsMenu reopens Settings for an unknown role without opening Change or saving", async () => {
     // Arrange
+    // Boundary kind (R-0003): Desktop collaboration test through the packaged
+    // module and recorded dialog and bridge ports.
     const harness = await readyHarness({
         queryResults: { model_selections: SETTINGS_VIEW },
-        selects: ["settings", "role:missing", "role:primary", "other", "role:primary", null, null],
+        selects: ["settings", "role:missing", null],
     })
 
     // Act
     await harness.controller.fleetActions()
 
     // Assert
-    assert.equal(harness.calls.command.length, 0)
-    assert.equal(harness.calls.selects.length, 7)
+    assert.deepEqual(
+        harness.calls.selects.map((select) => select.title),
+        ["Fleet actions", SETTINGS_MENU_TITLE, SETTINGS_MENU_TITLE],
+    )
+    assert.deepEqual(harness.calls.command, [])
+})
+
+test("settingsMenu reopens Settings for an unknown field without opening a value picker or saving", async () => {
+    // Arrange
+    // Boundary kind (R-0003): Desktop collaboration test through the packaged
+    // module and recorded dialog and bridge ports.
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "role:primary", "other", null, null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(
+        harness.calls.selects.map((select) => select.title),
+        ["Fleet actions", SETTINGS_MENU_TITLE, "Change", SETTINGS_MENU_TITLE],
+    )
+    assert.deepEqual(harness.calls.command, [])
+})
+
+test("settingsMenu reopens Settings after a cancelled Change picker without opening a value picker or saving", async () => {
+    // Arrange
+    // Boundary kind (R-0003): Desktop collaboration test through the packaged
+    // module and recorded dialog and bridge ports.
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "role:primary", null, null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(
+        harness.calls.selects.map((select) => select.title),
+        ["Fleet actions", SETTINGS_MENU_TITLE, "Change", SETTINGS_MENU_TITLE],
+    )
+    assert.deepEqual(harness.calls.command, [])
 })
 
 test("settingsMenu reports an engine rejection once in the reloaded title and reloads the unchanged view", async () => {

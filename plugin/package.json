@@ -36,7 +36,8 @@
     "test:e2e": "vitest run test/e2e",
     "test:visual": "node test/e2e/run-visual-regression.mjs",
     "test:visual:update": "node test/e2e/run-visual-regression.mjs --update",
-    "build:gui": "vite build"
+    "generate:gui": "node --experimental-strip-types scripts/generate-psychoscript-settings.ts",
+    "build:gui": "node --experimental-strip-types scripts/generate-psychoscript-settings.ts --check && vite build"
   },
   "allowScripts": {
     "bun": true,

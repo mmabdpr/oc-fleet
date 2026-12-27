@@ -329,7 +329,16 @@
     }
 
     const sources = new Map()
-    const names = ["init.js", "bridge.js", "board-controller.js", "board-model.js", "host.js", "shell.js", "view.js"]
+    const names = [
+        "init.js",
+        "bridge.js",
+        "board-controller.js",
+        "board-model.js",
+        "settings.generated.js",
+        "host.js",
+        "shell.js",
+        "view.js",
+    ]
     await Promise.all(
         names.map(async (name) => {
             const res = await fetch(`/plugin/${name}`)

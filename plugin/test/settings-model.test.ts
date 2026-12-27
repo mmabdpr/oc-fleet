@@ -15,6 +15,16 @@ import {
     type SettingsSelection,
     type SettingsView,
 } from "../src/settings-model.ts"
+import {
+    createPsychoscriptSettingsApi,
+    loopRestartToast as psychoscriptLoopRestartToast,
+    runPsychoscriptSettings,
+    type PsychoscriptAlertDialog,
+    type PsychoscriptConfirmDialog,
+    type PsychoscriptPromptDialog,
+    type PsychoscriptSelectDialog,
+    type PsychoscriptSettingsPorts,
+} from "../src/psychoscript-settings.ts"
 import type { ActionApi, SelectOption } from "../src/ui-actions.ts"
 
 const VIEW: SettingsView = {
@@ -823,4 +833,350 @@ test("recovery without a hint lists the entry without a description", async () =
     // Assert
     const recover = selects[0].options.find((option) => option.value === "recover")
     assert.equal(recover?.description, undefined)
+})
+
+type PsychoscriptDialogHandler = {
+    query?: (root: string, method: string, params?: Record<string, unknown>) => unknown
+    command?: (root: string, method: string, params?: Record<string, unknown>) => unknown
+    select?: (dialog: PsychoscriptSelectDialog) => string | null | undefined
+    prompt?: (dialog: PsychoscriptPromptDialog) => string | null | undefined
+    confirm?: (dialog: PsychoscriptConfirmDialog) => boolean
+    alert?: (dialog: PsychoscriptAlertDialog) => void
+}
+
+function recordingPsychoscriptPorts(handlers: PsychoscriptDialogHandler = {}) {
+    const calls = {
+        query: [] as Array<{ root: string; method: string; params?: Record<string, unknown> }>,
+        command: [] as Array<{ root: string; method: string; params?: Record<string, unknown> }>,
+        selects: [] as PsychoscriptSelectDialog[],
+        prompts: [] as PsychoscriptPromptDialog[],
+        confirms: [] as PsychoscriptConfirmDialog[],
+        alerts: [] as PsychoscriptAlertDialog[],
+        notify: [] as Array<{ text: string; variant?: string }>,
+    }
+    const ports: PsychoscriptSettingsPorts = {
+        root: "/workspace",
+        bridge: {
+            query: {
+                call(root, method, params) {
+                    calls.query.push({ root, method, params })
+                    return handlers.query ? handlers.query(root, method, params) : { result: {} }
+                },
+            },
+            command: {
+                call(root, method, params) {
+                    calls.command.push({ root, method, params })
+                    return handlers.command ? handlers.command(root, method, params) : { result: {} }
+                },
+            },
+        },
+        dialogs: {
+            select(dialog) {
+                calls.selects.push(dialog)
+                return handlers.select ? handlers.select(dialog) : null
+            },
+            prompt(dialog) {
+                calls.prompts.push(dialog)
+                return handlers.prompt ? handlers.prompt(dialog) : null
+            },
+            confirm(dialog) {
+                calls.confirms.push(dialog)
+                return handlers.confirm ? handlers.confirm(dialog) : false
+            },
+            alert(dialog) {
+                calls.alerts.push(dialog)
+                if (handlers.alert) handlers.alert(dialog)
+            },
+        },
+        notify(text, variant) {
+            calls.notify.push({ text, variant })
+        },
+    }
+    return { ports, calls }
+}
+
+test("the Desktop Settings adapter reads model selections through the query lane", async () => {
+    // Arrange
+    const view: SettingsView = { roles: [{ role: "worker", model: "p/a-model" }], effort_levels: ["low"] }
+    const { ports, calls } = recordingPsychoscriptPorts({ query: () => ({ result: view }) })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.call("model_selections")
+
+    // Assert
+    assert.deepEqual(calls.query, [{ root: "/workspace", method: "model_selections", params: {} }])
+    assert.equal(calls.command.length, 0)
+    assert.deepEqual(result, view)
+})
+
+test("the Desktop Settings adapter maps a null load envelope to an empty view", async () => {
+    // Arrange
+    const { ports, calls } = recordingPsychoscriptPorts({ query: () => null })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.call("model_selections")
+
+    // Assert
+    assert.deepEqual(calls.query, [{ root: "/workspace", method: "model_selections", params: {} }])
+    assert.deepEqual(result, {})
+})
+
+test("the Desktop Settings adapter saves selections through the command lane", async () => {
+    // Arrange
+    const saved: SettingsView = { roles: [{ role: "worker", model: "p/b-model" }] }
+    const selection = { models: { worker: "p/b-model" } }
+    const { ports, calls } = recordingPsychoscriptPorts({ command: () => ({ result: saved }) })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.call("set_model_selections", selection)
+
+    // Assert
+    assert.deepEqual(calls.command, [{ root: "/workspace", method: "set_model_selections", params: selection }])
+    assert.equal(calls.query.length, 0)
+    assert.deepEqual(result, saved)
+})
+
+test("the Desktop Settings adapter maps a malformed save envelope to an empty view", async () => {
+    // Arrange
+    const selection = { efforts: { primary: "low" } }
+    const { ports, calls } = recordingPsychoscriptPorts({ command: () => "malformed" })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.call("set_model_selections", selection)
+
+    // Assert
+    assert.deepEqual(calls.command, [{ root: "/workspace", method: "set_model_selections", params: selection }])
+    assert.deepEqual(result, {})
+})
+
+test("the Desktop Settings adapter recovers the loop through the command lane", async () => {
+    // Arrange
+    const reply = { ok: true, action: "noop", next_step: "Already configured." }
+    const { ports, calls } = recordingPsychoscriptPorts({ command: () => ({ result: reply }) })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.call("model_recover")
+
+    // Assert
+    assert.deepEqual(calls.command, [{ root: "/workspace", method: "model_recover", params: {} }])
+    assert.equal(calls.query.length, 0)
+    assert.deepEqual(result, reply)
+})
+
+test("the Desktop Settings adapter restarts the loop through the command lane", async () => {
+    // Arrange
+    const reply = { ok: true, action: "restarted", session: "ses_loop" }
+    const { ports, calls } = recordingPsychoscriptPorts({ command: () => ({ result: reply }) })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.call("loop_restart")
+
+    // Assert
+    assert.deepEqual(calls.command, [{ root: "/workspace", method: "loop_restart", params: {} }])
+    assert.equal(calls.query.length, 0)
+    assert.deepEqual(result, reply)
+})
+
+test("the Desktop Settings adapter rejects unsupported methods without calling either bridge lane", async () => {
+    // Arrange
+    const { ports, calls } = recordingPsychoscriptPorts()
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const error = await api.call("loop_tick").then(
+        () => undefined,
+        (reason: unknown) => reason,
+    )
+
+    // Assert
+    assert.ok(error instanceof Error)
+    assert.equal(error.message, "Unsupported Settings method: loop_tick")
+    assert.deepEqual(calls.query, [])
+    assert.deepEqual(calls.command, [])
+})
+
+test("the Desktop Settings adapter shows alerts through the dialog port", async () => {
+    // Arrange
+    const { ports, calls } = recordingPsychoscriptPorts()
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    await api.alert("Attachment", "Details")
+
+    // Assert
+    assert.deepEqual(calls.alerts, [{ title: "Attachment", body: "Details" }])
+})
+
+test("the Desktop Settings adapter maps a confirmed action label", async () => {
+    // Arrange
+    const { ports, calls } = recordingPsychoscriptPorts({ confirm: () => true })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.confirm("Loop recovery needed", "Apply?", { yes: "Recover", no: "Later" })
+
+    // Assert
+    assert.equal(result, true)
+    assert.deepEqual(calls.confirms, [{ title: "Loop recovery needed", body: "Apply?", confirmLabel: "Recover" }])
+})
+
+test("the Desktop Settings adapter maps a confirmation without a custom action label", async () => {
+    // Arrange
+    const { ports, calls } = recordingPsychoscriptPorts({ confirm: () => false })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.confirm("Restart loop", "Replace the live Fleet loop with a fresh one?")
+
+    // Assert
+    assert.equal(result, false)
+    assert.deepEqual(calls.confirms, [{ title: "Restart loop", body: "Replace the live Fleet loop with a fresh one?" }])
+    assert.equal(Object.hasOwn(calls.confirms[0] as object, "confirmLabel"), false)
+})
+
+test("the Desktop Settings adapter maps prompt defaults and a typed answer", async () => {
+    // Arrange
+    const { ports, calls } = recordingPsychoscriptPorts({ prompt: () => "  p/c-model  " })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.prompt("Model for primary", {
+        placeholder: "provider/model",
+        value: "p/a-model",
+    })
+
+    // Assert
+    assert.equal(result, "  p/c-model  ")
+    assert.deepEqual(calls.prompts, [
+        { title: "Model for primary", initial: "p/a-model", placeholder: "provider/model" },
+    ])
+})
+
+test("the Desktop Settings adapter maps a prompt without options and reports cancellation", async () => {
+    // Arrange
+    const { ports, calls } = recordingPsychoscriptPorts({ prompt: () => null })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.prompt("Model for scout")
+
+    // Assert
+    assert.equal(result, undefined)
+    assert.deepEqual(calls.prompts, [{ title: "Model for scout", initial: "" }])
+    assert.equal(Object.hasOwn(calls.prompts[0] as object, "placeholder"), false)
+})
+
+test("the Desktop Settings adapter maps select labels, descriptions, and the current value", async () => {
+    // Arrange
+    const { ports, calls } = recordingPsychoscriptPorts({ select: () => "p/a-model" })
+    const api = createPsychoscriptSettingsApi(ports)
+    const options: SelectOption<string>[] = [
+        { value: "p/a-model", title: "p/a-model" },
+        { value: "__other__", title: "Other model…", description: "Type a provider/model reference" },
+    ]
+
+    // Act
+    const result = await api.select("Model for primary", options, "p/a-model")
+
+    // Assert
+    assert.equal(result, "p/a-model")
+    assert.deepEqual(calls.selects, [
+        {
+            title: "Model for primary",
+            options: [
+                { value: "p/a-model", label: "p/a-model" },
+                { value: "__other__", label: "Other model…", description: "Type a provider/model reference" },
+            ],
+            value: "p/a-model",
+        },
+    ])
+})
+
+test("the Desktop Settings adapter maps a select without a current value and reports cancellation", async () => {
+    // Arrange
+    const { ports, calls } = recordingPsychoscriptPorts({ select: () => null })
+    const api = createPsychoscriptSettingsApi(ports)
+
+    // Act
+    const result = await api.select("Fleet settings", [{ value: "restart", title: "Restart Fleet loop" }])
+
+    // Assert
+    assert.equal(result, undefined)
+    assert.deepEqual(calls.selects, [
+        { title: "Fleet settings", options: [{ value: "restart", label: "Restart Fleet loop" }] },
+    ])
+    assert.equal(Object.hasOwn(calls.selects[0] as object, "value"), false)
+})
+
+const PSYCHOSCRIPT_TOAST_VARIANTS = [
+    { name: "success", variant: "success" as const, expected: "success" },
+    { name: "error", variant: "error" as const, expected: "error" },
+    { name: "info", variant: "info" as const, expected: "default" },
+    { name: "warning", variant: "warning" as const, expected: "default" },
+    { name: "missing", variant: undefined, expected: "default" },
+] as const
+
+for (const scenario of PSYCHOSCRIPT_TOAST_VARIANTS) {
+    test(`the Desktop Settings adapter maps the ${scenario.name} toast variant`, () => {
+        // Arrange
+        const { ports, calls } = recordingPsychoscriptPorts()
+        const api = createPsychoscriptSettingsApi(ports)
+
+        // Act
+        api.toast("Done", scenario.variant)
+
+        // Assert
+        assert.deepEqual(calls.notify, [{ text: "Done", variant: scenario.expected }])
+    })
+}
+
+test("runPsychoscriptSettings drives the shared menu through the Desktop host adapter", async () => {
+    // Arrange
+    const view: SettingsView = {
+        roles: [{ role: "worker", model: "p/a-model" }],
+        effort_levels: ["low"],
+    }
+    const { ports, calls } = recordingPsychoscriptPorts({
+        query: () => ({ result: view }),
+        select: () => null,
+    })
+
+    // Act
+    await runPsychoscriptSettings(ports)
+
+    // Assert
+    assert.deepEqual(calls.query, [{ root: "/workspace", method: "model_selections", params: {} }])
+    assert.deepEqual(
+        calls.selects.map((select) => select.title),
+        ["Fleet settings"],
+    )
+    assert.equal(calls.command.length, 0)
+})
+
+test("the Desktop Settings host maps a restart reply through the shared toast mapper", () => {
+    // Arrange
+    const reply = { ok: true, action: "restarted", session: "S-loop" }
+
+    // Act
+    const toast = psychoscriptLoopRestartToast(reply)
+
+    // Assert
+    assert.deepEqual(toast, { text: "Loop restarted. New session S-loop.", variant: "success" })
+})
+
+test("the Desktop Settings host maps a missing restart reply to an unknown failure", () => {
+    // Arrange
+    const reply = undefined
+
+    // Act
+    const toast = psychoscriptLoopRestartToast(reply)
+
+    // Assert
+    assert.deepEqual(toast, { text: "Loop restart failed: unknown error.", variant: "error" })
 })

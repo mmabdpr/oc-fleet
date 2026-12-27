@@ -11,6 +11,14 @@ const pluginRoot = path.resolve(path.dirname(modulePath), "..")
 const vitestReport = path.join(pluginRoot, "coverage/vitest/coverage-final.json")
 const nodeReport = path.join(pluginRoot, "coverage/node/coverage-final.json")
 const outputDir = path.join(pluginRoot, "coverage")
+// The checked-in CommonJS Settings module is emitted byte-for-byte from
+// src/psychoscript-settings.ts by scripts/generate-psychoscript-settings.ts.
+// Its source is enforced at 100%; the deterministic emitted copy is excluded
+// only from the denominator so it is not double-counted as hand-written code.
+const generatedSettingsCopy = path.join(pluginRoot, "gui", "settings.generated.js")
+function isGeneratedSettingsCopy(file) {
+    return path.resolve(file) === generatedSettingsCopy
+}
 // Hand-written test-harness tooling (the UI execution guard and its runtime
 // attestation module) and the isolation channel modules live under test/ and
 // are enforced by `npm run test:guard:coverage`, which applies the same 100%
@@ -73,7 +81,10 @@ function collectSourceFiles(sourceDirs) {
     for (const dir of dirs) {
         found.push(...sourceFiles(dir))
     }
-    return found.map((file) => path.resolve(file)).sort()
+    return found
+        .map((file) => path.resolve(file))
+        .filter((file) => !isGeneratedSettingsCopy(file))
+        .sort()
 }
 
 function isNoRuntimeEffect(statement) {
@@ -148,6 +159,7 @@ export function mergeCoverageReports(vitestReportData, nodeReportData, sourceDir
     const nodeFiles = new Set(node.files())
     const files = new Set([...vitestFiles, ...nodeFiles])
     for (const file of files) {
+        if (isGeneratedSettingsCopy(file)) continue
         const vitestFile = vitestFiles.has(file) ? vitest.fileCoverageFor(file) : undefined
         const nodeFile = nodeFiles.has(file) ? node.fileCoverageFor(file) : undefined
         if (vitestFile && nodeFile) {
@@ -200,7 +212,7 @@ export function unexpectedMergedFiles(coverageMap, sourceDirs) {
     const allowed = new Set(collectSourceFiles(sourceDirs))
     return coverageMap
         .files()
-        .filter((file) => !allowed.has(path.resolve(file)))
+        .filter((file) => !allowed.has(path.resolve(file)) && !isGeneratedSettingsCopy(file))
         .sort()
 }
 

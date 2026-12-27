@@ -1,4 +1,7 @@
-/* global module */
+/* eslint-disable @typescript-eslint/no-require-imports -- Psychoscript modules are zero-build CommonJS */
+/* global module, require */
+
+const { runPsychoscriptSettings } = require("./settings.generated")
 
 // Engine "no board here" answers, matched exactly so an unrelated failure
 // (for example a missing backup file) is never hidden behind the empty state.
@@ -18,8 +21,6 @@ const REQUIRED_PORTS = [
 const PLACEHOLDER = "—"
 const CANCELLED = { cancelled: true }
 const SYNC_MAPPING_KEYS = ["backlog", "ready", "doing", "review", "blocked", "done"]
-const EFFORT_ROLES = ["primary", "secondary", "fallback", "architect"]
-const OTHER_MODEL = "__other__"
 const DEFAULT_SYNC_MAPPING = {
     backlog: "Todo",
     ready: "Todo",
@@ -1641,195 +1642,16 @@ function createBoardController(ports) {
         return syncMenu()
     }
 
-    function deriveSettings(source) {
-        const roles = (Array.isArray(source.roles) ? source.roles : []).map((item) => ({
-            role: item.role,
-            model: item.model ?? null,
-            effort: item.effort ?? null,
-            supportsEffort: EFFORT_ROLES.includes(item.role),
-            conflicted: Array.isArray(item.conflicts) && item.conflicts.length > 0,
-        }))
-        const modelOptions = []
-        for (const role of roles) {
-            if (role.model && !modelOptions.includes(role.model)) modelOptions.push(role.model)
-        }
-        modelOptions.sort()
-        return {
-            roles,
-            conflicts: Array.isArray(source.conflicts) ? source.conflicts : [],
-            effortLevels: Array.isArray(source.effort_levels) ? source.effort_levels : [],
-            modelOptions,
-            needsRecovery: source.needs_recovery === true,
-            recoveryHint: source.recovery_hint ?? null,
-        }
-    }
-
-    function settingsRoleLabel(role) {
-        const effort = role.supportsEffort ? ` · effort ${role.effort ?? "default"}` : ""
-        return `${role.role}: ${role.model ?? "unset"}${effort}${role.conflicted ? " · override" : ""}`
-    }
-
-    function settingsConflictLines(state) {
-        return state.conflicts.map((conflict) => {
-            const file = conflict.source_path ?? "an unknown file"
-            if (typeof conflict.error === "string") return `Could not read ${file}: ${conflict.error}`
-            return `Global override for ${conflict.role ?? "a role"} (${conflict.model ?? "unknown model"}) in ${file} is ignored; the fleet config wins.`
-        })
-    }
-
-    function settingsReply(value) {
-        return typeof value === "object" && value !== null ? value : undefined
-    }
-
-    function settingsFailure(label, reply) {
-        const record = reply ?? {}
-        const error = typeof record.error === "string" ? record.error : ""
-        const action = typeof record.action === "string" ? record.action : ""
-        const detail = error || action || "unknown error"
-        const nextStep = typeof record.next_step === "string" ? record.next_step : ""
-        const next = nextStep ? ` ${nextStep}` : ""
-        return `${label}: ${detail}.${next}`
-    }
-
-    async function offerRecovery(root, hint) {
-        const apply = await ports.dialogs.confirm({
-            title: "Loop recovery needed",
-            body: `${hint ?? "The live Fleet loop does not use the configured model."}\n\nApply the configured models now?`,
-            confirmLabel: "Recover",
-        })
-        if (apply !== true) return
-        try {
-            const response = await ports.bridge.command.call(root, "model_recover", {})
-            const reply = settingsReply(response?.result)
-            if (!reply || reply.ok !== true) {
-                ports.notify(settingsFailure("Loop recovery failed", reply), "error")
-                return
-            }
-            if (reply.action === "noop") {
-                ports.notify(
-                    typeof reply.next_step === "string" && reply.next_step
-                        ? reply.next_step
-                        : "No loop recovery needed.",
-                    "default",
-                )
-                return
-            }
-            if (reply.action === "no-live-session") {
-                ports.notify(
-                    typeof reply.next_step === "string" && reply.next_step ? reply.next_step : "No live Fleet loop.",
-                    "default",
-                )
-                return
-            }
-            ports.notify("Loop recovered", "success")
-        } catch (error) {
-            ports.notify(`Loop recovery failed: ${message(error)}`, "error")
-        }
-    }
-
-    async function saveSelection(root, selection) {
-        try {
-            const response = await ports.bridge.command.call(root, "set_model_selections", selection)
-            const saved = deriveSettings(response.result || {})
-            ports.notify("Settings saved", "success")
-            if (saved.needsRecovery) await offerRecovery(root, saved.recoveryHint)
-            return null
-        } catch (error) {
-            const failure = `Settings not saved: ${message(error)}`
-            ports.notify(failure, "error")
-            return failure
-        }
-    }
-
     async function settingsMenu() {
         const root = requireRoot()
         if (!root) return snapshot()
-        let notice = null
-        for (;;) {
-            let state
-            try {
-                const response = await ports.bridge.query.call(root, "model_selections", {})
-                state = deriveSettings(response.result || {})
-            } catch (error) {
-                ports.notify(`Settings unavailable: ${message(error)}`, "error")
-                return snapshot()
-            }
-            const options = [
-                ...state.roles.map((role) => ({ value: `role:${role.role}`, label: settingsRoleLabel(role) })),
-                ...(state.needsRecovery ? [{ value: "recover", label: "Model differs" }] : []),
-                { value: "restart", label: "Restart Fleet loop" },
-            ]
-            const titleLines = ["Fleet settings", ...(notice ? [notice] : []), ...settingsConflictLines(state)]
-            const choice = await ports.dialogs.select({
-                title: titleLines.join("\n"),
-                options,
-            })
-            if (typeof choice !== "string") return snapshot()
-            if (choice === "recover") {
-                await offerRecovery(root, state.recoveryHint)
-                continue
-            }
-            if (choice === "restart") {
-                const confirmed = await ports.dialogs.confirm({
-                    title: "Restart loop",
-                    body: "Replace the live Fleet loop with a fresh one?",
-                })
-                if (confirmed !== true) continue
-                try {
-                    const response = await ports.bridge.command.call(root, "loop_restart", {})
-                    const reply = settingsReply(response?.result)
-                    if (!reply || reply.ok !== true) {
-                        ports.notify(settingsFailure("Loop restart failed", reply), "error")
-                        continue
-                    }
-                    const toast = loopRestartToast(reply)
-                    ports.notify(toast.text, toast.variant)
-                } catch (error) {
-                    ports.notify(`Loop restart failed: ${message(error)}`, "error")
-                }
-                continue
-            }
-            const role = state.roles.find((item) => `role:${item.role}` === choice)
-            if (!role) continue
-            const field = role.supportsEffort
-                ? await ports.dialogs.select({
-                      title: "Change",
-                      options: [
-                          { value: "model", label: "Model" },
-                          { value: "effort", label: "Effort" },
-                      ],
-                  })
-                : "model"
-            if (field === "model") {
-                const choice = await ports.dialogs.select({
-                    title: `Model for ${role.role}`,
-                    options: [
-                        ...state.modelOptions.map((value) => ({ value, label: value })),
-                        { value: OTHER_MODEL, label: "Other model…", description: "Type a provider/model reference" },
-                    ],
-                    value: role.model ?? undefined,
-                })
-                let model = choice
-                if (choice === OTHER_MODEL) {
-                    const typed = await ports.dialogs.prompt({
-                        title: `Model for ${role.role}`,
-                        placeholder: "provider/model",
-                        initial: role.model ?? "",
-                    })
-                    model = typeof typed === "string" ? typed.trim() : undefined
-                }
-                if (model) notice = await saveSelection(root, { models: { [role.role]: model } })
-            } else if (field === "effort") {
-                const choice = await ports.dialogs.select({
-                    title: `Effort for ${role.role}`,
-                    options: state.effortLevels.map((value) => ({ value, label: value })),
-                    value: role.effort ?? undefined,
-                })
-                if (typeof choice === "string") {
-                    notice = await saveSelection(root, { efforts: { [role.role]: choice } })
-                }
-            }
-        }
+        await runPsychoscriptSettings({
+            root,
+            bridge: ports.bridge,
+            dialogs: ports.dialogs,
+            notify: ports.notify,
+        })
+        return snapshot()
     }
 
     function openLoop() {
