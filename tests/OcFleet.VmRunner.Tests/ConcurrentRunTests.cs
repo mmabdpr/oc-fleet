@@ -184,76 +184,6 @@ public sealed class ConcurrentRunTests
         Assert.Empty(observer.Driver.Executes);
     }
 
-    // Test kind: true external-boundary guardrail; check reports an old runner's run as active
-    // while that runner holds the old VM-global lock and exits 0.
-    [Fact]
-    public void CheckReportsALegacyActiveRunWhileTheOldGlobalLockIsHeld()
-    {
-        // Arrange
-        using var locks = new TestWorkspace();
-        var gate = new FileRunLock(locks.Root);
-        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
-        File.WriteAllText(marker, RunA);
-        using var legacy = new FileStream(
-            locks.PathFor($"vm-{SelectedId}.lock"),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
-        var observer = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
-        observer.Driver.State = VmPowerState.Running;
-        VmRunnerService service = observer.Build();
-
-        // Act
-        var exit = service.Check(observer.Root);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.Equal(["check", "verify-isolation"], observer.Driver.Operations);
-        Assert.Empty(observer.Driver.Executes);
-        Assert.Contains($"active run {RunA}", observer.Output.ToString(), StringComparison.Ordinal);
-        Assert.True(File.Exists(marker));
-        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
-        Assert.Equal(RunA, candidate.RunId);
-        Assert.True(candidate.Legacy);
-        Assert.True(candidate.Active);
-    }
-
-    // Test kind: true external-boundary guardrail; recover sends no stop or cleanup for an old
-    // runner's run while that runner holds the old VM-global lock and exits 0.
-    [Fact]
-    public void RecoverLeavesALegacyActiveRunUntouchedWhileTheOldGlobalLockIsHeld()
-    {
-        // Arrange
-        using var locks = new TestWorkspace();
-        var gate = new FileRunLock(locks.Root);
-        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
-        File.WriteAllText(marker, RunA);
-        using var legacy = new FileStream(
-            locks.PathFor($"vm-{SelectedId}.lock"),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
-        var observer = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
-        observer.Driver.State = VmPowerState.Running;
-        VmRunnerService service = observer.Build();
-
-        // Act
-        var exit = service.Recover(observer.Root);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.Equal(["check", "verify-isolation"], observer.Driver.Operations);
-        Assert.Empty(observer.Driver.Executes);
-        Assert.Contains("left untouched", observer.Output.ToString(), StringComparison.Ordinal);
-        Assert.True(File.Exists(marker));
-        Assert.True(legacy.CanRead);
-        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
-        Assert.True(candidate.Legacy);
-        Assert.True(candidate.Active);
-        AuditRecord record = Assert.Single(observer.Audit.Records, item => item.Action == RecoveryActions.ActiveSkip);
-        Assert.Contains(RunA, record.Output, StringComparison.Ordinal);
-    }
-
     // Test kind: true external-boundary guardrail; a finishing run holds the per-VM power gate
     // across its stop check and stop, so a concurrent start cannot see the VM as running and then
     // be stopped underneath.
@@ -341,52 +271,6 @@ public sealed class ConcurrentRunTests
         Assert.Equal(["first-stop", "second-query-state", "second-start"], events);
         Assert.Contains("stop", first.Driver.Operations);
         Assert.Contains("start", second.Driver.Operations);
-    }
-
-    // Test kind: collaboration guardrail; a run that finishes while an old runner's run still
-    // holds the old VM-global lock clears only its own record and guest state, never stops the
-    // shared VM, and leaves the legacy marker and lock untouched.
-    [Fact]
-    public void RunLeavesALegacyActiveRunAndItsVmUntouchedWhileTheOldGlobalLockIsHeld()
-    {
-        // Arrange
-        using var locks = new TestWorkspace();
-        using var workspace = new TestWorkspace();
-        using var artifacts = new TestWorkspace();
-        var gate = new FileRunLock(locks.Root);
-        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
-        File.WriteAllText(marker, RunA);
-        using var legacy = new FileStream(
-            locks.PathFor($"vm-{SelectedId}.lock"),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
-        var fixture = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
-        fixture.RunIds.Value = RunB;
-        fixture.Driver.State = VmPowerState.Running;
-        VmRunnerService service = fixture.Build();
-        VmRunRequest request = fixture.Request(skipSetup: true) with
-        {
-            Workspace = workspace.Root,
-            ArtifactsRoot = artifacts.Root,
-        };
-
-        // Act
-        var exit = service.Run(request);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.DoesNotContain("stop", fixture.Driver.Operations);
-        Assert.DoesNotContain(
-            fixture.Driver.Executes,
-            command => command.Arguments.Any(argument => argument.Contains(RunA, StringComparison.Ordinal)));
-        Assert.True(File.Exists(marker));
-        Assert.True(legacy.CanRead);
-        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
-        Assert.Equal(RunA, candidate.RunId);
-        Assert.True(candidate.Legacy);
-        Assert.True(candidate.Active);
-        Assert.Equal([], Directory.GetFiles(locks.PathFor($"vm-{SelectedId}"), "run-*.lock"));
     }
 
     private static void WaitOrThrow(ManualResetEventSlim signal, string description, TimeSpan? timeout = null)

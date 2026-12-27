@@ -74,9 +74,9 @@ internal interface IVmDriver
 
 /// <summary>
 /// One run ownership record for a VM. Active means another holder currently has the record
-/// exclusively open; a legacy record is the old single-run unsafe marker.
+/// exclusively open.
 /// </summary>
-internal sealed record RunCandidate(string RunId, bool Legacy, bool Active);
+internal sealed record RunCandidate(string RunId, bool Active);
 
 internal interface IRunLease : IDisposable
 {
