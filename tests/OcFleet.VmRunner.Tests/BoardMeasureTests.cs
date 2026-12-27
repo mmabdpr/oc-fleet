@@ -19,6 +19,7 @@ public sealed class BoardMeasureTests
         public bool CreateApp { get; set; } = true;
         public bool InvalidSample { get; set; }
         public bool TimeoutProcess { get; set; }
+        public string? ProcStat { get; set; }
         private int _psCalls;
 
         public MeasureFixture()
@@ -42,6 +43,13 @@ public sealed class BoardMeasureTests
 
         private ProcessResult HandleRun(ProcessRequest request)
         {
+            if (request.FileName == "cat")
+            {
+                return ProcStat is null
+                    ? new ProcessResult(1, [], Encoding.UTF8.GetBytes("cat: process stat unavailable"))
+                    : new ProcessResult(0, Encoding.UTF8.GetBytes(ProcStat), []);
+            }
+
             if (request.FileName == "ps")
             {
                 _psCalls++;
@@ -268,6 +276,60 @@ public sealed class BoardMeasureTests
         Assert.Contains("timed out waiting for the native host", error.Message, StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test for Linux process CPU sampling.
+    [Fact]
+    public void MeasureUsesLinuxProcStatCpuSecondsForSampling()
+    {
+        // Arrange
+        using var fixture = new MeasureFixture
+        {
+            ProcStat = "4242 (BoardPrototype) S 1 2 3 4 5 6 7 8 9 10 150 0 0 0",
+        };
+        BoardMeasure measure = fixture.Build();
+
+        // Act
+        var exit = measure.Run(fixture.OutputPath, startupRuns: 1);
+
+        // Assert
+        Assert.Equal(0, exit);
+        using var report = JsonDocument.Parse(File.ReadAllText(fixture.OutputPath));
+        Assert.Equal(0.0, report.RootElement.GetProperty("idle").GetProperty("cpuAveragePercent").GetDouble());
+        Assert.Equal(0.0, report.RootElement.GetProperty("activeRefresh").GetProperty("cpuAveragePercent").GetDouble());
+    }
+
+    // Test kind: collaboration test for process CPU sampling fallback.
+    [Fact]
+    public void MeasureFallsBackToPsCpuTimeWhenProcStatIsUnavailable()
+    {
+        // Arrange
+        using var fixture = new MeasureFixture();
+        BoardMeasure measure = fixture.Build();
+
+        // Act
+        var exit = measure.Run(fixture.OutputPath, startupRuns: 1);
+
+        // Assert
+        Assert.Equal(0, exit);
+        using var report = JsonDocument.Parse(File.ReadAllText(fixture.OutputPath));
+        Assert.Equal(100.0, report.RootElement.GetProperty("idle").GetProperty("cpuAveragePercent").GetDouble());
+        Assert.Equal(0.0, report.RootElement.GetProperty("activeRefresh").GetProperty("cpuAveragePercent").GetDouble());
+    }
+
+    // Test kind: state-based unit test for malformed process stat input.
+    [Fact]
+    public void MeasureFailsWhenProcessStatCannotBeParsed()
+    {
+        // Arrange
+        using var fixture = new MeasureFixture { ProcStat = "not a stat line" };
+        BoardMeasure measure = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
+
+        // Assert
+        Assert.Contains("cannot parse process stat", error.Message, StringComparison.Ordinal);
+    }
+
     // Test kind: state-based unit test for CPU time parsing.
     [Theory]
     [InlineData("00:00:01", 1.0)]
@@ -294,6 +356,35 @@ public sealed class BoardMeasureTests
 
         // Assert
         Assert.Contains("cannot parse CPU time", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for Linux process stat CPU time parsing.
+    [Theory]
+    [InlineData("4242 (BoardPrototype) S 1 2 3 4 5 6 7 8 9 10 45 22 0 0", 0.67)]
+    [InlineData("7 (name (with) parens) R 1 2 3 4 5 6 7 8 9 10 1 2 100 200", 0.03)]
+    public void MeasureParsesProcStatCpuTime(string stat, double expected)
+    {
+        // Act
+        var parsed = BoardMeasure.ParseProcStatCpuSeconds(stat);
+
+        // Assert
+        Assert.Equal(expected, parsed, 3);
+    }
+
+    // Test kind: state-based unit test for invalid process stat formats.
+    [Theory]
+    [InlineData("42 no closing paren")]
+    [InlineData("42 (x)")]
+    [InlineData("42 (x) S 1 2")]
+    [InlineData("42 (x) S 1 2 3 4 5 6 7 8 9 10 x 22")]
+    [InlineData("42 (x) S 1 2 3 4 5 6 7 8 9 10 45 y")]
+    public void MeasureRejectsInvalidProcStatCpuTime(string stat)
+    {
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => BoardMeasure.ParseProcStatCpuSeconds(stat));
+
+        // Assert
+        Assert.Contains("cannot parse process stat", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test for host runtime identifiers.

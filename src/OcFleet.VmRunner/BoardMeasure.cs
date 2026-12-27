@@ -248,11 +248,7 @@ internal sealed class BoardMeasure(
         for (var index = 0; index < SampleCount; index++)
         {
             launcher.Sleep(200);
-            ProcessResult result = commands.Run(
-                ["ps", "-o", "rss=,%cpu=,time=", "-p", handle.Id.ToString(CultureInfo.InvariantCulture)],
-                repoRoot,
-                label: "sample native host");
-            samples.Add(ParseProcessSample(result.StdOut));
+            samples.Add(ReadProcessSample(handle.Id));
         }
 
         var elapsedSeconds = Math.Max(0.001, (launcher.Now - sampleStart).TotalSeconds);
@@ -274,7 +270,34 @@ internal sealed class BoardMeasure(
 
     private sealed record ProcessSample(double RssKb, double CpuPercent, double CpuSeconds);
 
-    private static ProcessSample ParseProcessSample(string output)
+    private ProcessSample ReadProcessSample(int processId)
+    {
+        ProcessResult result = commands.Run(
+            ["ps", "-o", "rss=,%cpu=,time=", "-p", processId.ToString(CultureInfo.InvariantCulture)],
+            repoRoot,
+            label: "sample native host");
+        return ParseProcessSample(result.StdOut, ReadProcCpuSeconds(processId));
+    }
+
+    private double? ReadProcCpuSeconds(int processId)
+    {
+        ProcessResult result;
+        try
+        {
+            result = commands.Run(
+                ["cat", $"/proc/{processId.ToString(CultureInfo.InvariantCulture)}/stat"],
+                repoRoot,
+                label: "sample process stat");
+        }
+        catch (BoardException)
+        {
+            return null;
+        }
+
+        return ParseProcStatCpuSeconds(result.StdOut);
+    }
+
+    private static ProcessSample ParseProcessSample(string output, double? procCpuSeconds)
     {
         var fields = output.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (fields.Length < 3
@@ -284,7 +307,26 @@ internal sealed class BoardMeasure(
             throw new BoardException($"cannot parse process sample: {output.Trim()}");
         }
 
-        return new ProcessSample(rss, cpu, ParseCpuSeconds(fields[2]));
+        return new ProcessSample(rss, cpu, procCpuSeconds ?? ParseCpuSeconds(fields[2]));
+    }
+
+    internal static double ParseProcStatCpuSeconds(string stat)
+    {
+        var closeParen = stat.LastIndexOf(')');
+        if (closeParen < 0 || closeParen + 1 >= stat.Length)
+        {
+            throw new BoardException($"cannot parse process stat '{stat}'");
+        }
+
+        var fields = stat[(closeParen + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (fields.Length < 13
+            || !long.TryParse(fields[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out var userTicks)
+            || !long.TryParse(fields[12], NumberStyles.Integer, CultureInfo.InvariantCulture, out var systemTicks))
+        {
+            throw new BoardException($"cannot parse process stat '{stat}'");
+        }
+
+        return (userTicks + systemTicks) / 100.0;
     }
 
     internal static double ParseCpuSeconds(string value)
