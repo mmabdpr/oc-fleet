@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Add Restart loop action to the active board toolbar across sidebar popup and Inbox, accent the TUI restart control and show /fleet restart-loop footer hint, add TUI Inbox home-route baseline, and keep all four semantic risk token guards; Settings view baselines for GUI/TUI effective role models, compact override markers, conflict details, and recovery option; GUI screenshots refreshed after rebase for Workspace context naming and board card layout, and TUI frames refreshed for fixed monospace glyph cells plus the /fleet settings help entry",
+  "note": "Reviewed Settings view baselines for GUI side, popup, and Inbox and TUI settings panel/popup plus /fleet settings help entry; refreshed Settings GUI/TUI baselines include the Restart loop toolbar action and /fleet restart-loop footer hint while retaining role dropdowns, override markers, conflict details, and recovery coverage.",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -41,15 +41,15 @@
     },
     {
       "path": "gui/gui-settings-inbox.json",
-      "sha256": "ec6862353e04587a6b0e39f7ce1ef18d1de2c8fba083e432f1f084a278fd4a63"
+      "sha256": "0c0386c52fc975e08cf4c5987428a324260487c9cf54499f05c5d93de8fe3d1b"
     },
     {
       "path": "gui/gui-settings-popup.json",
-      "sha256": "313102b691d2e21d5c7c5ecf39a296b214eeeaec6e4d65f7b862d1c0069c1a96"
+      "sha256": "5dc7e291d1e845aaa59372da005925cd18d622f6bd5bcd00ce6a18e7280c4bc2"
     },
     {
       "path": "gui/gui-settings-side.json",
-      "sha256": "24319e7276bfa586cde2f7f631a9ce8d27b6815096733aa7ae3f5b09154af846"
+      "sha256": "d7e748c5d827df75f6d8ee53c4dae2a2df336ef391001cfe53632864a30b330e"
     },
     {
       "path": "gui/gui-side-blocked.json",
@@ -121,11 +121,11 @@
     },
     {
       "path": "screenshots/gui/gui-settings-inbox.png",
-      "sha256": "eacc1f10fe4ae2711133f3acecc300b165ed78d76369c7c77adba82d34806ce7"
+      "sha256": "bdfbeba1996a1091a3529360421db77e9c0991ed0a6d4a4acfe9a2faabf64323"
     },
     {
       "path": "screenshots/gui/gui-settings-popup.png",
-      "sha256": "ebee5616ac1e4080b8a1c074c267790df27958ca6657e4e67750d1b05a8de691"
+      "sha256": "5c6d44500e911171606383b4fc9dee865b4b8daa0a3ddc45d83400f57caeadc8"
     },
     {
       "path": "screenshots/gui/gui-settings-side.png",
@@ -221,7 +221,7 @@
     },
     {
       "path": "screenshots/tui/tui-settings-popup.svg",
-      "sha256": "be62f435325eac484817495bfce434f2b4f50f1a75878ca58d26457465c82168"
+      "sha256": "659e268583e5bb62f8552855db0e907002b6648d0235c2c42d0d9fc0128669e5"
     },
     {
       "path": "screenshots/tui/tui-sort-dialog.svg",
@@ -293,7 +293,7 @@
     },
     {
       "path": "tui/tui-settings-popup.txt",
-      "sha256": "c89dfefb43c07986cb71c9b2dcba2ca943f36283cabdc6e1538350088a339924"
+      "sha256": "f75c726d68fd1b64e17208588ad7fa98a127820793262266d644f689e70b0af2"
     },
     {
       "path": "tui/tui-sort-dialog.txt",
