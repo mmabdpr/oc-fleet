@@ -511,22 +511,11 @@ public sealed class InstalledPanelCheckTests
                 return Tools;
             }
 
-            if (script.Contains("ps -eo", StringComparison.Ordinal))
-            {
-                return HandleLegacyTeardown(request);
-            }
-
             if (script.Contains("kill -", StringComparison.Ordinal))
             {
                 return HandleSignal(request);
             }
 
-            return Success();
-        }
-
-        private ProcessResult HandleLegacyTeardown(ProcessRequest request)
-        {
-            ApplyTeardownSideEffects(request);
             return Success();
         }
 
