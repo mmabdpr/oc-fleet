@@ -1232,6 +1232,34 @@ unitCases(
                 blocked: "",
             },
         },
+        {
+            name: "renders the test-first phase ahead of the owner and keeps the blocked reason",
+            input: task("T-0010", { owner: "worker", tdd_phase: "green", status: "blocked", blocked_reason: "gate" }),
+            expected: {
+                id: "T-0010",
+                title: "Task T-0010",
+                size: "M",
+                risk: "standard",
+                priority: "P2",
+                riskColor: "var(--text-link, #4da3ff)",
+                flags: "TDD green · worker",
+                blocked: "Blocked: gate",
+            },
+        },
+        {
+            name: "omits the test-first phase when none",
+            input: task("T-0011", { tdd_phase: "none" }),
+            expected: {
+                id: "T-0011",
+                title: "Task T-0011",
+                size: "M",
+                risk: "standard",
+                priority: "P2",
+                riskColor: "var(--text-link, #4da3ff)",
+                flags: "",
+                blocked: "",
+            },
+        },
     ],
 )
 
@@ -3852,4 +3880,36 @@ test("cardTagLine matches the shared chip line for a tagged task", () => {
 
     // Assert
     assert.equal(actual, sharedTagChipLine(tags, 32))
+})
+
+test("cardModel projects a frozen task without mutating it", () => {
+    // Arrange
+    const frozen = Object.freeze(task("T-0700", { tdd_phase: "green", owner: "worker", tags: ["ui"] }))
+    const before = JSON.stringify(frozen)
+
+    // Act
+    const card = model.cardModel(frozen)
+
+    // Assert
+    assert.equal(card.flags, "TDD green · worker")
+    assert.equal(card.tagLine, "#ui")
+    assert.equal(JSON.stringify(frozen), before)
+})
+
+test("cardModel omits unknown test-first phases while keeping a skipped label", () => {
+    // Arrange
+    const unknown = task("T-0701", { tdd_phase: "refactor" })
+    const skipped = task("T-0702", { tdd_phase: "skipped", status: "cancelled", blocked_reason: "duplicate" })
+
+    // Act
+    const cards = [model.cardModel(unknown), model.cardModel(skipped)]
+
+    // Assert
+    assert.deepEqual(
+        cards.map((card) => [card.flags, card.blocked]),
+        [
+            ["", ""],
+            ["TDD skipped", "Cancelled: duplicate"],
+        ],
+    )
 })

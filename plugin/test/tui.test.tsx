@@ -970,6 +970,33 @@ describe("TUI board shell (state-based render tests)", () => {
         }
     })
 
+    it("renders the test-first phase on its own row for a crowded card", async () => {
+        // Arrange
+        const harness = createHarness()
+        const crowded = makeTask({
+            id: "T-0700",
+            title: "Crowded phase",
+            status: "ready",
+            owner: "worker",
+            tdd_phase: "red",
+            blocked_reason: "gate",
+            delivery: { pull_request_number: 12 },
+        })
+        wireFullBoard(harness, { tasks: [crowded] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            const body = text(mounted.container)
+
+            // Assert
+            expect(body).toContain("TDD red")
+            expect(body).toContain("blocked: gate · PR #12")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("moves the board selection down with the board.down command", async () => {
         // Arrange
         const harness = createHarness()
@@ -987,7 +1014,7 @@ describe("TUI board shell (state-based render tests)", () => {
             expect(findByText(mounted.container, "T-0300  Ready work").parentElement?.getAttribute("bordercolor")).toBe(
                 "#888888",
             )
-            expect(text(mounted.container)).toContain("owner worker · deps 1")
+            expect(text(mounted.container)).toContain("PR #9 · owner worker")
         } finally {
             mounted.dispose()
         }

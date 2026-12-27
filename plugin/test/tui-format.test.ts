@@ -19,6 +19,7 @@ import {
     sparkline,
     statusTone,
     taskFlags,
+    tddPhaseLabel,
     taskMatches,
     tagsMatch,
     truncate,
@@ -408,4 +409,73 @@ test("tui-format stays free of host and RPC imports", async () => {
     const source = await readFile(new URL("../src/tui-format.ts", import.meta.url), "utf8")
 
     assert.deepEqual(source.match(/^import .*$/gm), ['import type { BoardTask, Delivery } from "./tui-types"'])
+})
+
+test("tdd phase label names red, green, and skipped phases", () => {
+    // Arrange
+    const phases = ["red", "green", "skipped"]
+
+    // Act
+    const labels = phases.map((phase) => tddPhaseLabel({ tdd_phase: phase }))
+
+    // Assert
+    assert.deepEqual(labels, ["TDD red", "TDD green", "TDD skipped"])
+})
+
+test("tdd phase label is empty for none, absent, and unknown phases", () => {
+    // Arrange
+    const inputs = [{ tdd_phase: "none" }, {}, { tdd_phase: "" }, { tdd_phase: "refactor" }]
+
+    // Act
+    const labels = inputs.map((input) => tddPhaseLabel(input))
+
+    // Assert
+    assert.deepEqual(labels, ["", "", "", ""])
+})
+
+test("tdd phase label reads a frozen task without mutating it", () => {
+    // Arrange
+    const frozen = Object.freeze(task({ tdd_phase: "red" }))
+    const before = JSON.stringify(frozen)
+
+    // Act
+    const label = tddPhaseLabel(frozen)
+
+    // Assert
+    assert.equal(label, "TDD red")
+    assert.equal(JSON.stringify(frozen), before)
+})
+
+test("tdd phase label parses the engine task wire shape", () => {
+    // Arrange
+    const wire = JSON.parse('{"id":"T-1","tdd_phase":"green"}') as { tdd_phase?: string }
+
+    // Act
+    const label = tddPhaseLabel(wire)
+
+    // Assert
+    assert.equal(label, "TDD green")
+})
+
+test("task flags lead with the tdd phase so it survives the two-flag card cut-off", () => {
+    // Arrange
+    const active = task({ owner: "worker", deps: ["T-2"], tdd_phase: "red", blocked_reason: "waiting" })
+
+    // Act
+    const flags = taskFlags(active)
+
+    // Assert
+    assert.deepEqual(flags.slice(0, 2), ["TDD red", "owner worker"])
+    assert.ok(flags.includes("blocked: waiting"))
+})
+
+test("task flags omit the tdd phase when none", () => {
+    // Arrange
+    const idle = task({ tdd_phase: "none" })
+
+    // Act
+    const flags = taskFlags(idle)
+
+    // Assert
+    assert.deepEqual(flags, [])
 })
