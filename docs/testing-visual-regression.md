@@ -203,9 +203,9 @@ shipped board, row, and columns without a definite containing height. The
 opt-in CDP viewport and the fixture's declarative `@media (max-height: 330px)`
 height chain close both test-fixture gaps without changing shipped layout
 props, default visual fixtures, or wheel dispatch. The opt-in CDP viewport
-branch in `harness/chrome-host.ts` has 100% harness coverage, and the six
-real-browser regressions cover the short-window row and wheel behavior in all
-three layouts. The remaining coverage gap: the plugin
+branch in `harness/chrome-host.ts` has 100% harness coverage, and the four
+short-window regressions cover the row and wheel behavior in the side and
+popup layouts. The remaining coverage gap: the plugin
 suite cannot launch the real OpenCode Desktop host. It loads the actual packaged
 GUI modules in real Chromium through the isolated fixture host, and screenshots
 are browser-fixture renders, not Desktop application captures; direct Desktop
