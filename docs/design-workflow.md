@@ -208,11 +208,16 @@ Keep design work private and offline:
   failed optional font-metadata lookups and continue; the sample import below
   did so with exit 0.
 - CLI commands that take a `.fig` path operate on local files and do not
-  require the desktop app or an account. Commands without a file path, and
-  `documents`, `settings`, and `tool`, control a running desktop app through
-  its optional local RPC/MCP integration (`openpencil documents list --json`
-  reported `Could not read MCP discovery file.` with exit 1 when that optional
-  component was absent) and are not needed for this workflow.
+  require the desktop app or an account. Commands that use live-app control
+  target a running desktop app through its optional local RPC/MCP integration:
+  the live-app commands `documents`, `selection`, `settings`, `tool`, `undo`,
+  and `redo`, and commands invoked without a file path to connect to the
+  running app (for example `eval` without a file). None of these are needed
+  for this workflow; when that optional component was absent,
+  `openpencil documents list --json` reported
+  `Could not read MCP discovery file.` with exit 1. Standalone commands such
+  as `--help` and `--version` print usage or version information and do not
+  control the desktop app.
 
 On macOS, local commands can be verified with network access denied for the
 process by prefixing
@@ -315,6 +320,12 @@ artifact):
 </body>
 </html>
 ```
+
+The draft CSS declares `font-family: Arial, Helvetica, sans-serif`, but that
+font choice did not carry through to the preview: `openpencil import` resolved
+the text to Inter, which is what `openpencil info` reports (`Fonts: Inter`) and
+what the exported PNG renders. Set fonts explicitly in OpenPencil when a design
+needs a specific typeface.
 
 From the repository root, with the network-denial prefix applied to each
 `openpencil` command:
