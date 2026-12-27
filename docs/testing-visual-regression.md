@@ -144,8 +144,8 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   success and forced failure, and restart success and forced failure. The
   fixture offers forced failure options so recovery and restart error messages
   and `next_step` guidance are exercised without a live engine.
-  Before the feature, the real GUI and TUI check on the pre-feature base with
-  the same fixture opened the Fleet actions menu in the side, popup, and Inbox
+  Before the feature, the real GUI and TUI check on the pre-feature base opened
+  the Fleet actions menu in the side, popup, and Inbox
   layouts and the terminal panel and popup views and observed no Settings entry
   in any of the five layouts, so the Settings view could not be opened. After
   the change, the real GUI and TUI workflow checks pass for effective role
