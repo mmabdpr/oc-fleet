@@ -15,7 +15,114 @@ import {
     taskFlags,
     truncate,
 } from "../src/tui-format.ts"
+import { taskCardHeight, taskFlagLine, taskPhaseLine } from "../src/tui-view.ts"
 import { availableTaskActions } from "../src/tui-actions.ts"
+import { loadPsychoscript, psychoscriptPath, type BoardModelModule } from "./support/psychoscript.ts"
+
+const guiModel = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.js"))
+
+const ENGINE_PHASE_LIST_JSON = `[
+    {
+        "id": "T-0701",
+        "title": "Show the phase",
+        "body": "",
+        "status": "ready",
+        "priority": 10,
+        "size": "S",
+        "risk": "standard",
+        "review_count": 0,
+        "verify_required": false,
+        "iteration": 0,
+        "acceptance": "Phase visible on the card",
+        "touches": ["plugin/src/tui.tsx"],
+        "tags": ["ui"],
+        "parent_id": null,
+        "children": null,
+        "owner": "worker",
+        "owner_session": null,
+        "lease_until": null,
+        "worktree": null,
+        "branch": null,
+        "head_sha": null,
+        "checkpoint": "",
+        "attempts": 0,
+        "blocked_reason": null,
+        "integrated_at": null,
+        "integration_sha": null,
+        "delivery": null,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+        "completed_at": null,
+        "started_at": null,
+        "archived_at": null,
+        "deps": [],
+        "dependents": [],
+        "deps_done": true,
+        "approvals": 0,
+        "approving_families": [],
+        "block_count": 0,
+        "review_total": 0,
+        "verified": false,
+        "lease_expired": false,
+        "can_finish": false,
+        "tdd_phase": "red"
+    },
+    {
+        "id": "T-0702",
+        "title": "Keep the blocked reason",
+        "body": "",
+        "status": "blocked",
+        "priority": 20,
+        "size": "M",
+        "risk": "standard",
+        "review_count": 0,
+        "verify_required": false,
+        "iteration": 0,
+        "acceptance": "Reason and change request stay visible",
+        "touches": ["plugin/src/tui-view.ts"],
+        "tags": [],
+        "parent_id": null,
+        "children": null,
+        "owner": null,
+        "owner_session": null,
+        "lease_until": null,
+        "worktree": null,
+        "branch": null,
+        "head_sha": null,
+        "checkpoint": "",
+        "attempts": 0,
+        "blocked_reason": "gate",
+        "integrated_at": null,
+        "integration_sha": null,
+        "delivery": {
+            "task_id": "T-0702",
+            "branch": "fixture/topic",
+            "provider": "github",
+            "pull_request_number": 12,
+            "checks_state": "passing",
+            "checks_passing": 2,
+            "checks_total": 2,
+            "review_state": "approved",
+            "merged": false
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+        "completed_at": null,
+        "started_at": null,
+        "archived_at": null,
+        "deps": [],
+        "dependents": [],
+        "deps_done": true,
+        "approvals": 0,
+        "approving_families": [],
+        "block_count": 0,
+        "review_total": 0,
+        "verified": false,
+        "lease_expired": false,
+        "can_finish": false,
+        "tdd_phase": "green"
+    }
+]`
 
 function task(overrides: Partial<BoardTask> = {}): BoardTask {
     return {
@@ -217,4 +324,43 @@ test("UI log records produced by both surfaces are valid catalog records", () =>
         records.map((record) => record.event),
         ["ui.action.invoke", "ui.view.open", "ui.error"],
     )
+})
+
+// Test kind: contract test pinning the literal engine list JSON wire shape and
+// independent expected card text for the TUI card projection.
+test("engine list JSON projects the test-first phase through the TUI card model", () => {
+    // Arrange
+    const listed = JSON.parse(ENGINE_PHASE_LIST_JSON) as BoardTask[]
+
+    // Act
+    const cards = listed.map((item) => ({
+        phase: taskPhaseLine(item),
+        flags: taskFlagLine(item),
+        height: taskCardHeight(item),
+    }))
+
+    // Assert
+    assert.deepEqual(cards, [
+        { phase: "", flags: "TDD red · owner worker", height: 6 },
+        { phase: "TDD green", flags: "blocked: gate · PR #12", height: 7 },
+    ])
+})
+
+// Test kind: contract test pinning the literal engine list JSON wire shape and
+// independent expected card text for the shipped GUI card projection.
+test("engine list JSON projects the test-first phase through the GUI card model", () => {
+    // Arrange
+    const listed = JSON.parse(ENGINE_PHASE_LIST_JSON) as BoardTask[]
+
+    // Act
+    const cards = listed.map((item) => {
+        const card = guiModel.cardModel(item)
+        return { flags: card.flags, blocked: card.blocked }
+    })
+
+    // Assert
+    assert.deepEqual(cards, [
+        { flags: "TDD red · worker", blocked: "" },
+        { flags: "TDD green · PR #12 · CI passing · review approved", blocked: "Blocked: gate" },
+    ])
 })

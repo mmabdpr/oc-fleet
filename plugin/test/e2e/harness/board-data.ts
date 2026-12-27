@@ -12,7 +12,7 @@ import type {
     SyncStatus,
 } from "../../../src/tui-types.ts"
 
-export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "tagged" | "tag-overflow"
+export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "tagged" | "tag-overflow" | "phase"
 
 export type BoardDataPortOptions = {
     state?: BoardFixtureState
@@ -303,6 +303,47 @@ const blockedData: BoardFixtureData = {
     },
 }
 
+const droppedPhaseTask = makeTask({
+    id: "T-9005",
+    title: "Phase blocked",
+    status: "blocked",
+    owner: "worker",
+    tdd_phase: "red",
+    blocked_reason: "gate",
+    delivery: {
+        pull_request_number: 9,
+        checks_state: "passing",
+        checks_passing: 2,
+        checks_total: 2,
+        review_state: "approved",
+        merged: false,
+    },
+})
+
+const phaseTasks: BoardTask[] = [
+    makeTask({ id: "T-9001", title: "Phase red", status: "backlog", owner: "worker", tdd_phase: "red" }),
+    makeTask({ id: "T-9002", title: "Phase green", status: "backlog", tdd_phase: "green" }),
+    makeTask({ id: "T-9003", title: "Phase skipped", status: "backlog", tdd_phase: "skipped" }),
+    makeTask({ id: "T-9004", title: "Phase none", status: "backlog", tdd_phase: "none" }),
+    droppedPhaseTask,
+]
+
+const phaseData: BoardFixtureData = {
+    tasks: phaseTasks,
+    status: {
+        ...status,
+        counts: { ...status.counts, backlog: 4, ready: 0, blocked: 1 },
+        ready: [],
+        blocked: [droppedPhaseTask],
+    },
+    stats: {
+        ...stats,
+        total: phaseTasks.length,
+        counts: { backlog: 4, blocked: 1 },
+        blocked_reasons: { gate: 1 },
+    },
+}
+
 const tokenData: BoardFixtureData = {
     tasks: tokenTasks,
     status: {
@@ -381,6 +422,8 @@ function fixtureData(state: BoardFixtureState, long = false): BoardFixtureData {
             return taggedData
         case "tag-overflow":
             return tagOverflowData
+        case "phase":
+            return phaseData
         case "populated":
             return populatedData
     }
@@ -640,7 +683,8 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
  * attach_file/remove_attachment and serves attachment detail through show.
  */
 export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnapshot) => void): WorkflowBoardPort {
-    const initialTasks = tasks.map((task) => structuredClone(task))
+    const seedTasks = process.env.TUI_HOST_ACTION === "phase" ? phaseTasks : tasks
+    const initialTasks = seedTasks.map((task) => structuredClone(task))
     initialTasks[1].acceptance = "Acceptance: verify isolated fixture workflow"
     initialTasks[1].body = "Workflow fixture task body"
     const state: {

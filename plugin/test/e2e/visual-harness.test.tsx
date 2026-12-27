@@ -1548,6 +1548,23 @@ describe("board fixture states", () => {
         expect(tasks.find((task) => task.id === "T-0202")?.tags).toEqual([])
     })
 
+    it("serves the test-first phase fixture variants", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "phase" })
+
+        // Act
+        const tasks = port.call("list") as Array<{ id: string; tdd_phase?: string }>
+
+        // Assert
+        expect(tasks.map((task) => [task.id, task.tdd_phase])).toEqual([
+            ["T-9001", "red"],
+            ["T-9002", "green"],
+            ["T-9003", "skipped"],
+            ["T-9004", "none"],
+            ["T-9005", "red"],
+        ])
+    })
+
     it("serves all card design-token fixture variants", () => {
         // Arrange
         const port = createBoardDataPort({ state: "tokens" })
@@ -1613,6 +1630,30 @@ describe("board fixture states", () => {
         expect(glossary.terms.map((entry) => entry.term)).toContain("board")
         expect(glossary.terms.map((entry) => entry.term)).toContain("legacy term")
         expect(port.snapshot().calls).toContainEqual({ method: "glossary" })
+    })
+
+    it("seeds the workflow fixture with test-first phase tasks when the phase action is active", () => {
+        // Arrange
+        const previous = process.env.TUI_HOST_ACTION
+        process.env.TUI_HOST_ACTION = "phase"
+        try {
+            const port = createWorkflowBoardPort()
+
+            // Act
+            const tasks = port.call("list") as Array<{ id: string; tdd_phase?: string }>
+
+            // Assert
+            expect(tasks.map((task) => [task.id, task.tdd_phase])).toEqual([
+                ["T-9001", "red"],
+                ["T-9002", "green"],
+                ["T-9003", "skipped"],
+                ["T-9004", "none"],
+                ["T-9005", "red"],
+            ])
+        } finally {
+            if (previous === undefined) delete process.env.TUI_HOST_ACTION
+            else process.env.TUI_HOST_ACTION = previous
+        }
     })
 })
 

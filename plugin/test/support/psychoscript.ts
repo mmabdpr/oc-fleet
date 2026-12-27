@@ -158,6 +158,7 @@ export type BoardTask = {
     size?: string
     risk?: string
     owner?: string
+    tdd_phase?: string
     blocked_reason?: string
     acceptance?: string
     checkpoint?: string

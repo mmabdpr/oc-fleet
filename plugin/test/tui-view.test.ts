@@ -44,6 +44,7 @@ import {
     taskCardHeight,
     taskCardMeta,
     taskFlagLine,
+    taskPhaseLine,
     throughputLine,
     touchesRow,
     verificationLine,
@@ -1047,8 +1048,13 @@ import { PluginContextProvider } from "@opencode/plugin/tui"
 import plugin from "./src/tui.tsx"
 import { createBoardDataPort, boardRpcOutput } from "./test/e2e/harness/board-data.ts"
 
-const [cols, rows, mode] = [Number(process.argv[1]), Number(process.argv[2]), process.argv[3]]
-const port = createBoardDataPort({ state: "populated" })
+const [cols, rows, mode, state] = [
+    Number(process.argv[1]),
+    Number(process.argv[2]),
+    process.argv[3],
+    process.argv[4] ?? "populated",
+]
+const port = createBoardDataPort({ state })
 const rpc = {
     call: async (input) => boardRpcOutput(port, "call", input),
     ensure: async () => port.ensure(),
@@ -1102,12 +1108,12 @@ setup.renderer.destroy()
 process.exit(0)
 `
 
-function renderBoardFrame(cols: number, rows: number, mode: "popup" | "panel"): string {
+function renderBoardFrame(cols: number, rows: number, mode: "popup" | "panel", state = "populated"): string {
     const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
     const bun = resolve(root, "node_modules", "bun", "bin", "bun.exe")
     const run = spawnSync(
         bun,
-        ["--preload", "@opentui/solid/preload", "--eval", POPUP_FRAME_SCRIPT, String(cols), String(rows), mode],
+        ["--preload", "@opentui/solid/preload", "--eval", POPUP_FRAME_SCRIPT, String(cols), String(rows), mode, state],
         { cwd: root, encoding: "utf8", timeout: 60_000 },
     )
     assert.equal(run.status, 0, run.stderr)
@@ -1133,6 +1139,21 @@ test("the 150x45 popup keeps its footer above the bottom border with no layout v
         `footer row ${footerRow} must be above the bottom border row ${borderRow}:\n${frame}`,
     )
     assert.deepEqual(analyzeTuiLayout(frame, { cols, rows, viewMode: "popup" }), [], frame)
+})
+
+test("the board frame gives a crowded card its own test-first phase row while keeping the reason and change request number", () => {
+    // Arrange
+    const cols = 200
+    const rows = 45
+
+    // Act
+    const frame = renderBoardFrame(cols, rows, "panel", "phase")
+
+    // Assert
+    assert.equal(frame.match(/TDD red/g)?.length, 2, frame)
+    assert.match(frame, /blocked: gate · PR #9/)
+    assert.ok(frame.includes("Phase blocked"), frame)
+    assert.deepEqual(analyzeTuiLayout(frame, { cols, rows, viewMode: "panel", expectCards: true }), [], frame)
 })
 
 test("a popup board column basis starts from zero while a panel keeps content sizing", () => {
@@ -1207,4 +1228,183 @@ test("glossary lines show the error state", () => {
 
     // Assert
     assert.deepEqual(lines, ["Glossary unavailable: engine down"])
+})
+
+test("the card flag line shows the tdd phase ahead of the owner", () => {
+    // Arrange
+    const active = task({ owner: "worker", tdd_phase: "green" })
+
+    // Act
+    const line = taskFlagLine(active)
+
+    // Assert
+    assert.equal(line, "TDD green · owner worker")
+})
+
+test("the card flag line truncates a tdd phase with a long flag within the card interior", () => {
+    // Arrange
+    const long = task({ owner: "orchestrator-with-a-long-name", tdd_phase: "skipped" })
+
+    // Act
+    const line = taskFlagLine(long)
+
+    // Assert
+    assert.ok(displayWidth(line) <= CARD_CONTENT_WIDTH)
+    assert.ok(line.startsWith("TDD skipped · owner"))
+})
+
+test("a crowded blocked card keeps the reason and owner in its flag line", () => {
+    // Arrange
+    const blocked = task({ owner: "worker", tdd_phase: "red", status: "blocked", blocked_reason: "gate" })
+
+    // Act
+    const line = taskFlagLine(blocked)
+
+    // Assert
+    assert.equal(line, "blocked: gate · owner worker")
+    assert.ok(!line.includes("TDD"))
+})
+
+test("a crowded blocked card gives the tdd phase its own row", () => {
+    // Arrange
+    const blocked = task({ owner: "worker", tdd_phase: "red", status: "blocked", blocked_reason: "gate" })
+
+    // Act
+    const phase = taskPhaseLine(blocked)
+
+    // Assert
+    assert.equal(phase, "TDD red")
+})
+
+test("a crowded blocked card counts its phase row in the card height", () => {
+    // Arrange
+    const blocked = task({ owner: "worker", tdd_phase: "red", status: "blocked", blocked_reason: "gate" })
+
+    // Act
+    const height = taskCardHeight(blocked)
+
+    // Assert
+    assert.equal(height, 6)
+})
+
+test("a delivered card keeps the change request number in its flag line", () => {
+    // Arrange
+    const delivered = task({ owner: "worker", tdd_phase: "green", delivery: { pull_request_number: 7 } })
+
+    // Act
+    const line = taskFlagLine(delivered)
+
+    // Assert
+    assert.equal(line, "PR #7 · owner worker")
+    assert.ok(!line.includes("TDD"))
+})
+
+test("a delivered card gives the tdd phase its own row", () => {
+    // Arrange
+    const delivered = task({ owner: "worker", tdd_phase: "green", delivery: { pull_request_number: 7 } })
+
+    // Act
+    const phase = taskPhaseLine(delivered)
+
+    // Assert
+    assert.equal(phase, "TDD green")
+})
+
+test("a delivered card counts its reference and phase rows in the card height", () => {
+    // Arrange
+    const delivered = task({ owner: "worker", tdd_phase: "green", delivery: { pull_request_number: 7 } })
+
+    // Act
+    const height = taskCardHeight(delivered)
+
+    // Assert
+    assert.equal(height, 7)
+})
+
+test("a card without a blocked reason or change request keeps the phase on its flag line only", () => {
+    // Arrange
+    const active = task({ owner: "worker", tdd_phase: "green" })
+
+    // Act
+    const phase = taskPhaseLine(active)
+
+    // Assert
+    assert.equal(phase, "")
+})
+
+test("the blocked reason and change request number survive extra flags at the card width", () => {
+    // Arrange
+    const crowded = task({
+        owner: "worker",
+        deps: ["T-0002", "T-0003"],
+        review_count: 2,
+        approvals: 1,
+        verify_required: true,
+        tdd_phase: "red",
+        status: "blocked",
+        blocked_reason: "gate",
+        delivery: { pull_request_number: 7 },
+    })
+
+    // Act
+    const line = taskFlagLine(crowded)
+
+    // Assert
+    assert.ok(displayWidth(line) <= CARD_CONTENT_WIDTH)
+    assert.ok(line.startsWith("blocked: gate · PR #7"))
+    assert.ok(!line.includes("TDD"))
+})
+
+test("a crowded card counts its reference and phase rows in the card height", () => {
+    // Arrange
+    const crowded = task({
+        owner: "worker",
+        tdd_phase: "red",
+        status: "blocked",
+        blocked_reason: "gate",
+        delivery: { pull_request_number: 7 },
+    })
+
+    // Act
+    const height = taskCardHeight(crowded)
+
+    // Assert
+    assert.equal(height, 7)
+})
+
+test("a cancelled reason and change request number survive optional flags at the card width", () => {
+    // Arrange
+    const cancelled = task({
+        owner: "worker",
+        deps: ["T-0002"],
+        review_count: 1,
+        approvals: 0,
+        tdd_phase: "skipped",
+        status: "cancelled",
+        blocked_reason: "superseded by a much longer task",
+        delivery: { pull_request_number: 42 },
+    })
+
+    // Act
+    const line = taskFlagLine(cancelled)
+
+    // Assert
+    assert.ok(displayWidth(line) <= CARD_CONTENT_WIDTH)
+    assert.ok(line.startsWith("cancelled: "))
+    assert.ok(line.includes("PR #42"))
+    assert.ok(!line.includes("TDD"))
+})
+
+test("selection scrolling counts the crowded phase row in the card height", () => {
+    // Arrange
+    const items = [
+        task({ id: "T-0001", status: "blocked", blocked_reason: "gate", tdd_phase: "red" }),
+        task({ id: "T-0002" }),
+    ]
+
+    // Act
+    const top = selectedCardScrollTop(items, "T-0002", 8, 0)
+
+    // Assert
+    assert.equal(top, 5)
 })
