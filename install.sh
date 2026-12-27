@@ -290,7 +290,7 @@ verify_installed_plugin() {
 compare_installed_plugin() {
   local stamped_manifest="$1"
   local relative
-  for relative in package.json package-lock.json boundary-manifest.json src dist gui; do
+  for relative in package.json package-lock.json boundary-manifest.json src gui; do
     local source="$repo/plugin/$relative"
     if [ "$relative" = "package.json" ]; then
       source="$stamped_manifest"
@@ -358,9 +358,6 @@ remove_stale_install_dirs
 echo "publishing the oc-fleet engine…"
 dotnet publish "$repo/src/OcFleet.Engine/OcFleet.Engine.csproj" -c Release -o "$repo/artifacts/engine" --nologo -warnaserror
 
-echo "building the OpenCode plugin…"
-(cd "$repo/plugin" && npm ci --no-audit --no-fund && npm run build:gui)
-
 echo "packaging local release oc-fleet-${version}…"
 rm -rf "$release_dir"
 mkdir -p "$release_dir/plugin" "$release_dir/engine" "$release_dir/agents"
@@ -375,7 +372,6 @@ fi
 cp "$repo/plugin/package-lock.json" "$release_dir/plugin/"
 stamp_package_json "$repo/plugin/package.json" "$release_dir/plugin/package.json"
 cp -R "$repo/plugin/src" "$release_dir/plugin/src"
-cp -R "$repo/plugin/dist" "$release_dir/plugin/dist"
 cp -R "$repo/plugin/gui" "$release_dir/plugin/gui"
 cp "$repo/plugin/boundary-manifest.json" "$release_dir/plugin/"
 verify_gui_package "$release_dir/plugin"

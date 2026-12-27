@@ -35,6 +35,7 @@ type PackageJson = {
     version: string
     exports: Record<string, string>
     files: string[]
+    scripts?: Record<string, string>
 }
 type BoundaryManifest = { pureCore: string[]; adapters: string[] }
 
@@ -88,6 +89,53 @@ test("package metadata exports the Psychoscript manifest and packages the gui fo
     assert.ok(metadata.files.includes("gui"))
     assert.ok(metadata.files.includes("src"))
     assert.ok(metadata.files.includes("boundary-manifest.json"))
+    assert.equal(metadata.files.includes("dist"), false)
+})
+
+test("package metadata retires the duplicate GUI build and exposes one GUI export", () => {
+    // Arrange
+    const metadata = readPackageJson()
+    const scripts = metadata.scripts ?? {}
+
+    // Act
+    const guiExports = Object.entries(metadata.exports)
+        .filter(([key, value]) => key.toLowerCase().includes("gui") || value.toLowerCase().includes("gui"))
+        .sort(([left], [right]) => left.localeCompare(right))
+    const retiredBuild = {
+        buildScript: Object.hasOwn(scripts, "build:gui"),
+        distPackaged: metadata.files.includes("dist"),
+    }
+
+    // Assert
+    assert.deepEqual(guiExports, [["./gui-experimental", "./gui/plugin.toml"]])
+    assert.deepEqual(retiredBuild, { buildScript: false, distPackaged: false })
+})
+
+test("the plugin source tree contains no retired desktop GUI implementation or bundle", () => {
+    // Arrange
+    const srcEntries = readdirSync(join(pluginRoot, "src"), { encoding: "utf8" })
+
+    // Act
+    const retiredSources = srcEntries.filter((name) => /^gui(?:[.-]|$)/.test(name)).sort()
+    const staleBuild = {
+        viteConfig: existsSync(join(pluginRoot, "vite.config.ts")),
+        dist: existsSync(join(pluginRoot, "dist")),
+    }
+
+    // Assert
+    assert.deepEqual(retiredSources, [])
+    assert.deepEqual(staleBuild, { viteConfig: false, dist: false })
+})
+
+test("install.sh has no retired GUI build or dist copy path", () => {
+    // Arrange
+    const installer = readFileSync(resolve(pluginRoot, "..", "install.sh"), "utf8")
+
+    // Act
+    const retired = installer.split(/\r?\n/).filter((line) => /build:gui|plugin\/dist/.test(line))
+
+    // Assert
+    assert.deepEqual(retired, [])
 })
 
 test("plugin.toml matches the package identity and declares the Psychoscript contract", () => {
@@ -275,7 +323,6 @@ function createInstallFixture(includeBoundaryManifest: boolean): InstallFixture 
     cpSync(join(pluginRoot, "package.json"), join(repository, "plugin", "package.json"))
     cpSync(join(pluginRoot, "package-lock.json"), join(repository, "plugin", "package-lock.json"))
     cpSync(join(pluginRoot, "src"), join(repository, "plugin", "src"), { recursive: true })
-    cpSync(join(pluginRoot, "dist"), join(repository, "plugin", "dist"), { recursive: true })
     cpSync(guiRoot, join(repository, "plugin", "gui"), { recursive: true })
     if (includeBoundaryManifest) {
         cpSync(manifestPath, join(repository, "plugin", "boundary-manifest.json"))
@@ -387,11 +434,13 @@ test("install.sh packages and installs the Psychoscript GUI release", (t) => {
         `${metadata.name}/gui-experimental`,
     )
     assert.equal(realpathSync(resolved), realpathSync(join(installedGui, "plugin.toml")))
+    assert.equal(existsSync(join(fixture.installedPlugin, "dist")), false)
     const releaseRoot = join(fixture.repository, "artifacts", "releases")
     const releasePlugin = join(releaseRoot, `oc-fleet-${fixture.version}`, "plugin")
     assert.equal(existsSync(join(releasePlugin, "gui", "plugin.toml")), true)
     assert.equal(existsSync(join(releasePlugin, "gui", "init.js")), true)
     assert.equal(existsSync(join(releasePlugin, "boundary-manifest.json")), true)
+    assert.equal(existsSync(join(releasePlugin, "dist")), false)
     const releaseArchive = join(releaseRoot, `oc-fleet-${fixture.version}.tar.gz`)
     assert.equal(existsSync(releaseArchive), true)
     const listing = spawnSync("tar", ["-tzf", releaseArchive], { encoding: "utf8" })

@@ -63,7 +63,6 @@ npm run lint
 npm run format:check
 npm run typecheck
 npm test
-npm run build:gui
 ```
 
 Real UI, end-to-end, visual, and coverage suites launch a browser or terminal
@@ -76,8 +75,9 @@ bash scripts/oc-fleet-vm.sh run --suite coverage
 See [`docs/TESTING.md`](docs/TESTING.md) for the driver setup and evidence
 locations.
 
-CI also verifies that the build leaves tracked files unchanged. If a build
-generates `plugin/dist/gui-experimental.cjs`, commit the regenerated file.
+CI also verifies that installation and tests leave tracked files unchanged.
+The plugin GUI is zero-build CommonJS under `plugin/gui/`; there is no generated
+bundle to commit.
 
 ## Commit and pull request conventions
 

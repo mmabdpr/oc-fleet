@@ -16,6 +16,7 @@ import {
     type BoardViewHandlers,
     type BoardViewModule,
     type HostModule,
+    type TagFilters,
 } from "./support/psychoscript.ts"
 
 // Regression coverage for the three reported Psychoscript GUI regressions:
@@ -610,7 +611,6 @@ test("the dialog scrolling audit table lists every dialog page", () => {
     const pages = [
         "Board (side panel)",
         "Board popup",
-        "Board in the Inbox",
         "Task detail",
         "Text page",
         "Prompt",
@@ -650,60 +650,270 @@ test("dialog scrolling: a host dismissal of the text page reopens the dialog it 
     )
 })
 
-// State-based regression: the tag filter must hide non-matching cards in every
-// layout (sidebar, popup, Inbox), because all layouts share one board component.
-test("regression: tag filter hides non-matching cards", async () => {
+test("regression: board model keeps the seven board lanes in display order", () => {
     // Arrange
-    const { columnTasksFor } = await import("../src/gui-board.ts")
-    const base = {
-        size: "S",
-        risk: "standard",
-        priority: 1,
-        approvals: 0,
-        review_count: 0,
-        deps: [],
-        lease_expired: false,
-        updated_at: "x",
-    }
-    const tasks = [
-        { ...base, id: "T-1", title: "a", status: "ready", tags: ["gui"] },
-        { ...base, id: "T-2", title: "b", status: "ready" },
-    ]
+    const columns = modelModule.BOARD_COLUMNS
 
     // Act
-    const shown = columnTasksFor(tasks, "ready", "", { board: ["gui"], lanes: {} })
+    const ids = columns.map((column) => column.id)
+    const doing = columns.find((column) => column.id === "doing")
+
+    // Assert
+    assert.deepEqual(ids, ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"])
+    assert.equal(doing?.title, "In progress")
+})
+
+function taggedCard(id: string, status: string, tags?: string[]): BoardTask {
+    return {
+        id,
+        title: `Task ${id}`,
+        status,
+        priority: 1,
+        size: "S",
+        risk: "standard",
+        updated_at: "2026-01-01T00:00:00Z",
+        ...(tags ? { tags } : {}),
+    }
+}
+
+const taggedTasks = [
+    taggedCard("T-1", "ready", ["gui", "Bug"]),
+    taggedCard("T-2", "ready", ["gui"]),
+    taggedCard("T-3", "ready"),
+    taggedCard("T-4", "doing", ["gui", "bug"]),
+]
+
+const tagFilterCases: Array<{
+    name: string
+    column: string
+    query: string
+    filters: TagFilters
+    ids: string[]
+}> = [
+    {
+        name: "no filter keeps every card in the column",
+        column: "ready",
+        query: "",
+        filters: modelModule.NO_TAG_FILTERS,
+        ids: ["T-1", "T-2", "T-3"],
+    },
+    {
+        name: "board-wide tag filters every column",
+        column: "ready",
+        query: "",
+        filters: { board: ["gui"], lanes: {} },
+        ids: ["T-1", "T-2"],
+    },
+    {
+        name: "board-wide tags combine with AND",
+        column: "ready",
+        query: "",
+        filters: { board: ["gui", "bug"], lanes: {} },
+        ids: ["T-1"],
+    },
+    {
+        name: "tags compare case-insensitively",
+        column: "doing",
+        query: "",
+        filters: { board: ["BUG"], lanes: {} },
+        ids: ["T-4"],
+    },
+    {
+        name: "column tags apply only to their column",
+        column: "ready",
+        query: "",
+        filters: { board: [], lanes: { doing: ["bug"] } },
+        ids: ["T-1", "T-2", "T-3"],
+    },
+    {
+        name: "board and column tags combine with AND",
+        column: "ready",
+        query: "",
+        filters: { board: ["gui"], lanes: { ready: ["bug"] } },
+        ids: ["T-1"],
+    },
+    {
+        name: "search text still applies",
+        column: "ready",
+        query: "T-2",
+        filters: { board: ["gui"], lanes: {} },
+        ids: ["T-2"],
+    },
+    {
+        name: "an unmatched tag yields an empty column",
+        column: "ready",
+        query: "",
+        filters: { board: ["nope"], lanes: {} },
+        ids: [],
+    },
+]
+
+for (const item of tagFilterCases) {
+    test(`regression: tag filter ${item.name}`, () => {
+        // Arrange
+        const input = taggedTasks
+        const filters = item.filters
+
+        // Act
+        const shown = modelModule.columnTasksFor(input, item.column, item.query, filters)
+
+        // Assert
+        assert.deepEqual(
+            shown.map((task) => task.id),
+            item.ids,
+        )
+    })
+}
+
+test("regression: tag filter returns a new list and leaves the input tasks unchanged", () => {
+    // Arrange
+    const input = taggedTasks.map((task) => ({ ...task }))
+    const snapshot = JSON.stringify(input)
+
+    // Act
+    const result = modelModule.columnTasksFor(input, "ready", "", modelModule.NO_TAG_FILTERS)
+
+    // Assert
+    assert.notEqual(result, input)
+    assert.equal(JSON.stringify(input), snapshot)
+})
+
+test("regression: filtering a column then sorting keeps exactly the matching set", () => {
+    // Arrange
+    const input = [taggedCard("T-2", "ready", ["gui"]), taggedCard("T-1", "ready", ["gui"]), taggedCard("T-3", "ready")]
+
+    // Act
+    const sorted = modelModule
+        .columnTasksFor(input, "ready", "", { board: ["gui"], lanes: {} })
+        .sort((left, right) => left.id.localeCompare(right.id))
 
     // Assert
     assert.deepEqual(
-        shown.map((task) => task.id),
-        ["T-1"],
+        sorted.map((task) => task.id),
+        ["T-1", "T-2"],
     )
+})
+
+test("regression: a column filter ignores tags set for other columns", () => {
+    // Arrange
+    const filters = { board: [], lanes: { doing: ["nope"] } }
+
+    // Act
+    const ready = modelModule.columnTasksFor(taggedTasks, "ready", "", filters)
+
+    // Assert
+    assert.equal(ready.length, 3)
+})
+
+test("regression: a column filter applies only to its own column", () => {
+    // Arrange
+    const filters = { board: [], lanes: { doing: ["nope"] } }
+
+    // Act
+    const doing = modelModule.columnTasksFor(taggedTasks, "doing", "", filters)
+
+    // Assert
+    assert.equal(doing.length, 0)
 })
 
 // State-based regression: long tag lists collapse into one bounded row so
 // narrow layouts keep card height stable.
-test("regression: long tag lists collapse to one bounded row", async () => {
+test("regression: long tag lists collapse to one bounded row", () => {
     // Arrange
-    const { cardTagLine, CARD_TAG_WIDTH } = await import("../src/gui-board.ts")
-    const task = {
-        size: "S",
-        risk: "standard",
-        priority: 1,
-        approvals: 0,
-        review_count: 0,
-        deps: [],
-        lease_expired: false,
-        updated_at: "x",
-        id: "T-1",
-        title: "a",
-        status: "ready",
-        tags: ["gui", "alpha", "beta", "gamma", "delta", "epsilon", "zeta"],
-    }
+    const task = taggedCard("T-1", "ready", ["gui", "alpha", "beta", "gamma", "delta", "epsilon", "zeta"])
 
     // Act
-    const line = cardTagLine(task)
+    const line = modelModule.cardTagLine(task)
 
     // Assert
-    assert.ok(line.length <= CARD_TAG_WIDTH)
+    assert.ok(line.length <= modelModule.CARD_TAG_WIDTH)
     assert.match(line, / \+[0-9]+$/)
+})
+
+test("regression: card tag line renders nothing for an untagged card", () => {
+    // Arrange
+    const untagged = taggedCard("T-8", "ready")
+
+    // Act
+    const line = modelModule.cardTagLine(untagged)
+
+    // Assert
+    assert.equal(line, "")
+})
+
+test("regression: card tag line renders one chip for a single tag", () => {
+    // Arrange
+    const single = taggedCard("T-7", "ready", ["gui"])
+
+    // Act
+    const line = modelModule.cardTagLine(single)
+
+    // Assert
+    assert.equal(line, "#gui")
+})
+
+test("regression: board tag button label is bare without board filters", () => {
+    // Arrange
+    const filters = modelModule.NO_TAG_FILTERS
+
+    // Act
+    const label = modelModule.boardTagButtonLabel(filters)
+
+    // Assert
+    assert.equal(label, "Tags")
+})
+
+test("regression: board tag button label names the active board filter", () => {
+    // Arrange
+    const filters = { board: ["gui"], lanes: { ready: ["bug", "x"] } }
+
+    // Act
+    const label = modelModule.boardTagButtonLabel(filters)
+
+    // Assert
+    assert.equal(label, "Tags: #gui")
+})
+
+test("regression: column tag button label counts the active tags for its column", () => {
+    // Arrange
+    const filters = { board: ["gui"], lanes: { ready: ["bug", "x"] } }
+
+    // Act
+    const label = modelModule.columnTagButtonLabel(filters, "ready")
+
+    // Assert
+    assert.equal(label, "#2")
+})
+
+test("regression: column tag button label is bare for an unfiltered column", () => {
+    // Arrange
+    const filters = { board: ["gui"], lanes: { ready: ["bug", "x"] } }
+
+    // Act
+    const label = modelModule.columnTagButtonLabel(filters, "doing")
+
+    // Assert
+    assert.equal(label, "#")
+})
+
+test("regression: withBoardTagInput replaces board tags and keeps column filters", () => {
+    // Arrange
+    const start = { board: ["gui"], lanes: { ready: ["bug"] } }
+
+    // Act
+    const board = modelModule.withBoardTagInput(start, "#A, b")
+
+    // Assert
+    assert.deepEqual(board, { board: ["a", "b"], lanes: { ready: ["bug"] } })
+})
+
+test("regression: withColumnTagInput clears one column without touching board or other columns", () => {
+    // Arrange
+    const start = { board: ["gui"], lanes: { ready: ["bug"] } }
+
+    // Act
+    const column = modelModule.withColumnTagInput(start, "ready", "")
+
+    // Assert
+    assert.deepEqual(column, { board: ["gui"], lanes: {} })
 })

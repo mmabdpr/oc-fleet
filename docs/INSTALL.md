@@ -19,8 +19,7 @@ Install or update a local release by running this from the repository root:
 The script is repeatable and performs the full local release/install:
 
 1. Publishes the C# engine to `artifacts/engine`.
-2. Installs plugin dependencies, builds the plugin compatibility assets, and
-   verifies the zero-build Psychoscript GUI package (`plugin/gui/plugin.toml`,
+2. Verifies the zero-build Psychoscript GUI package (`plugin/gui/plugin.toml`,
    `plugin/gui/*.js`, and `plugin/boundary-manifest.json`). The package export
    `./gui-experimental` must resolve to `./gui/plugin.toml`; every GUI module
    must be plain CommonJS source that compiles without a build step; and the
@@ -29,8 +28,8 @@ The script is repeatable and performs the full local release/install:
    `artifacts/releases/oc-fleet-<version>/` with a matching
    `artifacts/releases/oc-fleet-<version>.tar.gz` archive. The release contains
    the plugin sources, the zero-build Psychoscript GUI manifest and modules, the
-   boundary manifest, built assets with production dependencies, the published
-   engine, the agent prompts, and a `RELEASE.json` version marker. If an archive
+   boundary manifest, production dependencies, the published engine, the agent
+   prompts, and a `RELEASE.json` version marker. If an archive
    for the same version already exists, it is kept as
    `oc-fleet-<version>-<timestamp>.tar.gz` before the new archive is written.
    The staged `package.json` is stamped with the build, so the installed
@@ -200,8 +199,8 @@ checkout you built from:
 ```
 
 `--verify` is read-only. It checks the installed Psychoscript GUI package,
-compares the installed plugin metadata, boundary manifest, `src/`, `dist/`,
-and zero-build `gui/` files with the checkout, confirms the installed release
+compares the installed plugin metadata, boundary manifest, `src/`, and
+zero-build `gui/` files with the checkout, confirms the installed release
 archive exists, and compares the installed engine with `artifacts/engine` when
 that build output is present. When `artifacts/engine` is absent it prints a
 note that engine comparison was skipped. It exits non-zero with a reinstall
@@ -236,8 +235,8 @@ schedule and behaviour.
 OpenCode discovers package directories under the global plugin directory. Keep
 the explicit entry in the global config as well so the installed package is
 selected consistently by the TUI and desktop app. The installed plugin directory
-contains `package.json`, `src/`, `dist/`, `gui/` (zero-build Psychoscript modules
-and `plugin.toml`), and `boundary-manifest.json`.
+contains `package.json`, `src/`, `gui/` (zero-build Psychoscript modules and
+`plugin.toml`), and `boundary-manifest.json`.
 
 The installer prepares temporary staging and backup directories under the
 OpenCode config directory (for the plugin) and the oc-fleet data directory (for
@@ -617,10 +616,8 @@ Then activate the installed release:
 6. In the server log (`$HOME/.local/share/opencode/log/opencode.log`), the
    oc-fleet entrypoint should resolve inside the installed plugin directory, not
    inside the repository checkout, and the Psychoscript GUI should load from the
-   installed `gui/plugin.toml`. If the log reports that the legacy Electron
-   `.cjs` GUI bundle is no longer supported and asks you to migrate to
-   Psychoscript `plugin.toml`, the background service is still using an old
-   package resolution; restart the service or app as described above.
+   installed `gui/plugin.toml`. If the log shows an old package resolution,
+   restart the service or app as described above.
 
 The script itself only creates/updates files and prints the config shape; the
 manual `/reload` or app/service restart activates the installed release.
@@ -743,21 +740,20 @@ The plugin registers these entry points in Desktop 2.6.1:
   **Fleet: Resume auto ticks**, and **Fleet: Show context** session commands.
 - **Fleet board**, the x-large dialog used for the popup path.
 
-Settings > Interface layout in Desktop 2.6.1 offers **Inbox**, **Side tabs**, and
-**Top tabs**. The plugin works in all of them without changing the Interface
-layout or editing `drafts.sqlite`.
+The current supported Desktop 2.6.1 layouts are the Tabs/Sidebar layout and
+the popup/narrow-popup layout. The plugin works in both without changing the
+Interface layout, editing `drafts.sqlite`, or reopening the session.
 
 - When the routed session has an open tab in the tab strip (`Tabs.List()`
   contains a tab with that `sessionId`) and the window is not narrow
   (`Layout.Narrow()` is false), the board opens in the session side region via
   `Layout.OpenPanel("fleet", ...)`.
-- In a narrow window, or when a routed session has no open tab—for example a
-  session routed in **Inbox** layout without a session tab—the plugin detects
-  the unavailable side surface and opens the **Fleet board** popup via
+- In a narrow window or the popup/narrow-popup layout where the side surface
+  is unavailable, the plugin opens the **Fleet board** popup via
   `Dialog.Open("board", ...)` instead. In that state,
   **Fleet: Switch board view** keeps the popup open, and the board's view switch
   is disabled and labeled **Popup only**.
-- The popup fallback is independent of the host side-panel toggle and does not
+- The popup path is independent of the host side-panel toggle and does not
   require changing the layout, editing `drafts.sqlite`, or reopening the session.
   The host limitation where a side region is keyed by a session tab is described
   upstream in

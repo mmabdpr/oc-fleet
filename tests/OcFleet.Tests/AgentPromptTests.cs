@@ -1499,7 +1499,7 @@ public sealed partial class AgentPromptTests
                     Path.Combine(repository, "plugin", file));
             }
 
-            foreach (var directory in new[] { "src", "dist", "gui" })
+            foreach (var directory in new[] { "src", "gui" })
             {
                 CopyDirectory(
                     Path.Combine(source, "plugin", directory),

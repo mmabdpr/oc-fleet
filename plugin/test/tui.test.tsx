@@ -1,3 +1,7 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath, URL as NodeURL } from "node:url"
 import type { JSX } from "solid-js"
 import { createComponent } from "solid-js"
 import { createMutable } from "solid-js/store"
@@ -4114,7 +4118,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
         { name: "popup", options: { viewMode: "popup", width: 100, height: 30 }, home: false, detail: false },
         { name: "task detail", options: { viewMode: "panel" }, home: false, detail: true },
         {
-            name: "inbox (home route)",
+            name: "home route popup",
             options: { viewMode: "popup", withBackground: false },
             home: true,
             detail: false,
@@ -4244,6 +4248,322 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
             // Assert
             expect(present).toBe(false)
             expect(command(harness, "oc-fleet.restartLoop")).toBeDefined()
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+// Direct TUI attachment boundary and detail component tests.
+const restoredAttachment: AttachmentMetadata = {
+    id: "A-0001",
+    task_id: "T-0001",
+    original_file_name: "diagram.png",
+    display_name: "diagram.png",
+    media_type: "image/png",
+    byte_size: 2048,
+    sha256: "abc123",
+    created_at: "2026-01-02T00:00:00Z",
+    storage_path: "attachments/T-0001/A-0001",
+}
+
+/** Fixture that runs the detached runner and captures its child error listener. */
+function detachedRunnerErrorListener(): ((error: Error) => void) | undefined {
+    let listener: ((error: Error) => void) | undefined
+    tuiModule.detachedRunner(() => ({
+        on: (_event: "error", handler: (error: Error) => void) => {
+            listener = handler
+        },
+        unref: () => {},
+    }))("missing-opener", ["/repo/file.png"])
+    return listener
+}
+
+function tuiAttachmentContext() {
+    return {
+        theme: {
+            text: {
+                base: "#ffffff",
+                muted: "#888888",
+                feedback: { info: { base: "#00ffff" }, error: { base: "#ff0000" } },
+            },
+        },
+        renderer: { width: 100, height: 30 },
+    } as never
+}
+
+function mountTuiAttachmentDetail(
+    task: BoardTask & { attachments?: AttachmentMetadata[]; attachment_count?: number },
+    handler?: unknown,
+) {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const dispose = render(
+        () =>
+            createComponent(PluginContextProvider, {
+                value: tuiAttachmentContext(),
+                get children() {
+                    return createComponent(tuiModule.DetailView, {
+                        task,
+                        onOpen: () => {},
+                        onAttachment: handler as never,
+                    })
+                },
+            }),
+        container,
+    )
+    return { container, dispose }
+}
+
+describe("TUI attachment boundary", () => {
+    it("spawns detached and unreferences", () => {
+        // Arrange
+        const unref = vi.fn()
+        const spawnProcess = vi.fn(() => ({ on: vi.fn(), unref }))
+
+        // Act
+        tuiModule.detachedRunner(spawnProcess)("open", ["/repo/file.png"])
+
+        // Assert
+        expect(spawnProcess).toHaveBeenCalledWith("open", ["/repo/file.png"], {
+            detached: true,
+            stdio: "ignore",
+        })
+        expect(unref).toHaveBeenCalledOnce()
+    })
+
+    it("registers a child error listener", () => {
+        // Arrange
+        const on = vi.fn()
+        const spawnProcess = vi.fn(() => ({ on, unref: vi.fn() }))
+
+        // Act
+        tuiModule.detachedRunner(spawnProcess)("open", ["/repo/file.png"])
+
+        // Assert
+        expect(on).toHaveBeenCalledWith("error", expect.any(Function))
+    })
+
+    it("swallows a child spawn error", () => {
+        // Arrange
+        const listener = detachedRunnerErrorListener()
+
+        // Act
+        let thrown: unknown
+        try {
+            listener?.(new Error("ENOENT"))
+        } catch (error) {
+            thrown = error
+        }
+
+        // Assert
+        expect(thrown).toBeUndefined()
+    })
+
+    it("reads a local attachment", async () => {
+        // Arrange
+        const directory = await mkdtemp(join(tmpdir(), "fleet-attachment-"))
+        const path = join(directory, "notes.txt")
+        await writeFile(path, "hi")
+
+        try {
+            // Act
+            const bytes = await tuiModule.readLocalAttachment(path)
+
+            // Assert
+            expect(new TextDecoder().decode(bytes)).toBe("hi")
+        } finally {
+            await rm(directory, { recursive: true, force: true })
+        }
+    })
+
+    it("rejects an oversize file before reading it", async () => {
+        // Arrange
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => 11, read }, 10)
+
+        // Act
+        const act = reader("/repo/big.bin")
+
+        // Assert
+        await expect(act).rejects.toThrow("attachment is 11 bytes; the limit is 10 bytes")
+        expect(read).not.toHaveBeenCalled()
+    })
+
+    it("reads a file within the limit", async () => {
+        // Arrange
+        const read = vi.fn(async (_path: string) => new Uint8Array([7]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => 10, read }, 10)
+
+        // Act
+        const bytes = await reader("/repo/small.bin")
+
+        // Assert
+        expect([...bytes]).toEqual([7])
+    })
+
+    // The board's canonical limit is AttachmentRules.MaxByteSize in
+    // src/OcFleet.Core/FleetAttachments.cs. The plugin mirrors it in
+    // MAX_ATTACHMENT_BYTES so it can precheck before reading; the two are kept
+    // in sync by review and the pin test below fails if they drift.
+    it("uses the board limit by default", async () => {
+        // Arrange
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => tuiModule.MAX_ATTACHMENT_BYTES, read })
+
+        // Act
+        const bytes = await reader("/repo/limit.bin")
+
+        // Assert
+        expect([...bytes]).toEqual([1])
+    })
+
+    it("pins the attachment size limit to the board rule", async () => {
+        // Arrange
+        const source = await readFile(
+            fileURLToPath(new NodeURL("../../src/OcFleet.Core/FleetAttachments.cs", import.meta.url)),
+            "utf8",
+        )
+        const match = /public const int MaxByteSize = (\d+) \* (\d+) \* (\d+);/.exec(source)
+        if (!match) throw new Error("AttachmentRules.MaxByteSize was not found in FleetAttachments.cs")
+        const boardLimit = Number(match[1]) * Number(match[2]) * Number(match[3])
+
+        // Act
+        const limit = tuiModule.MAX_ATTACHMENT_BYTES
+
+        // Assert
+        expect(limit).toBe(boardLimit)
+    })
+})
+
+describe("TUI attachment detail", () => {
+    it("renders metadata, count, and stored path", () => {
+        // Arrange
+        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] })
+
+        try {
+            // Act
+            const rendered = mounted.container.textContent ?? ""
+
+            // Assert
+            expect(rendered).toContain("Attachments (1)")
+            expect(rendered).toContain("diagram.png")
+            expect(rendered).toContain("attachments/T-0001/A-0001")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the empty attachment state", () => {
+        // Arrange
+        const mounted = mountTuiAttachmentDetail(makeTask())
+
+        try {
+            // Act
+            const rendered = mounted.container.textContent ?? ""
+
+            // Assert
+            expect(rendered).toContain("Attachments (0)")
+            expect(rendered).toContain("no attachments")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("dispatches open", async () => {
+        // Arrange
+        const handler = vi.fn()
+        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] }, handler)
+
+        try {
+            // Act
+            press(mounted.container, "[ open ]")
+            await settle()
+
+            // Assert
+            expect(handler).toHaveBeenCalledWith("open", restoredAttachment)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("dispatches remove", async () => {
+        // Arrange
+        const handler = vi.fn()
+        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] }, handler)
+
+        try {
+            // Act
+            press(mounted.container, "[ remove ]")
+            await settle()
+
+            // Assert
+            expect(handler).toHaveBeenCalledWith("remove", restoredAttachment)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("dispatches add", async () => {
+        // Arrange
+        const handler = vi.fn()
+        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] }, handler)
+
+        try {
+            // Act
+            press(mounted.container, "[ add attachment ]")
+            await settle()
+
+            // Assert
+            expect(handler).toHaveBeenCalledWith("add")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("tolerates a missing open handler", async () => {
+        // Arrange
+        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] })
+
+        try {
+            // Act
+            press(mounted.container, "[ open ]")
+            await settle()
+
+            // Assert
+            expect(mounted.container.textContent).toContain("[ open ]")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("tolerates a missing remove handler", async () => {
+        // Arrange
+        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] })
+
+        try {
+            // Act
+            press(mounted.container, "[ remove ]")
+            await settle()
+
+            // Assert
+            expect(mounted.container.textContent).toContain("[ remove ]")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("tolerates a missing add handler", async () => {
+        // Arrange
+        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] })
+
+        try {
+            // Act
+            press(mounted.container, "[ add attachment ]")
+            await settle()
+
+            // Assert
+            expect(mounted.container.textContent).toContain("[ add attachment ]")
         } finally {
             mounted.dispose()
         }

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { loopRestartToast, type LoopRestartReply, type RestartToastVariant } from "../src/loop-restart.ts"
-import { loopRestartToast as guiLoopRestartToast } from "../src/gui-controller.ts"
 import { createBoardController, createFleetActions } from "../src/tui-controller.ts"
 import type { BoardPorts, EnsureResult, FleetActionPorts, TickResult, PauseResult } from "../src/tui-controller.ts"
 import type { LoopInfo } from "../src/tui-types.ts"
+import { loadPsychoscript, psychoscriptPath, type BoardModelModule } from "./support/psychoscript.ts"
+
+const guiBoardModel = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.js"))
 
 // Boundary kind (R-0003): contract tests for the restart mapping both front ends rely on.
 const cases: ReadonlyArray<readonly [string, LoopRestartReply, RestartToastVariant, string]> = [
@@ -70,7 +72,7 @@ for (const [name, reply, variant, text] of cases) {
         await controller.restartLoop()
 
         // Assert
-        assert.deepEqual(guiLoopRestartToast(reply), { text, variant })
+        assert.deepEqual(guiBoardModel.loopRestartToast(reply), { text, variant })
         assert.deepEqual(toasts, [{ message: text, variant: toastVariant[variant] }])
     })
 }
