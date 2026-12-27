@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { JSDOM } from "jsdom"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -1650,6 +1650,63 @@ describe("deterministic board fetch adapter (collaboration tests)", () => {
     })
 })
 
+type TempPackageFixture = {
+    root: string
+    cleanup: () => void
+}
+
+function createTempPackageFixture(): TempPackageFixture {
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-gui-package-"))
+    return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) }
+}
+
+function createRenamedEntryGuiPackage(): TempPackageFixture {
+    const fixture = createTempPackageFixture()
+    const guiDir = join(fixture.root, "gui")
+    cpSync(join(process.cwd(), "gui"), guiDir, { recursive: true })
+    rmSync(join(guiDir, "plugin.toml"))
+    rmSync(join(guiDir, "init.js"))
+    cpSync(join(process.cwd(), "gui/init.js"), join(guiDir, "base-entry.js"))
+    writeFileSync(
+        join(guiDir, "renamed-entry.js"),
+        [
+            'const plugin = require("@opencode/plugin")',
+            'const base = require("./base-entry")',
+            "module.exports = plugin.defineWindow((ctx) => {",
+            "    base.setup(ctx)",
+            "    ctx.AddCommand({",
+            '        id: "custom-entry-marker",',
+            '        title: "Custom entry",',
+            "        run() {},",
+            "    })",
+            "})",
+            "",
+        ].join("\n"),
+    )
+    writeFileSync(
+        join(guiDir, "plugin.toml"),
+        [
+            'id = "oc-fleet-fixture"',
+            'name = "Fleet Fixture"',
+            'version = "0.0.0"',
+            'contract = "1.21"',
+            'description = "Fixture package with a differently named entry"',
+            'entry = "renamed-entry.js"',
+            'capabilities = ["server-write"]',
+            "",
+        ].join("\n"),
+    )
+    writeFileSync(
+        join(fixture.root, "package.json"),
+        JSON.stringify({
+            name: "oc-fleet-fixture-gui",
+            version: "0.0.0",
+            exports: { "./gui-experimental": "./gui/plugin.toml" },
+        }),
+    )
+    return fixture
+}
+
 describe("Desktop GUI plugin host server", () => {
     let server: PluginHostServer
 
@@ -1673,16 +1730,260 @@ describe("Desktop GUI plugin host server", () => {
         expect(await page.text()).toContain("/fixture/plugin-host.js")
     })
 
-    it("serves the actual packaged plugin module", async () => {
+    // Contract: the harness exposes the package-resolved manifest entry at a
+    // stable URL and fails closed for invalid package exports or entries.
+    it("serves the resolved package entry at the stable harness URL", async () => {
         // Arrange
-        const moduleUrl = `${server.url}/plugin/init.js`
+        const moduleUrl = `${server.url}/plugin/entry.js`
 
         // Act
-        const init = await fetch(moduleUrl)
+        const entry = await fetch(moduleUrl)
 
         // Assert
-        expect(init.status).toBe(200)
-        expect(await init.text()).toContain("createPsychoscriptHost")
+        expect(entry.status).toBe(200)
+        expect(await entry.text()).toContain("createPsychoscriptHost")
+    })
+
+    it("exposes the resolved package modules and entry URL through the harness manifest", async () => {
+        // Arrange
+        const fixture = createRenamedEntryGuiPackage()
+        const custom = await startPluginHostServer({ packageRoot: fixture.root })
+        let status: number | undefined
+        let metadata: unknown
+        try {
+            // Act
+            const response = await fetch(`${custom.url}/plugin/modules.json`)
+            status = response.status
+            metadata = await response.json()
+        } finally {
+            await custom.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(status).toBe(200)
+        expect(metadata).toMatchObject({
+            entry: { name: "renamed-entry.js", url: "/plugin/entry.js" },
+            modules: expect.arrayContaining([
+                { name: "renamed-entry.js", url: "/plugin/entry.js" },
+                { name: "base-entry.js", url: "/plugin/base-entry.js" },
+                { name: "bridge.js", url: "/plugin/bridge.js" },
+            ]),
+        })
+    })
+
+    it("serves a differently named manifest entry through the stable harness URL", async () => {
+        // Arrange
+        const fixture = createRenamedEntryGuiPackage()
+        const custom = await startPluginHostServer({ packageRoot: fixture.root })
+        let status: number | undefined
+        let source: string | undefined
+        try {
+            // Act
+            const response = await fetch(`${custom.url}/plugin/entry.js`)
+            status = response.status
+            source = await response.text()
+        } finally {
+            await custom.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(status).toBe(200)
+        expect(source).toContain("custom-entry-marker")
+        expect(source).toContain('require("./base-entry")')
+    })
+
+    it("fails closed when the package has no name", async () => {
+        // Arrange
+        const fixture = createTempPackageFixture()
+        writeFileSync(join(fixture.root, "package.json"), JSON.stringify({ version: "0.0.0", exports: {} }))
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("has no package name")
+    })
+
+    it("fails closed when the package does not export the GUI manifest", async () => {
+        // Arrange
+        const fixture = createTempPackageFixture()
+        writeFileSync(
+            join(fixture.root, "package.json"),
+            JSON.stringify({
+                name: "oc-fleet-fixture-no-export",
+                version: "0.0.0",
+                exports: { ".": "./index.js" },
+            }),
+        )
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("does not export ./gui-experimental")
+    })
+
+    it("fails closed when the GUI export is not a TOML manifest", async () => {
+        // Arrange
+        const fixture = createTempPackageFixture()
+        writeFileSync(join(fixture.root, "index.js"), "")
+        writeFileSync(
+            join(fixture.root, "package.json"),
+            JSON.stringify({
+                name: "oc-fleet-fixture-bad-export",
+                version: "0.0.0",
+                exports: { "./gui-experimental": "./index.js" },
+            }),
+        )
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("must resolve to a plugin.toml manifest")
+    })
+
+    it("fails closed when the GUI manifest declares no entry", async () => {
+        // Arrange
+        const fixture = createTempPackageFixture()
+        mkdirSync(join(fixture.root, "gui"))
+        writeFileSync(join(fixture.root, "gui/plugin.toml"), 'id = "oc-fleet-fixture"\nname = "Fleet Fixture"\n')
+        writeFileSync(
+            join(fixture.root, "package.json"),
+            JSON.stringify({
+                name: "oc-fleet-fixture-no-entry",
+                version: "0.0.0",
+                exports: { "./gui-experimental": "./gui/plugin.toml" },
+            }),
+        )
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("has no entry")
+    })
+
+    it("fails closed when the GUI manifest entry escapes the GUI folder", async () => {
+        // Arrange
+        const fixture = createTempPackageFixture()
+        mkdirSync(join(fixture.root, "gui"))
+        writeFileSync(join(fixture.root, "gui/plugin.toml"), 'entry = "../outside.js"\n')
+        writeFileSync(join(fixture.root, "outside.js"), "")
+        writeFileSync(
+            join(fixture.root, "package.json"),
+            JSON.stringify({
+                name: "oc-fleet-fixture-invalid-entry",
+                version: "0.0.0",
+                exports: { "./gui-experimental": "./gui/plugin.toml" },
+            }),
+        )
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("has an invalid entry")
+    })
+
+    it("fails closed when the GUI manifest entry is empty", async () => {
+        // Arrange
+        const fixture = createTempPackageFixture()
+        mkdirSync(join(fixture.root, "gui"))
+        writeFileSync(join(fixture.root, "gui/plugin.toml"), 'entry = ""\n')
+        writeFileSync(
+            join(fixture.root, "package.json"),
+            JSON.stringify({
+                name: "oc-fleet-fixture-empty-entry",
+                version: "0.0.0",
+                exports: { "./gui-experimental": "./gui/plugin.toml" },
+            }),
+        )
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("has an invalid entry")
+    })
+
+    it("fails closed when the manifest entry file is missing", async () => {
+        // Arrange
+        const fixture = createTempPackageFixture()
+        mkdirSync(join(fixture.root, "gui"))
+        writeFileSync(join(fixture.root, "gui/plugin.toml"), 'entry = "missing.js"\n')
+        writeFileSync(
+            join(fixture.root, "package.json"),
+            JSON.stringify({
+                name: "oc-fleet-fixture-missing-entry",
+                version: "0.0.0",
+                exports: { "./gui-experimental": "./gui/plugin.toml" },
+            }),
+        )
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("entry missing.js is missing")
     })
 
     it("serves deterministic board RPC responses", async () => {
@@ -2536,6 +2837,56 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
 
     afterAll(async () => {
         await server.close()
+    })
+
+    // Contract: the exported package runtime registers its window, panes, and
+    // every active action through the browser fixture host loader.
+    it("registers the actual package window through the exported runtime", async () => {
+        // Arrange / Act: boot the package window through the fixture host loader.
+        let fixture: FixtureHost | undefined
+        let registration: { commands: string[]; panelId: string; dialogId: string } | undefined
+        try {
+            fixture = await bootFixtureHost(server)
+            const host = fixture.browser.__fleetHost
+            if (host) {
+                registration = { commands: host.commands, panelId: host.panelId, dialogId: host.dialogId }
+            }
+        } finally {
+            fixture?.close()
+        }
+
+        // Assert
+        expect(registration).toEqual({
+            commands: ["open", "view", "run", "add", "pause", "resume", "context"],
+            panelId: "fleet",
+            dialogId: "board",
+        })
+    })
+
+    // Contract: a differently named manifest entry must reach the browser
+    // loader through the harness URL with no hard-coded source filename.
+    it("loads a differently named manifest entry through the harness URL", async () => {
+        // Arrange
+        const packageFixture = createRenamedEntryGuiPackage()
+        const custom = await startPluginHostServer({ packageRoot: packageFixture.root })
+        let fixture: FixtureHost | undefined
+        let registration: { commands: string[]; panelId: string; dialogId: string } | undefined
+        try {
+            // Act
+            fixture = await bootFixtureHost(custom)
+            const host = fixture.browser.__fleetHost
+            if (host) {
+                registration = { commands: host.commands, panelId: host.panelId, dialogId: host.dialogId }
+            }
+        } finally {
+            fixture?.close()
+            await custom.close()
+            packageFixture.cleanup()
+        }
+
+        // Assert
+        expect(registration).toMatchObject({ panelId: "fleet", dialogId: "board" })
+        expect(registration?.commands).toContain("custom-entry-marker")
     })
 
     it("opens the board panel through the emulated command service", async () => {

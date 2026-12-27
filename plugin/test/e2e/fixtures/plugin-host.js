@@ -1,7 +1,7 @@
 /* global fetch, URLSearchParams, console, document */
-// Owned browser-side Psychoscript host adapter. It loads and executes the
-// actual packaged plugin/gui modules, renders their @opencode/ui nodes to DOM,
-// and exposes host services backed by the deterministic RPC port.
+// Owned browser-side Psychoscript host adapter. It loads the package's
+// resolved GUI modules and manifest entry, renders their @opencode/ui nodes to
+// DOM, and exposes host services backed by the deterministic RPC port.
 
 ;(async function boot() {
     globalThis.__fleetHost = { ready: false, error: "" }
@@ -328,15 +328,34 @@
         },
     }
 
+    const manifestRes = await fetch("/plugin/modules.json")
+    if (!manifestRes.ok) throw new Error(`cannot load plugin module manifest: ${manifestRes.status}`)
+    const moduleManifest = await manifestRes.json()
+    if (
+        !moduleManifest ||
+        !moduleManifest.entry ||
+        typeof moduleManifest.entry.name !== "string" ||
+        typeof moduleManifest.entry.url !== "string" ||
+        !Array.isArray(moduleManifest.modules)
+    ) {
+        throw new Error("invalid plugin module manifest")
+    }
     const sources = new Map()
-    const names = ["init.js", "bridge.js", "board-controller.js", "board-model.js", "host.js", "shell.js", "view.js"]
+    const moduleUrls = new Map()
     await Promise.all(
-        names.map(async (name) => {
-            const res = await fetch(`/plugin/${name}`)
-            if (!res.ok) throw new Error(`cannot load plugin module ${name}: ${res.status}`)
-            sources.set(name, await res.text())
+        moduleManifest.modules.map(async (entry) => {
+            if (!entry || typeof entry.name !== "string" || typeof entry.url !== "string") {
+                throw new Error("invalid plugin module entry")
+            }
+            const res = await fetch(entry.url)
+            if (!res.ok) throw new Error(`cannot load plugin module ${entry.name}: ${res.status}`)
+            sources.set(entry.name, await res.text())
+            moduleUrls.set(entry.name, entry.url)
         }),
     )
+    if (!sources.has(moduleManifest.entry.name) || moduleUrls.get(moduleManifest.entry.name) !== moduleManifest.entry.url) {
+        throw new Error(`plugin module manifest does not expose the entry ${moduleManifest.entry.name}`)
+    }
 
     const cache = new Map()
     function load(name) {
@@ -875,7 +894,7 @@
     }
 
     try {
-        const half = load("init.js")
+        const half = load(moduleManifest.entry.name)
         half.setup(ctx)
         render()
         if (mode === "error") {

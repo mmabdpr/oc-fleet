@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises"
+import { readdir, readFile } from "node:fs/promises"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { createRequire } from "node:module"
 import type { AddressInfo } from "node:net"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -7,8 +8,16 @@ import { boardRpcOutput, createBoardDataPort, type BoardDataPort, type BoardRpcI
 
 const harnessDir = dirname(fileURLToPath(import.meta.url))
 const pluginRoot = resolve(harnessDir, "../../..")
-const defaultPluginDir = join(pluginRoot, "gui")
 const defaultFixtureDir = resolve(harnessDir, "../fixtures")
+
+export type PluginGui = {
+    packageRoot: string
+    manifestPath: string
+    guiDir: string
+    entry: string
+    entryPath: string
+    modules: string[]
+}
 
 export type PluginHostServer = {
     url: string
@@ -21,8 +30,48 @@ export type PluginHostServer = {
 
 export type PluginHostServerOptions = {
     boardPort?: BoardDataPort
-    pluginDir?: string
+    packageRoot?: string
     fixtureDir?: string
+}
+
+type PackageMetadata = {
+    name?: unknown
+}
+
+/**
+ * Resolves the package's single GUI export and manifest entry once so the
+ * server, browser fixture, and package smoke test all load the same runtime.
+ */
+export async function resolvePluginGui(packageRoot: string = pluginRoot): Promise<PluginGui> {
+    const packagePath = join(packageRoot, "package.json")
+    const metadata = JSON.parse(await readFile(packagePath, "utf8")) as PackageMetadata
+    if (typeof metadata.name !== "string") {
+        throw new Error(`plugin package at ${packagePath} has no package name`)
+    }
+    let manifestPath: string
+    try {
+        manifestPath = createRequire(packagePath).resolve(`${metadata.name}/gui-experimental`)
+    } catch (error) {
+        throw new Error(`package ${metadata.name} does not export ./gui-experimental`, { cause: error })
+    }
+    if (!manifestPath.endsWith(".toml")) {
+        throw new Error(`package ${metadata.name} export ./gui-experimental must resolve to a plugin.toml manifest`)
+    }
+    const manifest = await readFile(manifestPath, "utf8")
+    const entryMatch = /^\s*entry\s*=\s*"([^"]*)"\s*$/m.exec(manifest)
+    if (!entryMatch) {
+        throw new Error(`plugin manifest ${manifestPath} has no entry`)
+    }
+    const entry = entryMatch[1]
+    if (!entry || !/^[A-Za-z0-9][A-Za-z0-9_.-]*\.js$/.test(entry)) {
+        throw new Error(`plugin manifest ${manifestPath} has an invalid entry ${entry}`)
+    }
+    const guiDir = dirname(manifestPath)
+    const modules = (await readdir(guiDir)).filter((name) => name.endsWith(".js")).sort()
+    if (!modules.includes(entry)) {
+        throw new Error(`plugin manifest ${manifestPath} entry ${entry} is missing`)
+    }
+    return { packageRoot, manifestPath, guiDir, entry, entryPath: join(guiDir, entry), modules }
 }
 
 function send(res: ServerResponse, status: number, body: string, contentType: string): void {
@@ -47,14 +96,15 @@ async function serveFile(res: ServerResponse, path: string, contentType: string)
 }
 
 /**
- * Owned HTTP adapter for the browser GUI host. It serves the actual packaged
+ * Owned HTTP adapter for the browser GUI host. It serves the resolved packaged
  * Psychoscript GUI modules and the deterministic board RPC port over loopback.
  */
 export async function startPluginHostServer(options: PluginHostServerOptions = {}): Promise<PluginHostServer> {
     const port = options.boardPort ?? createBoardDataPort()
-    const pluginDir = options.pluginDir ?? defaultPluginDir
+    const gui = await resolvePluginGui(options.packageRoot)
     const fixtureDir = options.fixtureDir ?? defaultFixtureDir
     const rpcCalls: Array<{ method: string; inner: string; directory: string }> = []
+    const entryUrl = "/plugin/entry.js"
 
     const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
         const url = new URL(req.url as string, "http://127.0.0.1")
@@ -65,6 +115,18 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
         }
         if (req.method === "GET" && pathname === "/fixture/plugin-host.js") {
             await serveFile(res, join(fixtureDir, "plugin-host.js"), "text/javascript; charset=utf-8")
+            return
+        }
+        if (req.method === "GET" && pathname === "/plugin/modules.json") {
+            const modules = gui.modules.map((name) => ({
+                name,
+                url: name === gui.entry ? entryUrl : `/plugin/${name}`,
+            }))
+            send(res, 200, JSON.stringify({ entry: { name: gui.entry, url: entryUrl }, modules }), "application/json")
+            return
+        }
+        if (req.method === "GET" && pathname === entryUrl) {
+            await serveFile(res, gui.entryPath, "text/javascript; charset=utf-8")
             return
         }
         if (req.method === "GET" && pathname.startsWith("/plugin/")) {
@@ -79,7 +141,7 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
                 send(res, 404, "not found", "text/plain")
                 return
             }
-            await serveFile(res, join(pluginDir, name), "text/javascript; charset=utf-8")
+            await serveFile(res, join(gui.guiDir, name), "text/javascript; charset=utf-8")
             return
         }
         const rpcPrefix = "/api/rpc/oc-fleet/"
