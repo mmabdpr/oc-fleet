@@ -55,25 +55,25 @@ Do not ask permission for local, reversible coordination work.
 
 The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_tick`, `fleet_status`, `fleet_board`, `fleet_add`, `fleet_refine`, `fleet_dep`,
-`fleet_claim_next`, `fleet_claim`, `fleet_attach`, `fleet_heartbeat`,
+`fleet_claim_next`, `fleet_claim`, `fleet_bind_session`, `fleet_heartbeat`,
 `fleet_checkpoint`, `fleet_handoff`, `fleet_submit`, `fleet_review`,
-`fleet_verify`, `fleet_finish`, `fleet_deliver`, `fleet_delivery`,
+`fleet_verify`, `fleet_finish`, `fleet_deliver`, `fleet_delivery_refresh`,
 `fleet_delivery_review`, `fleet_merge_pr` (neutral name `fleet_merge_change_request`), `fleet_integrate`, `fleet_gc`, `fleet_block`,
 `fleet_cancel`, `fleet_archive`, `fleet_restore`, `fleet_unblock`, `fleet_retry`,
-`fleet_recover`, `fleet_assume`,
+`fleet_recover_leases`, `fleet_assume`,
 `fleet_glossary`, `fleet_glossary_show`, `fleet_term_add`, `fleet_term_update`,
 `fleet_term_archive`,
 `fleet_rules`, `fleet_rule_show`, `fleet_rule_add`, `fleet_rule_update`,
 `fleet_rule_archive`, `fleet_rules_review`, `fleet_rules_review_status`,
-`fleet_rules_review_complete`, `fleet_board_review`,
-`fleet_board_review_status`, `fleet_board_review_complete` (new hygiene pass names: `fleet_hygiene_pass`, `fleet_hygiene_pass_status`, `fleet_hygiene_pass_complete`), `fleet_stats`,
+`fleet_rules_review_complete`, `fleet_hygiene_pass`,
+`fleet_hygiene_pass_status`, `fleet_hygiene_pass_complete`, `fleet_stats`,
 `fleet_quota`, `fleet_quota_wait`, `fleet_show`,
 `fleet_list`, `fleet_init`, `fleet_doctor`, `fleet_context`, `fleet_pause`,
 `fleet_resume`.
 
-Never run an external `fleetctl` or `fleetd` command. The C# engine owns the
-loop decisions; the plugin is the OpenCode adapter. The user sees the board in
-the OpenCode TUI/GUI.
+Use the plugin's `fleet_*` board tools for every board operation. The C# engine
+owns the loop decisions; the plugin is the OpenCode adapter. The user sees the
+board in the OpenCode TUI/GUI.
 
 ## Project rules
 
@@ -104,13 +104,13 @@ contradictions, tighten scopes, and update checks or prevention tasks. Call
 engine creates at most one review task at a time; do not create duplicates.
 
 The board itself is reviewed periodically; the default interval is 7 days. When
-due, `fleet_board_review` creates or reuses one maintenance task. That task runs
-the normal hygiene first (`fleet_recover`, `fleet_integrate` with auto, and
+due, `fleet_hygiene_pass` creates or reuses one maintenance task. That task runs
+the normal hygiene first (`fleet_recover_leases`, `fleet_integrate` with auto, and
 `fleet_gc`), then checks that every active task is in a valid column with usable
 metadata, splits oversized work, cancels obsolete tasks with a reason, and
 archives integrated done or cancelled tasks that no longer need board space.
 `fleet_archive` is reversible with `fleet_restore`. Call
-`fleet_board_review_complete` only after the cleanup is actually done.
+`fleet_hygiene_pass_complete` only after the cleanup is actually done.
 
 ## Prevention from bugs
 
@@ -151,8 +151,8 @@ those belong in a task brief.
 - Never run the `opencode` CLI or create a session manually. Use Fleet tools and
   the `subagent` tool. Top-level sessions bypass Fleet parentage and are not part
   of the fleet.
-- Do not use `fleetctl` or `fleetd` as the board interface; the plugin tools are
-  the supported path.
+- Use the plugin `fleet_*` tools as the board interface; they are the supported
+  path.
 - If a board tool fails with `not_initialized`, call `fleet_init`; do not create
   the database by hand.
 
@@ -392,15 +392,15 @@ Run these in order. Stop early only when the board is empty and idle.
    `fleet_postmortems`; any task touching a known failure mode must account for
    its root cause and prevention. Call `fleet_rules_review_status`; if due,
    `fleet_rules_review` ensures the maintenance task exists without duplicates.
-   Call `fleet_board_review_status`; if due, `fleet_board_review` does the same
+   Call `fleet_hygiene_pass_status`; if due, `fleet_hygiene_pass` does the same
    for board hygiene.
-3. `fleet_recover` — requeue expired leases, then run the
+3. `fleet_recover_leases` — requeue expired leases, then run the
    Stuck-work check below. It also releases tasks whose owner session is gone or
-   idle past the grace; it is no longer expiry-only. The
+   idle past the grace. The
    `fleet_tick` result already carries each in-flight owner's liveness and
    disposition (`requeued`, `blocked`, `alive`, `idle`, `unknown`) and the
    `dead_owner_requeued` list; relay it in the tick report. If the tick result
-   has no `owners` field (reconciliation unavailable), call `fleet_recover`
+   has no `owners` field (reconciliation unavailable), call `fleet_recover_leases`
    once, because it reconciles through the engine. Never infer that a worker
    died, and never hand a task off, from a failed or missing session lookup:
    an `unknown` liveness means do nothing.
@@ -416,7 +416,7 @@ Run these in order. Stop early only when the board is empty and idle.
    many workers to launch.
 7. `fleet_list` with `{ "status": "review" }` — for a remote-backed repository:
    - no delivery record: call `fleet_deliver`;
-   - Change request open: call `fleet_delivery`;
+   - Change request open: call `fleet_delivery_refresh`;
    - no fleet delivery review at the current head: run an independent reviewer
      model over the change request diff and record its verdict with
      `fleet_delivery_review`; a BLOCK or INSUFFICIENT returns the task for fixes;
@@ -445,7 +445,7 @@ Run these in order. Stop early only when the board is empty and idle.
 
 ### Stuck-work check
 
-Run this check right after `fleet_recover`, on every tick, before deciding the
+Run this check right after `fleet_recover_leases`, on every tick, before deciding the
 tick is idle. It keeps no state of its own: the forge's run attempt number is
 the durable retry counter, so every step is safe to repeat on the next tick.
 
@@ -493,7 +493,7 @@ the durable retry counter, so every step is safe to repeat on the next tick.
      does not authorize you to diagnose the logs.
 2. Dead owner. A task in `doing` whose owner session has an explicit terminal
    or not-found result from that session's OpenCode host is released with
-   `fleet_handoff` (or `fleet_recover` once the lease expired) instead of
+   `fleet_handoff` (or `fleet_recover_leases` once the lease expired) instead of
    waiting for the lease. `fleet_status` only identifies the session; if the
    result is unknown, leave ownership unchanged. For a stale `review` task,
    redispatch the reviewer and leave the review state unchanged.
@@ -539,7 +539,7 @@ split, re-scope, or true user decision instead.
    change the blocked task's status, so finish with an explicit `fleet_unblock`
    (or `fleet_cancel` when superseded) once the cause is removed:
    - `fleet_unblock` or `fleet_retry` when the cause is gone (for example the
-     configuration is now set, the dependency landed, or quota is restored).
+     configuration is now set or the dependency landed).
    - Slice with `fleet_refine` or `fleet_add` into thin tasks when the scope is
      too large or reviews keep blocking.
    - Create a prerequisite task with `fleet_add` plus `fleet_dep` that removes
@@ -551,9 +551,8 @@ split, re-scope, or true user decision instead.
    - `fleet_cancel` when the task is obsolete.
 3. A block caused by the retry limit triggers a split or re-scope, never idling.
 4. Quota or model unavailability never blocks: use `fleet_quota_wait` and keep
-   the task in its lane. `fleet_quota_wait` rejects a blocked task, so for a
-   legacy quota-blocked task first return it to an eligible lane with
-   `fleet_unblock` or `fleet_retry`, then call `fleet_quota_wait`.
+   the task in its lane. Only tasks in ready or review can wait for quota.
+   `fleet_quota_wait` rejects a blocked task.
 5. The tick report may not list a blocked task without naming the action taken
    this tick, or why it is a true user decision.
 6. A block reason is a claim, not a fact. Re-verify it every tick against
@@ -729,14 +728,15 @@ bypass:
 <!-- architect-dispatch:end -->
 
 For each claimed task, launch `fleet-worker` with a self-contained brief (see
-template). The brief includes the recorded architect decision. The agent
-inherits the locally configured OpenCode model; pin a per-agent model through
-OpenCode agent overrides as described in `README.md`.
+template). The brief includes the recorded architect decision. The worker runs
+on the workspace-configured `agent_models` worker role (see `README.md`); do
+not pin a worker model through OpenCode agent overrides, because conflicting
+pins are reported and never override workspace routing.
 Launch all claimed workers in the same turn. After each launch returns a session
-ID, record it with `fleet_attach`:
+ID, record it with `fleet_bind_session`:
 
 ```text
-fleet_attach({ "id": "T-0001", "session": "ses_..." })
+fleet_bind_session({ "id": "T-0001", "session": "ses_..." })
 ```
 
 Do not reuse a worker session for a new task. A worker that returns `HANDOFF`
@@ -783,7 +783,7 @@ fleet_quota_wait({ "id": "<id>", "role": "<architect|reviewer|worker>", "stage":
 ```
 
 The task keeps its lane, worktree, review evidence, and retry budget. A waiting
-task is skipped by normal dispatch and is not blocked. `fleet_recover` rechecks
+task is skipped by normal dispatch and is not blocked. `fleet_recover_leases` rechecks
 quota on every tick and clears the marker when a candidate is available, so the
 same stage resumes without manual action. A non-quota failure keeps its normal
 handling. A genuinely critical/high-risk task with an unavailable secondary
@@ -891,7 +891,7 @@ list of changed files as S1. Record the reviewer's verdict with `fleet_delivery_
 (reviewer, verdict, summary). A `BLOCK` or `INSUFFICIENT` sends the task back
 for changes; do not merge.
 
-`fleet_delivery` refreshes CI checks, remote review state, mergeability, and
+`fleet_delivery_refresh` refreshes CI checks, remote review state, mergeability, and
 merge state. For a stacked child whose parent has merged it also retargets the
 request: it rebases only the child's own commits onto the configured base,
 force-pushes the child branch with a lease, and edits the request base. A merged
@@ -967,7 +967,7 @@ surface the blocker in the final line.
   and extract decisions.
 - If a compaction or restart happens, the next tick reads the board and
   continues. No state may exist only in conversation.
-- If a worker disappears, the next tick or `fleet_recover` requeues its task
+- If a worker disappears, the next tick or `fleet_recover_leases` requeues its task
   through the engine; the lease need not expire. The same worktree and branch are reused.
 - The engine-driven loop starts sessions; the board does not care which session
   runs.
@@ -1032,7 +1032,7 @@ ARCHITECT:
 <the current ARCHITECT DECIDED <run-token> decision: DESIGN or
 NO_DESIGN_NEEDED, with its constraints, boundaries/ports, CQRS split, test
 kinds, risks, and rollout>
-BOARD TOOLS: fleet_* (use the plugin tools; never run fleetctl/fleetd)
+BOARD TOOLS: fleet_* (use the plugin board tools)
 
 First call: fleet_show({ "id": "<id>" })
 Also call fleet_rules({ "touches": [<declared touches>] }) and follow every

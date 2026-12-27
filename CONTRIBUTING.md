@@ -113,7 +113,7 @@ the scope for a breaking change. The description must be non-empty.
 Accepted titles:
 
 - `feat(plugin): handle an expired engine lease`
-- `fix!: drop the legacy config key`
+- `fix!: require a valid board configuration`
 - `docs: explain the pull request title rule`
 
 Rejected titles:
@@ -338,9 +338,9 @@ Other automation:
   pull requests still follow Conventional Commits.
 
 Required status checks are configured on the hosting forge (branch protection
-or rulesets), not in this repository. If `.NET (macos-26-intel)` is still a
-required check on `dev` or `main`, a repository administrator must remove it;
-otherwise pull requests wait forever for a check that no longer runs on them.
+or rulesets), not in this repository. The required checks are
+`.NET (ubuntu-latest)`, `Plugin`, `Pull request title`, `Analyze (<language>)`,
+and `Dependency review`.
 
 Do not weaken or skip these checks to merge a change. Fix the failure or explain
 the exact platform limitation in the pull request.
