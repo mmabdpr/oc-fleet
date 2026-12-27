@@ -5258,6 +5258,160 @@ test("fleet_set_model_selections fails closed with the engine reason and recover
     }
 })
 
+const HOST_REAPPLY_HINT = "Run fleet_model_recover to reapply every configured agent model from .fleet/config.json."
+const ENGINE_LOOP_HINT =
+    "the live loop session runs provider-x/old-loop-model but fleet-loop resolves to provider-loop/loop-model#fast; run fleet_model_recover to retarget it"
+
+function staleWorkerRoutingFingerprint(): string {
+    return routingFingerprint({
+        ...resolveAgentModels(ROUTED_CONFIG),
+        worker: { providerID: "provider-x", id: "worker-model-v2" },
+    })
+}
+
+test("fleet_model_selections reports host routing drift when the live loop model matches", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, CONFIGURED_LOOP_MODEL)
+        h.storage.values.set(loopRoutingMarkerKey(ROOT), staleWorkerRoutingFingerprint())
+        h.setEngine("model_selections", () => SELECTIONS_VIEW)
+        const setsBefore = h.storage.sets.length
+
+        // Act
+        const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const view = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(view.needs_recovery, true)
+        assert.equal(view.recovery_hint, HOST_REAPPLY_HINT)
+        assert.deepEqual(view.roles, SELECTIONS_VIEW.roles)
+        assert.deepEqual(view.conflicts, SELECTIONS_VIEW.conflicts)
+        assert.deepEqual(view.effort_levels, SELECTIONS_VIEW.effort_levels)
+        assert.deepEqual(selectionCalls(h), [
+            { method: "model_selections", params: { loop_model: "provider-loop/loop-model#fast" }, root: ROOT },
+        ])
+        assert.equal(h.storage.sets.length, setsBefore)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "model_recover" || call.method === "loop_restart"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_set_model_selections reports routing drift created by the saved worker config", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, CONFIGURED_LOOP_MODEL)
+        h.storage.values.set(loopRoutingMarkerKey(ROOT), routingFingerprint(resolveAgentModels(ROUTED_CONFIG)))
+        h.setEngine("set_model_selections", () => {
+            h.setConfig(editedConfig({ worker: "provider-x/worker-model-v2" }))
+            return SELECTIONS_VIEW
+        })
+        const setsBefore = h.storage.sets.length
+
+        // Act
+        const written = (await h.handlers().call({
+            root: ROOT,
+            method: "set_model_selections",
+            params: { models: { worker: "provider-x/worker-model-v2" } },
+        })) as { result: Record<string, unknown> }
+
+        // Assert
+        assert.equal(written.result.needs_recovery, true)
+        assert.equal(written.result.recovery_hint, HOST_REAPPLY_HINT)
+        assert.deepEqual(selectionCalls(h), [
+            {
+                method: "set_model_selections",
+                params: {
+                    models: { worker: "provider-x/worker-model-v2" },
+                    loop_model: "provider-loop/loop-model#fast",
+                },
+                root: ROOT,
+            },
+        ])
+        assert.equal(h.storage.sets.length, setsBefore)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "model_recover" || call.method === "loop_restart"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_selections preserves an engine-only loop mismatch without host routing drift", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, STALE_LOOP_MODEL)
+        h.storage.values.set(loopRoutingMarkerKey(ROOT), routingFingerprint(resolveAgentModels(ROUTED_CONFIG)))
+        h.setEngine("model_selections", () => ({
+            ...SELECTIONS_VIEW,
+            needs_recovery: true,
+            recovery_hint: ENGINE_LOOP_HINT,
+        }))
+
+        // Act
+        const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const view = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(view.needs_recovery, true)
+        assert.equal(view.recovery_hint, ENGINE_LOOP_HINT)
+        assert.deepEqual(view.roles, SELECTIONS_VIEW.roles)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_selections combines engine mismatch and host routing recovery hints", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, STALE_LOOP_MODEL)
+        h.storage.values.set(loopRoutingMarkerKey(ROOT), staleWorkerRoutingFingerprint())
+        h.setEngine("model_selections", () => ({
+            ...SELECTIONS_VIEW,
+            needs_recovery: true,
+            recovery_hint: ENGINE_LOOP_HINT,
+        }))
+
+        // Act
+        const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const view = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(view.needs_recovery, true)
+        assert.equal(view.recovery_hint, `${ENGINE_LOOP_HINT} ${HOST_REAPPLY_HINT}`)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_selections leaves the engine view alone when the routing fingerprint is absent", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, CONFIGURED_LOOP_MODEL)
+        h.setEngine("model_selections", () => SELECTIONS_VIEW)
+
+        // Act
+        const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), SELECTIONS_VIEW)
+        assert.equal(selectionCalls(h)[0]?.params.loop_model, "provider-loop/loop-model#fast")
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("call RPC reads model selections with live loop model", async () => {
     // Arrange
     const h = await loopModelHarness()
@@ -5273,6 +5427,75 @@ test("call RPC reads model selections with live loop model", async () => {
         assert.deepEqual(selectionCalls(h), [
             { method: "model_selections", params: { loop_model: "provider-x/old-loop-model" }, root: ROOT },
         ])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call RPC rejects a caller loop_model spoof on model selections and writes nothing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, STALE_LOOP_MODEL)
+        h.setEngine("model_selections", () => SELECTIONS_VIEW)
+        const setsBefore = h.storage.sets.length
+
+        // Act
+        const read = await h.handlers().call({
+            root: ROOT,
+            method: "model_selections",
+            params: { loop_model: "caller/bogus" },
+        })
+
+        // Assert
+        assert.deepEqual(read, { result: SELECTIONS_VIEW })
+        assert.deepEqual(selectionCalls(h), [
+            { method: "model_selections", params: { loop_model: "provider-x/old-loop-model" }, root: ROOT },
+        ])
+        assert.equal(h.storage.sets.length, setsBefore)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "model_recover" || call.method === "loop_restart"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call RPC propagates a model selection rejection unchanged without recovering", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, CONFIGURED_LOOP_MODEL)
+        const failure = new Error("invalid model selection: primary model p/missing is not in the model catalog")
+        h.setEngine("set_model_selections", () => {
+            throw failure
+        })
+        const setsBefore = h.storage.sets.length
+
+        // Act
+        const pending = h.handlers().call({
+            root: ROOT,
+            method: "set_model_selections",
+            params: { models: { primary: "p/missing" } },
+        })
+
+        // Assert
+        await assert.rejects(pending, (error: unknown) => error === failure)
+        assert.deepEqual(selectionCalls(h), [
+            {
+                method: "set_model_selections",
+                params: { models: { primary: "p/missing" }, loop_model: "provider-loop/loop-model#fast" },
+                root: ROOT,
+            },
+        ])
+        assert.equal(h.storage.sets.length, setsBefore)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "model_recover" || call.method === "loop_restart"),
+            false,
+        )
     } finally {
         h.runCleanup()
     }

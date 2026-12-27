@@ -82,10 +82,16 @@ Global-override conflicts are shown with their full explanation and source file
 in the menu title; a conflicted role carries the compact `· override` marker,
 and an override file that cannot be read is shown as
 `Could not read <file>: <error>` for that file instead of an override line.
-When recovery is needed the menu offers `Model differs` with the full engine
+When recovery is needed the menu offers `Model differs` with the full recovery
 hint kept in the confirmation prompt. The view reports when the live Fleet loop
 needs recovery and offers a confirmation to run model recovery or a Fleet loop
-restart.
+restart. Recovery is needed when the engine reports a live-loop model mismatch
+or when the host detects applied routing drift (`routing_matches: false`), even
+when the live loop model still matches `fleet-loop`. In the combined case the
+confirmation keeps the engine's mismatch hint and appends the host next step
+(`Run fleet_model_recover to reapply every configured agent model from
+.fleet/config.json.`). An absent routing fingerprint leaves the engine result
+unchanged.
 
 The effort menu lists only the accepted effort levels; it has no "Default"
 entry. A role with no effort pin has nothing preselected, and its label reads
@@ -94,11 +100,17 @@ be cleared from the Settings view yet: choose a different model or effort, or
 edit `.fleet/config.json` to remove a pin.
 
 Saving goes through the `set_model_selections` RPC method, which reaches the
-validated engine operation; the view never writes the config file. The read side
-is the `model_selections` RPC method, which derives the live loop model on the
-server so `needs_recovery` is accurate. A rejected selection shows the engine
-reason in the reloaded menu (for example `invalid model selection: ...`), leaves
-the configuration unchanged, and keeps the current effective values visible.
+validated engine operation; the view never writes the config file. The server
+forwards the save once with the host-derived live loop model, replacing any
+caller `loop_model`, and resamples routing after a successful save against the
+committed config so drift created by the save is reported. A rejected selection
+is propagated unchanged and shows the engine reason in the reloaded menu (for
+example `invalid model selection: ...`), leaves the configuration unchanged,
+and keeps the current effective values visible. Saving never runs recovery or a
+loop restart; those remain separate confirmed actions. The read side is the
+`model_selections` RPC method, which derives the live loop model on the server
+(replacing or omitting any caller `loop_model`) and preserves engine effective
+values and conflicts, so `needs_recovery` and `recovery_hint` are accurate.
 
 Recovery and restart run only after the confirmation prompt is accepted;
 cancelling makes no engine call. Success is reported only when the engine reply
