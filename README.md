@@ -36,13 +36,14 @@ the application. Roslyn analyzers (including Roslynator) run on every build.
 ## Branches and releases
 
 `main` is the stable/release branch and `dev` is the integration branch;
-short-lived branches merge into `dev` through pull requests. Commits and pull
-request titles use [Conventional Commits](https://www.conventionalcommits.org/).
+short-lived branches merge into `dev` through change requests. Commits and
+change request titles use
+[Conventional Commits](https://www.conventionalcommits.org/).
 Write subjects that describe the product change; ordinary product words such as
 board, fleet, worktree, and kanban are allowed when they describe the change;
 never replace descriptive words with placeholders such as `[redacted]`. Keep
 internal metadata such as task IDs, `fleet/` branch names, and `.fleet` paths
-out of commits and pull request text. Releases are cut from `v<version>` tags
+out of commits and change request text. Releases are cut from `v<version>` tags
 that match `plugin/package.json`. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for
 the full conventions.
 
@@ -263,9 +264,9 @@ policy, and the board remains the durable record if it is retired.
 5. **Submit** only with a clean worktree and a commit:
    `fleet_submit` with summary, tests, and evidence.
 6. **Review** according to risk, optionally **verify** risky work.
-7. **Deliver** to the remote: push the reviewed branch, open/reuse a PR/MR,
-   run an independent reviewer model over the delivered diff, wait for green CI
-   and an approving review, then merge it. Only then is the task done.
+7. **Deliver** to the remote: push the reviewed branch, open/reuse a change
+   request, run an independent reviewer model over the delivered diff, wait for
+   green CI and an approving review, then merge it. Only then is the task done.
    Repositories without an `origin` remote use local finish and integration
    instead.
 
@@ -282,7 +283,7 @@ small or the repo is large, the budget naturally lowers concurrency.
 | `ready` | Refined and eligible; unmet dependencies (anything but done or cancelled) and capacity still gate claiming |
 | `doing` | One worker owns a lease and a worktree |
 | `review` | Submitted; waiting for approvals and/or verification |
-| `done` | Accepted and delivered: remote PR/MR merged for remote repos, or integrated locally for local-only repos |
+| `done` | Accepted and delivered: remote change request merged for remote repos, or integrated locally for local-only repos |
 | `blocked` | Needs attention: retry limit, conflict, missing dependency, or user decision |
 | `cancelled` | Abandoned deliberately |
 
@@ -291,7 +292,7 @@ deliberately not being done. Use `fleet_cancel({ "id": "...", "reason": "..." })
 for obsolete or superseded tasks; they are terminal and do not wake the fleet.
 Do not park obsolete work in Blocked.
 
-A cancelled dependency no longer gates its dependents: readiness treats `done`
+A cancelled dependency does not gate its dependents: readiness treats `done`
 and `cancelled` dependencies as satisfied, while `backlog`, `ready`, `doing`,
 `review`, and `blocked` dependencies still block claiming until they are done.
 The dependent stays responsible for re-scoping around the prerequisite that was
@@ -500,13 +501,13 @@ shows whether a review is due, when the last one happened, and when the next is
 due.
 
 The board itself is reviewed periodically; the default interval is 7 days. The
-engine reports `board review due`, and `fleet_board_review` creates or reuses
+engine reports `board review due`, and `fleet_hygiene_pass` creates or reuses
 one maintenance task. That task recovers leases, integrates finished work,
 collects worktrees, fixes stale columns and metadata, splits oversized tasks,
 cancels obsolete work, and archives terminal tasks that no longer need space.
 `fleet_archive` is reversible with `fleet_restore`; archived tasks stay in
 SQLite for history but disappear from the active board and counts.
-`fleet_board_review_complete` records the review and schedules the next one.
+`fleet_hygiene_pass_complete` records the review and schedules the next one.
 
 That linked task is the promise that prevention is not forgotten. The rule
 itself remains active even while the automation task is still on the board.
@@ -578,8 +579,7 @@ Only one automatic ticker may drive a project at a time:
 - a hot-reloaded or duplicate plugin instance sees a live lease and stays quiet
 - the `.fleet/loop/paused` marker is the single source of truth for pause:
   the engine returns `needs_tick: false` while it exists, `loop_ticker` denies
-  new claims, and the plugin refuses tick admission before prompting, so even
-  an older loop cannot keep prompting after `/fleet pause`
+  new claims, and the plugin refuses tick admission before prompting
 - the marker is JSON with a reason; `fleet_status` exposes it as
   `paused_reason`, and the TUI/GUI show `PAUSED` with that reason instead of
   reporting an idle loop that still has work
@@ -642,10 +642,12 @@ prevention.
 For repositories with an `origin` remote, a reviewed task is delivered before
 it can be done:
 
-- `fleet_deliver` pushes the reviewed branch and opens or reuses the PR/MR.
-- `fleet_delivery` refreshes CI checks, remote reviews, mergeability, and merge
-  state. For a stacked child whose parent has merged it also retargets the
-  request: it rebases only the child's own commits onto the configured base,
+- `fleet_deliver` pushes the reviewed branch and opens or reuses a change
+  request.
+- `fleet_delivery_refresh` refreshes CI checks, remote reviews, mergeability,
+  and merge state. For a stacked child whose parent has merged it also
+  retargets the request: it rebases only the child's own commits onto the
+  configured base,
   force-pushes the child branch with a lease, and edits the request base. A
   merged or closed child request, or a worktree head that is neither the
   submitted nor the delivered head, is refused without a push.
@@ -678,7 +680,7 @@ For a local-only repository with no `origin` remote, `fleet_integrate` with
 - runs `integration_test` from config if set
 - fast-forwards the configured base branch when green; unrelated dirty paths are
   preserved, and Git refuses safely if promotion would overwrite them
-- never pushes to a remote or opens a PR
+- never pushes to a remote or opens a change request
 
 ## Useful operations
 
@@ -693,14 +695,14 @@ fleet_show({ "id": "T-0001", "reviews": true })
 fleet_claim_next({ "owner": "fleet-worker" })
 fleet_checkpoint({ "id": "T-0001", "note": "...", "next": "..." })
 fleet_handoff({ "id": "T-0001", "note": "...", "next": "..." })
-fleet_submit({ "id": "T-0001", "summary": "...", "tests": ["pytest -q => 42 passed"] })
+fleet_submit({ "id": "T-0001", "summary": "...", "tests": ["dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release => passed"] })
 fleet_review({ "id": "T-0001", "family": "primary", "verdict": "APPROVE" })
 fleet_verify({ "id": "T-0001", "status": "PASS", "evidence": "..." })
 fleet_finish({ "id": "T-0001" })
 fleet_integrate({ "auto": true })
 fleet_rules({ "touches": ["src/**"] })
 fleet_rule_add({ "title": "...", "text": "...", "severity": "must" })
-fleet_board_review({})
+fleet_hygiene_pass({})
 fleet_archive({ "id": "T-0001", "reason": "completed and integrated" })
 fleet_gc({})
 fleet_stats({})
@@ -718,7 +720,7 @@ whitespace or commas, and a task holds up to 32. `fleet_list` accepts one
 `offset` apply. `fleet_list` and `fleet_show` return a `tags` array.
 
 The engine-driven loop starts automatically while the plugin is loaded. It uses
-the same board-driven check and does not require `fleetd`.
+the same board-driven check.
 
 ### Backup and restore
 
@@ -797,7 +799,6 @@ plugin/                 OpenCode server/TUI/GUI plugin (TypeScript/TSX)
 src/OcFleet.Core/       EF Core board, task lifecycle, integration, quota, renderer
 src/OcFleet.Engine/     stdio engine process used by the plugin
 src/OcFleet.Cli/        optional headless CLI (development/debug)
-src/OcFleet.Daemon/     legacy headless heartbeat (not used by the plugin)
 tests/OcFleet.Tests/    xUnit behavior, concurrency, and integration tests
 .fleet/                 per-project board, rules, worktrees, logs (git-excluded)
 ```
@@ -814,13 +815,6 @@ methods, while engine lifecycle events enter the same pipeline. Records are
 batched and delivered to the engine's structured log store asynchronously, so
 logging never blocks or changes UI and board control flow.
 
-The plugin's legacy per-project `.fleet/logs/loading.jsonl` loading-log path and
-the `loading_log` field on `ping`/`ensure`/`status` responses have been removed.
-Engine quota-probe diagnostics still append `quota_probe` entries to
-`.fleet/logs/loading.jsonl`. A legacy `log` call is accepted as a
-side-effect-free no-op acknowledgement for one release so older GUI clients do
-not restart the engine.
-
 ## Memory and allocation discipline
 
 The engine is optimized for long-lived, low-drama operation rather than
@@ -831,8 +825,8 @@ short-lived CLI calls:
   of issuing per-task queries.
 - **List hydration is batched.** Dependencies, dependents, review counts, and
   verification state are loaded in bulk and joined in memory.
-- **Glob matching is span-based.** Touch-overlap checks no longer build a
-  regular expression and string per comparison.
+- **Glob matching is span-based.** Touch-overlap checks match spans without
+  allocating a regular expression or string per comparison.
 - **Large process output is capped.** Commands stream through pooled buffers;
   runaway build or test output cannot consume unbounded memory.
 - **Git path scanning is streaming.** `git ls-files -z` is counted from bytes,
@@ -902,7 +896,7 @@ board. Sync is **disabled by default** and must never be enabled silently.
 Start with a dry run:
 
 ```text
-fleet_sync_plan({ "provider": "github", "board": { "owner": "acme", "number": 4 } })
+fleet_sync_plan({ "provider": "github", "remote_board": { "owner": "acme", "number": 4 } })
 ```
 
 The plan discovers the board, snapshots remote items, and reports imports,

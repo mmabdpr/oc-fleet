@@ -64,11 +64,9 @@ const blockedTriagePhrases: ReadonlyArray<readonly [string, string]> = [
         "unblock immediately after recording a prerequisite dependency",
         "Then call `fleet_unblock` on the original task immediately: the recorded dependency already prevents it from being claimed until the prerequisite is done, so it never stays blocked for that reason.",
     ],
+    ["quota wait keeps the task in its lane", "keep the task in its lane"],
+    ["quota wait eligibility only in ready or review", "Only tasks in ready or review can wait for quota"],
     ["quota wait rejects blocked tasks", "`fleet_quota_wait` rejects a blocked task"],
-    [
-        "legacy quota-blocked tasks return to a lane first",
-        "first return it to an eligible lane with `fleet_unblock` or `fleet_retry`, then call `fleet_quota_wait`",
-    ],
     ["early pass before dispatch", "The early pass is the one above, before dispatch."],
     [
         "post-dispatch triage of newly blocked tasks before the report",
@@ -123,13 +121,13 @@ const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
     ["the all-status lookup on the exhausted-budget path", "Before adding, run the same all-status keyed"],
     ["a fix task after the cap", "create a fix task with the run link and status"],
     ["an explicit log-unavailable reason", "state an explicit log-unavailable reason"],
-    ["no coordinator log diagnosis", "does not authorize you to diagnose the logs"],
+    ["no orchestrator log diagnosis", "does not authorize you to diagnose the logs"],
     ["dead-owner release via host evidence", "explicit terminal or not-found result from that session's OpenCode host"],
     ["fleet_status only identifying the session", "`fleet_status` only identifies the session"],
     ["unchanged ownership when liveness is unknown", "leave ownership unchanged"],
     ["reviewer redispatch for stale reviews", "redispatch the reviewer and leave the review state unchanged"],
     ["dead-owner handoff", "`fleet_handoff`"],
-    ["dead-owner recover", "`fleet_recover`"],
+    ["dead-owner recover", "`fleet_recover_leases`"],
     ["never only waiting", 'never only answer "waiting"'],
 ]
 
@@ -148,17 +146,33 @@ for (const file of promptFiles) {
         })
     }
 
-    test(`${file} runs the stuck-work check after fleet_recover`, () => {
+    test(`${file} runs the stuck-work check after fleet_recover_leases`, () => {
         // Arrange
         const prompt = readPrompt(file)
 
         // Act
         const recover = prompt.match(
-            /`fleet_recover` — requeue expired leases, then run the\s+Stuck-work check below\./,
+            /`fleet_recover_leases` — requeue expired leases, then run the\s+Stuck-work check below\./,
         )
 
         // Assert
         assert.ok(recover, "recover step points at the stuck-work check")
+    })
+
+    test(`${file} describes lease recovery in current terms`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const start = prompt.indexOf("`fleet_recover_leases` — requeue expired leases")
+        const end = prompt.indexOf("The `fleet_tick` result", start)
+        const paragraph = start === -1 || end === -1 ? "" : prompt.slice(start, end).trim()
+
+        // Assert
+        assert.equal(
+            paragraph,
+            "`fleet_recover_leases` — requeue expired leases, then run the Stuck-work check below. It also releases tasks whose owner session is gone or idle past the grace.",
+        )
     })
 }
 
@@ -233,6 +247,28 @@ test("fleet and fleet-loop prompts carry identical dispatch sections", () => {
     assert.notEqual(loop, "", "fleet-loop prompt has a Dispatch workers section")
     assert.equal(foreground, loop)
 })
+
+const workerDispatchInstruction =
+    "For each claimed task, launch `fleet-worker` with a self-contained brief (see template). The brief includes the recorded architect decision. The worker runs on the workspace-configured `agent_models` worker role (see `README.md`); do not pin a worker model through OpenCode agent overrides, because conflicting pins are reported and never override workspace routing."
+
+function workerDispatchParagraph(prompt: string): string {
+    const start = prompt.indexOf("For each claimed task, launch `fleet-worker`")
+    const end = prompt.indexOf("Launch all claimed workers in the same turn.", start)
+    return start === -1 || end === -1 ? "" : prompt.slice(start, end).replace(/\s+/g, " ").trim()
+}
+
+for (const file of promptFiles) {
+    test(`${file} dispatches workers on the workspace agent_models worker role`, () => {
+        // Arrange
+        const prompt = readPrompt(file)
+
+        // Act
+        const paragraph = workerDispatchParagraph(prompt)
+
+        // Assert
+        assert.equal(paragraph, workerDispatchInstruction)
+    })
+}
 
 test("fleet and fleet-loop prompts carry identical stuck-work sections", () => {
     // Arrange
@@ -319,6 +355,30 @@ for (const file of promptFiles) {
     }
 }
 
+const quotaTriageInstruction =
+    "Quota or model unavailability never blocks: use `fleet_quota_wait` and keep the task in its lane. Only tasks in ready or review can wait for quota. `fleet_quota_wait` rejects a blocked task."
+
+function quotaTriageItem(prompt: string): string {
+    const section = blockedTriageSection(prompt)
+    const start = section.indexOf("Quota or model unavailability never blocks:")
+    if (start === -1) return ""
+    const end = section.indexOf("5. The tick report", start)
+    return section.slice(start, end === -1 ? undefined : end).trim()
+}
+
+for (const file of promptFiles) {
+    test(`${file} blocked-task triage quota item states the complete in-lane quota wait rule`, () => {
+        // Arrange
+        const prompt = readPrompt(file)
+
+        // Act
+        const item = quotaTriageItem(prompt)
+
+        // Assert
+        assert.equal(item, quotaTriageInstruction)
+    })
+}
+
 for (const file of promptFiles) {
     test(`${file} passes the task and role to the architect quota call`, () => {
         // Arrange
@@ -371,7 +431,7 @@ for (const file of promptFiles) {
         assert.equal(found, true, `missing: ${phrase}`)
     })
 
-    test(`${file} no longer launches on the first selected model`, () => {
+    test(`${file} launches on the role selection, not the first selected model`, () => {
         // Arrange
         const prompt = readPrompt(file).replace(/\s+/g, " ")
 
@@ -560,6 +620,21 @@ test("the alias check flags prose but not code spans, fences, or longer words", 
         [3, "PR"],
     ])
 })
+
+for (const file of promptFiles) {
+    test(`${file} names the current public board tools`, () => {
+        // Arrange
+        const prompt = readPrompt(file)
+
+        // Act
+        const missing = ["fleet_bind_session", "fleet_delivery_refresh", "fleet_recover_leases"].filter(
+            (token) => !prompt.includes(token),
+        )
+
+        // Assert
+        assert.deepEqual(missing, [])
+    })
+}
 
 test("prompts keep machine-facing tool names and status tokens", () => {
     // Arrange

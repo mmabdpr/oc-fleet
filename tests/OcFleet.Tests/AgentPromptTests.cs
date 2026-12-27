@@ -394,7 +394,7 @@ public sealed partial class AgentPromptTests
     [Theory]
     [InlineData("You have full capability")]
     [InlineData("almost always should delegate product work")]
-    public void OrchestratorBoundaryCheckRejectsLegacyRootAgentLatitude(string phrase)
+    public void OrchestratorBoundaryCheckRejectsUnrestrictedRootAgentLatitude(string phrase)
     {
         // Arrange
         var prompt = "You are the orchestrator. " + phrase;
@@ -642,7 +642,6 @@ public sealed partial class AgentPromptTests
         var stalePaths = new[]
         {
             Path.Combine(harness.ConfigDirectory, ".oc-fleet-install.stale-config"),
-            Path.Combine(harness.ConfigDirectory, "plugins", ".oc-fleet-install.stale-legacy"),
             Path.Combine(harness.DataDirectory, ".oc-fleet-install.stale-data"),
         };
         foreach (var stalePath in stalePaths)
@@ -944,7 +943,7 @@ public sealed partial class AgentPromptTests
         Assert.Contains("fleet_quota_wait({ \"id\": \"<id>\"", prompt, StringComparison.Ordinal);
         Assert.Contains("never call `fleet_block` and never add a backlog task for it", prompt, StringComparison.Ordinal);
         Assert.Contains("never call `fleet_block` for quota", prompt, StringComparison.Ordinal);
-        Assert.Contains("`fleet_recover` rechecks quota on every tick", prompt, StringComparison.Ordinal);
+        Assert.Contains("`fleet_recover_leases` rechecks quota on every tick", prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("when quota returns", prompt, StringComparison.Ordinal);
     }
 
@@ -1057,6 +1056,50 @@ public sealed partial class AgentPromptTests
         Assert.Contains("A `NO_DESIGN_NEEDED` decision still binds the implementation", prompt, StringComparison.Ordinal);
         Assert.Contains("Check the diff against the architect decision too", prompt, StringComparison.Ordinal);
         Assert.Contains("missing or stale decision", prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void OrchestratorPromptRoutesWorkersThroughWorkspaceAgentModels(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            NormalizeWhitespace(
+                "For each claimed task, launch `fleet-worker` with a self-contained brief (see template). " +
+                "The brief includes the recorded architect decision. " +
+                "The worker runs on the workspace-configured `agent_models` worker role (see `README.md`); " +
+                "do not pin a worker model through OpenCode agent overrides, because conflicting pins are reported and never override workspace routing. " +
+                "Launch all claimed workers in the same turn."),
+            prompt,
+            StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test. The prompts describe lease recovery in current
+    // terms: expired leases and dead owner sessions.
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void OrchestratorPromptDescribesLeaseRecoveryInCurrentTerms(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            "`fleet_recover_leases` — requeue expired leases, then run the Stuck-work check below. " +
+            "It also releases tasks whose owner session is gone or idle past the grace.",
+            prompt,
+            StringComparison.Ordinal);
     }
 
     // Contract kind: the red/green phase wording is a published prompt contract
