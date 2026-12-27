@@ -212,7 +212,6 @@ public sealed class RecoverTests
     private static (VmRunnerServiceTests.ServiceFixture Fixture, VmRunnerService Service) Recovering(
         VmPowerState state,
         string reason = "run-old",
-        bool legacy = false,
         bool active = false,
         Func<ExecCommand, ProcessResult>? verify = null,
         Func<ExecCommand, ProcessResult>? stop = null,
@@ -220,7 +219,8 @@ public sealed class RecoverTests
     {
         var fixture = new VmRunnerServiceTests.ServiceFixture();
         fixture.Driver.State = state;
-        fixture.RunLock.Candidates.Add(new RunCandidate(reason, legacy, active));
+        fixture.RunLock.Candidates.Add(new RunCandidate(reason, active));
+        fixture.RunLock.GuestRoots[reason] = AgentScripts.DefaultGuestRoot;
         fixture.Driver.ExecuteHandler = command => command.AuditAction switch
         {
             RecoveryActions.AgentVerify => verify?.Invoke(command) ?? new ProcessResult(0, [], []),
@@ -274,28 +274,65 @@ public sealed class RecoverTests
         Assert.Contains("run-active", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration guardrail; a legacy marker reported active is left untouched and
-    // recover still exits zero.
-    [Fact]
-    public void RecoverLeavesALegacyActiveRunUntouchedAndExitsZero()
+    // Test kind: true external-boundary contract test; an obsolete unsafe marker and old global
+    // lock are ignored whether the old lock is held or left behind.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoverIgnoresObsoleteUnsafeMarkerAndOldGlobalLock(bool held)
     {
         // Arrange
-        (VmRunnerServiceTests.ServiceFixture? fixture, VmRunnerService? service) = Recovering(VmPowerState.Running, "run-legacy", legacy: true, active: true);
+        using var locks = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
+        File.WriteAllText(marker, "run-obsolete");
+        var oldLock = locks.PathFor($"vm-{SelectedId}.lock");
+        using FileStream? oldLockHandle = held
+            ? new FileStream(oldLock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
+            : null;
+        if (!held)
+        {
+            File.WriteAllText(oldLock, "old");
+        }
+
+        var fixture = new VmRunnerServiceTests.ServiceFixture { Lock = gate };
+        fixture.Driver.State = VmPowerState.Running;
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Recover(fixture.Root);
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.True(fixture.RunLock.HasRecord("run-legacy"));
         Assert.Empty(fixture.Driver.Executes);
-        Assert.DoesNotContain("stop", fixture.Driver.Operations);
-        Assert.DoesNotContain("query-state", fixture.Driver.Operations);
-        Assert.Empty(fixture.RunLock.StaleAcquired);
-        Assert.Empty(fixture.RunLock.ClearedRunIds);
-        AuditRecord record = Assert.Single(fixture.Audit.Records, item => item.Action == RecoveryActions.ActiveSkip);
-        Assert.Contains("run-legacy", record.Output, StringComparison.Ordinal);
-        Assert.Contains("left untouched", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.True(File.Exists(marker));
+        Assert.Equal("run-obsolete", File.ReadAllText(marker));
+        Assert.True(File.Exists(oldLock));
+        Assert.True(oldLockHandle?.CanRead ?? File.ReadAllText(oldLock) == "old");
+        Assert.Contains("nothing to recover", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary test; an obsolete unsafe marker alone is not recovered.
+    [Fact]
+    public void RecoverLeavesAnObsoleteUnsafeMarkerUntouched()
+    {
+        // Arrange
+        using var locks = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
+        File.WriteAllText(marker, "run-obsolete");
+        var fixture = new VmRunnerServiceTests.ServiceFixture { Lock = gate };
+        fixture.Driver.State = VmPowerState.Running;
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Empty(fixture.Driver.Executes);
+        Assert.Equal("run-obsolete", File.ReadAllText(marker));
+        Assert.Contains("nothing to recover", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
     // Test kind: collaboration guardrail; active and stale runs in one registry keep the active
@@ -305,7 +342,7 @@ public sealed class RecoverTests
     {
         // Arrange
         (VmRunnerServiceTests.ServiceFixture? fixture, VmRunnerService? service) = Recovering(VmPowerState.Running);
-        var active = new RunCandidate("run-active", Legacy: false, Active: true);
+        var active = new RunCandidate("run-active", Active: true);
         fixture.RunLock.Candidates.Add(active);
 
         // Act
@@ -697,47 +734,6 @@ public sealed class RecoverTests
         Assert.Contains("run-stale", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test; a legacy unsafe marker is verified and cleared with legacy paths.
-    [Fact]
-    public void RecoverVerifiesAndClearsALegacyUnsafeMarker()
-    {
-        // Arrange
-        (VmRunnerServiceTests.ServiceFixture? fixture, VmRunnerService? service) = Recovering(VmPowerState.Running, "run-old", legacy: true);
-
-        // Act
-        var exit = service.Recover(fixture.Root);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.Equal(["run-old"], fixture.RunLock.ClearedRunIds);
-        RunCandidate acquired = Assert.Single(fixture.RunLock.StaleAcquired);
-        Assert.True(acquired.Legacy);
-        ExecCommand verify = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentVerify);
-        Assert.Contains(AgentScripts.PidPath("/var/run/oc-fleet-ui-isolation", "run-old"), verify.Arguments[2], StringComparison.Ordinal);
-        ExecCommand cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
-        Assert.Contains("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
-    }
-
-    // Test kind: collaboration guardrail; a legacy marker uses the default guest root without
-    // reading any record content, even when a stale guest-root entry is present for that run id.
-    [Fact]
-    public void RecoverUsesTheDefaultGuestRootForALegacyMarkerWithoutReadingItsRecord()
-    {
-        // Arrange
-        (VmRunnerServiceTests.ServiceFixture? fixture, VmRunnerService? service) = Recovering(VmPowerState.Running, "run-old", legacy: true);
-        fixture.RunLock.GuestRoots["run-old"] = "relative/root";
-
-        // Act
-        var exit = service.Recover(fixture.Root);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.Equal(["run-old"], fixture.RunLock.ClearedRunIds);
-        ExecCommand cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
-        Assert.Contains("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.DoesNotContain("relative/root", cleanup.Arguments[2], StringComparison.Ordinal);
-    }
-
     // Test kind: collaboration guardrail with a crash double; a driver failure mid-probe keeps the record.
     [Fact]
     public void RecoverKeepsTheRecordWhenTheDriverCrashesMidProbe()
@@ -852,7 +848,7 @@ public sealed class RecoverTests
         // Arrange
         var fixture = new VmRunnerServiceTests.ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Legacy: false, Active: true));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Active: true));
         VmRunnerService service = fixture.Build();
 
         // Act
@@ -868,132 +864,6 @@ public sealed class RecoverTests
         Assert.Contains("left untouched", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration read-only guardrail; Check reports a legacy active run and leaves it
-    // untouched.
-    [Fact]
-    public void CheckReportsALegacyActiveRunWithoutTouchingItAndExitsZero()
-    {
-        // Arrange
-        var fixture = new VmRunnerServiceTests.ServiceFixture();
-        fixture.Driver.State = VmPowerState.Running;
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-legacy", Legacy: true, Active: true));
-        VmRunnerService service = fixture.Build();
-
-        // Act
-        var exit = service.Check(fixture.Root);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
-        Assert.Empty(fixture.Driver.Executes);
-        Assert.True(fixture.RunLock.HasRecord("run-legacy"));
-        Assert.Contains("active run run-legacy", fixture.Output.ToString(), StringComparison.Ordinal);
-        Assert.Contains("left untouched", fixture.Output.ToString(), StringComparison.Ordinal);
-    }
-
-    // Test kind: true external-boundary guardrail; Check reports an old runner's run as active
-    // while that runner still holds the VM-global lock and leaves the marker untouched.
-    [Fact]
-    public void CheckReportsAnOldRunnerRunAsActiveWhileTheOldGlobalLockIsHeld()
-    {
-        // Arrange
-        using var locks = new TestWorkspace();
-        var gate = new FileRunLock(locks.Root);
-        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
-        File.WriteAllText(marker, "run-legacy");
-        using var legacy = new FileStream(
-            locks.PathFor($"vm-{SelectedId}.lock"),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
-        var fixture = new VmRunnerServiceTests.ServiceFixture { Lock = gate };
-        fixture.Driver.State = VmPowerState.Running;
-        VmRunnerService service = fixture.Build();
-
-        // Act
-        var exit = service.Check(fixture.Root);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
-        Assert.Empty(fixture.Driver.Executes);
-        Assert.Contains("active run run-legacy", fixture.Output.ToString(), StringComparison.Ordinal);
-        Assert.True(File.Exists(marker));
-        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
-        Assert.Equal("run-legacy", candidate.RunId);
-        Assert.True(candidate.Legacy);
-        Assert.True(candidate.Active);
-    }
-
-    // Test kind: true external-boundary guardrail; Recover sends no stop or cleanup for an old
-    // runner's run while that runner still holds the VM-global lock and exits zero.
-    [Fact]
-    public void RecoverLeavesAnOldRunnerRunUntouchedWhileTheOldGlobalLockIsHeld()
-    {
-        // Arrange
-        using var locks = new TestWorkspace();
-        var gate = new FileRunLock(locks.Root);
-        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
-        File.WriteAllText(marker, "run-legacy");
-        using var legacy = new FileStream(
-            locks.PathFor($"vm-{SelectedId}.lock"),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
-        var fixture = new VmRunnerServiceTests.ServiceFixture { Lock = gate };
-        fixture.Driver.State = VmPowerState.Running;
-        VmRunnerService service = fixture.Build();
-
-        // Act
-        var exit = service.Recover(fixture.Root);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
-        Assert.Empty(fixture.Driver.Executes);
-        Assert.True(File.Exists(marker));
-        Assert.True(legacy.CanRead);
-        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
-        Assert.True(candidate.Legacy);
-        Assert.True(candidate.Active);
-        AuditRecord record = Assert.Single(fixture.Audit.Records, item => item.Action == RecoveryActions.ActiveSkip);
-        Assert.Contains("run-legacy", record.Output, StringComparison.Ordinal);
-        Assert.Contains("left untouched", fixture.Output.ToString(), StringComparison.Ordinal);
-    }
-
-    // Test kind: true external-boundary test; a leftover unheld old lock file leaves the legacy
-    // marker stale, so running recovery verifies it, removes exact paths, and clears the marker.
-    [Fact]
-    public void RecoverClearsALegacyMarkerWhenTheOldGlobalLockIsOnlyLeftover()
-    {
-        // Arrange
-        using var locks = new TestWorkspace();
-        var gate = new FileRunLock(locks.Root);
-        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
-        File.WriteAllText(marker, "run-legacy");
-        var oldLock = locks.PathFor($"vm-{SelectedId}.lock");
-        File.WriteAllText(oldLock, "old");
-        var fixture = new VmRunnerServiceTests.ServiceFixture { Lock = gate };
-        fixture.Driver.State = VmPowerState.Running;
-        VmRunnerService service = fixture.Build();
-
-        // Act
-        var exit = service.Recover(fixture.Root);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.False(File.Exists(marker));
-        Assert.True(File.Exists(oldLock));
-        ExecCommand verify = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentVerify);
-        Assert.Contains(
-            AgentScripts.PidPath(AgentScripts.ChannelRoot, "run-legacy"),
-            verify.Arguments[2],
-            StringComparison.Ordinal);
-        ExecCommand cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
-        Assert.Contains("/tmp/oc-fleet-ui/run-legacy", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.DoesNotContain("*", cleanup.Arguments[2], StringComparison.Ordinal);
-    }
-
     // Test kind: collaboration read-only test; Check verifies a stale run without mutating it.
     [Fact]
     public void CheckReportsAStaleRunWithNoLiveAgentAndExitsZero()
@@ -1001,7 +871,7 @@ public sealed class RecoverTests
         // Arrange
         var fixture = new VmRunnerServiceTests.ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-stale", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-stale", Active: false));
         VmRunnerService service = fixture.Build();
 
         // Act
@@ -1026,7 +896,7 @@ public sealed class RecoverTests
         // Arrange
         var fixture = new VmRunnerServiceTests.ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-stale", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-stale", Active: false));
         fixture.Driver.ExecuteHandler = command =>
             command.AuditAction == RecoveryActions.AgentVerify
                 ? new ProcessResult(1, [], Encoding.UTF8.GetBytes("agent 7 is still running"))
@@ -1050,7 +920,7 @@ public sealed class RecoverTests
         // Arrange
         var fixture = new VmRunnerServiceTests.ServiceFixture();
         fixture.Driver.State = VmPowerState.Stopped;
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-stale", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-stale", Active: false));
         VmRunnerService service = fixture.Build();
 
         // Act
@@ -1069,7 +939,7 @@ public sealed class RecoverTests
         // Arrange
         var fixture = new VmRunnerServiceTests.ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
-        fixture.RunLock.Candidates.Add(new RunCandidate("bad id", Legacy: true, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("bad id", Active: false));
         VmRunnerService service = fixture.Build();
 
         // Act
@@ -1333,7 +1203,7 @@ public sealed class RecoverTests
     {
         // Arrange
         using var fixture = new CliRecoverFixture();
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Active: false));
         fixture.Driver.State = VmPowerState.Stopped;
 
         // Act
@@ -1353,7 +1223,7 @@ public sealed class RecoverTests
     {
         // Arrange
         using var fixture = new CliRecoverFixture();
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Legacy: false, Active: true));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Active: true));
         fixture.Driver.State = VmPowerState.Running;
 
         // Act
@@ -1388,7 +1258,7 @@ public sealed class RecoverTests
     {
         // Arrange
         using var fixture = new CliRecoverFixture();
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Active: false));
         fixture.Driver.State = VmPowerState.Suspended;
 
         // Act

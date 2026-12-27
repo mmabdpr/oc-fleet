@@ -276,23 +276,56 @@ public sealed class ArchiveTests
         Assert.Equal("unsafe_archive", error.Code);
     }
 
-    // Test kind: contract test at the archive extraction boundary for legacy v7 entries.
-    [Fact]
-    public void WorkspaceTarExtractAcceptsV7RegularFileEntry()
+    // Test kind: contract test at the archive extraction boundary for obsolete v7 entries.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WorkspaceTarExtractRejectsV7ArchiveBeforeCreatingDestination(bool directory)
     {
         // Arrange
         using var workspace = new TestWorkspace();
         var destination = workspace.PathFor("v7");
-        var tar = BuildTar(new V7TarEntry(TarEntryType.V7RegularFile, "v7.txt")
+        TarEntry entry = directory
+            ? new V7TarEntry(TarEntryType.Directory, "old-dir/")
+            : new V7TarEntry(TarEntryType.V7RegularFile, "old-file.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("old")),
+            };
+        var tar = BuildTar(entry);
+
+        // Act
+        ArchiveException error = Assert.Throws<ArchiveException>(() =>
+            WorkspaceTar.Extract(tar, workspace.Root, destination, skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+        Assert.False(Directory.Exists(destination));
+    }
+
+    // Test kind: contract test at the archive extraction boundary for current tar formats.
+    [Theory]
+    [InlineData("ustar")]
+    [InlineData("pax")]
+    [InlineData("gnu")]
+    public void WorkspaceTarExtractAcceptsCurrentTarFormats(string format)
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var destination = workspace.PathFor("current-" + format);
+        TarEntry entry = format switch
         {
-            DataStream = new MemoryStream(Encoding.UTF8.GetBytes("v7")),
-        });
+            "ustar" => new UstarTarEntry(TarEntryType.RegularFile, "file.txt"),
+            "pax" => new PaxTarEntry(TarEntryType.RegularFile, "file.txt"),
+            _ => new GnuTarEntry(TarEntryType.RegularFile, "file.txt"),
+        };
+        entry.DataStream = new MemoryStream(Encoding.UTF8.GetBytes(format));
+        var tar = BuildTar(entry);
 
         // Act
         WorkspaceTar.Extract(tar, workspace.Root, destination, skipModes: true);
 
         // Assert
-        Assert.Equal("v7", File.ReadAllText(Path.Combine(destination, "v7.txt")));
+        Assert.Equal(format, File.ReadAllText(Path.Combine(destination, "file.txt")));
     }
 
     // Test kind: contract test at the archive extraction boundary for malformed tar bytes.

@@ -4,8 +4,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
-import { LOOP_SESSION_KEY } from "../src/loop-session.ts"
-import { flush, harness, sessionInfo } from "./support/server-boundary.ts"
+import { loopSessionKey } from "../src/loop-session.ts"
+import { ROOT, flush, harness, sessionInfo } from "./support/server-boundary.ts"
 
 // ---------------------------------------------------------------------------
 // Tool execution and session root resolution
@@ -278,7 +278,7 @@ test("fleet_pause records the reason and interrupts the loop session", async () 
     // Arrange
     const h = await harness()
     try {
-        h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
         h.setEngine("loop_pause", (params) => ({
             paused: true,
             paused_reason: typeof params.reason === "string" ? params.reason : undefined,
@@ -307,7 +307,7 @@ test("fleet_pause from the loop session defers an interrupt without creating a s
     // Arrange
     const h = await harness()
     try {
-        h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
         h.setEngine("loop_pause", () => ({ paused: true, paused_reason: "user requested" }))
 
         // Act

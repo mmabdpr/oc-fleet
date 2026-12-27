@@ -136,10 +136,17 @@ internal sealed class WorkspaceTar
             using var reader = new TarReader(input, leaveOpen: true);
             while (reader.GetNextEntry(copyData: true) is { } entry)
             {
+                if (entry.Format is not (TarEntryFormat.Ustar or TarEntryFormat.Pax or TarEntryFormat.Gnu))
+                {
+                    throw new ArchiveException(
+                        "unsafe_archive",
+                        $"the archive uses an unsupported tar format: {entry.Format}");
+                }
+
                 _ = ValidateEntry(
                     entry.Name,
                     entry.EntryType is TarEntryType.Directory,
-                    entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile);
+                    entry.EntryType is TarEntryType.RegularFile);
             }
         }
         catch (InvalidDataException error)
@@ -177,7 +184,7 @@ internal sealed class WorkspaceTar
             var relative = ValidateEntry(
                 entry.Name,
                 isDirectory,
-                entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile);
+                entry.EntryType is TarEntryType.RegularFile);
             if (relative.Length == 0)
             {
                 continue;

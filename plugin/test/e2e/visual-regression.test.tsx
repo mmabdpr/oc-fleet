@@ -7,11 +7,12 @@
 // drafts.sqlite. The seeded broken-frame assertions at the end are state-based
 // unit tests over the TUI frame analyzer.
 
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { createBoardDataPort } from "./harness/board-data.ts"
+import { createBoardDataPort, type WorkflowBoardSnapshot } from "./harness/board-data.ts"
 import { launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { diffDesignTokens, GUI_DESIGN_TOKEN_EXPRESSION, type DesignTokenBaseline } from "./harness/design-tokens.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
@@ -230,11 +231,30 @@ async function captureTui(
     }
 }
 
+async function waitForTuiSnapshot(
+    statePath: string,
+    predicate: (snapshot: WorkflowBoardSnapshot) => boolean,
+    timeoutMs = 15000,
+): Promise<WorkflowBoardSnapshot> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+        try {
+            const snapshot = JSON.parse(await readFile(statePath, "utf8")) as WorkflowBoardSnapshot
+            if (predicate(snapshot)) return snapshot
+        } catch {
+            // The fixture writes snapshots atomically; retry until the file is readable.
+        }
+        if (Date.now() >= deadline) throw new Error("timed out waiting for the TUI workflow snapshot")
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 30))
+    }
+}
+
 describe("Desktop Fleet GUI visual layout regression", () => {
     let populatedServer: PluginHostServer
     let emptyServer: PluginHostServer
     let blockedServer: PluginHostServer
     let tokenServer: PluginHostServer
+    let longServer: PluginHostServer
     let wideHost: DesktopGuiHost
     let narrowHost: DesktopGuiHost
 
@@ -243,6 +263,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         emptyServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "empty" }) })
         blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
         tokenServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "tokens" }) })
+        longServer = await startPluginHostServer({ boardPort: createBoardDataPort({ long: true }) })
         wideHost = await launchChromeGuiHost({ timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
         narrowHost = await launchChromeGuiHost({ width: 600, height: 1600, timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
     }, HOOK_TIMEOUT_MS)
@@ -254,6 +275,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         if (emptyServer) await emptyServer.close()
         if (blockedServer) await blockedServer.close()
         if (tokenServer) await tokenServer.close()
+        if (longServer) await longServer.close()
     }, HOOK_TIMEOUT_MS)
 
     it(
@@ -430,6 +452,58 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         TEST_TIMEOUT_MS,
     )
 
+    it.each([360, 500, 623])(
+        "keeps the wrapped long-list toolbar and Restart loop control visible at %ipx without layout violations",
+        async (width) => {
+            // Arrange
+            const host = width === 623 ? wideHost : narrowHost
+            const url = `${longServer.url}/?mode=side&width=${width}`
+            await host.navigate(url)
+            await host.clickKey("host-command-open")
+            for (const key of ["fleet-title", "fleet-restart-loop", "fleet-card-T-0501"]) await host.waitForKey(key)
+
+            // Act
+            const geometry = await host.evaluate<VisualGeometry>(GUI_GEOMETRY_EXPRESSION)
+
+            // Assert
+            expect(analyzeGuiLayout(geometry)).toEqual([])
+            const actions = await host.rect("fleet-actions")
+            const restart = await host.rect("fleet-restart-loop")
+            const backlog = await host.rect("fleet-column-backlog")
+            const ready = await host.rect("fleet-column-ready")
+            const doneColumn = await host.evaluate<{ cards: number; overflowY: string }>(
+                `(() => {
+                    const column = document.querySelector('[data-key="fleet-column-done"]')
+                    const list = document.querySelector('[data-key="fleet-column-cards-done"]')
+                    return {
+                        cards: column ? column.querySelectorAll('[data-key^="fleet-card-T-"]').length : 0,
+                        overflowY: getComputedStyle(list).overflowY,
+                    }
+                })()`,
+            )
+            const panel = await host.evaluate<{ overflowY: string }>(
+                `(() => {
+                    const el = document.querySelector('[data-key="fleet-panel"]')
+                    return { overflowY: getComputedStyle(el).overflowY }
+                })()`,
+            )
+            expect(restart.width).toBeGreaterThan(0)
+            expect(restart.height).toBeGreaterThan(0)
+            if (width < 623) expect(actions.height).toBeGreaterThan(restart.height + 1)
+            else expect(actions.height).toBeLessThanOrEqual(restart.height + 1)
+            expect(restart.x).toBeGreaterThanOrEqual(actions.x)
+            expect(restart.x + restart.width).toBeLessThanOrEqual(actions.x + actions.width + 1)
+            expect(restart.y).toBeGreaterThanOrEqual(actions.y)
+            expect(restart.y + restart.height).toBeLessThanOrEqual(actions.y + actions.height + 1)
+            expect(Math.abs(ready.y - backlog.y)).toBeLessThanOrEqual(1)
+            expect(ready.x).toBeGreaterThan(backlog.x)
+            expect(doneColumn.cards).toBe(18)
+            expect(doneColumn.overflowY).toBe("auto")
+            expect(panel.overflowY).toBe("auto")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
     it(
         "captures the wide popup dialog without layout violations",
         async () => {
@@ -446,16 +520,16 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the narrow Inbox popup without layout violations",
+        "captures the narrow popup without layout violations",
         async () => {
             // Arrange
-            const url = `${populatedServer.url}/?mode=inbox&width=360`
+            const url = `${populatedServer.url}/?mode=popup&width=360`
 
             // Act
             const capture = await captureGui(narrowHost, url, ["host-dialog-board", "fleet-title", "fleet-card-T-0101"])
 
             // Assert
-            await expectGuiBaseline("gui-inbox-popup", capture)
+            await expectGuiBaseline("gui-narrow-popup", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -513,10 +587,10 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the read-only glossary dialog in the narrow Inbox layout through the glossary query only",
+        "captures the read-only glossary dialog in the narrow popup layout through the glossary query only",
         async () => {
             // Arrange
-            const url = `${populatedServer.url}/?mode=inbox&width=360`
+            const url = `${populatedServer.url}/?mode=popup&width=360`
 
             // Act
             const capture = await captureGui(
@@ -536,7 +610,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
                 "avoid: project folder, shared root directory",
             )
             expectOnlyGlossaryRpc(populatedServer)
-            await expectGuiBaseline("gui-glossary-inbox", capture)
+            await expectGuiBaseline("gui-glossary-narrow-popup", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -565,10 +639,10 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the Inbox popup with a task detail overlay without layout violations",
+        "captures the narrow popup with a task detail overlay without layout violations",
         async () => {
             // Arrange
-            const url = `${populatedServer.url}/?mode=inbox&width=360`
+            const url = `${populatedServer.url}/?mode=popup&width=360`
 
             // Act
             const capture = await captureGui(
@@ -587,7 +661,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(await narrowHost.exists("host-dialog-board")).toBe(false)
             expect(await narrowHost.exists("fleet-columns")).toBe(false)
             expect(await narrowHost.exists("host-dialog-task")).toBe(true)
-            await expectGuiBaseline("gui-inbox-task-detail", capture)
+            await expectGuiBaseline("gui-narrow-popup-task-detail", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -1169,6 +1243,47 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             expect(frame).toContain("workspace context")
             expect(frame).toContain("c orchestrator")
             expect(frame).not.toContain("c coordinator")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "restarts the Fleet loop through the real terminal fixture",
+        async () => {
+            // Arrange
+            const dir = await mkdtemp(join(tmpdir(), "fleet-tui-restart-"))
+            const statePath = join(dir, "state.json")
+            const host = await launchTuiHost({ cols: 150, rows: 45, statePath, timeoutMs: 15000 })
+            try {
+                await host.waitForText("Fleet board")
+                await host.waitForText("[ restart loop ]")
+                await waitForTuiSnapshot(statePath, (snapshot) => snapshot.tasks.length === 6)
+                await host.sync()
+                const restart = host.findText("[ restart loop ]")
+                if (!restart) throw new Error(`missing restart control.\n${host.text()}`)
+
+                // Act
+                host.press(restart)
+                await host.sync()
+                host.release(restart)
+                await host.sync()
+
+                // Assert
+                const snapshot = await waitForTuiSnapshot(
+                    statePath,
+                    (state) => state.loop.session === "ses_loop_restart",
+                )
+                expect(snapshot.loop).toEqual({
+                    paused: false,
+                    ticks: 0,
+                    session: "ses_loop_restart",
+                    running: true,
+                })
+                await host.waitForText("Fleet loop (running)")
+            } finally {
+                await host.dispose()
+                await rm(dir, { recursive: true, force: true })
+            }
         },
         TEST_TIMEOUT_MS,
     )

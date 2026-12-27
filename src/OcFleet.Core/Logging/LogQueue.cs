@@ -125,10 +125,8 @@ public sealed record LogQueueRemainder(
         new(Array.Empty<LogLevel>(), Array.Empty<LogLevel>());
 }
 
-/// <summary>Non-blocking admission into a bounded queue.</summary>
-#pragma warning disable CA1711 // Queue is the domain term fixed by the logging contract.
-public interface ILogQueue
-#pragma warning restore CA1711
+/// <summary>Non-blocking admission into a bounded buffer.</summary>
+public interface ILogBuffer
 {
     /// <summary>
     /// Lock-free saturation hint for the producer's cheap drop path. A false

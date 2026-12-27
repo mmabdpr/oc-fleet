@@ -161,7 +161,9 @@ public sealed class BoardPackageTests
             var args = request.Arguments.ToList();
             var readyIndex = args.IndexOf("--ready-file");
             var ready = args[readyIndex + 1];
-            File.WriteAllBytes(ready, BoardTestData.ReadyJson());
+            var rootIndex = args.IndexOf("--root");
+            var board = Path.GetFileName(Path.TrimEndingDirectorySeparator(args[rootIndex + 1]));
+            File.WriteAllBytes(ready, BoardTestData.ReadyJson(payload => payload["board"] = board));
             var screenshotIndex = args.IndexOf("--screenshot");
             if (screenshotIndex >= 0)
             {

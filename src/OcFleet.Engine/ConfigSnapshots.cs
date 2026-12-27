@@ -26,6 +26,15 @@ internal interface IConfigReloadLog
     void Rejected(string root, string reason);
 }
 
+/// <summary>
+/// Owned lifetime handle for one config pin. Releasing is idempotent so a caller
+/// can end a pin early and still dispose its scope safely.
+/// </summary>
+internal interface IConfigPin : IDisposable
+{
+    void Release();
+}
+
 /// <summary>No-op reload sink for hosts and tests that do not observe reloads.</summary>
 internal sealed class NullConfigReloadLog : IConfigReloadLog
 {
@@ -80,7 +89,7 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
         }
     }
 
-    public IDisposable Pin(string root)
+    public IConfigPin Pin(string root)
     {
         lock (_gate)
         {
@@ -107,6 +116,8 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
             return new PinScope(this, root);
         }
     }
+
+    IDisposable IEngineConfigPort.Pin(string root) => Pin(root);
 
     private void Release(string root)
     {
@@ -236,17 +247,19 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
         public int Depth { get; set; } = 1;
     }
 
-    private sealed class PinScope(FleetConfigLoader owner, string root) : IDisposable
+    private sealed class PinScope(FleetConfigLoader owner, string root) : IConfigPin
     {
         private int _released;
 
-        public void Dispose()
+        public void Release()
         {
             if (Interlocked.Exchange(ref _released, 1) == 0)
             {
                 owner.Release(root);
             }
         }
+
+        public void Dispose() => Release();
     }
 }
 

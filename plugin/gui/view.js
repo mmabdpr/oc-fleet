@@ -131,6 +131,16 @@ function actionRows(ui, view, model, handlers) {
             false,
             model.paused ? handlers.resume : handlers.pause,
         ),
+        btn(
+            ui,
+            view,
+            "fleet-restart-loop",
+            "Restart loop",
+            "neutral",
+            disabled || model.restarting,
+            model.restarting,
+            handlers.restartLoop,
+        ),
         btn(ui, view, "fleet-add", "Add task", "neutral", disabled, false, handlers.add),
         btn(ui, view, "fleet-fleet-actions", "Fleet actions", "ghost", disabled, false, handlers.fleetActions),
         btn(

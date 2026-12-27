@@ -36,7 +36,7 @@ public sealed class LoggingGuardrailTests
                 {
                     typeof(ILogWrite),
                     typeof(ILogSink),
-                    typeof(ILogQueue),
+                    typeof(ILogBuffer),
                     typeof(ILogRefHasher),
                     typeof(OcFleet.Engine.IEngineLogIngress),
                     typeof(FleetBoard),
@@ -60,7 +60,7 @@ public sealed class LoggingGuardrailTests
         {
             typeof(ILogWrite),
             typeof(ILogSink),
-            typeof(ILogQueue),
+            typeof(ILogBuffer),
             typeof(ILogRefHasher),
             typeof(OcFleet.Engine.IEngineLogIngress),
             typeof(FleetBoard),
@@ -152,7 +152,7 @@ public sealed class LoggingGuardrailTests
             "BoardCommandHandler",
             "ILogWrite",
             "ILogSink",
-            "ILogQueue",
+            "ILogBuffer",
             "Directory.",
             "File.",
             "Sqlite",
@@ -162,7 +162,7 @@ public sealed class LoggingGuardrailTests
         var queryTokens = forbidden.Where(
             token => querySource.Contains(token, StringComparison.Ordinal)).ToArray();
         var pipelineTokens = forbidden
-            .Where(token => token is not ("ILogWrite" or "ILogSink" or "ILogQueue")
+            .Where(token => token is not ("ILogWrite" or "ILogSink" or "ILogBuffer")
                 && pipelineSource.Contains(token, StringComparison.Ordinal))
             .ToArray();
 
@@ -318,7 +318,7 @@ public sealed class LoggingGuardrailTests
     private static readonly Type[] AllowedPipelineDependencies =
     [
         typeof(ILogSink),
-        typeof(ILogQueue),
+        typeof(ILogBuffer),
         typeof(ILogRedactor),
         typeof(ILogTimeSource),
         typeof(LogCatalog),
@@ -400,7 +400,7 @@ public sealed class LoggingGuardrailTests
         {
             typeof(ILogWrite),
             typeof(ILogSink),
-            typeof(ILogQueue),
+            typeof(ILogBuffer),
             typeof(ILogRefHasher),
             typeof(OcFleet.Engine.IEngineLogIngress),
             typeof(LogPipeline),

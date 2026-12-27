@@ -65,7 +65,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(ILogWrite),
         typeof(ILogSink),
         typeof(ILogMaintenance),
-        typeof(ILogQueue),
+        typeof(ILogBuffer),
         typeof(ILogRedactor),
         typeof(ILogRefHasher),
         typeof(OcFleet.Engine.IEngineLog),
@@ -129,7 +129,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(ILogWrite),
         typeof(ILogSink),
         typeof(ILogMaintenance),
-        typeof(ILogQueue),
+        typeof(ILogBuffer),
         typeof(ILogSegmentReader),
         typeof(ILogQuery),
         typeof(ILogRefHasher),
@@ -745,7 +745,7 @@ public sealed class ArchitectureGuardrailTests
     [InlineData(typeof(DeliberateCommandWithLogWritePort), "ILogWrite")]
     [InlineData(typeof(DeliberateCommandWithWritePortAndLogWrite), "ILogWrite")]
     [InlineData(typeof(DeliberateCommandWithLogSink), "ILogSink")]
-    [InlineData(typeof(DeliberateCommandWithLogQueue), "ILogQueue")]
+    [InlineData(typeof(DeliberateCommandWithLogQueue), "ILogBuffer")]
     public void GuardrailRejectsACommandHandlerThatDependsOnALoggingPort(
         Type probe,
         string port)
@@ -955,7 +955,7 @@ public sealed class ArchitectureGuardrailTests
     private sealed class DeliberateLoggingProducerWithBoardPort(ILogSink sink, IBoardWritePort write)
         : ShapeProbe(sink, write);
 
-    private sealed class DeliberateLoggingProducerWithQueryPort(ILogQueue queue, ILogQuery query)
+    private sealed class DeliberateLoggingProducerWithQueryPort(ILogBuffer queue, ILogQuery query)
         : ShapeProbe(queue, query);
 
     private sealed class DeliberateLoggingProducerWithWritePort(ILogSink sink) : ShapeProbe(sink);
@@ -966,7 +966,7 @@ public sealed class ArchitectureGuardrailTests
 
     private sealed class DeliberateCommandWithLogSink(ILogSink sink) : ShapeProbe(sink);
 
-    private sealed class DeliberateCommandWithLogQueue(ILogQueue queue) : ShapeProbe(queue);
+    private sealed class DeliberateCommandWithLogQueue(ILogBuffer queue) : ShapeProbe(queue);
 
     private sealed class DeliberateCommandWithWritePortAndLogWrite(
         IBoardWritePort write,

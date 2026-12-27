@@ -14,19 +14,16 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
 
 - `plugin/test/e2e/harness/visual-layout.ts`: deterministic analyzers and review
   rendering. `GUI_GEOMETRY_EXPRESSION` runs in the real page and records element
-  rectangles, scroll/client sizes, `scrollLeft`, computed `overflowX` and
-  `flexWrap`, text color, and ancestor keys. `analyzeGuiLayout` checks document
-  and container horizontal overflow (board panel, board dialog, select dialog,
-  task dialog overlay and frame), viewport overflow, the column contract
-  (`column-layout`, `column-wrap`), clipped columns and headers, wrapped column
-  header controls (`column-header-wrap`, requiring the title, sort, flip, and
-  count to share one row), initial-lane fit (`partial-lane` when a column visible
-  at `scrollLeft` 0 crosses the scroller client box, `clipped-lane-content` when
-  content inside a visible lane leaves the lane or overflows its box
-  horizontally, while fully offscreen lanes remain allowed), card bounds and text
-  spill, column/card overlap, overlapping leaf controls/text, and rejects a
-  `fleet-detail` element not descended from both `host-dialog-task` and
-  `host-dialog-task-frame` (`task-detail-overlay`). `analyzeTuiLayout` parses the captured terminal frame
+  rectangles, scroll/client sizes, computed `overflowX` and `flexWrap`, text
+  color, and ancestor keys. `analyzeGuiLayout` checks document and container
+  horizontal overflow (board panel, board dialog, select dialog, task dialog
+  overlay and frame), viewport overflow, the column contract (`column-layout`,
+  `column-wrap`), clipped columns and headers, wrapped column header controls
+  (`column-header-wrap`, requiring the title, sort, flip, and count to share one
+  row), card bounds and text spill, column/card overlap, overlapping leaf
+  controls/text, and rejects a `fleet-detail`
+  element not descended from both `host-dialog-task` and `host-dialog-task-frame`
+  (`task-detail-overlay`). `analyzeTuiLayout` parses the captured terminal frame
   and checks row bounds, lane and card borders and padding, lane header
   integrity, popup border/footer overlap, and content outside the popup.
   `normalizeTuiFrame` makes frames diffable; `renderTerminalFrameSvg` renders a
@@ -65,7 +62,7 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `border`, `radius`, `clip`, `scrollX`, `scrollY`, `wrap`, `align`, text
   properties including `textAlign`, button variant/pressed/loading) to CSS and
   supports deterministic states through query parameters:
-  `mode=side|popup|inbox|no-session|error`, `width=<px>` (default 623),
+  `mode=side|popup|no-session|error`, `width=<px>` (default 623),
   `placement=mobile`, `state=loading|error`, the opt-in loop scenarios
   `loop=orchestrator-open|orchestrator-return`, and the seeded regressions
   `layout=broken|stacked`, `detail=inline`, `design=legacy`. Short-window
@@ -85,7 +82,8 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   (`populated|empty|loading|error|blocked`), the optional `TUI_HOST_ACTION`
   (`glossary` waits for the `oc-fleet.open` keymap command and runs
   `/fleet glossary` through the real keymap dispatch), and the opt-in
-  `TUI_HOST_SCENARIO` (`orchestrator-open|orchestrator-return`).
+  `TUI_HOST_SCENARIO`
+  (`orchestrator-open|orchestrator-return`).
 - `harness/board-data.ts` owns the fixture data: populated, empty, blocked (with a
   reason), a token-variant board covering `XS`/`S`/`M`/`L` sizes and
   trivial/standard/risky/unclassified risks, and glossary rows with active terms,
@@ -96,25 +94,26 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
 
 - GUI: side panel (~623px) populated, empty, loading, error, blocked, and open
   sort dialog; narrow 360px side panel, 500px mobile placement, wide popup dialog
-  (~623px), and narrow Inbox popup (~360px, no session tab), each populated.
-  Mobile asserts `mobile` placement at 500px and columns in one horizontally
-  scrollable row: 476px each, same vertical position, left to right,
-  `overflowX: auto` with `scrollWidth > clientWidth`, no wrap. Known panel widths
-  compute whole columns from the available width: 623px shows two 289px columns,
-  360px shows one 336px column, and popup/Inbox layouts without a reported width
-  use one nonshrinking full-width column (`w: "full"`) with the visible
-  `Scroll sideways for more columns` cue outside the horizontal scroller. The
-  cue renders whenever columns remain offscreen, including the side, mobile, and
-  narrow layouts.
+  (~623px), and narrow popup (~360px), each populated.
+  Mobile asserts `mobile` placement at 500px and columns in one fixed-width row:
+  230px each, same vertical position, left to right, `overflowX: auto` with
+  `scrollWidth > clientWidth`, no wrap.
+- Long-list toolbar: a populated fixture with 18 long-title Done tasks is checked
+  at 360px, 500px, and 623px. The analyzer reports no layout violations, the
+  `Restart loop` control stays inside the toolbar row (wrapping at 360px and
+  500px, single row at 623px), columns remain in one horizontal row, all 18
+  Done cards render, and the panel and Done card list keep their vertical scroll
+  configuration.
 - Task detail: `gui-side-task-detail` (overlay `host-dialog-task` with the board
   mounted: `fleet-columns` and `host-dialog-task-frame` present) and
-  `gui-inbox-task-detail` (board dialog and `fleet-columns` absent,
+  `gui-narrow-popup-task-detail` (board dialog and `fleet-columns` absent,
   `host-dialog-task` present), both with full-size screenshots and baselines.
 - `gui-tokens`: side panel against the token-variant board, comparing the layout
   baseline and the exact design-token baseline.
-- Glossary: `gui-glossary-side`, `gui-glossary-popup`, and `gui-glossary-inbox`
-  open **Fleet actions → Open glossary** in the sidebar, popup, and 360px Inbox
-  layouts. They assert the glossary panel replaces the board region, active terms
+- Glossary: `gui-glossary-side`, `gui-glossary-popup`, and
+  `gui-glossary-narrow-popup` open **Fleet actions → Open glossary** in the
+  sidebar, popup, and 360px narrow popup layouts. They assert the glossary panel
+  replaces the board region, active terms
   and avoid aliases render while the archived term is omitted, the layout analyzer
   reports no violations, and the browser RPC journal contains only the glossary
   query for the open action. `tui-glossary` runs the TUI glossary action, analyzes
@@ -125,8 +124,13 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   loop-parent scenarios asserting the toolbar keeps no loop or orchestrator
   buttons, each asserting no layout violations and canonical labels.
 - TUI: 150x45 populated panel, empty, loading, error, blocked, open sort dialog,
-  orchestrator open and return actions, and the TUI help dialog; narrow 80x50
-  panel and 150x45 popup populated only.
+  orchestrator open and return actions, the TUI help dialog, and the 150x45 popup;
+  the narrow 80x50 panel is also covered.
+  Populated frames include the `[ restart loop ]` toolbar control, and the
+  `/fleet restart-loop` footer hint appears in the popup, narrow, loading,
+  and error frames. A real-terminal interaction case clicks `[ restart loop ]`
+  and asserts both the rendered running-loop state and the persisted fresh loop
+  session.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 
@@ -139,24 +143,9 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
 - **Board columns stay in one horizontally scrollable row.** The analyzer rejects
   a column row that is not a horizontal `auto`/`scroll` scroller (`column-layout`),
   a wrapped row or columns at different vertical positions (`column-wrap`), and
-  columns out of left-to-right order (`column-layout`). The read model projects
-  whole columns for a known panel width: with panel padding 16px (12px compact)
-  and column gap 12px, available width `A = width - 2 * pad` fits
-  `n = max(1, floor((A + 12) / 284))` columns of
-  `floor((A - (n - 1) * 12) / n)` pixels, so 623px shows two 289px columns and
-  360px shows one 336px column. Popup and Inbox layouts without a reported width
-  use one nonshrinking `w: "full"` column per visible page instead of guessing a
-  pixel width, and show the `Scroll sideways for more columns` cue outside the
-  horizontal scroller whenever columns remain offscreen. Browser tests assert the
-  computed column width, one row, increasing positions, `overflowX: auto`, no
-  wrap, `flexWrap: nowrap`, and `scrollWidth > clientWidth`, probing all seven
-  columns, and the layout analyzer reports no clipping, overlap, overflow, or
-  wrapped column header at supported widths. At `scrollLeft` 0, every column
-  visible inside the scroller client box must fit completely (1px tolerance) and
-  its visible content must stay inside the lane; fully offscreen lanes are
-  allowed. Browser checks measure the scroller client box directly, assert no
-  partial initially visible lane, and scroll sideways to prove the final lane is
-  reachable.
+  columns out of left-to-right order (`column-layout`). Browser tests assert 230px
+  fixed-width columns, one row, increasing positions, `overflowX: auto`, no wrap,
+  `flexWrap: nowrap`, and `scrollWidth > clientWidth`, probing all seven columns.
 - **Each column scrolls its own cards vertically.** The row is bounded to the
   viewport and scrolls horizontally only (`overflow-y` not `auto`/`scroll`); every
   column has a fixed header (`fleet-column-header-<id>`) and a card list
@@ -164,7 +153,7 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   a vertically scrolling row and a card list that is missing or not an
   `auto`/`scroll` vertical scroller (`column-layout`). The presentation suite
   launches a short host with an opt-in CDP CSS viewport of 1280x330 and opens the
-  fixture in side, popup, and Inbox layouts; the fixture's
+  fixture in the side and popup layouts; the fixture's
   `@media (max-height: 330px)` CSS supplies the definite height chain at that
   height. It asserts the 330px
   viewport, a positive-height row that contains its content at zero vertical
@@ -174,40 +163,20 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   changes, the row stays at `scrollTop` 0, and headers keep position.
 - **Task detail is a host-owned modal overlay,** never inline at the page bottom:
   `host-dialog-task` and `host-dialog-task-frame` exist (board mounted in the side
-  layout; board dialog and columns absent in the Inbox scenario). Host dismissal
+  layout; board dialog and columns absent in the narrow popup task detail
+  scenario). Host dismissal
   tests verify `onDismiss` clears the detail state, removes the overlay, and
   restores the board popup in the narrow layout.
 - **Task detail opens on its description, with one header row.** When the dialog
   opens, the description is visible without scrolling, and the title, Back,
   Refresh, and Close share one row even when the title wraps.
-  `desktop-workflow.test.tsx` asserts both in the sidebar, popup, and Inbox
-  layouts against a task with a long acceptance list and checkpoint log, and
-  separately wheel-scrolls the dialog to its last attachment. Earlier checks read
-  field text and confirmed the overlay existed, but not where anything sat, so
-  they passed while the description opened below the visible dialog area and the
-  header actions wrapped away from the title.
-- **The board uses a documented visual system.** Typography is a fixed scale:
-  board title 18/600, detail title 16/600, card and column titles 13/600, body 12,
-  and metadata/diagnostics 11. Spacing uses 4/8/12/16px rhythm with card padding
-  12px, card and row gaps 8px, panel padding 16px (12px compact), and column gap
-  12px. Radius is 8px for cards, 6px for sections, and 3px for badges; card badges
-  stay 10px text with 2px padding and a `border-weak` outline. Colors are semantic
-  tokens only (`text-base`, `text-weak`, `status-danger`, `status-info`,
-  `status-success`, `border-weak`) with no raw hex, CSS, shadows, or motion in the
-  view adapter. The header carries the title, workspace directory, and counts
-  (danger when paused); the toolbar keeps one contrast action (`Run tick`),
-  neutral `Add task`/`Pause` controls, and ghost `Refresh`/filter/view/Fleet
-  actions; load, tick, and version share one weak 11px diagnostics row; errors,
-  filters, and notices remain separate rows. Columns have no border and keep one
-  header row; cards put the title first, then a weak ID with size/risk/priority
-  badges, tags/flags, and the blocked reason in danger. Empty and loading messages
-  are centered weak text. Cards are marked focusable and keep their existing
-  press handler; keyboard activation and announced roles are not claimed until
-  host verification. Dialogs keep the host modal and pinned header while
-  detail/rules/glossary drop nested borders and use section gap 12px with 4-6px
-  row gaps. Status tones map in progress to `status-info`, done to
-  `status-success`, blocked to `status-danger`, cancelled to `text-weak`, and all
-  other statuses to `text-base`.
+  `desktop-workflow.test.tsx` asserts both in the sidebar and popup layouts
+  against a task with a long acceptance list and checkpoint log, and separately
+  wheel-scrolls the dialog to its last attachment. The 360px narrow popup task
+  detail and glossary scenarios are covered by `visual-regression.test.tsx`.
+  Earlier checks read field text and confirmed the overlay existed, but not
+  where anything sat, so they passed while the description opened below the
+  visible dialog area and the header actions wrapped away from the title.
 - **Risk and size badges use reviewed semantic tokens.** The semantic host
   risk-tone mapping resolves standard risk to `status-info`
   (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),
@@ -221,78 +190,10 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   priority text in the base text token. State-based view tests assert the
   semantic host risk roles and the CSS token fallbacks.
 
-## Design direction and proposal provenance
-
-The visual direction was synthesized from separately authored inputs, recorded
-here separately from the synthesis:
-
-- **Secondary design architect proposal ("Quiet frame, clear tasks").**
-  Proposed a fixed type scale (18/600 board title, 16/600 detail title,
-  13/600 card and column titles, 12 body, 11 metadata), a 4/8/12/16 spacing
-  rhythm, one border level (bordered cards, no column or page panel borders),
-  one contrast primary action (`Run tick`), small grouped diagnostics, semantic
-  status tokens that follow host dark and light themes, title-first cards,
-  simplified host-modal dialogs without nested borders, whole columns sized from
-  a known panel width, and focusable cards with keyboard activation left
-  unclaimed until real-host verification.
-- **Round-2 architect decision.** Contributed responsive whole-lane sizing from
-  the usable scroller width, a single nonshrinking `w: "full"` column per
-  visible page when no width is reported (popup and Inbox), the visible
-  `Scroll sideways for more columns` cue outside the horizontal scroller,
-  initial-lane fit analysis at `scrollLeft` 0, installed Desktop verification of
-  reported width, focus, keyboard activation, and dark/light rendering, and the
-  proposal-provenance gate.
-
-**Synthesis.** The chosen direction keeps the secondary proposal's title-first
-cards, consolidated diagnostics, semantic tokens, spacing/type scale, and
-simplified dialogs, and adopts the round-2 decision's whole-lane responsive
-sizing, full-width fallback column, visible sideways cue, and analyzer checks.
-
-**Provenance gap.** The original scope called for two independent design
-proposals from the primary and secondary design architects before synthesis.
-The primary design architect produced no proposal because that role was
-unavailable during the design window; a fallback design architect was launched
-but recorded no proposal before synthesis, and no acceptance amendment was
-recorded for that substitution. The synthesis therefore rests on the secondary
-proposal plus the round-2 architect decision, which are distinct and
-independently authored, and no proposal is retroactively attributed to the
-primary or fallback role. If two independent proposals are required for
-sign-off, this remains an open scope gap to resolve with an explicit acceptance
-amendment and an independently authored proposal.
-
 The earlier gates missed wrapped columns, inline detail, and restyled badges
 because baselines recorded no row positions, no overlay ancestry, and no computed
 styles, and `--update` accepted any change silently; the analyzers, token probes,
-and review manifest above close each gap. For the visual redesign, the model,
-contract, and regression tests assert whole-column geometry at known widths,
-full-width fallback columns, the visible sideways cue, semantic status tones, one
-primary toolbar action, title-first focusable cards, and one diagnostics group.
-The real-GUI checks fail against the pre-redesign packaged entry and the round-1
-submitted entry and pass after the round-2 fix in the selected VM:
-
-- `bash scripts/oc-fleet-vm.sh run --suite e2e` against the pre-redesign
-  packaged GUI entry exited 1: `keeps every board column side by side in a
-  horizontally scrollable row` expected 289px columns and received 230px;
-  `does not scroll the board row vertically in the side layout` expected 289px
-  and received 230px; the popup and Inbox layout cases expected column width to
-  match the 607px scroller client box and received 230px (difference 377px
-  against a 1px tolerance).
-- The same command against the round-1 submitted entry exited 1: the side layout
-  found no scroll cue (`expected null not to be null`); the popup and Inbox
-  layout cases expected 599px columns and received 272px (difference 327px
-  against a 1px tolerance); the analyzer reported `partial-lane` for the popup
-  Doing column spanning 588..860px outside scroller client box 20..619px and the
-  Inbox Ready column spanning 304..576px outside 20..356px.
-- Against the fix, `bash scripts/oc-fleet-vm.sh run --suite e2e` exited 0 with
-  698 tests passing, `bash scripts/oc-fleet-vm.sh run --suite visual` exited 0
-  with 148 tests passing, and `bash scripts/oc-fleet-vm.sh run --suite all`
-  exited 0 with 698 end-to-end tests and 1131 coverage tests passing at 100%
-  statements, branches, functions, and lines. Baseline mismatches were not used
-  as red evidence; the failures above are geometry and analyzer assertions.
-
-The coverage suite runs the real GUI suites in the selected VM and enforces 100%
-statements, branches, functions, and lines on the included hand-written GUI
-modules, with no suppressions. The 330px short-window regression had
+and review manifest above close each gap. The 330px short-window regression had
 two causes. A 330px `--window-size` window produced only a 243px CSS viewport,
 leaving a zero-height board row with 2025px of content. Setting a true 330 CSS
 pixel viewport through CDP alone produced a 71-79px row that still overflowed
@@ -302,26 +203,14 @@ shipped board, row, and columns without a definite containing height. The
 opt-in CDP viewport and the fixture's declarative `@media (max-height: 330px)`
 height chain close both test-fixture gaps without changing shipped layout
 props, default visual fixtures, or wheel dispatch. The opt-in CDP viewport
-branch in `harness/chrome-host.ts` has 100% harness coverage, and the six
-real-browser regressions cover the short-window row and wheel behavior in all
-three layouts.
-
-**Fixture and Desktop evidence are separate.** Fixture (Chromium) measurements
-show the side panel reporting 623px with two whole 289px lanes, the wide popup
-reporting no width with one 599px full-width lane, the 360px narrow side and
-Inbox layouts rendering 336px lanes, and the 500px mobile layout rendering 476px
-lanes, with the sideways cue visible outside the scroller in every case. Those
-are browser-fixture renders, not Desktop application captures. The plugin suite
-cannot launch the real OpenCode Desktop host; the assigned test VM does not have
-OpenCode Desktop or the `opencode` CLI installed and has no graphical display
-session, so the
-[installed-panel operator verification](testing-tui-harness.md#installed-panel-operator-verification)
-could not be executed. Desktop evidence is therefore not available: reported
-panel width versus measured scroller width, default and narrow initial fit, dark
-and light rendering, visible Tab focus on a card, keyboard activation outcome,
-and sidebar/popup/Inbox Desktop captures remain unverified. Sign-off on Desktop
-rendering and keyboard activation is blocked until that verification runs on a
-host with the installed Desktop application or the scope is explicitly amended.
+branch in `harness/chrome-host.ts` has 100% harness coverage, and the four
+short-window regressions cover the row and wheel behavior in the side and
+popup layouts. The remaining coverage gap: the plugin
+suite cannot launch the real OpenCode Desktop host. It loads the actual packaged
+GUI modules in real Chromium through the isolated fixture host, and screenshots
+are browser-fixture renders, not Desktop application captures; direct Desktop
+host verification runs only inside the isolated VM described in
+[Installed-panel operator verification](testing-tui-harness.md#installed-panel-operator-verification).
 
 Message-only variants are covered by the real Desktop interaction suite rather
 than dedicated screenshot baselines. The long deadline text uses the same

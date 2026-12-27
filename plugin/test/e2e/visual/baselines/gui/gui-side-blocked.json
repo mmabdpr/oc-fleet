@@ -5,7 +5,7 @@
   "columns": [
     {
       "id": "backlog",
-      "width": 289,
+      "width": 230,
       "cardIds": [
         "T-0102",
         "T-0103",
@@ -14,7 +14,7 @@
     },
     {
       "id": "ready",
-      "width": 289,
+      "width": 230,
       "cardIds": [
         "T-0202",
         "T-0203",
@@ -23,29 +23,29 @@
     },
     {
       "id": "doing",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     },
     {
       "id": "review",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     },
     {
       "id": "blocked",
-      "width": 289,
+      "width": 230,
       "cardIds": [
         "T-0301"
       ]
     },
     {
       "id": "done",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     },
     {
       "id": "cancelled",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     }
   ],
@@ -161,7 +161,6 @@
     "fleet-column-title-review",
     "fleet-columns",
     "fleet-counts",
-    "fleet-diagnostics",
     "fleet-directory",
     "fleet-empty-cancelled",
     "fleet-empty-doing",
@@ -173,8 +172,8 @@
     "fleet-panel",
     "fleet-pause",
     "fleet-refresh",
+    "fleet-restart-loop",
     "fleet-run",
-    "fleet-scroll-cue",
     "fleet-search",
     "fleet-sort-backlog",
     "fleet-sort-blocked",

@@ -15,7 +15,7 @@ import { validatePluginLogRecord } from "../src/plugin-log.ts"
 
 // @opencode/plugin does not expose a public TUI render harness in this package.
 // These tests exercise the shared command registry and render model used by both
-// surfaces; `npm run build:gui` verifies the GUI JSX separately.
+// surfaces; `npm run test:jsx` exercises the rendered flows separately.
 
 test("every fleet command is registered for both surfaces", () => {
     const gui = commandsForSurface("gui").map((command) => command.id)

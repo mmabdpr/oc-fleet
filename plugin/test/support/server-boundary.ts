@@ -21,6 +21,7 @@ import { LOOP_AGENT, LOOP_TITLE } from "../../src/loop-session.ts"
 // host types are mocked.
 
 export type HostSessionInfo = Awaited<ReturnType<FleetServerHost["session"]["get"]>>
+export type HostSessionListPage = Awaited<ReturnType<FleetServerHost["session"]["list"]>>
 export type HostSessionMessage = Awaited<ReturnType<FleetServerHost["session"]["context"]>>[number]
 export type HostSessionForm = Awaited<ReturnType<FleetServerHost["session"]["form"]["list"]>>[number]
 export type ListInput = Parameters<FleetServerHost["session"]["list"]>[0]
@@ -224,7 +225,7 @@ export function createHarness(options: HarnessOptions = {}) {
     const behavior = {
         ensureCompatible: options.ensureCompatible ?? (async (): Promise<void> => undefined),
         get: async (sessionID: string): Promise<HostSessionInfo> => sessionInfo(sessionID),
-        list: async (_input: ListInput): Promise<{ data: HostSessionInfo[] }> => ({ data: [sessionInfo(PARENT)] }),
+        list: async (_input: ListInput): Promise<HostSessionListPage> => ({ data: [sessionInfo(PARENT)] }),
         switchAgent: async (_input: { sessionID: string; agent: string }): Promise<void> => undefined,
         update: async (_input: { sessionID: string; title?: string; archived?: boolean }): Promise<void> => undefined,
         remove: async (_sessionID: string): Promise<void> => undefined,

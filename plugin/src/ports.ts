@@ -156,6 +156,20 @@ export type SessionForm = {
     readonly title?: string | null
 }
 
+/** One page of session records and the opaque continuation token for the next page. */
+export type SessionListPage = {
+    readonly records: readonly SessionRecord[]
+    /** Opaque host continuation; undefined means the host reported exhaustion. */
+    readonly continuation?: string
+}
+
+export type SessionListPageInput = {
+    directory: string
+    archived?: boolean
+    cursor?: string
+    limit?: number
+}
+
 /**
  * Read-only session queries. The server reads host state through this port and
  * must not mutate it; every method returns a read model.
@@ -163,6 +177,13 @@ export type SessionForm = {
 export type SessionQuery = {
     get(sessionID: string): Promise<SessionRecord>
     list(input: { directory: string; parentID?: null; archived?: boolean }): Promise<readonly SessionRecord[]>
+    /**
+     * Read one page of host sessions. The SDK request field is `cursor` and the
+     * SDK response field is `cursor.next`; the adapter exposes the token as an
+     * opaque continuation and callers pass it back until the host reports
+     * exhaustion.
+     */
+    listPage(input: SessionListPageInput): Promise<SessionListPage>
     context(sessionID: string): Promise<readonly SessionMessage[]>
     forms(sessionID: string): Promise<readonly SessionForm[]>
 }
@@ -205,9 +226,24 @@ export type SessionClient = SessionQuery & SessionCommand
  * shape. The session-client contract test checks that shape against the
  * installed `@opencode/plugin` SDK at typecheck time.
  */
+export type SessionHostListInput = {
+    directory: string
+    parentID?: null
+    archived?: boolean
+    limit?: number
+    cursor?: string
+}
+
+export type SessionHostListPage = {
+    data: SessionRecord[]
+    cursor?: {
+        next?: string | null
+    }
+}
+
 export type SessionHost = {
     get(input: { sessionID: string }): Promise<SessionRecord>
-    list(input: { directory: string; parentID?: null; archived?: boolean }): Promise<{ data: SessionRecord[] }>
+    list(input: SessionHostListInput): Promise<SessionHostListPage>
     switchAgent(input: { sessionID: string; agent: string }): Promise<void>
     update(input: { sessionID: string; title?: string; archived?: boolean }): Promise<void>
     remove(input: { sessionID: string }): Promise<void>
@@ -283,6 +319,13 @@ export function createSessionClient(host: SessionHost): SessionClient {
     const query: SessionQuery = {
         get: (sessionID) => host.get({ sessionID }),
         list: async (input) => (await host.list(input)).data,
+        listPage: async (input) => {
+            const response = await host.list(input)
+            return {
+                records: response.data,
+                continuation: response.cursor?.next ?? undefined,
+            }
+        },
         context: (sessionID) => host.context({ sessionID }),
         forms: (sessionID) => host.form.list({ sessionID }),
     }

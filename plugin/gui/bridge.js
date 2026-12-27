@@ -102,7 +102,6 @@ const COMMAND_METHODS = Object.freeze([
     "import",
     "init",
     "integrate",
-    "log",
     "loop_decision",
     "loop_pause",
     "loop_reset",
@@ -240,6 +239,18 @@ function createRpcBridge(options) {
                 input.parent = settings.parent
             }
             return send("tick", input, directory, commandTimeoutMs)
+        },
+        restartLoop(root, options) {
+            const directory = assertRoot(root)
+            const input = { root: directory }
+            const settings = options || {}
+            if (settings.expectedSession !== undefined) {
+                input.expected_session = settings.expectedSession
+            }
+            if (settings.parent !== undefined) {
+                input.parent = settings.parent
+            }
+            return send("restart_loop", input, directory, commandTimeoutMs)
         },
         pause: rootMethod("pause", queryTimeoutMs),
         resume: rootMethod("resume", queryTimeoutMs),

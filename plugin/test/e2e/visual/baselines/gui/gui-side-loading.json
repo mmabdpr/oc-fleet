@@ -5,37 +5,37 @@
   "columns": [
     {
       "id": "backlog",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     },
     {
       "id": "ready",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     },
     {
       "id": "doing",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     },
     {
       "id": "review",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     },
     {
       "id": "blocked",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     },
     {
       "id": "done",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     },
     {
       "id": "cancelled",
-      "width": 289,
+      "width": 230,
       "cardIds": []
     }
   ],
@@ -93,8 +93,8 @@
     "fleet-panel",
     "fleet-pause",
     "fleet-refresh",
+    "fleet-restart-loop",
     "fleet-run",
-    "fleet-scroll-cue",
     "fleet-search",
     "fleet-sort-backlog",
     "fleet-sort-blocked",

@@ -359,7 +359,8 @@ public sealed partial class EngineTests
     {
         // Arrange
         FleetEngine engine = CandidateEngine(new RecordingLifecycleStore());
-        engine.Dispatch("loop_create_reserve", JsonElement.Parse("""{"id":"create_1"}"""));
+        engine.Dispatch("loop_lease_acquire", JsonElement.Parse("""{"owner":"owner-a"}"""));
+        engine.Dispatch("loop_create_reserve", ReserveParams("create_1", "owner-a", 0));
         engine.Dispatch("loop_create_resolve", JsonElement.Parse("""{"generation":1,"id":"create_1","session":"ses_a"}"""));
 
         // Act
@@ -369,6 +370,152 @@ public sealed partial class EngineTests
         Assert.Equal(("ses_a", JsonValueKind.Null), (
             result.GetProperty("candidate").GetString(),
             result.GetProperty("placement").ValueKind));
+    }
+
+    // Test kind: collaboration test through the engine dispatch (CQRS write fence:
+    // the reservation requires a live unexpired lease owner and the observed generation).
+    [Fact]
+    public void LoopCreateReserveWithoutALeaseLeavesTheLifecycleUnchanged()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_old", null, 5));
+        FleetEngine engine = CandidateEngine(store);
+
+        // Act
+        JsonElement result = Json(engine.Dispatch("loop_create_reserve", ReserveParams("create_1", "owner-a", 5)));
+
+        // Assert
+        Assert.Equal(("stale", 5L, JsonValueKind.Null), (
+            result.GetProperty("action").GetString(),
+            result.GetProperty("generation").GetInt64(),
+            result.GetProperty("pending").ValueKind));
+        Assert.Empty(store.Saves);
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Fact]
+    public void LoopCreateReserveWithAnExpiredLeaseLeavesTheLifecycleUnchanged()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_old", null, 5));
+        var harness = new EngineHarness();
+        FleetEngine engine = CandidateEngine(store, harness);
+        engine.Dispatch("loop_lease_acquire", JsonElement.Parse("""{"owner":"owner-a"}"""));
+        harness.Clock.UtcNow = harness.Clock.UtcNow.AddMinutes(3);
+
+        // Act
+        JsonElement result = Json(engine.Dispatch("loop_create_reserve", ReserveParams("create_1", "owner-a", 5)));
+
+        // Assert
+        Assert.Equal(("stale", 5L, JsonValueKind.Null), (
+            result.GetProperty("action").GetString(),
+            result.GetProperty("generation").GetInt64(),
+            result.GetProperty("pending").ValueKind));
+        Assert.Empty(store.Saves);
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Fact]
+    public void LoopCreateReserveWithAnotherLiveOwnerLeavesTheLifecycleUnchanged()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_old", null, 5));
+        FleetEngine engine = CandidateEngine(store);
+        engine.Dispatch("loop_lease_acquire", JsonElement.Parse("""{"owner":"owner-a"}"""));
+
+        // Act
+        JsonElement result = Json(engine.Dispatch("loop_create_reserve", ReserveParams("create_1", "owner-b", 5)));
+
+        // Assert
+        Assert.Equal(("stale", 5L, JsonValueKind.Null), (
+            result.GetProperty("action").GetString(),
+            result.GetProperty("generation").GetInt64(),
+            result.GetProperty("pending").ValueKind));
+        Assert.Empty(store.Saves);
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Fact]
+    public void LoopCreateReserveWithAStaleGenerationLeavesTheLifecycleUnchanged()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_old", null, 5));
+        FleetEngine engine = CandidateEngine(store);
+        engine.Dispatch("loop_lease_acquire", JsonElement.Parse("""{"owner":"owner-a"}"""));
+
+        // Act
+        JsonElement result = Json(engine.Dispatch("loop_create_reserve", ReserveParams("create_1", "owner-a", 4)));
+
+        // Assert
+        Assert.Equal(("stale", 5L, JsonValueKind.Null), (
+            result.GetProperty("action").GetString(),
+            result.GetProperty("generation").GetInt64(),
+            result.GetProperty("pending").ValueKind));
+        Assert.Empty(store.Saves);
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Fact]
+    public void LoopCreateReserveAtTheLiveOwnerAndGenerationPersistsTheReservation()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_old", null, 5));
+        FleetEngine engine = CandidateEngine(store);
+        engine.Dispatch("loop_lease_acquire", JsonElement.Parse("""{"owner":"owner-a"}"""));
+
+        // Act
+        JsonElement result = Json(engine.Dispatch("loop_create_reserve", ReserveParams("create_1", "owner-a", 5)));
+
+        // Assert
+        Assert.Equal(("reserved", 6L, "create_1"), (
+            result.GetProperty("action").GetString(),
+            result.GetProperty("generation").GetInt64(),
+            result.GetProperty("pending").GetString()));
+        LoopLifecycleCheckpoint saved = Assert.Single(store.Saves);
+        Assert.Equal(6L, saved.Generation);
+        Assert.Equal("create_1", saved.PendingCreate);
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Fact]
+    public void LoopCreateReserveReportsPendingWithoutWritingWhileAnotherCreateIsUnresolved()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(
+            new LoopLifecycleCheckpoint("ses_old", null, 5, PendingCreate: "create_0"));
+        FleetEngine engine = CandidateEngine(store);
+        engine.Dispatch("loop_lease_acquire", JsonElement.Parse("""{"owner":"owner-a"}"""));
+
+        // Act
+        JsonElement result = Json(engine.Dispatch("loop_create_reserve", ReserveParams("create_1", "owner-a", 5)));
+
+        // Assert
+        Assert.Equal(("pending", 5L, "create_0"), (
+            result.GetProperty("action").GetString(),
+            result.GetProperty("generation").GetInt64(),
+            result.GetProperty("pending").GetString()));
+        Assert.Empty(store.Saves);
+    }
+
+    // Test kind: state-based unit test of the reserve fence input contract.
+    [Theory]
+    [InlineData("""{"id":"create_1","owner":"owner-a"}""")]
+    [InlineData("""{"id":"create_1","generation":5}""")]
+    [InlineData("""{"owner":"owner-a","generation":5}""")]
+    [InlineData("""{"id":"create_1","owner":"owner-a","generation":"abc"}""")]
+    public void LoopCreateReserveRejectsMissingOrInvalidFenceFieldsWithoutWriting(string parameters)
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_old", null, 5));
+        FleetEngine engine = CandidateEngine(store);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() =>
+            engine.Dispatch("loop_create_reserve", JsonElement.Parse(parameters)));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+        Assert.Empty(store.Saves);
     }
 
     // Test kind: collaboration test through the engine dispatch.
@@ -490,9 +637,17 @@ public sealed partial class EngineTests
             ["session"] = session,
         }.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value)));
 
-    private static FleetEngine CandidateEngine(RecordingLifecycleStore store)
+    private static JsonElement ReserveParams(string id, string owner, long generation) =>
+        JsonElement.Parse(JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            ["owner"] = owner,
+            ["generation"] = generation,
+        }));
+
+    private static FleetEngine CandidateEngine(RecordingLifecycleStore store, EngineHarness? harness = null)
     {
-        var harness = new EngineHarness();
+        harness ??= new EngineHarness();
         return new FleetEngine(
             harness.Root,
             harness.CreateEngineWith(harness.Configs),

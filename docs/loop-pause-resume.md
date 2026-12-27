@@ -433,7 +433,7 @@ and only then archives it:
 
 The graphical board has a **Restart loop** button. The terminal board has a
 `[ restart loop ]` control in the action row of every layout (side panel,
-popup, task detail, and the Inbox popup), a `/fleet restart-loop` slash command
+popup, and task detail), a `/fleet restart-loop` slash command
 (alias `/fleet restart`), and the palette entry **Fleet: Restart loop
 session**. All of them call the same restart contract, and the terminal control
 is not shown when the workspace has no board yet (the slash command and palette

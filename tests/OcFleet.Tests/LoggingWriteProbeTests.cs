@@ -191,7 +191,7 @@ public sealed class LoggingWriteProbeTests
 
         // Assert
         Assert.Null(runtime.StartupProbeFailure);
-        Assert.Contains("has not started", runtime.Probe().Detail);
+        Assert.Contains("has not started", runtime.Probe().Detail, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test. Without a persistent store the doctor
@@ -212,7 +212,7 @@ public sealed class LoggingWriteProbeTests
 
             // Assert
             Assert.Equal(LogWriteProbeStatus.Dropped, result.Status);
-            Assert.Contains("store_busy", result.Detail);
+            Assert.Contains("store_busy", result.Detail, StringComparison.Ordinal);
         }
         finally
         {
@@ -241,7 +241,7 @@ public sealed class LoggingWriteProbeTests
         BuildBackend(() => new EngineLoggingBackend(
             new LogPipeline(
                 new NullLogSink(),
-                new BoundedLogQueue(LogQueueLimits.Producer, new MonitorLogQueueGate()),
+                new BoundedLogBuffer(LogQueueLimits.Producer, new MonitorLogQueueGate()),
                 LogCatalog.CreateCore(),
                 new FleetRedactor(),
                 new SystemClock(),

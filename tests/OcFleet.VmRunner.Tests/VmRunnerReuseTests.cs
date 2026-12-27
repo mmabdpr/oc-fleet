@@ -971,7 +971,8 @@ public sealed class VmRunnerReuseTests
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Active: false));
+        fixture.RunLock.GuestRoots["run-old"] = AgentScripts.DefaultGuestRoot;
         var cleanupBeforeCopyIn = false;
         Func<ExecCommand, ProcessResult> inner = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
@@ -1022,7 +1023,8 @@ public sealed class VmRunnerReuseTests
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Active: false));
+        fixture.RunLock.GuestRoots["run-old"] = AgentScripts.DefaultGuestRoot;
         Func<ExecCommand, ProcessResult> inner = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
             command.AuditAction == RecoveryActions.RunCleanup
@@ -1058,11 +1060,12 @@ public sealed class VmRunnerReuseTests
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Legacy: false, Active: true));
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-001", Legacy: false, Active: false));
-        fixture.RunLock.Candidates.Add(new RunCandidate("bad id", Legacy: false, Active: false));
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-locked", Legacy: false, Active: false));
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Active: true));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-001", Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("bad id", Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-locked", Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Active: false));
+        fixture.RunLock.GuestRoots["run-old"] = AgentScripts.DefaultGuestRoot;
         fixture.RunLock.UnacquirableRunIds.Add("run-locked");
         using var workspace = new TestWorkspace();
         VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
@@ -1108,7 +1111,7 @@ public sealed class VmRunnerReuseTests
                 fixture.Driver.State = VmPowerState.Stopped;
             }
         };
-        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Active: false));
         using var workspace = new TestWorkspace();
         VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 

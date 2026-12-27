@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { JSX } from "solid-js"
 import { createComponent } from "solid-js"
 import { createMutable } from "solid-js/store"
@@ -1039,7 +1042,7 @@ describe("TUI board shell (state-based render tests)", () => {
         const rows = wrapFooterItems([...hints, "[ close ]"], contentWidth, gap)
         expect(rows).toHaveLength(2)
         expect(rows[1]).toContain("[ close ]")
-        expect(hints).toContain("g board tags · f lane tags")
+        expect(hints).toContain("g/f tags · /fleet restart-loop")
         expect(hints.every((hint) => displayWidth(hint) <= contentWidth)).toBe(true)
     })
 
@@ -1049,7 +1052,7 @@ describe("TUI board shell (state-based render tests)", () => {
 
         // Assert
         expect(hints).toContain("l loop · c orchestrator · click/wheel work")
-        expect(hints).toContain("g board tags · f lane tags")
+        expect(hints).toContain("g/f tags · /fleet restart-loop")
     })
 
     // Collaboration test through the TUI composition root.
@@ -1070,7 +1073,7 @@ describe("TUI board shell (state-based render tests)", () => {
             expect(rows).toHaveLength(2)
             expect(rows[1]).toContain("[ close ]")
             expect(rendered).toContain("[ tags ]")
-            expect(items).toContain("g board tags · f lane tags")
+            expect(items).toContain("g/f tags · /fleet restart-loop")
             expect(items).toContain("t tick · p pause/resume · s sort · d direction · y link sorts")
             expect(items).toContain("l loop · c orchestrator")
             expect(items.every((item) => displayWidth(item) <= contentWidth)).toBe(true)
@@ -1403,6 +1406,65 @@ describe("TUI detail attachment dialogs (collaboration tests)", () => {
         } finally {
             harness.dialogs.release()
             await settle()
+            mounted.dispose()
+        }
+    })
+
+    it("renders attachment metadata, count, and stored path in the full host detail", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [attachmentTask] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("Attachments (1)")
+            expect(text(mounted.container)).toContain("diagram.png")
+            expect(text(mounted.container)).toContain("attachments/T-0200/A-0200")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the empty attachment state in the full host detail", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [makeTask({ id: "T-0201", title: "Plain task" })] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("Attachments (0)")
+            expect(text(mounted.container)).toContain("no attachments")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("dispatches open from the detail attachment mouse control", async () => {
+        // Arrange
+        const { harness, mounted } = await mountAttachmentDetail()
+        harness.engine.on("open_attachment", () => ({}))
+
+        try {
+            // Act
+            clickNthExact(mounted.container, "  [ open ]", 0)
+            await settle()
+
+            // Assert
+            expect(harness.engine.calls.find((call) => call.method === "open_attachment")?.params).toEqual({
+                id: "T-0200",
+                attachment_id: "A-0200",
+            })
+        } finally {
             mounted.dispose()
         }
     })
@@ -4114,7 +4176,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
         { name: "popup", options: { viewMode: "popup", width: 100, height: 30 }, home: false, detail: false },
         { name: "task detail", options: { viewMode: "panel" }, home: false, detail: true },
         {
-            name: "inbox (home route)",
+            name: "home route popup",
             options: { viewMode: "popup", withBackground: false },
             home: true,
             detail: false,
@@ -4247,5 +4309,138 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
         } finally {
             mounted.dispose()
         }
+    })
+})
+
+// Direct TUI attachment boundary tests.
+/** Fixture that runs the detached runner and captures its child error listener. */
+function detachedRunnerErrorListener(): ((error: Error) => void) | undefined {
+    let listener: ((error: Error) => void) | undefined
+    tuiModule.detachedRunner(() => ({
+        on: (_event: "error", handler: (error: Error) => void) => {
+            listener = handler
+        },
+        unref: () => {},
+    }))("missing-opener", ["/repo/file.png"])
+    return listener
+}
+
+describe("TUI attachment boundary", () => {
+    it("spawns detached and unreferences", () => {
+        // Arrange
+        const unref = vi.fn()
+        const spawnProcess = vi.fn(() => ({ on: vi.fn(), unref }))
+
+        // Act
+        tuiModule.detachedRunner(spawnProcess)("open", ["/repo/file.png"])
+
+        // Assert
+        expect(spawnProcess).toHaveBeenCalledWith("open", ["/repo/file.png"], {
+            detached: true,
+            stdio: "ignore",
+        })
+        expect(unref).toHaveBeenCalledOnce()
+    })
+
+    it("registers a child error listener", () => {
+        // Arrange
+        const on = vi.fn()
+        const spawnProcess = vi.fn(() => ({ on, unref: vi.fn() }))
+
+        // Act
+        tuiModule.detachedRunner(spawnProcess)("open", ["/repo/file.png"])
+
+        // Assert
+        expect(on).toHaveBeenCalledWith("error", expect.any(Function))
+    })
+
+    it("swallows a child spawn error", () => {
+        // Arrange
+        const listener = detachedRunnerErrorListener()
+
+        // Act
+        let thrown: unknown
+        try {
+            listener?.(new Error("ENOENT"))
+        } catch (error) {
+            thrown = error
+        }
+
+        // Assert
+        expect(thrown).toBeUndefined()
+    })
+
+    it("reads a local attachment", async () => {
+        // Arrange
+        const directory = await mkdtemp(join(tmpdir(), "fleet-attachment-"))
+        const path = join(directory, "notes.txt")
+        await writeFile(path, "hi")
+
+        try {
+            // Act
+            const bytes = await tuiModule.readLocalAttachment(path)
+
+            // Assert
+            expect(new TextDecoder().decode(bytes)).toBe("hi")
+        } finally {
+            await rm(directory, { recursive: true, force: true })
+        }
+    })
+
+    it("rejects an oversize file before reading it", async () => {
+        // Arrange
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => 11, read }, 10)
+
+        // Act
+        const act = reader("/repo/big.bin")
+
+        // Assert
+        await expect(act).rejects.toThrow("attachment is 11 bytes; the limit is 10 bytes")
+        expect(read).not.toHaveBeenCalled()
+    })
+
+    it("reads a file within the limit", async () => {
+        // Arrange
+        const read = vi.fn(async (_path: string) => new Uint8Array([7]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => 10, read }, 10)
+
+        // Act
+        const bytes = await reader("/repo/small.bin")
+
+        // Assert
+        expect([...bytes]).toEqual([7])
+    })
+
+    // The documented attachment limit is 10 MiB. These collaboration cases
+    // exercise the default reader settings through the owned size/read ports.
+    it("default reader accepts an attachment at the documented 10 MiB limit", async () => {
+        // Arrange
+        const documentedLimitBytes = 10 * 1024 * 1024
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => documentedLimitBytes, read })
+
+        // Act
+        const bytes = await reader("/repo/limit.bin")
+
+        // Assert
+        expect([...bytes]).toEqual([1])
+        expect(read).toHaveBeenCalledWith("/repo/limit.bin")
+    })
+
+    it("default reader rejects an attachment one byte over the documented 10 MiB limit before reading", async () => {
+        // Arrange
+        const documentedLimitBytes = 10 * 1024 * 1024
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => documentedLimitBytes + 1, read })
+
+        // Act
+        const act = reader("/repo/over-limit.bin")
+
+        // Assert
+        await expect(act).rejects.toThrow(
+            `attachment is ${documentedLimitBytes + 1} bytes; the limit is ${documentedLimitBytes} bytes`,
+        )
+        expect(read).not.toHaveBeenCalled()
     })
 })

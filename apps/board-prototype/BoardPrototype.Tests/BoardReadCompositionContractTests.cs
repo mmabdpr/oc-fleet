@@ -25,11 +25,12 @@ public sealed class BoardReadCompositionContractTests
 
         // Assert
         Assert.Equal(Path.GetFileName(temp.Root), view.BoardName);
-        Assert.Equal(6, view.Columns.Count);
+        Assert.Equal(8, view.Columns.Count);
         Assert.Equal(10, view.Columns.Sum(column => column.Count));
         Assert.Equal(
-            ["doing", "ready", "review", "blocked", "backlog", "done"],
+            ["doing", "ready", "review", "blocked", "backlog", "done", "cancelled", "archived"],
             view.Columns.Select(column => column.AccentKey));
+        Assert.Equal([0, 0], view.Columns.Skip(6).Select(column => column.Count));
         Assert.Contains(
             view.Columns.SelectMany(column => column.Cards),
             card => card.Id == "example-task-01");

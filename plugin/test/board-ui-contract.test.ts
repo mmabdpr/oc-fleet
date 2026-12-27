@@ -34,6 +34,7 @@ function emptyHandlers(): BoardViewHandlers {
         tick: noop,
         pause: noop,
         resume: noop,
+        restartLoop: noop,
         add: noop,
         search: noop,
         clearFilter: noop,

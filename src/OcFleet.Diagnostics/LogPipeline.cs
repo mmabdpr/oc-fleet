@@ -17,7 +17,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     private const int MaxPendingFlushGenerations = 4;
 
     private readonly ILogSink sink;
-    private readonly ILogQueue queue;
+    private readonly ILogBuffer queue;
     private readonly LogCatalog catalog;
     private readonly ILogRedactor redactor;
     private readonly IClock clock;
@@ -50,7 +50,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
     public LogPipeline(
         ILogSink sink,
-        ILogQueue queue,
+        ILogBuffer queue,
         LogCatalog catalog,
         ILogRedactor redactor,
         IClock clock,

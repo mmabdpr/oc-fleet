@@ -27,12 +27,26 @@ const model = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.j
 const shellModule = loadPsychoscript<ShellModule>(psychoscriptPath("shell.js"))
 const controllerModule = loadPsychoscript<BoardControllerModule>(psychoscriptPath("board-controller.js"))
 
+type RestartReply = {
+    ok?: boolean
+    action?: string
+    session?: string
+    previous_session?: string
+    paused?: boolean
+    retirement_failed?: boolean
+    error?: string
+    next_step?: string
+}
+
 type HarnessOptions = {
     initialized?: boolean
     tasks?: BoardTask[]
     tasksResult?: unknown
     status?: BoardStatus | null
     loop?: BoardLoop | null
+    restartError?: Error
+    restartGate?: Promise<void>
+    restartResult?: RestartReply
     rules?: BoardRule[]
     rulesResult?: unknown
     glossary?: BoardGlossaryTerm[]
@@ -93,6 +107,14 @@ function createBoardHarness(options: HarnessOptions = {}) {
             options.loop === undefined
                 ? ({ session: "ses_child", running: true, parent: "ses_parent", ticks: 3 } as BoardLoop)
                 : options.loop,
+        restartError: options.restartError,
+        restartGate: options.restartGate,
+        restartResult: options.restartResult ?? {
+            ok: true,
+            action: "restarted",
+            session: "ses_restart",
+            previous_session: "ses_child",
+        },
         rules: options.rules ?? [],
         rulesResult: options.rulesResult,
         glossary: options.glossary ?? [],
@@ -125,6 +147,7 @@ function createBoardHarness(options: HarnessOptions = {}) {
     const calls = {
         ensure: [] as string[],
         tick: [] as Array<{ root: string; options?: { force?: boolean; parent?: string } }>,
+        restartLoop: [] as Array<{ root: string; options?: { expectedSession?: string; parent?: string } }>,
         pause: [] as string[],
         resume: [] as string[],
         query: [] as QueryCall[],
@@ -201,6 +224,19 @@ function createBoardHarness(options: HarnessOptions = {}) {
                 if (config.tickGate) await config.tickGate
                 if (config.tickError) throw config.tickError
                 return config.tickResult
+            },
+            async restartLoop(root, restartOptions) {
+                calls.restartLoop.push({ root, options: restartOptions })
+                if (config.restartGate) await config.restartGate
+                if (config.restartError) throw config.restartError
+                if (config.restartResult.action === "restarted" && config.restartResult.session) {
+                    config.loop = {
+                        ...(config.loop ?? { ticks: 0 }),
+                        session: config.restartResult.session,
+                        running: true,
+                    }
+                }
+                return config.restartResult
             },
             async pause(root) {
                 calls.pause.push(root)
@@ -904,6 +940,306 @@ test("resumeFleet notices instead of claiming a resume while a scheduled pause s
     assert.deepEqual(harness.calls.notify.at(-1), {
         text: "Manual pause cleared. Auto ticks remain paused: peak hours 01:00-04:00 UTC",
         variant: "default",
+    })
+})
+
+test("restartLoop requires a ready workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    const state = await harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+    assert.equal(harness.calls.restartLoop.length, 0)
+    assert.equal(state.restarting, false)
+})
+
+const restartReplyCases: Array<{
+    name: string
+    reply: RestartReply
+    text: string
+    variant: string
+    loopSession: string
+}> = [
+    {
+        name: "restarted",
+        reply: { ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" },
+        text: "Loop restarted. New session ses_new.",
+        variant: "success",
+        loopSession: "ses_new",
+    },
+    {
+        name: "restarted with retirement failure and next step",
+        reply: {
+            ok: true,
+            action: "restarted",
+            session: "ses_new",
+            previous_session: "ses_loop",
+            retirement_failed: true,
+            next_step: "Retire it manually.",
+        },
+        text: "Loop restarted. New session ses_new. The old session could not be retired. Retire it manually.",
+        variant: "default",
+        loopSession: "ses_new",
+    },
+    {
+        name: "already_replaced",
+        reply: { ok: true, action: "already_replaced", session: "ses_live" },
+        text: "Loop already replaced. Live session ses_live.",
+        variant: "default",
+        loopSession: "ses_loop",
+    },
+    {
+        name: "busy",
+        reply: { ok: false, action: "busy", next_step: "Wait for the tick." },
+        text: "Another loop operation is running. Wait for the tick.",
+        variant: "default",
+        loopSession: "ses_loop",
+    },
+    {
+        name: "no_session",
+        reply: { ok: false, action: "no_session", next_step: "Run a tick first." },
+        text: "No live loop session. Run a tick first.",
+        variant: "default",
+        loopSession: "ses_loop",
+    },
+    {
+        name: "failed",
+        reply: { ok: false, action: "failed", error: "engine refused" },
+        text: "Loop restart failed: engine refused.",
+        variant: "error",
+        loopSession: "ses_loop",
+    },
+    {
+        name: "config-error",
+        reply: { ok: false, action: "config-error", error: "invalid loop model" },
+        text: "Loop restart failed: invalid loop model.",
+        variant: "error",
+        loopSession: "ses_loop",
+    },
+    {
+        name: "unknown action",
+        reply: { ok: false, action: "mystery" },
+        text: "Loop restart failed: mystery.",
+        variant: "error",
+        loopSession: "ses_loop",
+    },
+]
+
+for (const entry of restartReplyCases) {
+    test(`restartLoop reports the ${entry.name} reply and refreshes the board`, async () => {
+        // Arrange
+        const harness = await readyHarness({
+            loop: { session: "ses_loop", running: true, parent: "ses_parent", ticks: 3 },
+            restartResult: entry.reply,
+        })
+
+        // Act
+        const state = await harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+
+        // Assert
+        assert.deepEqual(harness.calls.restartLoop, [
+            { root: "/repo", options: { expectedSession: "ses_loop", parent: "ses_main" } },
+        ])
+        assert.deepEqual(harness.calls.notify.at(-1), { text: entry.text, variant: entry.variant })
+        assert.equal(harness.calls.query.filter((call) => call.method === "board_tasks").length, 2)
+        assert.equal(state.loop?.session, entry.loopSession)
+    })
+}
+
+test("restartLoop without a loop session omits expected_session and passes no parent when no session is known", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        loop: null,
+        restartResult: { ok: false, action: "no_session", next_step: "Run a tick first." },
+    })
+
+    // Act
+    const state = await harness.controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(harness.calls.restartLoop, [{ root: "/repo", options: {} }])
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "No live loop session. Run a tick first.",
+        variant: "default",
+    })
+    assert.equal(state.loop, null)
+    assert.equal(harness.calls.query.filter((call) => call.method === "board_tasks").length, 2)
+})
+
+test("restartLoop uses the focused board session id as parent when no session is supplied", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialStateOverrides: { sessionId: "ses_focus" } })
+
+    // Act
+    await harness.controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(harness.calls.restartLoop, [
+        { root: "/repo", options: { expectedSession: "ses_child", parent: "ses_focus" } },
+    ])
+})
+
+test("restartLoop reports an RPC failure without refreshing the board", async () => {
+    // Arrange
+    const harness = await readyHarness({ restartError: new Error("restart denied") })
+
+    // Act
+    const state = await harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "restart denied", variant: "error" })
+    assert.equal(harness.calls.query.filter((call) => call.method === "board_tasks").length, 1)
+    assert.equal(state.restarting, false)
+})
+
+test("restartLoop rejects a stale reply after the workspace switches while the RPC is pending", async () => {
+    // Arrange
+    const gate = deferred<void>()
+    const harness = await readyHarness({ restartGate: gate.promise })
+    const originalCall = harness.bridge.query.call.bind(harness.bridge.query)
+    const originalLoop = harness.bridge.query.loop.bind(harness.bridge.query)
+    harness.bridge.query.call = (root, method, params) => {
+        if (root === "/other" && method === "board_tasks") {
+            return Promise.resolve({ result: [defaultTask({ id: "T-9999", title: "Other workspace" })] })
+        }
+        if (root === "/other" && method === "status") {
+            return Promise.resolve({ result: { paused: false, counts: { ready: 1 } } })
+        }
+        return originalCall(root, method, params)
+    }
+    harness.bridge.query.loop = (root) =>
+        root === "/other"
+            ? Promise.resolve({ paused: false, ticks: 0, session: "ses_other", running: true })
+            : originalLoop(root)
+    const pending = harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    await flush()
+    await harness.controller.focus({ id: "ses_b", directory: "/other" })
+    harness.calls.notify.length = 0
+    const repoLoads = harness.calls.query.filter(
+        (call) => call.root === "/repo" && call.method === "board_tasks",
+    ).length
+
+    // Act
+    gate.resolve()
+    const state = await pending
+
+    // Assert
+    assert.equal(state.directory, "/other")
+    assert.equal(state.tasks[0]?.id, "T-9999")
+    assert.equal(state.loop?.session, "ses_other")
+    assert.equal(
+        harness.calls.query.filter((call) => call.root === "/repo" && call.method === "board_tasks").length,
+        repoLoads,
+    )
+    assert.deepEqual(harness.calls.notify, [])
+    assert.equal(state.restarting, false)
+})
+
+test("restartLoop ignores a stale RPC failure after the workspace switches", async () => {
+    // Arrange
+    const gate = deferred<void>()
+    const harness = await readyHarness({ restartGate: gate.promise, restartError: new Error("restart denied") })
+    const pending = harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    await flush()
+    await harness.controller.focus({ id: "ses_b", directory: "/other" })
+    harness.calls.notify.length = 0
+
+    // Act
+    gate.resolve()
+    const state = await pending
+
+    // Assert
+    assert.equal(state.directory, "/other")
+    assert.deepEqual(harness.calls.notify, [])
+    assert.equal(state.restarting, false)
+})
+
+test("restartLoop reload ignores a stale board response after the workspace switches", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    const reloadTasks = deferred<{ result: unknown }>()
+    const otherEnsure = deferred<{ initialized: boolean }>()
+    const originalCall = harness.bridge.query.call.bind(harness.bridge.query)
+    let repoTaskCalls = 0
+    harness.bridge.query.call = (root, method, params) => {
+        if (root === "/repo" && method === "board_tasks") {
+            repoTaskCalls += 1
+            if (repoTaskCalls > 1) return reloadTasks.promise
+        }
+        if (root === "/other" && method === "board_tasks") {
+            return Promise.resolve({ result: [defaultTask({ id: "T-9999", title: "Other workspace" })] })
+        }
+        return originalCall(root, method, params)
+    }
+    harness.bridge.command.ensure = (root) =>
+        root === "/other" ? otherEnsure.promise : Promise.resolve({ initialized: true })
+    const pending = harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    await flush()
+    const switched = harness.controller.focus({ id: "ses_b", directory: "/other" })
+    await flush()
+    const repoLoads = repoTaskCalls
+
+    try {
+        // Act
+        reloadTasks.resolve({ result: [defaultTask({ id: "T-0009", title: "Stale workspace" })] })
+        await pending
+
+        // Assert
+        assert.equal(harness.controller.state().directory, "/other")
+        assert.deepEqual(harness.controller.state().tasks, [])
+        assert.equal(repoTaskCalls, repoLoads)
+        assert.deepEqual(harness.calls.notify.at(-1), {
+            text: "Loop restarted. New session ses_restart.",
+            variant: "success",
+        })
+    } finally {
+        otherEnsure.resolve({ initialized: true })
+        await switched
+    }
+})
+
+test("restartLoop ignores a repeat press while a restart is in flight", async () => {
+    // Arrange
+    const gate = deferred<void>()
+    const harness = await readyHarness({ restartGate: gate.promise })
+    harness.calls.notify.length = 0
+    const first = harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    await flush()
+
+    try {
+        // Act
+        const state = await harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+
+        // Assert
+        assert.equal(state.restarting, true)
+        assert.equal(harness.calls.restartLoop.length, 1)
+        assert.equal(harness.calls.notify.length, 0)
+    } finally {
+        gate.resolve()
+        await first
+    }
+})
+
+test("restartLoop completion clears loading and reports the fresh session", async () => {
+    // Arrange
+    const gate = deferred<void>()
+    const harness = await readyHarness({ restartGate: gate.promise })
+    const first = harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    await flush()
+    harness.calls.notify.length = 0
+
+    // Act
+    gate.resolve()
+    const final = await first
+
+    // Assert
+    assert.equal(final.restarting, false)
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Loop restarted. New session ses_restart.",
+        variant: "success",
     })
 })
 

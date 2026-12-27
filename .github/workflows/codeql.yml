@@ -48,7 +48,15 @@ jobs:
 
       - name: Restore locked dependencies
         if: matrix.language == 'csharp'
-        run: dotnet restore OcFleet.slnx --locked-mode
+        run: |
+          dotnet restore OcFleet.slnx --locked-mode
+          for project in \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton/BoundarySkeleton.csproj \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton/CqrsSkeleton.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton.Tests/CqrsSkeleton.Tests.csproj; do
+            dotnet restore "$project" --locked-mode
+          done
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
@@ -58,7 +66,15 @@ jobs:
 
       - name: Build C# for CodeQL
         if: matrix.language == 'csharp'
-        run: dotnet build OcFleet.slnx -c Release --no-restore -warnaserror
+        run: |
+          dotnet build OcFleet.slnx -c Release --no-restore -warnaserror
+          for project in \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton/BoundarySkeleton.csproj \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton/CqrsSkeleton.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton.Tests/CqrsSkeleton.Tests.csproj; do
+            dotnet build "$project" -c Release --no-restore -warnaserror
+          done
 
       - name: Analyze
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

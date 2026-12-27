@@ -10,7 +10,7 @@ public sealed class LoggingQueueTests
     public void QueueAdmitsNormalRecordsUntilNormalCapacity()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(3, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(3, 1_000, 1, 100);
         LogEntry first = Entry(LogLevel.Info, 1, 100);
         LogEntry second = Entry(LogLevel.Info, 2, 100);
 
@@ -34,7 +34,7 @@ public sealed class LoggingQueueTests
     public void QueueRejectsNormalRecordWhenNormalCountIsFull()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(3, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(3, 1_000, 1, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Info, 2, 100));
 
@@ -51,7 +51,7 @@ public sealed class LoggingQueueTests
     public void QueueRejectsNormalRecordWhenNormalBytesAreFull()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(4, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(4, 1_000, 1, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 850));
 
         // Act
@@ -67,7 +67,7 @@ public sealed class LoggingQueueTests
     public void QueueRejectsNormalRecordWhenReservedRecordsFillTheTotal()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(2, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(2, 1_000, 1, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 10));
 
@@ -86,7 +86,7 @@ public sealed class LoggingQueueTests
     public void QueueRejectsNormalRecordWhenReservedBytesFillTheTotal()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(4, 100, 1, 20);
+        BoundedLogBuffer queue = CreateQueue(4, 100, 1, 20);
         queue.TryEnqueue(Entry(LogLevel.Warn, 1, 45));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 45));
 
@@ -103,7 +103,7 @@ public sealed class LoggingQueueTests
     public void QueueAdmitsHighSeverityIntoReservedCapacity()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(2, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(2, 1_000, 1, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
 
         // Act
@@ -122,7 +122,7 @@ public sealed class LoggingQueueTests
     public void QueueRejectsHighSeverityAtTheTotalRecordLimit()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(2, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(2, 1_000, 1, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 10));
 
@@ -138,7 +138,7 @@ public sealed class LoggingQueueTests
     public void QueueChargesRetainedBytesRatherThanWireBytes()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(10, 300, 2, 100);
+        BoundedLogBuffer queue = CreateQueue(10, 300, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Warn, 1, wireBytes: 10, retainedBytes: 250));
 
         // Act
@@ -153,7 +153,7 @@ public sealed class LoggingQueueTests
     public void QueueRejectsAdmissionsAfterClose()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(4, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(4, 1_000, 1, 100);
         queue.Close();
 
         // Act
@@ -171,7 +171,7 @@ public sealed class LoggingQueueTests
     public void QueueIsSaturatedWhenTheByteCapIsReached()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(4, 200, 1, 50);
+        BoundedLogBuffer queue = CreateQueue(4, 200, 1, 50);
         queue.TryEnqueue(Entry(LogLevel.Warn, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
 
@@ -186,7 +186,7 @@ public sealed class LoggingQueueTests
     public void QueueRejectsAdmissionWhenTheByteCapIsReached()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(4, 200, 1, 50);
+        BoundedLogBuffer queue = CreateQueue(4, 200, 1, 50);
         queue.TryEnqueue(Entry(LogLevel.Warn, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
 
@@ -201,7 +201,7 @@ public sealed class LoggingQueueTests
     public void QueueIsSaturatedWhenTheRecordCapIsReached()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(2, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(2, 1_000, 1, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 10));
 
@@ -216,7 +216,7 @@ public sealed class LoggingQueueTests
     public void QueueDrainsReservedLaneFirstThenNormalAdmissionOrderAndReportsSettledOrdinals()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(10, 10_000, 2, 100);
+        BoundedLogBuffer queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
         queue.TryEnqueue(Entry(LogLevel.Info, 3, 100));
@@ -244,7 +244,7 @@ public sealed class LoggingQueueTests
     public void QueueDrainsAnOversizedFirstRecordAndThenTheRemainder()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(4, 10_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(4, 10_000, 1, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 300));
         queue.TryEnqueue(Entry(LogLevel.Info, 2, 100));
         var limits = new LogBatchLimits(10, 250);
@@ -263,7 +263,7 @@ public sealed class LoggingQueueTests
     public void QueueSettlesAnOwnedBatchAndReleasesItsInFlightAccounting()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(10, 10_000, 2, 100);
+        BoundedLogBuffer queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
         LogBatch batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000), LogFlushBoundary.None);
@@ -282,7 +282,7 @@ public sealed class LoggingQueueTests
     public void QueueSettleRejectsAnEmptyBatch()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(10, 10_000, 2, 100);
+        BoundedLogBuffer queue = CreateQueue(10, 10_000, 2, 100);
 
         // Act
         var settled = queue.Settle(LogBatch.Empty);
@@ -295,7 +295,7 @@ public sealed class LoggingQueueTests
     public void QueueDrainsRemainingSeparatesQueuedAndInFlightRecords()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(10, 10_000, 2, 100);
+        BoundedLogBuffer queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
         queue.TryEnqueue(Entry(LogLevel.Error, 3, 100));
@@ -313,7 +313,7 @@ public sealed class LoggingQueueTests
     public void QueueSettleIsClaimedOnlyOnce()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(10, 10_000, 2, 100);
+        BoundedLogBuffer queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         LogBatch batch = queue.DequeueBatch(new LogBatchLimits(1, 1_000), LogFlushBoundary.None);
         _ = queue.Settle(batch);
@@ -329,7 +329,7 @@ public sealed class LoggingQueueTests
     public void QueueRespectsAFrozenFlushBoundaryUnderContinuingReservedTraffic()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(16, 10_000, 4, 100);
+        BoundedLogBuffer queue = CreateQueue(16, 10_000, 4, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
         LogQueueSnapshot snapshot = queue.Snapshot();
@@ -357,7 +357,7 @@ public sealed class LoggingQueueTests
     public void QueueDrainsPostBoundaryReservedRecordsAfterTheFrozenBoundary()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(16, 10_000, 4, 100);
+        BoundedLogBuffer queue = CreateQueue(16, 10_000, 4, 100);
         queue.TryEnqueue(Entry(LogLevel.Warn, 1, 100));
         LogQueueSnapshot snapshot = queue.Snapshot();
         var boundary = new LogFlushBoundary(snapshot.NormalAdmitted, snapshot.ReservedAdmitted);
@@ -376,7 +376,7 @@ public sealed class LoggingQueueTests
     public void QueueDrainRemainingClearsOccupancy()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(10, 10_000, 2, 100);
+        BoundedLogBuffer queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
 
@@ -394,7 +394,7 @@ public sealed class LoggingQueueTests
     public void QueueDequeueAfterDrainReturnsEmpty()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(10, 10_000, 2, 100);
+        BoundedLogBuffer queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         _ = queue.DrainRemaining();
 
@@ -409,7 +409,7 @@ public sealed class LoggingQueueTests
     public void QueueSettleAfterDrainLosesTheClaim()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(10, 10_000, 2, 100);
+        BoundedLogBuffer queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         LogBatch inFlight = queue.DequeueBatch(new LogBatchLimits(1, 1_000), LogFlushBoundary.None);
         _ = queue.DrainRemaining();
@@ -425,7 +425,7 @@ public sealed class LoggingQueueTests
     public void QueueDrainsTheReservedLaneBeforeABackloggedNormalLane()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(10, 10_000, 2, 100);
+        BoundedLogBuffer queue = CreateQueue(10, 10_000, 2, 100);
         for (var index = 1; index <= 4; index++)
         {
             queue.TryEnqueue(Entry(LogLevel.Info, index, 100));
@@ -445,7 +445,7 @@ public sealed class LoggingQueueTests
     {
         // Arrange
         var gate = new TestQueueGate { AllowTryEnter = false };
-        var queue = new BoundedLogQueue(new LogQueueLimits(4, 1_000, 1, 100), gate);
+        var queue = new BoundedLogBuffer(new LogQueueLimits(4, 1_000, 1, 100), gate);
 
         // Act
         LogQueueAdmission admission = queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
@@ -465,7 +465,7 @@ public sealed class LoggingQueueTests
         var gate = new TestQueueGate();
 
         // Act / Assert
-        Assert.Throws<ArgumentNullException>(() => new BoundedLogQueue(null!, gate));
+        Assert.Throws<ArgumentNullException>(() => new BoundedLogBuffer(null!, gate));
     }
 
     [Fact]
@@ -475,14 +475,14 @@ public sealed class LoggingQueueTests
         var limits = new LogQueueLimits(4, 1_000, 1, 100);
 
         // Act / Assert
-        Assert.Throws<ArgumentNullException>(() => new BoundedLogQueue(limits, null!));
+        Assert.Throws<ArgumentNullException>(() => new BoundedLogBuffer(limits, null!));
     }
 
     [Fact]
     public void QueueRejectsNullRecord()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(4, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(4, 1_000, 1, 100);
 
         // Act / Assert
         Assert.Throws<ArgumentNullException>(() => queue.TryEnqueue(new LogEntry(null!, 1, 1)));
@@ -492,7 +492,7 @@ public sealed class LoggingQueueTests
     public void QueueRejectsNonPositiveWireBytes()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(4, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(4, 1_000, 1, 100);
         LogEntry entry = Entry(LogLevel.Info, 1, 0);
 
         // Act / Assert
@@ -503,7 +503,7 @@ public sealed class LoggingQueueTests
     public void QueueRejectsNonPositiveRetainedBytes()
     {
         // Arrange
-        BoundedLogQueue queue = CreateQueue(4, 1_000, 1, 100);
+        BoundedLogBuffer queue = CreateQueue(4, 1_000, 1, 100);
         var entry = new LogEntry(LoggingFixtures.Record(), 10, 0);
 
         // Act / Assert
@@ -544,13 +544,13 @@ public sealed class LoggingQueueTests
         gate.Release();
     }
 
-    private static BoundedLogQueue CreateQueue(
+    private static BoundedLogBuffer CreateQueue(
         int maxRecords,
         int maxBytes,
         int reservedRecords,
         int reservedBytes)
     {
-        return new BoundedLogQueue(
+        return new BoundedLogBuffer(
             new LogQueueLimits(maxRecords, maxBytes, reservedRecords, reservedBytes),
             new TestQueueGate());
     }
@@ -571,7 +571,7 @@ public sealed class LoggingQueueTests
     }
 
     private static LogBatch[] Drain(
-        BoundedLogQueue queue,
+        BoundedLogBuffer queue,
         LogBatchLimits limits,
         int count,
         LogFlushBoundary? boundary = null)

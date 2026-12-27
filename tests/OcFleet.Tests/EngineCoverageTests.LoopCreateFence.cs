@@ -9,13 +9,17 @@ public sealed partial class EngineCoverageTests
 {
     private static readonly string[] CreateFenceMethods = ["loop_create_reserve", "loop_create_resolve", "loop_create_release"];
 
-    private static string CreateParams(string id, long? generation = null, string? session = null) =>
+    private static string CreateParams(string id, string? owner = null, long? generation = null, string? session = null) =>
         JsonSerializer.Serialize(new Dictionary<string, object?>
         {
             ["id"] = id,
+            ["owner"] = owner,
             ["generation"] = generation,
             ["session"] = session,
         }.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value));
+
+    private static void AcquireCreateLease(Harness harness, string owner = "owner-a") =>
+        harness.Dispatch("loop_lease_acquire", JsonSerializer.Serialize(new { owner }));
 
     // Test kind: collaboration test through the engine dispatch.
     [Fact]
@@ -23,16 +27,37 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
+        AcquireCreateLease(harness);
+        harness.Dispatch("loop_create_reserve", CreateParams("create_1", owner: "owner-a", generation: 0));
 
         // Act
-        JsonElement first = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_1")));
-        JsonElement second = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_2")));
+        JsonElement second = Json(harness.Dispatch(
+            "loop_create_reserve", CreateParams("create_2", owner: "owner-a", generation: 1)));
 
         // Assert
-        Assert.Equal("reserved", first.GetProperty("action").GetString());
-        Assert.Equal(1, first.GetProperty("generation").GetInt64());
         Assert.Equal("pending", second.GetProperty("action").GetString());
+        Assert.Equal(1, second.GetProperty("generation").GetInt64());
         Assert.Equal("create_1", second.GetProperty("pending").GetString());
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Fact]
+    public void LoopCreateReserveAdmitsANewCreateAfterThePreviousOneResolves()
+    {
+        // Arrange
+        using var harness = new Harness();
+        AcquireCreateLease(harness);
+        harness.Dispatch("loop_create_reserve", CreateParams("create_1", owner: "owner-a", generation: 0));
+        harness.Dispatch("loop_create_resolve", CreateParams("create_1", generation: 1, session: "ses_new"));
+
+        // Act
+        JsonElement next = Json(harness.Dispatch(
+            "loop_create_reserve", CreateParams("create_2", owner: "owner-a", generation: 2)));
+
+        // Assert
+        Assert.Equal("reserved", next.GetProperty("action").GetString());
+        Assert.Equal(3, next.GetProperty("generation").GetInt64());
+        Assert.Equal("create_2", next.GetProperty("pending").GetString());
     }
 
     // Test kind: collaboration test through the engine dispatch.
@@ -41,35 +66,52 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        JsonElement reserved = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_1")));
+        AcquireCreateLease(harness);
+        harness.Dispatch("loop_create_reserve", CreateParams("create_1", owner: "owner-a", generation: 0));
 
         // Act
         JsonElement resolved = Json(harness.Dispatch(
-            "loop_create_resolve", CreateParams("create_1", reserved.GetProperty("generation").GetInt64(), "ses_new")));
-        JsonElement next = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_2")));
+            "loop_create_resolve", CreateParams("create_1", generation: 1, session: "ses_new")));
 
         // Assert
         Assert.Equal("resolved", resolved.GetProperty("action").GetString());
+        Assert.Equal(2, resolved.GetProperty("generation").GetInt64());
         Assert.Equal(JsonValueKind.Null, resolved.GetProperty("pending").ValueKind);
-        Assert.Equal("reserved", next.GetProperty("action").GetString());
     }
 
     // Test kind: collaboration test through the engine dispatch.
     [Fact]
-    public void LoopCreateReleaseClearsTheReservationOnlyForTheMatchingId()
+    public void LoopCreateReleaseRefusesAnIdThatDoesNotMatchTheReservation()
     {
         // Arrange
         using var harness = new Harness();
-        var generation = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_1"))).GetProperty("generation").GetInt64();
+        AcquireCreateLease(harness);
+        harness.Dispatch("loop_create_reserve", CreateParams("create_1", owner: "owner-a", generation: 0));
 
         // Act
-        JsonElement wrong = Json(harness.Dispatch("loop_create_release", CreateParams("create_9", generation)));
-        JsonElement released = Json(harness.Dispatch("loop_create_release", CreateParams("create_1", generation)));
+        JsonElement wrong = Json(harness.Dispatch("loop_create_release", CreateParams("create_9", generation: 1)));
 
         // Assert
         Assert.Equal("stale", wrong.GetProperty("action").GetString());
         Assert.Equal("create_1", wrong.GetProperty("pending").GetString());
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Fact]
+    public void LoopCreateReleaseClearsTheMatchingReservation()
+    {
+        // Arrange
+        using var harness = new Harness();
+        AcquireCreateLease(harness);
+        harness.Dispatch("loop_create_reserve", CreateParams("create_1", owner: "owner-a", generation: 0));
+
+        // Act
+        JsonElement released = Json(harness.Dispatch(
+            "loop_create_release", CreateParams("create_1", generation: 1)));
+
+        // Assert
         Assert.Equal("released", released.GetProperty("action").GetString());
+        Assert.Equal(2, released.GetProperty("generation").GetInt64());
         Assert.Equal(JsonValueKind.Null, released.GetProperty("pending").ValueKind);
     }
 
@@ -81,16 +123,36 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var generation = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_1"))).GetProperty("generation").GetInt64();
+        AcquireCreateLease(harness);
+        harness.Dispatch("loop_create_reserve", CreateParams("create_1", owner: "owner-a", generation: 0));
 
         // Act
-        JsonElement stale = Json(harness.Dispatch("loop_create_resolve", CreateParams("create_1", generation - 1, "ses_late")));
-        JsonElement second = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_2")));
+        JsonElement stale = Json(harness.Dispatch(
+            "loop_create_resolve", CreateParams("create_1", generation: 0, session: "ses_late")));
 
         // Assert
         Assert.Equal("stale", stale.GetProperty("action").GetString());
+        Assert.Equal(1, stale.GetProperty("generation").GetInt64());
         Assert.Equal("create_1", stale.GetProperty("pending").GetString());
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Fact]
+    public void LoopCreateReserveStillRefusesAfterAStaleResolve()
+    {
+        // Arrange
+        using var harness = new Harness();
+        AcquireCreateLease(harness);
+        harness.Dispatch("loop_create_reserve", CreateParams("create_1", owner: "owner-a", generation: 0));
+        harness.Dispatch("loop_create_resolve", CreateParams("create_1", generation: 0, session: "ses_late"));
+
+        // Act
+        JsonElement second = Json(harness.Dispatch(
+            "loop_create_reserve", CreateParams("create_2", owner: "owner-a", generation: 1)));
+
+        // Assert
         Assert.Equal("pending", second.GetProperty("action").GetString());
+        Assert.Equal("create_1", second.GetProperty("pending").GetString());
     }
 
     // Test kind: state-based unit test.

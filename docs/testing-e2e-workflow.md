@@ -15,17 +15,18 @@ without mocking unowned host APIs.
   mutable isolated board fixture on the same seed data as the read-only port. It
   also returns a deterministic project-rules response (`{ count, rules, markdown }`)
   with one fixture rule (`R-0001`). Each instance owns its board, loop
-  controls, call journal, and `snapshot()`; `add`, `claim`, `tick`, `pause`, and
-  `resume` mutate only that instance and notify an optional observer. Query read
-  models are cached until a mutation invalidates them, so silent refreshes keep
-  object identities and do not recreate cards while a test clicks them;
-  `snapshot()` returns isolated copies.
+  controls, call journal, and `snapshot()`; `add`, `claim`, `tick`, `pause`,
+  `resume`, and `restartLoop` mutate only that instance and notify an optional
+  observer. Query read models are cached until a mutation invalidates them, so
+  silent refreshes keep object identities and do not recreate cards while a test
+  clicks them; `snapshot()` returns isolated copies. A restart returns a fresh
+  loop session and the loop query reports it so the GUI refresh updates the
+  visible loop state.
 - Desktop GUI workflows start a fresh loopback fixture server and workflow port
   per scenario. The fixture query string selects the layout: `?mode=side`
   (default, routed session with a shell tab), `?mode=popup` (narrow, no session
-  tab), `?mode=inbox` (routed session without a shell tab, non-narrow), and
-  `?mode=no-session`. Workflow tests exercise the side panel and the Inbox
-  forced-popup path; interaction tests cover popup and no-session.
+  tab), and `?mode=no-session`. Workflow tests exercise the side panel and
+  popup paths; interaction tests cover no-session.
 - TUI workflows launch the real OpenTUI/Solid host fixture in a new PTY per
   scenario with a temporary `TUI_HOST_STATE_PATH` snapshot, which selects the
   mutable workflow port; tests assert the rendered screen and persisted fixture
@@ -33,9 +34,9 @@ without mocking unowned host APIs.
 - Every test uses its own deterministic workspace/board and temporary files,
   cleaned up in `finally` or teardown. Nothing depends on the user's OpenCode
   Interface layout or `drafts.sqlite`, and no test edits user layout files or
-  opens real session storage. The Inbox fixture models a generic workspace with
-  no shell tab, so the board opens through the layout-independent popup path
-  without a user layout change.
+  opens real session storage. The popup fixture models the popup/narrow-popup
+  layout without a shell tab, so the board opens through the layout-independent
+  popup path without a user layout change.
 
 ## Scenarios
 
@@ -48,10 +49,15 @@ without mocking unowned host APIs.
 - runs a forced tick and checks the notice plus tick and loop counters;
 - pauses from the toolbar and checks the Resume label, paused counts, tick line,
   and fixture pause state;
+- restarts the loop from the sidebar and popup toolbars and checks
+  the `restart_loop` RPC call, the fresh-session toast, and the refreshed loop
+  state in the tick line and fixture snapshot; a restart reply or board reload
+  that arrives after the workspace changes is ignored so one workspace never
+  publishes another workspace's board;
 - claims a task via the actions menu, select dialog, and owner prompt and checks
   the moved card, flags, toast, and fixture state;
 - switches side panel and popup with the view control with fixture state unchanged;
-- opens the board as a forced popup from the Inbox layout and checks the disabled
+- opens the board popup in the popup/narrow-popup layout and checks the disabled
   `Popup only` control, card order, and unchanged state;
 - opens the project rules panel and checks the `R-0001` row and query arguments.
 
@@ -101,9 +107,9 @@ Hosted CI runs only headless suites (`npm run test:jsx:headless`,
 `npm run test:coverage:headless`) with no isolation marker, alongside
 `npm run typecheck`, `npm run lint`, `npm run lint:boundaries`,
 `npm run format:check`, `npm run test`, `npm run test:guard:coverage`,
-`npm run test:harness:coverage`, the C# VM runner gate, and
-`npm run build:gui`. Real UI suites are never launched by generic hosted CI; run
-them only through `bash scripts/oc-fleet-vm.sh run --suite e2e` or
+`npm run test:harness:coverage`, the C# VM runner gate. Real UI suites are
+never launched by generic hosted CI; run them only through
+`bash scripts/oc-fleet-vm.sh run --suite e2e` or
 `--suite coverage`. Desktop workflows require Chrome or Chromium (or
 `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) in the guest; TUI workflows skip where
 `supportsRealTerminalHost` is false while harness contract and collaboration

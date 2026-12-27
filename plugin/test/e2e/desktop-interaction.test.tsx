@@ -141,7 +141,6 @@ async function applyTagFilter(
 const tagLayouts = [
     { name: "sidebar", query: "?width=360", container: "host-panel" },
     { name: "popup", query: "?mode=popup&width=360", container: "host-dialog-board" },
-    { name: "inbox", query: "?mode=inbox&width=360", container: "host-dialog-board" },
 ] as const
 
 describe(
@@ -584,6 +583,7 @@ describe(
 
         it("sends the routed project directory to every board RPC", async () => {
             // Arrange
+            await host.navigate(`${server.url}/`)
             server.clearRpcCalls()
             const directory = "/workspace/other-project"
 

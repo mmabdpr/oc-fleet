@@ -153,7 +153,7 @@ const FOOTER_HINTS_HEAD = [
     "r refresh/check again · / filter · v view · esc close",
     "/fleet maintenance · /fleet sync",
 ]
-const TAG_HINT = "g board tags · f lane tags"
+const TAG_HINT = "g/f tags · /fleet restart-loop"
 const TICK_HINT = "t tick · p pause/resume · s sort · d direction · y link sorts"
 
 export function footerHintLines(viewMode: ViewMode): string[] {
@@ -701,7 +701,7 @@ function BoardPanel(props: {
                     <text fg={muted} onMouseDown={() => void controller.togglePause()}>
                         {board().status?.paused ? "[ resume ]" : "[ pause ]"}
                     </text>
-                    <text fg={muted} onMouseDown={() => void controller.restartLoop()}>
+                    <text fg={accent} onMouseDown={() => void controller.restartLoop()}>
                         [ restart loop ]
                     </text>
                     <Show when={board().loop?.session}>
@@ -997,11 +997,11 @@ function BoardColumns(props: {
 
 export function DetailView(props: {
     task: BoardTask & AttachmentTask
-    width?: number
+    width: number
     selectedAttachmentId?: string
     onOpen: (id: string) => void
     onScrollRef?: (element: ScrollBoxRenderable) => void
-    onAttachment?: (action: "add" | "open" | "remove", attachment?: AttachmentMetadata) => Promise<void> | void
+    onAttachment: (action: "add" | "open" | "remove", attachment?: AttachmentMetadata) => Promise<void> | void
 }) {
     const ctx = usePlugin()
     const task = () => props.task
@@ -1016,7 +1016,7 @@ export function DetailView(props: {
     // Detail rows are single display lines. Fit them to the panel width minus
     // the scrollbox's right padding so the longest row cannot touch the
     // scrollbar gutter.
-    const fit = (value: string) => fitLine(value, (props.width ?? Number(ctx.renderer.width)) - 1)
+    const fit = (value: string) => fitLine(value, props.width - 1)
     // The blocked reason keeps its authored line breaks but each row is
     // bounded, so its intentional multi-line rendering cannot overflow.
     const fitMultiline = (value: string) =>
@@ -1091,14 +1091,14 @@ export function DetailView(props: {
                                         <box flexDirection="row" gap={1}>
                                             <text
                                                 fg={accent}
-                                                onMouseDown={() => void props.onAttachment?.("open", attachment)}
+                                                onMouseDown={() => void props.onAttachment("open", attachment)}
                                             >
                                                 {"  [ open ]"}
                                             </text>
                                             {/* Open the host dialog on release so its matching mouseup cannot dismiss it. */}
                                             <text
                                                 fg={errorColor}
-                                                onMouseUp={() => void props.onAttachment?.("remove", attachment)}
+                                                onMouseUp={() => void props.onAttachment("remove", attachment)}
                                             >
                                                 {"[ remove ]"}
                                             </text>
@@ -1109,7 +1109,7 @@ export function DetailView(props: {
                         </For>
                     </Show>
                     {/* Open the host dialog on release so its matching mouseup cannot dismiss it. */}
-                    <text fg={accent} onMouseUp={() => void props.onAttachment?.("add")}>
+                    <text fg={accent} onMouseUp={() => void props.onAttachment("add")}>
                         {"  [ add attachment ]"}
                     </text>
 

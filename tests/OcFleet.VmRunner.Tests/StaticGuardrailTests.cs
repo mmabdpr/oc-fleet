@@ -303,6 +303,31 @@ public sealed partial class StaticGuardrailTests
         Assert.DoesNotContain("command -v", probe, StringComparison.Ordinal);
     }
 
+    // Test kind: state-based unit test over repository source text.
+    [Fact]
+    public void RuntimeTouchedTestsAndDocsContainNoRemovedRunLockOrArchiveSymbols()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var scanPaths = Directory
+            .EnumerateFiles(Path.Combine(root, "src", "OcFleet.VmRunner"), "*.cs", SearchOption.TopDirectoryOnly)
+            .Concat(Directory.EnumerateFiles(Path.Combine(root, "tests", "OcFleet.VmRunner.Tests"), "*.cs", SearchOption.TopDirectoryOnly))
+            .Append(Path.Combine(root, "docs", "testing-vm-runner.md"));
+
+        // Act
+        var violations = scanPaths
+            .SelectMany(path => File.ReadLines(path)
+                .Select((line, index) => (Path: Path.GetRelativePath(root, path), Line: index + 1, Text: line))
+                .Where(entry => ContainsRemovedRunLockOrArchiveSymbol(entry.Text))
+                .Where(entry => !IsAllowedRemovedSymbolInput(entry.Path, entry.Text.Trim()))
+                .Select(entry => $"{entry.Path}:{entry.Line}"))
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
     internal static bool ContainsSudoCommand(string text) => SudoCommand.IsMatch(text);
 
     internal static bool ScriptsContainSudo(IEnumerable<ExecCommand> commands) =>
@@ -321,6 +346,50 @@ public sealed partial class StaticGuardrailTests
         @"(^|[;&|(])\s*sudo\b",
         RegexOptions.Multiline | RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
+
+    private static readonly string[] RemovedRunLockOrArchiveFragments =
+    [
+        "candidate." + "Legacy",
+        "RunCandidate." + "Legacy",
+        "Legacy" + ":",
+        "bool " + "Legacy",
+        "legacy" + ":",
+        ".un" + "safe",
+        "Marker" + "Path",
+        "LegacyLock" + "Path",
+        "IsLegacy" + "LockHeld",
+        "TarEntryFormat." + "V7",
+        "V7" + "RegularFile",
+        "V7" + "TarEntry",
+    ];
+
+    private static readonly Regex RemovedRunLockOrArchiveIdentifier = new(
+        @"\b(?:Channel" + @"Socket|Channel" + @"Ready)\b",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex OldVmGlobalLockLiteral = new(
+        "vm-" + @"[^/\s""']*\.lock",
+        RegexOptions.CultureInvariant);
+
+    private static bool ContainsRemovedRunLockOrArchiveSymbol(string line) =>
+        Array.Exists(RemovedRunLockOrArchiveFragments, fragment => line.Contains(fragment, StringComparison.Ordinal))
+        || RemovedRunLockOrArchiveIdentifier.IsMatch(line)
+        || OldVmGlobalLockLiteral.IsMatch(line);
+
+    private static bool IsAllowedRemovedSymbolInput(string relativePath, string line)
+    {
+        (string Path, string Line)[] allowed =
+        [
+            ("tests/OcFleet.VmRunner.Tests/ArchiveTests.cs", "? new " + "V7" + "TarEntry(TarEntryType.Directory, \"old-dir/\")"),
+            ("tests/OcFleet.VmRunner.Tests/ArchiveTests.cs", ": new " + "V7" + "TarEntry(TarEntryType.V7" + "RegularFile, \"old-file.txt\")"),
+            ("tests/OcFleet.VmRunner.Tests/PowerStateTests.cs", "var marker = state.PathFor($\"vm-{SelectedId}.un" + "safe\");"),
+            ("tests/OcFleet.VmRunner.Tests/PowerStateTests.cs", "var oldLock = state.PathFor($\"vm-{SelectedId}." + "lock\");"),
+            ("tests/OcFleet.VmRunner.Tests/PowerStateTests.cs", "File.WriteAllText(state.PathFor($\"vm-{SelectedId}.un" + "safe\"), \"run-obsolete\");"),
+            ("tests/OcFleet.VmRunner.Tests/RecoverTests.cs", "var marker = locks.PathFor($\"vm-{SelectedId}.un" + "safe\");"),
+            ("tests/OcFleet.VmRunner.Tests/RecoverTests.cs", "var oldLock = locks.PathFor($\"vm-{SelectedId}." + "lock\");"),
+        ];
+        return Array.Exists(allowed, entry => entry.Path == relativePath && entry.Line == line);
+    }
 
     private static bool ContainsForbiddenRuntime(string line)
     {

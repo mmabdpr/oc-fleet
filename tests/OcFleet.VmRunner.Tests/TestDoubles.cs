@@ -552,7 +552,7 @@ internal sealed class FakeRunLock : IRunLock
             {
                 if (!candidates.Exists(candidate => candidate.RunId == active && candidate.Active))
                 {
-                    candidates.Add(new RunCandidate(active, Legacy: false, Active: true));
+                    candidates.Add(new RunCandidate(active, Active: true));
                 }
             }
 
@@ -560,7 +560,7 @@ internal sealed class FakeRunLock : IRunLock
             {
                 if (!candidates.Exists(candidate => candidate.RunId == record))
                 {
-                    candidates.Add(new RunCandidate(record, Legacy: false, Active: false));
+                    candidates.Add(new RunCandidate(record, Active: false));
                 }
             }
 
@@ -603,7 +603,7 @@ internal sealed class FakeRunLock : IRunLock
             return OtherActiveRuns
                 || _activeRunIds.Any(active => !string.Equals(active, runId, StringComparison.Ordinal))
                 || Candidates.Exists(candidate => candidate.Active
-                    && (candidate.Legacy || !string.Equals(candidate.RunId, runId, StringComparison.Ordinal)));
+                    && !string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
         }
     }
 
@@ -664,7 +664,7 @@ internal sealed class FakeRunLock : IRunLock
 
                 return owner.GuestRoots.TryGetValue(RunId, out var guestRoot)
                     ? guestRoot
-                    : AgentScripts.DefaultGuestRoot;
+                    : null;
             }
         }
 

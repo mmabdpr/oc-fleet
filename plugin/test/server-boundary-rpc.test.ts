@@ -5,8 +5,6 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
 import {
-    LOOP_PARENT_KEY,
-    LOOP_SESSION_KEY,
     LOOP_TITLE,
     loopModelMarkerKey,
     loopParentKey,
@@ -204,6 +202,12 @@ for (const [method, origin, spoofedOrigin] of [
         const h = await harness()
         try {
             const before = h.engineCalls.length
+            const setsBefore = h.storage.sets.length
+            const removesBefore = h.storage.removes.length
+            const retargets: Array<{ sessionID: string; model: unknown }> = []
+            h.host.session.setModel = async (input) => {
+                retargets.push(input)
+            }
             const records = [
                 { event: "ui.action.invoke", attrs: { action: "claim" } },
                 { event: "free.text", attrs: { message: "not allowed" } },
@@ -234,6 +238,13 @@ for (const [method, origin, spoofedOrigin] of [
                 false,
             )
             assert.equal(h.engineCalls.length, before)
+            assert.equal(h.storage.sets.length, setsBefore)
+            assert.equal(h.storage.removes.length, removesBefore)
+            assert.deepEqual(h.sessionCalls.create, [])
+            assert.deepEqual(h.sessionCalls.update, [])
+            assert.deepEqual(h.sessionCalls.switchAgent, [])
+            assert.deepEqual(h.sessionCalls.remove, [])
+            assert.deepEqual(retargets, [])
         } finally {
             h.runCleanup()
         }
@@ -641,54 +652,6 @@ for (const [method, expectedToken] of [
     })
 }
 
-// Contract test: legacy call("log") is a side-effect-free tombstone ack kept
-// for one release so a stale GUI does not trigger an engine unknown-method restart.
-// Test kind: contract test for the legacy log tombstone ack; no side effects.
-test("call log returns a side-effect-free tombstone ack", async () => {
-    // Arrange
-    const h = await harness()
-    try {
-        const engineCallsBefore = h.engineCalls.length
-        const engineRootsBefore = h.engineRoots.length
-        const recordsBefore = h.pluginRecords.length
-        const storageSetsBefore = h.storage.sets.length
-
-        // Act
-        const logged = await h.handlers().call({
-            root: ROOT,
-            method: "log",
-            params: { event: "custom", method: "ping", value: 1 },
-        })
-
-        // Assert
-        assert.deepEqual(logged, { result: { ok: true } })
-        assert.equal(h.engineCalls.length, engineCallsBefore)
-        assert.equal(h.engineRoots.length, engineRootsBefore)
-        assert.equal(h.pluginRecords.length, recordsBefore)
-        assert.equal(h.storage.sets.length, storageSetsBefore)
-    } finally {
-        h.runCleanup()
-    }
-})
-
-// Test kind: contract test for the tombstone request shape.
-test("call log tombstone accepts a request without params", async () => {
-    // Arrange
-    const h = await harness()
-    try {
-        const recordsBefore = h.pluginRecords.length
-
-        // Act
-        const logged = (await h.handlers().call({ root: ROOT, method: "log" })) as { result: unknown }
-
-        // Assert
-        assert.deepEqual(logged, { result: { ok: true } })
-        assert.equal(h.pluginRecords.length, recordsBefore)
-    } finally {
-        h.runCleanup()
-    }
-})
-
 // Test kind: contract test for the ensure response wrapped through call.
 test("call ensure returns the engine payload with the plugin version", async () => {
     // Arrange
@@ -995,14 +958,280 @@ test("loop rejects when the live status query fails", async () => {
     }
 })
 
-test("loop degrades when every parent candidate lookup fails", async () => {
+test("loop prefers an existing host parent over a different remembered parent", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.storage.values.set(loopParentKey(ROOT), "ses_remembered")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live"
+                ? sessionInfo("ses_live", { title: null, parentID: "ses_host" })
+                : sessionInfo(sessionID)
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.parent, "ses_host")
+        assert.ok(!h.sessionCalls.get.includes("ses_remembered"))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop falls back to the remembered parent when the host parent is missing", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.storage.values.set(loopParentKey(ROOT), "ses_remembered")
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_live") {
+                return sessionInfo("ses_live", { title: null, parentID: "ses_missing" })
+            }
+            if (sessionID === "ses_missing") throw new Error("session not found")
+            return sessionInfo(sessionID)
+        }
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.parent, "ses_remembered")
+        assert.ok(h.sessionCalls.get.includes("ses_missing"))
+        assert.ok(h.sessionCalls.get.includes("ses_remembered"))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop falls back to the remembered parent when the host parent names itself", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_self")
+        h.storage.values.set(loopParentKey(ROOT), "ses_remembered")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_self"
+                ? sessionInfo("ses_self", { title: null, parentID: "ses_self" })
+                : sessionInfo(sessionID)
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.parent, "ses_remembered")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop status reads and writes only current scoped storage keys", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.storage.values.set(loopParentKey(ROOT), "ses_remembered")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? sessionInfo("ses_live", { title: null, parentID: null }) : sessionInfo(sessionID)
+        const reads: string[] = []
+        h.behavior.storageGet = async (key) => {
+            reads.push(key)
+            return h.storage.values.get(key)
+        }
+        const retargets: Array<{ sessionID: string; model: unknown }> = []
+        h.host.session.setModel = async (input) => {
+            retargets.push(input)
+        }
+        const agentsBefore = new Map(h.agentModels)
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.session, "ses_live")
+        assert.equal(result.parent, "ses_remembered")
+        assert.deepEqual([...new Set(reads)], [loopSessionKey(ROOT), loopParentKey(ROOT)])
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.update, [])
+        assert.deepEqual(h.sessionCalls.switchAgent, [])
+        assert.deepEqual(h.sessionCalls.remove, [])
+        assert.deepEqual(h.sessionCalls.interrupt, [])
+        assert.deepEqual(h.sessionCalls.compact, [])
+        assert.deepEqual(h.sessionCalls.wait, [])
+        assert.deepEqual(h.sessionCalls.prompt, [])
+        assert.deepEqual(retargets, [])
+        assert.deepEqual(h.agentModels, agentsBefore)
+        assert.deepEqual(
+            h.engineCalls.map((call) => call.method),
+            ["loop_status"],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop status on a tracking miss is read-only", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_created" ? loopInfo("ses_created", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+        const visible = h.behavior.get
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_created") throw new Error("temporarily hidden")
+            return await visible(sessionID)
+        }
+        const reads: string[] = []
+        const readStorage = h.behavior.storageGet
+        h.behavior.storageGet = async (key) => {
+            reads.push(key)
+            return await readStorage(key)
+        }
+        const retargets: Array<{ sessionID: string; model: unknown }> = []
+        h.host.session.setModel = async (input) => {
+            retargets.push(input)
+        }
+        const setsBefore = h.storage.sets.length
+        const removesBefore = h.storage.removes.length
+        const mutationsBefore = {
+            create: h.sessionCalls.create.length,
+            update: h.sessionCalls.update.length,
+            remove: h.sessionCalls.remove.length,
+            switchAgent: h.sessionCalls.switchAgent.length,
+            interrupt: h.sessionCalls.interrupt.length,
+            compact: h.sessionCalls.compact.length,
+            wait: h.sessionCalls.wait.length,
+            prompt: h.sessionCalls.prompt.length,
+        }
+        const engineBefore = h.engineCalls.length
+        const agentsBefore = new Map(h.agentModels)
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.session, undefined)
+        assert.deepEqual([...new Set(reads)], [loopSessionKey(ROOT)])
+        assert.equal(h.storage.sets.length, setsBefore)
+        assert.equal(h.storage.removes.length, removesBefore)
+        assert.deepEqual(
+            {
+                create: h.sessionCalls.create.length,
+                update: h.sessionCalls.update.length,
+                remove: h.sessionCalls.remove.length,
+                switchAgent: h.sessionCalls.switchAgent.length,
+                interrupt: h.sessionCalls.interrupt.length,
+                compact: h.sessionCalls.compact.length,
+                wait: h.sessionCalls.wait.length,
+                prompt: h.sessionCalls.prompt.length,
+            },
+            mutationsBefore,
+        )
+        assert.deepEqual(retargets, [])
+        assert.deepEqual(h.agentModels, agentsBefore)
+        assert.deepEqual(
+            h.engineCalls.slice(engineBefore).map((call) => call.method),
+            ["loop_status"],
+        )
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
+for (const withStatus of [false, true]) {
+    test(`recovery selects scoped B after scoped tracking switches from A ${withStatus ? "after a status query" : "without a status query"}`, async () => {
+        // Arrange
+        const h = await loopModelHarness()
+        try {
+            h.storage.values.set(loopSessionKey(ROOT), "ses_a")
+            h.behavior.get = async (sessionID) =>
+                sessionID === "ses_a" || sessionID === "ses_b"
+                    ? loopInfo(sessionID, { model: STALE_LOOP_MODEL })
+                    : sessionInfo(sessionID)
+            const retargets: Array<{ sessionID: string; model: unknown }> = []
+            h.host.session.setModel = async (input) => {
+                retargets.push(input)
+            }
+            let status: Record<string, unknown> | undefined
+            if (withStatus) {
+                status = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+            }
+            h.storage.values.set(loopSessionKey(ROOT), "ses_b")
+
+            // Act
+            const result = await h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+            // Assert
+            const recovery = JSON.parse(result.content) as Record<string, unknown>
+            assert.equal(recovery.action, "retargeted")
+            assert.equal(recovery.session, "ses_b")
+            assert.deepEqual(retargets, [{ sessionID: "ses_b", model: CONFIGURED_LOOP_MODEL }])
+            assert.deepEqual(h.sessionCalls.create, [])
+            if (withStatus) assert.equal(status?.session, "ses_a")
+        } finally {
+            h.runCleanup()
+        }
+    })
+}
+
+for (const withStatus of [false, true]) {
+    test(`recovery selects a command-tracked loop after scoped tracking switches to B ${withStatus ? "after a status miss" : "without a status query"}`, async () => {
+        // Arrange
+        const h = await loopModelHarness()
+        try {
+            h.behavior.get = async (sessionID) =>
+                sessionID === "ses_created" || sessionID === "ses_b"
+                    ? loopInfo(sessionID, { model: STALE_LOOP_MODEL })
+                    : sessionInfo(sessionID)
+            await h.handlers().tick({ root: ROOT })
+            await h.flush()
+            const retargets: Array<{ sessionID: string; model: unknown }> = []
+            h.host.session.setModel = async (input) => {
+                retargets.push(input)
+            }
+            let status: Record<string, unknown> | undefined
+            if (withStatus) {
+                const visible = h.behavior.get
+                h.behavior.get = async (sessionID) => {
+                    if (sessionID === "ses_created") throw new Error("temporarily hidden")
+                    return await visible(sessionID)
+                }
+                status = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+                h.behavior.get = visible
+            }
+            h.storage.values.set(loopSessionKey(ROOT), "ses_b")
+
+            // Act
+            const result = await h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+            // Assert
+            const recovery = JSON.parse(result.content) as Record<string, unknown>
+            assert.equal(recovery.action, "retargeted")
+            assert.equal(recovery.session, "ses_created")
+            assert.deepEqual(retargets, [{ sessionID: "ses_created", model: CONFIGURED_LOOP_MODEL }])
+            assert.equal(h.sessionCalls.create.length, 1)
+            if (withStatus) assert.equal(status?.session, undefined)
+        } finally {
+            h.runCleanup()
+        }
+    })
+}
+
+test("loop reports no parent when the remembered parent cannot be read", async () => {
     // Arrange
     const h = await harness()
     try {
         h.storage.values.set(loopSessionKey(ROOT), "ses_live")
         h.setEngine("loop_status", () => ({ ticks: 4 }))
         h.behavior.storageGet = async (key) => {
-            if (key === loopParentKey(ROOT) || key === LOOP_PARENT_KEY) throw new Error("storage offline")
+            if (key === loopParentKey(ROOT)) throw new Error("storage offline")
             return h.storage.values.get(key)
         }
         h.behavior.get = async (sessionID) => sessionInfo(sessionID)
@@ -1579,6 +1808,54 @@ test("fleet_model_recover retargets the live loop in place when the host support
             capturedRecords(h).some(
                 (entry) => entry.record.event === "plugin.port.call" && entry.record.attrs?.port === "engine",
             ),
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test: recovery retargets the live loop in place while reading
+// and writing only the current scoped tracking and marker keys.
+test("fleet_model_recover retargets while reading and writing only current scoped storage keys", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
+        const retargets: Array<{ sessionID: string; model: unknown }> = []
+        h.host.session.setModel = async (input) => {
+            retargets.push(input)
+        }
+        const reads: string[] = []
+        h.behavior.storageGet = async (key) => {
+            reads.push(key)
+            return h.storage.values.get(key)
+        }
+
+        // Act
+        const result = await h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const recovery = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(recovery.ok, true)
+        assert.equal(recovery.action, "retargeted")
+        assert.equal(recovery.session, "ses_live")
+        assert.deepEqual([...new Set(reads)], [loopSessionKey(ROOT), loopModelMarkerKey(ROOT)])
+        assert.deepEqual(
+            [...new Set(h.storage.sets.map(([key]) => key))],
+            [loopRoutingMarkerKey(ROOT), loopModelMarkerKey(ROOT)],
+        )
+        assert.deepEqual(h.storage.removes, [])
+        assert.deepEqual(retargets, [{ sessionID: "ses_live", model: CONFIGURED_LOOP_MODEL }])
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.update, [])
+        assert.deepEqual(h.sessionCalls.remove, [])
+        assert.deepEqual(h.sessionCalls.switchAgent, [])
+        assert.equal(h.storage.values.get(loopModelMarkerKey(ROOT)), serializeAppliedModel(CONFIGURED_LOOP_MODEL))
+        assert.equal(
+            h.storage.values.get(loopRoutingMarkerKey(ROOT)),
+            routingFingerprint(resolveAgentModels(ROUTED_CONFIG)),
         )
     } finally {
         h.runCleanup()
@@ -2290,20 +2567,29 @@ test("fleet_model_recover logs a fingerprint write failure during tracking and s
 })
 
 // Collaboration test: recovery decides whether to persist a routing
-// fingerprint from the tracked session keys; unreadable keys are treated as
-// untracked and never fail a retarget that already succeeded.
-test("fleet_model_recover tolerates unreadable session tracking keys while recording routing", async () => {
+// fingerprint from the tracked session key; an unreadable key is treated as
+// untracked and never writes a routing marker while the retarget still succeeds.
+test("fleet_model_recover tolerates unreadable scoped tracking without recording routing", async () => {
     // Arrange
     const h = await loopModelHarness()
     try {
         h.behavior.get = async (sessionID) =>
             sessionID === "ses_created" ? loopInfo("ses_created", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
         await h.handlers().tick({ root: ROOT })
-        h.host.session.setModel = async () => undefined
+        h.storage.sets.length = 0
+        h.storage.values.delete(loopRoutingMarkerKey(ROOT))
+        const retargets: Array<{ sessionID: string; model: unknown }> = []
+        const routingWrites: string[] = []
+        h.host.session.setModel = async (input) => {
+            retargets.push(input)
+        }
+        h.behavior.storageSet = async (key, value) => {
+            if (key === loopRoutingMarkerKey(ROOT)) routingWrites.push(key)
+            h.storage.sets.push([key, value])
+            h.storage.values.set(key, value)
+        }
         h.behavior.storageGet = async (key) => {
-            if (key === loopSessionKey(ROOT) || key === LOOP_SESSION_KEY) {
-                throw new Error("tracking storage unavailable")
-            }
+            if (key === loopSessionKey(ROOT)) throw new Error("tracking storage unavailable")
             return h.storage.values.get(key)
         }
 
@@ -2314,8 +2600,81 @@ test("fleet_model_recover tolerates unreadable session tracking keys while recor
         const recovery = JSON.parse(result.content) as Record<string, unknown>
         assert.equal(recovery.action, "retargeted")
         assert.equal(recovery.ok, true)
+        assert.equal(recovery.session, "ses_created")
+        assert.deepEqual(retargets, [{ sessionID: "ses_created", model: CONFIGURED_LOOP_MODEL }])
         assert.equal(h.sessionCalls.create.length, 1)
         assert.equal(h.storage.values.get(loopModelMarkerKey(ROOT)), serializeAppliedModel(CONFIGURED_LOOP_MODEL))
+        assert.deepEqual(routingWrites, [])
+        assert.deepEqual(h.storage.sets, [[loopModelMarkerKey(ROOT), serializeAppliedModel(CONFIGURED_LOOP_MODEL)]])
+        assert.equal(h.storage.values.get(loopRoutingMarkerKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
+test("fleet_model_recover treats empty scoped tracking as untracked without recording routing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_created" ? loopInfo("ses_created", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
+        await h.handlers().tick({ root: ROOT })
+        h.storage.sets.length = 0
+        h.storage.values.delete(loopRoutingMarkerKey(ROOT))
+        h.storage.values.set(loopSessionKey(ROOT), "")
+        const retargets: Array<{ sessionID: string; model: unknown }> = []
+        h.host.session.setModel = async (input) => {
+            retargets.push(input)
+        }
+
+        // Act
+        const result = await h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const recovery = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(recovery.action, "retargeted")
+        assert.equal(recovery.ok, true)
+        assert.equal(recovery.session, "ses_created")
+        assert.deepEqual(retargets, [{ sessionID: "ses_created", model: CONFIGURED_LOOP_MODEL }])
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.equal(h.storage.values.get(loopModelMarkerKey(ROOT)), serializeAppliedModel(CONFIGURED_LOOP_MODEL))
+        assert.deepEqual(h.storage.sets, [[loopModelMarkerKey(ROOT), serializeAppliedModel(CONFIGURED_LOOP_MODEL)]])
+        assert.equal(h.storage.values.get(loopRoutingMarkerKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
+test("fleet_model_recover treats missing scoped tracking as untracked without recording routing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_created" ? loopInfo("ses_created", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
+        await h.handlers().tick({ root: ROOT })
+        h.storage.sets.length = 0
+        h.storage.values.delete(loopSessionKey(ROOT))
+        h.storage.values.delete(loopRoutingMarkerKey(ROOT))
+        const retargets: Array<{ sessionID: string; model: unknown }> = []
+        h.host.session.setModel = async (input) => {
+            retargets.push(input)
+        }
+
+        // Act
+        const result = await h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const recovery = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(recovery.action, "retargeted")
+        assert.equal(recovery.ok, true)
+        assert.equal(recovery.session, "ses_created")
+        assert.deepEqual(retargets, [{ sessionID: "ses_created", model: CONFIGURED_LOOP_MODEL }])
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.equal(h.storage.values.get(loopModelMarkerKey(ROOT)), serializeAppliedModel(CONFIGURED_LOOP_MODEL))
+        assert.deepEqual(h.storage.sets, [[loopModelMarkerKey(ROOT), serializeAppliedModel(CONFIGURED_LOOP_MODEL)]])
+        assert.equal(h.storage.values.get(loopRoutingMarkerKey(ROOT)), undefined)
     } finally {
         h.runCleanup()
         await h.flush()
@@ -2781,6 +3140,8 @@ test("fleet_loop_restart reserves the create id before the host create and resol
         // Assert
         assert.equal(result.action, "restarted")
         assert.deepEqual(order, ["reserve", "host-create", "resolve"])
+        const reserve = h.engineCalls.find((call) => call.method === "loop_create_reserve")
+        assert.deepEqual(reserve?.params, { id: "ticker-owner", owner: "ticker-owner", generation: 2 })
         const resolve = h.engineCalls.find((call) => call.method === "loop_create_resolve")
         assert.deepEqual(resolve?.params, { id: "ticker-owner", generation: 7, session: "ses_created" })
     } finally {
@@ -2834,6 +3195,34 @@ test("fleet_loop_restart admits no second host create while an earlier create is
         // Assert
         assert.equal(result.action, "failed")
         assert.match(String(result.error), /A previous loop session create is still unresolved/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(
+            h.engineCalls.some(
+                (call) => call.method === "loop_create_release" || call.method === "loop_create_resolve",
+            ),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart admits no second host create when the engine refuses the reservation as stale", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.setEngine("loop_create_reserve", () => ({ action: "stale", generation: 3 }))
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "failed")
+        assert.match(String(result.error), /lease or lifecycle changed before the create reservation/)
+        const reserve = h.engineCalls.find((call) => call.method === "loop_create_reserve")
+        assert.deepEqual(reserve?.params, { id: "ticker-owner", owner: "ticker-owner", generation: 2 })
         assert.deepEqual(h.sessionCalls.create, [])
         assert.equal(
             h.engineCalls.some(
@@ -4447,9 +4836,8 @@ test("a tick archives the stale loop session once and then acknowledges its quot
     }
 })
 
-// Collaboration test: a host lookup outage leaves the intent pending while the
-// tick creates and places a replacement. The end state is the seed of the
-// recovery test below.
+// Collaboration test: a host lookup outage leaves the intent pending and
+// refuses to create a replacement while the placed loop cannot be verified.
 test("a tick keeps the quota stop pending when the session lookup fails", async () => {
     // Arrange
     const { h, state } = await quotaStopHarness({
@@ -4466,10 +4854,12 @@ test("a tick keeps the quota stop pending when the session lookup fails", async 
         }
 
         // Act
-        await h.handlers().tick({ root: ROOT })
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
         await h.flush()
 
         // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /cannot verify the existing loop placement.*host down/)
         assert.deepEqual(
             {
                 acks: quotaStopAcks(h),
@@ -4477,13 +4867,19 @@ test("a tick keeps the quota stop pending when the session lookup fails", async 
                 tracked: h.storage.values.get(loopSessionKey(ROOT)),
                 placement: state.placement ?? null,
                 quotaStop: state.quotaStop ?? null,
+                creates: h.sessionCalls.create,
+                reserved: engineMethods(h).includes("loop_create_reserve"),
+                placed: engineMethods(h).includes("loop_place"),
             },
             {
                 acks: [],
                 archived: [],
-                tracked: "ses_created",
-                placement: "ses_created",
+                tracked: "ses_stale",
+                placement: "ses_stale",
                 quotaStop: QUOTA_STOP,
+                creates: [],
+                reserved: false,
+                placed: false,
             },
         )
     } finally {

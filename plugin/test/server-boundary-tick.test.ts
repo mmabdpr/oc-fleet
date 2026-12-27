@@ -21,7 +21,14 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
-import { LOOP_SESSION_KEY, LOOP_TITLE, loopRoutingMarkerKey, loopSessionKey, sessionRef } from "../src/loop-session.ts"
+import {
+    LOOP_TITLE,
+    loopModelMarkerKey,
+    loopParentKey,
+    loopRoutingMarkerKey,
+    loopSessionKey,
+    sessionRef,
+} from "../src/loop-session.ts"
 import { nodeFilesystem } from "../src/ports.ts"
 import type { PluginFilesystem } from "../src/ports.ts"
 import { createFileMaintenanceLease } from "../src/server.ts"
@@ -741,65 +748,660 @@ test("tick forgets a live session that becomes unreadable", async () => {
     }
 })
 
-test("tick reuses persisted loop sessions and migrates the legacy key", async () => {
-    const stored = await harness()
+test("tick reuses a persisted scoped loop session without creating a replacement", async () => {
+    // Arrange
+    const h = await harness()
     try {
-        stored.storage.values.set(loopSessionKey(ROOT), "ses_stored")
-        stored.behavior.get = async (sessionID) => loopInfo(sessionID)
-        const result = (await stored.handlers().tick({ root: ROOT })) as Record<string, unknown>
-        assert.equal(result.started, true)
-        assert.deepEqual(stored.sessionCalls.create, [])
-        assert.ok(stored.sessionCalls.wait.includes("ses_stored"))
-        assert.ok(stored.storage.sets.some(([key, value]) => key === loopSessionKey(ROOT) && value === "ses_stored"))
-    } finally {
-        stored.runCleanup()
-        await flush()
-    }
+        h.storage.values.set(loopSessionKey(ROOT), "ses_stored")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
 
-    const legacy = await harness()
-    try {
-        legacy.storage.values.set(LOOP_SESSION_KEY, "ses_legacy")
-        legacy.behavior.get = async (sessionID) => loopInfo(sessionID)
-        const result = (await legacy.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, true)
-        assert.ok(legacy.storage.sets.some(([key, value]) => key === loopSessionKey(ROOT) && value === "ses_legacy"))
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.ok(h.sessionCalls.wait.includes("ses_stored"))
+        assert.ok(h.storage.sets.some(([key, value]) => key === loopSessionKey(ROOT) && value === "ses_stored"))
     } finally {
-        legacy.runCleanup()
+        h.runCleanup()
         await flush()
     }
 })
 
-test("tick ignores persisted sessions from another project and tolerates storage failures", async () => {
-    const other = await harness()
+test("tick creates and persists a loop session on a scoped tracking miss using only current storage keys", async () => {
+    // Arrange
+    const h = await harness()
     try {
-        other.storage.values.set(loopSessionKey(ROOT), "ses_other")
-        other.storage.values.set(LOOP_SESSION_KEY, "ses_other")
-        other.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/other" } })
-        const result = (await other.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        const reads: string[] = []
+        h.behavior.storageGet = async (key) => {
+            reads.push(key)
+            return h.storage.values.get(key)
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, true)
-        assert.ok(other.sessionCalls.create.length > 0)
-        assert.ok(!other.storage.sets.some(([, value]) => value === "ses_other"))
+        assert.deepEqual([...new Set(reads)], [loopSessionKey(ROOT)])
+        assert.deepEqual(
+            [...new Set(h.storage.sets.map(([key]) => key))],
+            [loopSessionKey(ROOT), loopParentKey(ROOT), loopModelMarkerKey(ROOT), loopRoutingMarkerKey(ROOT)],
+        )
+        assert.deepEqual(h.storage.removes, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
+        assert.equal(h.sessionCalls.create.length, 1)
     } finally {
-        other.runCleanup()
+        h.runCleanup()
         await flush()
     }
+})
 
-    const denied = await harness()
+test("tick ignores a persisted scoped loop session from another project", async () => {
+    // Arrange
+    const h = await harness()
     try {
-        denied.behavior.storageGet = async () => {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_other")
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/other" } })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.ok(h.sessionCalls.create.length > 0)
+        assert.ok(!h.storage.sets.some(([, value]) => value === "ses_other"))
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick refuses to create a Fleet loop while a live prior placement has no scoped tracking", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_candidate_read", () => ({
+            candidate: null,
+            placement: "ses_prior",
+            generation: 5,
+            quota_stop: null,
+        }))
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_prior" ? loopInfo("ses_prior") : sessionInfo(sessionID)
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /Fleet loop is already live for this project/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(
+            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
+            [],
+        )
+        assert.deepEqual(h.storage.sets, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick refuses to create a Fleet loop when an unarchived host-listed loop uses the loop agent", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.list = async () => ({
+            data: [sessionInfo(PARENT), loopInfo("ses_prior", { title: "Old loop" })],
+        })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /live Fleet loop already exists for this project/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(
+            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
+            [],
+        )
+        assert.deepEqual(h.storage.sets, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick refuses to create a Fleet loop when an unarchived host-listed loop uses the canonical title", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.list = async () => ({
+            data: [
+                sessionInfo(PARENT),
+                sessionInfo("ses_titled", { parentID: PARENT, agent: "fleet", title: LOOP_TITLE }),
+            ],
+        })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /live Fleet loop already exists for this project/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(
+            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
+            [],
+        )
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick refuses to create a Fleet loop when a live Fleet loop is only on a later host session page", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.list = async (input) => {
+            if (input.cursor === undefined) {
+                return { data: [sessionInfo(PARENT)], cursor: { next: "page-2" } }
+            }
+            if (input.cursor === "page-2") {
+                return { data: [loopInfo("ses_page_two", { title: "Old loop" })], cursor: {} }
+            }
+            throw new Error(`unexpected cursor ${input.cursor}`)
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT, parent: PARENT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /live Fleet loop already exists for this project/)
+        assert.deepEqual(h.sessionCalls.list, [
+            { directory: ROOT, archived: false },
+            { directory: ROOT, archived: false, cursor: "page-2" },
+        ])
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(
+            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
+            [],
+        )
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick refuses to create a Fleet loop when a later host session page fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.list = async (input) => {
+            if (input.cursor === undefined) {
+                return { data: [], cursor: { next: "page-2" } }
+            }
+            throw new Error("page two offline")
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT, parent: PARENT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /cannot list sessions for this project.*page two offline/)
+        assert.deepEqual(h.sessionCalls.list, [
+            { directory: ROOT, archived: false },
+            { directory: ROOT, archived: false, cursor: "page-2" },
+        ])
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(
+            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
+            [],
+        )
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick refuses to create a Fleet loop when the host session list repeats a continuation cursor", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.list = async () => ({ data: [], cursor: { next: "repeat-cursor" } })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT, parent: PARENT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /cannot list sessions for this project.*repeated a continuation cursor/)
+        assert.deepEqual(h.sessionCalls.list, [
+            { directory: ROOT, archived: false },
+            { directory: ROOT, archived: false, cursor: "repeat-cursor" },
+        ])
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(
+            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
+            [],
+        )
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick creates exactly one Fleet loop after clean host session page exhaustion", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.list = async (input) => {
+            if (input.cursor === undefined) {
+                return { data: [], cursor: { next: "page-2" } }
+            }
+            if (input.cursor === "page-2") {
+                return { data: [], cursor: {} }
+            }
+            throw new Error(`unexpected cursor ${input.cursor}`)
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT, parent: PARENT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.deepEqual(h.sessionCalls.list, [
+            { directory: ROOT, archived: false },
+            { directory: ROOT, archived: false, cursor: "page-2" },
+        ])
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_create_reserve").length, 1)
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick refuses to create when a new lease owner places a Fleet loop between host session pages", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        const state = {
+            owner: "ticker-owner",
+            generation: 2,
+            pending: null as string | null,
+            placement: null as string | null,
+        }
+        h.setEngine("loop_candidate_read", () => ({
+            candidate: null,
+            placement: state.placement,
+            generation: state.generation,
+            quota_stop: null,
+        }))
+        h.setEngine("loop_create_reserve", (params) => {
+            if (params.owner !== state.owner || params.generation !== state.generation || state.pending !== null) {
+                return { action: "stale", generation: state.generation, pending: state.pending }
+            }
+            return { action: "stale", generation: state.generation, pending: state.pending }
+        })
+        h.behavior.list = async (input) => {
+            if (input.cursor === undefined) {
+                return { data: [sessionInfo(PARENT)], cursor: { next: "page-2" } }
+            }
+            if (input.cursor === "page-2") {
+                // A successor took over the lease and completed create, resolve, and
+                // placement while this stale scan was past the newest host page.
+                state.owner = "successor-owner"
+                state.generation = 4
+                state.pending = null
+                state.placement = "ses_successor"
+                return { data: [], cursor: {} }
+            }
+            throw new Error(`unexpected cursor ${input.cursor}`)
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT, parent: PARENT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /lease or lifecycle changed before the create reservation/)
+        assert.deepEqual(h.sessionCalls.list, [
+            { directory: ROOT, archived: false },
+            { directory: ROOT, archived: false, cursor: "page-2" },
+        ])
+        const reserves = h.engineCalls.filter((call) => call.method === "loop_create_reserve")
+        assert.deepEqual(
+            reserves.map((call) => call.params),
+            [{ id: "ticker-owner", owner: "ticker-owner", generation: 2 }],
+        )
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
+            ["loop_create_reserve"],
+        )
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+        assert.equal(state.placement, "ses_successor")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick creates a Fleet loop when the prior placement is archived", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_candidate_read", () => ({
+            candidate: null,
+            placement: "ses_prior",
+            generation: 5,
+            quota_stop: null,
+        }))
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_prior" ? loopInfo("ses_prior", { time: { archived: 11 } }) : sessionInfo(sessionID)
+        h.behavior.list = async () => ({
+            data: [sessionInfo(PARENT), loopInfo("ses_prior", { time: { archived: 11 } })],
+        })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick creates a Fleet loop when the prior placement is missing from the host", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_candidate_read", () => ({
+            candidate: null,
+            placement: "ses_prior",
+            generation: 5,
+            quota_stop: null,
+        }))
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_prior") throw { _tag: "SessionNotFoundError", sessionID }
+            return sessionInfo(sessionID)
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick creates a Fleet loop when the prior placement belongs to another workspace", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_candidate_read", () => ({
+            candidate: null,
+            placement: "ses_prior",
+            generation: 5,
+            quota_stop: null,
+        }))
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_prior"
+                ? loopInfo("ses_prior", { location: { directory: "/other" } })
+                : sessionInfo(sessionID)
+        h.behavior.list = async () => ({
+            data: [sessionInfo(PARENT), loopInfo("ses_prior", { location: { directory: "/other" } })],
+        })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick refuses to create a Fleet loop when the placement probe fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_candidate_read", () => {
+            throw new Error("engine probe offline")
+        })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /cannot verify that no other Fleet loop is live.*engine probe offline/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(
+            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
+            [],
+        )
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick refuses to create a Fleet loop when the placement lookup fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_candidate_read", () => ({
+            candidate: null,
+            placement: "ses_prior",
+            generation: 5,
+            quota_stop: null,
+        }))
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_prior") throw new Error("host lookup offline")
+            return sessionInfo(sessionID)
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /cannot verify the existing loop placement.*host lookup offline/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(
+            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
+            [],
+        )
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick refuses to create a Fleet loop when the host session list probe fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.list = async () => {
+            throw new Error("session list offline")
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT, parent: PARENT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /cannot list sessions for this project.*session list offline/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(
+            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
+            [],
+        )
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("reload cleanup keeps a placed candidate without archiving it", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        const state: { candidate: string | null; placement: string | null; generation: number } = {
+            candidate: "ses_placed",
+            placement: "ses_placed",
+            generation: 4,
+        }
+        h.setEngine("loop_candidate_read", () => ({
+            candidate: state.candidate,
+            placement: state.placement,
+            generation: state.generation,
+            quota_stop: null,
+        }))
+        h.setEngine("loop_candidate_clear", (params) => {
+            if (params.generation !== state.generation) return { action: "stale", generation: state.generation }
+            if (!state.candidate) return { action: "none", generation: state.generation }
+            state.candidate = null
+            state.generation += 1
+            return { action: "cleared", generation: state.generation }
+        })
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_placed" ? loopInfo("ses_placed") : sessionInfo(sessionID)
+
+        // Act
+        h.interval()
+        await flush(20)
+
+        // Assert
+        assert.equal(state.candidate, null)
+        assert.equal(state.placement, "ses_placed")
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [],
+        )
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(engineMethods(h).includes("loop_create_reserve"), false)
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_candidate_clear").length, 1)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick tolerates denied host storage", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.storageGet = async () => {
             throw new Error("storage offline")
         }
-        denied.behavior.storageSet = async () => {
+        h.behavior.storageSet = async () => {
             throw new Error("storage offline")
         }
-        denied.behavior.storageRemove = async () => {
+        h.behavior.storageRemove = async () => {
             throw new Error("storage offline")
         }
-        const result = (await denied.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, false)
         assert.match(String(result.reason), /storage offline/)
     } finally {
-        denied.runCleanup()
+        h.runCleanup()
         await flush()
     }
 })
@@ -932,13 +1534,14 @@ test("tick retries the orchestrator list without a parent filter", async () => {
         }
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
         assert.equal(result.started, true)
-        assert.equal(h.sessionCalls.list.length, 2)
+        assert.equal(h.sessionCalls.list.length, 3)
         assert.deepEqual(h.sessionCalls.list[0], {
             directory: ROOT,
             parentID: null,
             archived: false,
         })
         assert.deepEqual(h.sessionCalls.list[1], { directory: ROOT, archived: false })
+        assert.deepEqual(h.sessionCalls.list[2], { directory: ROOT, archived: false })
     } finally {
         h.runCleanup()
         await flush()
@@ -960,20 +1563,24 @@ test("tick reports orchestrator lookup failures as no parent", async () => {
     }
 })
 
-test("tick retires sessions through every storage branch", async () => {
+test("tick rotation removes the retired session's scoped tracking key even when reset fails", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
-        h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
         h.behavior.get = async (sessionID) => loopInfo(sessionID)
         h.setEngine("loop_reset", () => {
             throw new Error("reset offline")
         })
         h.setEngine("loop_decision", decisionSequence([{ action: "rotate" }, { action: "tick" }]))
+
+        // Act
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, true)
-        assert.ok(h.storage.removes.includes(loopSessionKey(ROOT)))
-        assert.ok(h.storage.removes.includes(LOOP_SESSION_KEY))
+        assert.deepEqual(h.storage.removes, [loopSessionKey(ROOT)])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
     } finally {
         h.runCleanup()
         await flush()
@@ -2674,6 +3281,68 @@ test("tick rotation retires the exhausted loop inside the lease before the next 
         // Assert
         const rotation = order.slice(order.indexOf("archive:ses_created") - 1)
         assert.deepEqual(rotation, ["acquire", "archive:ses_created", "create", "release"])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick rotation reads and writes only current scoped storage keys", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.setEngine("loop_decision", decisionSequence([{ action: "rotate" }, { action: "tick" }]))
+        const reads: string[] = []
+        h.behavior.storageGet = async (key) => {
+            reads.push(key)
+            return h.storage.values.get(key)
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.deepEqual([...new Set(reads)], [loopSessionKey(ROOT)])
+        assert.deepEqual(
+            [...new Set(h.storage.sets.map(([key]) => key))],
+            [loopSessionKey(ROOT), loopParentKey(ROOT), loopModelMarkerKey(ROOT), loopRoutingMarkerKey(ROOT)],
+        )
+        assert.deepEqual(h.storage.removes, [loopSessionKey(ROOT)])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick rotation preserves scoped tracking that already names a replacement", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        const update = h.behavior.update
+        h.behavior.update = async (input) => {
+            if (input.sessionID === "ses_loop" && input.archived === true) {
+                h.storage.values.set(loopSessionKey(ROOT), "ses_replacement")
+            }
+            return await update(input)
+        }
+        h.setEngine("loop_decision", decisionSequence([{ action: "rotate" }, { action: "tick" }]))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(result.session, "ses_replacement")
+        assert.deepEqual(h.storage.removes, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_replacement")
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.ok(h.sessionCalls.wait.includes("ses_replacement"))
     } finally {
         h.runCleanup()
         await flush()

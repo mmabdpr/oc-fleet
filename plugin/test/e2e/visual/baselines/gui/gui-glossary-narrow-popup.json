@@ -1,5 +1,5 @@
 {
-  "scenario": "gui-glossary-inbox",
+  "scenario": "gui-glossary-narrow-popup",
   "viewportWidth": 600,
   "panelWidth": 360,
   "columns": [],
@@ -7,7 +7,6 @@
     "fleet-actions",
     "fleet-add",
     "fleet-counts",
-    "fleet-diagnostics",
     "fleet-directory",
     "fleet-fleet-actions",
     "fleet-glossary-close",
@@ -36,6 +35,7 @@
     "fleet-panel",
     "fleet-pause",
     "fleet-refresh",
+    "fleet-restart-loop",
     "fleet-run",
     "fleet-search",
     "fleet-switch-view",

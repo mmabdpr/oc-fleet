@@ -1,3 +1,4 @@
+import type { LoopRestartReply } from "../../../src/loop-restart.ts"
 import type { EnsureResult, PauseResult, TickResult } from "../../../src/tui-controller.ts"
 import type { AttachmentMetadata, AttachmentTask } from "../../../src/ui-model.ts"
 import type {
@@ -16,6 +17,7 @@ export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "
 export type BoardDataPortOptions = {
     state?: BoardFixtureState
     loop?: Partial<LoopInfo>
+    long?: boolean
 }
 
 export type BoardDataPort = {
@@ -25,6 +27,7 @@ export type BoardDataPort = {
     tick(): TickResult
     pause(): PauseResult
     resume(): Record<string, never>
+    restartLoop(input?: Record<string, unknown>): LoopRestartReply
 }
 
 export type BoardFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
@@ -343,7 +346,30 @@ const tagOverflowData: BoardFixtureData = {
     tasks: tasks.map((task) => (task.id in overflowTags ? { ...task, tags: overflowTags[task.id] } : task)),
 }
 
-function fixtureData(state: BoardFixtureState): BoardFixtureData {
+const longDoneTasks: BoardTask[] = Array.from({ length: 18 }, (_, index) =>
+    makeTask({
+        id: `T-05${String(index + 1).padStart(2, "0")}`,
+        title: `Completed task ${index + 1} with a deliberately long descriptive title for wrapped toolbar checks`,
+        status: "done",
+        priority: 10 + index,
+        updated_at: "2026-01-03T00:00:00Z",
+    }),
+)
+const longData: BoardFixtureData = {
+    tasks: [...tasks, ...longDoneTasks],
+    status: {
+        ...status,
+        counts: { ...status.counts, done: longDoneTasks.length },
+    },
+    stats: {
+        ...stats,
+        total: tasks.length + longDoneTasks.length,
+        counts: { ...stats.counts, done: longDoneTasks.length },
+    },
+}
+
+function fixtureData(state: BoardFixtureState, long = false): BoardFixtureData {
+    if (long) return longData
     switch (state) {
         case "empty":
             return emptyData
@@ -450,8 +476,10 @@ function workflowStatus(list: BoardTask[], controls: WorkflowBoardControls): Boa
     }
 }
 
-function workflowLoopInfo(controls: WorkflowBoardControls): LoopInfo {
-    return { paused: controls.paused, ticks: controls.ticks }
+function workflowLoopInfo(controls: WorkflowBoardControls, session?: string): LoopInfo {
+    return session
+        ? { paused: controls.paused, ticks: controls.ticks, session, running: true }
+        : { paused: controls.paused, ticks: controls.ticks }
 }
 
 function workflowLoopState(controls: WorkflowBoardControls): LoopState {
@@ -517,8 +545,9 @@ function textParam(value: unknown, fallback: string): string {
 
 /** Owned deterministic board data port used by the real terminal host fixture. */
 export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDataPort {
-    const data = fixtureData(options.state ?? "populated")
+    const data = fixtureData(options.state ?? "populated", options.long ?? false)
     const loop = options.loop ? { ...loopInfo, ...options.loop } : loopInfo
+    let loopSession: string | undefined
     const attachments = new Map<string, AttachmentMetadata[]>(
         [...initialAttachments].map(([taskId, items]) => [taskId, items.map((item) => ({ ...item }))]),
     )
@@ -578,7 +607,7 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
             return { initialized: true }
         },
         loop() {
-            return loop
+            return loopSession ? { ...loop, session: loopSession, running: true } : loop
         },
         tick() {
             return { started: false }
@@ -588,6 +617,16 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
         },
         resume() {
             return {}
+        },
+        restartLoop(input) {
+            const previous = typeof input?.expected_session === "string" ? input.expected_session : undefined
+            loopSession = "ses_loop_restart"
+            return {
+                ok: true,
+                action: "restarted",
+                session: loopSession,
+                ...(previous ? { previous_session: previous } : {}),
+            }
         },
     }
 }
@@ -615,11 +654,12 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
         calls: [],
         nextTask: 300,
     }
+    let loopSession: string | undefined
 
     const snapshot = (): WorkflowBoardSnapshot => ({
         tasks: structuredClone(state.tasks),
         status: workflowStatus(state.tasks, state.controls),
-        loop: workflowLoopInfo(state.controls),
+        loop: workflowLoopInfo(state.controls, loopSession),
         loopState: workflowLoopState(state.controls),
         stats: workflowStats(state.tasks),
         quota: structuredClone(quota),
@@ -651,7 +691,7 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
         if (!controlViews) {
             controlViews = {
                 status: workflowStatus(state.tasks, state.controls),
-                loop: workflowLoopInfo(state.controls),
+                loop: workflowLoopInfo(state.controls, loopSession),
                 loopState: workflowLoopState(state.controls),
                 stats: workflowStats(state.tasks),
             }
@@ -745,7 +785,7 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
         },
         loop() {
             notify()
-            return workflowLoopInfo(state.controls)
+            return workflowLoopInfo(state.controls, loopSession)
         },
         tick() {
             state.controls.ticks += 1
@@ -768,6 +808,18 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
             notify()
             return {}
         },
+        restartLoop(input) {
+            const previous = typeof input?.expected_session === "string" ? input.expected_session : undefined
+            loopSession = "ses_loop_restart"
+            invalidateControls()
+            notify()
+            return {
+                ok: true,
+                action: "restarted",
+                session: loopSession,
+                ...(previous ? { previous_session: previous } : {}),
+            }
+        },
         snapshot,
     }
 }
@@ -781,6 +833,9 @@ function requestUrl(input: RequestInfo | URL): string {
 export type BoardRpcInput = {
     method?: string
     params?: Record<string, unknown>
+    root?: string
+    expected_session?: string
+    parent?: string
 }
 
 /** Maps one plugin RPC method and input to its deterministic response output. */
@@ -798,6 +853,8 @@ export function boardRpcOutput(port: BoardDataPort, method: string, input: Board
             return port.pause()
         case "resume":
             return port.resume()
+        case "restart_loop":
+            return port.restartLoop(input)
         default:
             return undefined
     }

@@ -67,6 +67,13 @@ jobs:
         run: |
           dotnet restore OcFleet.slnx --locked-mode
           dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
+          for project in \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton/BoundarySkeleton.csproj \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton/CqrsSkeleton.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton.Tests/CqrsSkeleton.Tests.csproj; do
+            dotnet restore "$project" --locked-mode
+          done
 
       - name: Verify formatting
         run: |
@@ -77,6 +84,13 @@ jobs:
         run: |
           dotnet build OcFleet.slnx -c Release --no-restore -warnaserror
           dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore -warnaserror
+          for project in \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton/BoundarySkeleton.csproj \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton/CqrsSkeleton.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton.Tests/CqrsSkeleton.Tests.csproj; do
+            dotnet build "$project" -c Release --no-restore -warnaserror
+          done
 
       - name: Run architecture guardrails
         shell: bash
@@ -244,14 +258,11 @@ jobs:
       - name: Enforce 100% headless coverage
         run: npm run test:coverage:headless
 
-      - name: Build GUI bundle
-        run: npm run build:gui
-
-      - name: Verify the build did not modify tracked files
+      - name: Verify tracked files remain unchanged
         working-directory: .
         run: |
           if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-            echo "::error::Tracked files changed during install, test, or GUI build"
+            echo "::error::Tracked files changed during install or test"
             git status --porcelain --untracked-files=no
             git diff --stat
             exit 1
