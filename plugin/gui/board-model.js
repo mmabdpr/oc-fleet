@@ -822,9 +822,13 @@ function cardTagLine(task) {
 function columnTasksFor(tasks, column, query, filters) {
     return visibleTasks(tasks, column, query).filter((task) => tagsMatch(task, effectiveTags(filters, column)))
 }
+// Mirrors tddPhaseLabel in src/tui-format.ts: the standalone bundle cannot import
+// TypeScript. A phase of none, absent, or unknown shows nothing.
+const TDD_PHASES = new Set(["red", "green", "skipped"])
 
 function cardModel(task) {
     const flags = []
+    if (TDD_PHASES.has(task.tdd_phase)) flags.push(`TDD ${task.tdd_phase}`)
     if (task.owner) flags.push(task.owner)
     if (task.deps && task.deps.length > 0) flags.push(`deps ${task.deps.length}`)
     if (task.review_count > 0) flags.push(`review ${task.approvals || 0}/${task.review_count}`)

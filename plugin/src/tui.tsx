@@ -114,6 +114,7 @@ import {
     tagFilterLabel,
     taskCardMeta,
     taskFlagLine,
+    taskPhaseLine,
     throughputLine,
     verificationLine,
     wipLine,
@@ -960,6 +961,7 @@ function BoardColumns(props: {
                                         const titleLine = () => fitLine(`${task.id}  ${task.title}`, CARD_CONTENT_WIDTH)
                                         const reference = () => fitLine(referenceFor(task), CARD_CONTENT_WIDTH)
                                         const tagLine = () => tagChipLine(taskTags(task), CARD_CONTENT_WIDTH)
+                                        const phaseLine = () => fitLine(taskPhaseLine(task), CARD_CONTENT_WIDTH)
                                         return (
                                             <box
                                                 flexDirection="column"
@@ -978,6 +980,9 @@ function BoardColumns(props: {
                                                 </Show>
                                                 <Show when={reference()}>
                                                     <text fg={accent}>{reference()}</text>
+                                                </Show>
+                                                <Show when={phaseLine()}>
+                                                    <text fg={accent}>{phaseLine()}</text>
                                                 </Show>
                                                 <text fg={task.blocked_reason ? errorColor : muted}>
                                                     {taskFlagLine(task)}

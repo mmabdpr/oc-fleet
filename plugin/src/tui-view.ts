@@ -14,6 +14,7 @@ import {
     formatWhen,
     sparkline,
     taskFlags,
+    tddPhaseLabel,
     taskTags,
     truncate,
     type LaneId,
@@ -179,13 +180,44 @@ export function referenceFor(task: Pick<BoardTask, "sync_reference" | "delivery"
     return task.delivery?.pull_request_number ? `PR #${task.delivery.pull_request_number}` : ""
 }
 
-export function taskFlagLine(task: BoardTask): string {
-    return fitLine(taskFlags(task).slice(0, 2).join(" · ") || task.status, CARD_CONTENT_WIDTH)
+function crowdedCard(task: Pick<BoardTask, "blocked_reason" | "delivery">): boolean {
+    return Boolean(task.blocked_reason || task.delivery?.pull_request_number)
 }
 
-/** Rows a board card occupies: border, title, meta, flags, and optional tags and reference. */
-export function taskCardHeight(task: Pick<BoardTask, "sync_reference" | "delivery" | "tags">): number {
-    return 5 + (referenceFor(task) ? 1 : 0) + (taskTags(task).length > 0 ? 1 : 0)
+/** The test-first phase row shown when blocked/cancelled reasons or a change request number crowd the card. */
+export function taskPhaseLine(task: Pick<BoardTask, "blocked_reason" | "delivery" | "tdd_phase">): string {
+    return crowdedCard(task) ? tddPhaseLabel(task) : ""
+}
+
+/**
+ * The card flag line. When a blocked/cancelled reason or a change request
+ * number is present it is reserved ahead of optional flags, and a test-first
+ * phase moves to its own row (see taskPhaseLine) so none of them disappear.
+ */
+export function taskFlagLine(task: BoardTask): string {
+    const flags = taskFlags(task)
+    const phase = tddPhaseLabel(task)
+    const reason = task.blocked_reason
+        ? `${task.status === "cancelled" ? "cancelled" : "blocked"}: ${task.blocked_reason}`
+        : ""
+    const changeRequest = task.delivery?.pull_request_number ? `PR #${task.delivery.pull_request_number}` : ""
+    const reserved = [reason, changeRequest].filter((flag) => flag !== "")
+    if (reserved.length === 0) {
+        return fitLine(flags.slice(0, 2).join(" · ") || task.status, CARD_CONTENT_WIDTH)
+    }
+    const optional = flags.filter((flag) => flag !== phase && flag !== reason && flag !== changeRequest)
+    const [first, second] = reserved
+    const prefix = second
+        ? `${truncate(first, Math.max(1, CARD_CONTENT_WIDTH - 4 - displayWidth(second)))} · ${second}`
+        : first
+    return fitLine([prefix, ...optional].join(" · "), CARD_CONTENT_WIDTH)
+}
+
+/** Rows a board card occupies: border, title, meta, flags, and optional tags, reference, and crowded phase. */
+export function taskCardHeight(
+    task: Pick<BoardTask, "sync_reference" | "delivery" | "tags" | "tdd_phase" | "blocked_reason">,
+): number {
+    return 5 + (referenceFor(task) ? 1 : 0) + (taskTags(task).length > 0 ? 1 : 0) + (taskPhaseLine(task) ? 1 : 0)
 }
 
 /**

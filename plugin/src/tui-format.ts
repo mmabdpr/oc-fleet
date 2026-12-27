@@ -246,8 +246,25 @@ export function filterTasks(
     })
 }
 
+/**
+ * Card label for a task's test-first phase. Pure display: empty for no phase,
+ * an absent field (older engines), or a phase this plugin does not know.
+ */
+export function tddPhaseLabel(task: { readonly tdd_phase?: string }): string {
+    switch (task.tdd_phase) {
+        case "red":
+        case "green":
+        case "skipped":
+            return `TDD ${task.tdd_phase}`
+        default:
+            return ""
+    }
+}
+
 export function taskFlags(task: BoardTask): string[] {
     const flags: string[] = []
+    const phase = tddPhaseLabel(task)
+    if (phase) flags.push(phase)
     if (task.owner) flags.push(`owner ${task.owner}`)
     if (task.deps.length > 0) flags.push(`deps ${task.deps.length}`)
     if (task.review_count > 0) flags.push(`review ${task.approvals}/${task.review_count}`)
