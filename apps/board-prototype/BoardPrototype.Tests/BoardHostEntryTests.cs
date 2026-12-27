@@ -25,7 +25,10 @@ public sealed class BoardHostEntryTests
         Assert.Equal(temp.Root, startup.Options.Root);
         Assert.Equal(250, startup.Options.RefreshMilliseconds);
         Assert.Equal(Path.GetFileName(temp.Root), startup.InitialView.BoardName);
-        Assert.Equal(6, startup.InitialView.Columns.Count);
+        Assert.Equal(8, startup.InitialView.Columns.Count);
+        Assert.Equal(
+            ["doing", "ready", "review", "blocked", "backlog", "done", "cancelled", "archived"],
+            startup.InitialView.Columns.Select(column => column.AccentKey));
         Assert.Equal(10, startup.InitialView.Columns.Sum(column => column.Count));
         Assert.NotNull(startup.Client);
     }

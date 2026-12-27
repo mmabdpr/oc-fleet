@@ -2,6 +2,7 @@ using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -153,6 +154,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
     [InlineData("blocked", "#F7768E")]
     [InlineData("backlog", "#7DCFFF")]
     [InlineData("done", "#9AA5CE")]
+    [InlineData("cancelled", "#D19A66")]
+    [InlineData("archived", "#7A8199")]
     [InlineData("other", "#98A0B3")]
     public void BuildContentUsesTheColumnAccentPalette(string accentKey, string expectedColor)
     {
@@ -183,6 +186,145 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 .Single(text => text.Text == "0");
             ISolidColorBrush brush = Assert.IsType<ISolidColorBrush>(count.Foreground, exactMatch: false);
             Assert.Equal(Color.Parse(expectedColor), brush.Color);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (render adapter).
+    [Fact]
+    public void BuildContentRendersTerminalLaneHeadersCountsAndCards()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            BoardView view = TerminalLaneView();
+
+            // Act
+            Control content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions);
+
+            // Assert
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "CANCELLED");
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "ARCHIVED");
+            Assert.Equal(2, Descendants(content).OfType<TextBlock>().Count(text => text.Text == "1"));
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "sample-task-06");
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Cancelled card");
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "sample-task-08");
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Archived card");
+            Assert.NotNull(ByTag<Button>(content, "card:sample-task-06"));
+            Assert.NotNull(ByTag<Button>(content, "card:sample-task-08"));
+        });
+    }
+
+    // Test kind: state-based unit/microtest (render adapter).
+    [Fact]
+    public void BuildContentRendersEmptyTerminalLanesLikeOtherEmptyLanes()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            BoardView view = BoardViewBuilder.Build(
+                new BoardSnapshot(
+                    "/work/demo",
+                    "demo",
+                    "summary",
+                    [
+                        new BoardColumnSnapshot("doing", "DOING", []),
+                        new BoardColumnSnapshot("ready", "READY", []),
+                        new BoardColumnSnapshot("review", "REVIEW", []),
+                        new BoardColumnSnapshot("blocked", "BLOCKED", []),
+                        new BoardColumnSnapshot("backlog", "BACKLOG", []),
+                        new BoardColumnSnapshot("done", "DONE", []),
+                        new BoardColumnSnapshot("cancelled", "CANCELLED", []),
+                        new BoardColumnSnapshot("archived", "ARCHIVED", []),
+                    ]));
+
+            // Act
+            Control content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions);
+
+            // Assert
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "CANCELLED");
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "ARCHIVED");
+            Assert.Equal(8, Descendants(content).OfType<TextBlock>().Count(text => text.Text == "empty"));
+            Assert.Equal(8, Descendants(content).OfType<TextBlock>().Count(text => text.Text == "0"));
+        });
+    }
+
+    // Test kind: collaboration test.
+    [Theory]
+    [InlineData("sample-task-06")]
+    [InlineData("sample-task-08")]
+    public void TerminalCardButtonInvokesOpenDetail(string taskId)
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new ActionRecorder();
+            Control content = AvaloniaBoardViewAdapter.BuildContent(TerminalLaneView(), recorder.Actions);
+
+            // Act
+            Click(ByTag<Button>(content, "card:" + taskId));
+
+            // Assert
+            Assert.Equal([taskId], recorder.OpenDetailCalls);
+        });
+    }
+
+    // Test kind: collaboration test (headless layout).
+    [Fact]
+    public void EightColumnBoardFitsTheDefaultViewportWithoutHorizontalScroll()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            BoardView view = EightColumnView();
+            var window = new Window
+            {
+                Width = 1440,
+                Height = 900,
+                Content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions),
+            };
+
+            // Act
+            window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            // Assert
+            ScrollViewer scroll = ByTag<ScrollViewer>(window, "board-scroll");
+            Assert.True(
+                scroll.Extent.Width <= scroll.Viewport.Width,
+                $"eight columns need {scroll.Extent.Width} but default viewport is {scroll.Viewport.Width}");
+            Assert.Equal(ScrollBarVisibility.Auto, scroll.HorizontalScrollBarVisibility);
+            window.Close();
+        });
+    }
+
+    // Test kind: collaboration test (headless layout).
+    [Fact]
+    public void EightColumnBoardKeepsHorizontalScrollAtTheMinimumWindowWidth()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            BoardView view = EightColumnView();
+            var window = new Window
+            {
+                Width = 960,
+                Height = 600,
+                Content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions),
+            };
+
+            // Act
+            window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            // Assert
+            ScrollViewer scroll = ByTag<ScrollViewer>(window, "board-scroll");
+            Assert.True(
+                scroll.Extent.Width > scroll.Viewport.Width,
+                $"eight columns need {scroll.Extent.Width} but minimum viewport is {scroll.Viewport.Width}");
+            Assert.Equal(ScrollBarVisibility.Auto, scroll.HorizontalScrollBarVisibility);
+            window.Close();
         });
     }
 
@@ -1028,6 +1170,61 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             [
                 new BoardDetailSectionView("blocked", "BLOCKED", ["waiting on review"]),
                 new BoardDetailSectionView("acceptance", "Acceptance", ["Acceptance criteria"]),
+            ]));
+
+    private static BoardView TerminalLaneView() => new(
+        "Fleet board — demo",
+        "demo",
+        "summary",
+        "Read-only board snapshot · 2 cards in 8 columns",
+        "Sort: Last changed Desc ↓",
+        "Link sorts: on",
+        true,
+        string.Empty,
+        false,
+        null,
+        [
+            new BoardColumnView("doing", "DOING", 0, "Sort In progress", "Last changed", "Desc ↓", [new BoardSortOptionView("updated", "Last changed", true)], []),
+            new BoardColumnView("ready", "READY", 0, "Sort Ready", "Last changed", "Desc ↓", [new BoardSortOptionView("updated", "Last changed", true)], []),
+            new BoardColumnView("review", "REVIEW", 0, "Sort Review", "Last changed", "Desc ↓", [new BoardSortOptionView("updated", "Last changed", true)], []),
+            new BoardColumnView("blocked", "BLOCKED", 0, "Sort Blocked", "Last changed", "Desc ↓", [new BoardSortOptionView("updated", "Last changed", true)], []),
+            new BoardColumnView("backlog", "BACKLOG", 0, "Sort Backlog", "Last changed", "Desc ↓", [new BoardSortOptionView("updated", "Last changed", true)], []),
+            new BoardColumnView("done", "DONE", 0, "Sort Done", "Last changed", "Desc ↓", [new BoardSortOptionView("updated", "Last changed", true)], []),
+            new BoardColumnView(
+                "cancelled",
+                "CANCELLED",
+                1,
+                "Sort Cancelled",
+                "Last changed",
+                "Desc ↓",
+                [new BoardSortOptionView("updated", "Last changed", true)],
+                [new BoardCardView("sample-task-06", "Cancelled card", "S · standard · P10 · reviews 0/1", [], [])]),
+            new BoardColumnView(
+                "archived",
+                "ARCHIVED",
+                1,
+                "Sort Archived",
+                "Last changed",
+                "Desc ↓",
+                [new BoardSortOptionView("updated", "Last changed", true)],
+                [new BoardCardView("sample-task-08", "Archived card", "S · standard · P20 · reviews 0/1", [], [])]),
+        ],
+        null);
+
+    private static BoardView EightColumnView() => BoardViewBuilder.Build(
+        new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot("doing", "DOING", [HostCard("sample-task-01", "Doing task")]),
+                new BoardColumnSnapshot("ready", "READY", []),
+                new BoardColumnSnapshot("review", "REVIEW", []),
+                new BoardColumnSnapshot("blocked", "BLOCKED", []),
+                new BoardColumnSnapshot("backlog", "BACKLOG", []),
+                new BoardColumnSnapshot("done", "DONE", []),
+                new BoardColumnSnapshot("cancelled", "CANCELLED", []),
+                new BoardColumnSnapshot("archived", "ARCHIVED", []),
             ]));
 
     private static BoardView MinimalView() => new(

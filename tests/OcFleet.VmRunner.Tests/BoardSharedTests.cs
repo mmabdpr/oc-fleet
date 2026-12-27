@@ -20,7 +20,7 @@ public sealed class BoardSharedTests
 
         // Assert
         Assert.Equal("oc-fleet-demo", state.Board);
-        Assert.Equal(6, state.Columns);
+        Assert.Equal(8, state.Columns);
         Assert.Equal(10, state.Cards);
         Assert.Null(state.Filter);
         Assert.Null(state.Detail);
@@ -78,7 +78,7 @@ public sealed class BoardSharedTests
     public void ReadyPayloadNormalizedEvidenceMatchesReviewedShape()
     {
         // Arrange
-        const string expected = "{\"board\":\"oc-fleet-demo\",\"cards\":10,\"columns\":6,\"detail\":\"example-task-05\","
+        const string expected = "{\"board\":\"oc-fleet-demo\",\"cards\":10,\"columns\":8,\"detail\":\"example-task-05\","
             + "\"detailCards\":1,\"detailScreenshot\":\"board-prototype-detail.png\","
             + "\"screenshot\":\"board-prototype.png\",\"sync\":true}\n";
 
@@ -98,7 +98,7 @@ public sealed class BoardSharedTests
         ReadyExpectation payload = ReadyExpectation.DefaultPayload;
 
         // Assert
-        Assert.Equal(("oc-fleet-demo", 6, 10, true), (payload.Board, payload.Columns, payload.Cards, payload.Sync));
+        Assert.Equal(("oc-fleet-demo", 8, 10, true), (payload.Board, payload.Columns, payload.Cards, payload.Sync));
         Assert.Null(payload.Filter);
         Assert.Null(payload.Detail);
         Assert.Null(payload.ErrorContains);
@@ -389,6 +389,8 @@ public sealed class BoardSharedTests
     [InlineData("background", "background palette")]
     [InlineData("panel", "panel palette")]
     [InlineData("accent", "doing accent palette")]
+    [InlineData("cancelled-accent", "cancelled accent palette")]
+    [InlineData("archived-accent", "archived accent palette")]
     [InlineData("warning", "warning palette")]
     [InlineData("colors", "distinct colors")]
     public void PngValidatorRejectsMissingRequiredPalettes(string mode, string expected)
@@ -399,6 +401,8 @@ public sealed class BoardSharedTests
             "background" => BoardTestData.CreatePng(mutate: counts => counts[BoardColor(17, 19, 26)] = 0),
             "panel" => BoardTestData.CreatePng(mutate: counts => counts[BoardColor(26, 29, 39)] = 0),
             "accent" => BoardTestData.CreatePng(mutate: counts => counts[BoardColor(122, 162, 247)] = 0),
+            "cancelled-accent" => BoardTestData.CreatePng(mutate: counts => counts[BoardColor(209, 154, 102)] = 0),
+            "archived-accent" => BoardTestData.CreatePng(mutate: counts => counts[BoardColor(122, 129, 153)] = 0),
             "warning" => BoardTestData.CreatePng(mutate: counts => counts[BoardColor(224, 175, 104)] = 0),
             _ => BoardTestData.CreatePng(pins: 10),
         };
@@ -418,6 +422,8 @@ public sealed class BoardSharedTests
         var detailOnly = BoardTestData.CreatePng(detail: true, mutate: counts =>
         {
             counts[BoardColor(122, 162, 247)] = 0;
+            counts[BoardColor(209, 154, 102)] = 0;
+            counts[BoardColor(122, 129, 153)] = 0;
             counts[BoardColor(224, 175, 104)] = 0;
         });
 
@@ -852,9 +858,9 @@ public sealed class BoardSharedTests
             case "board-number": payload["board"] = 3; break;
             case "board-wrong": payload["board"] = "other"; break;
             case "missing-columns": payload.Remove("columns"); break;
-            case "columns-string": payload["columns"] = "6"; break;
-            case "columns-fraction": payload["columns"] = 6.5; break;
-            case "columns-wrong": payload["columns"] = 5; break;
+            case "columns-string": payload["columns"] = "8"; break;
+            case "columns-fraction": payload["columns"] = 8.5; break;
+            case "columns-wrong": payload["columns"] = 7; break;
         }
     }
 

@@ -69,16 +69,16 @@ internal sealed record ReadyExpectation(
     string? ErrorContains)
 {
     public static ReadyExpectation DefaultPayload { get; } =
-        new("oc-fleet-demo", 6, 10, null, null, true, null);
+        new("oc-fleet-demo", 8, 10, null, null, true, null);
 
     public static ReadyExpectation DetailPayload { get; } =
-        new("oc-fleet-demo", 6, 1, "example-task-05", "example-task-05", true, null);
+        new("oc-fleet-demo", 8, 1, "example-task-05", "example-task-05", true, null);
 
     public static ReadyExpectation Refreshed(int cards) =>
-        new("oc-fleet-demo", 6, cards, null, null, true, null);
+        new("oc-fleet-demo", 8, cards, null, null, true, null);
 
     public static ReadyExpectation MissingBoard(int cards) =>
-        new("oc-fleet-demo", 6, cards, null, null, true, "no fleet board");
+        new("oc-fleet-demo", 8, cards, null, null, true, "no fleet board");
 }
 
 internal static class ReadyPayload
@@ -129,7 +129,7 @@ internal static class ReadyPayload
 
     public static byte[] NormalizedEvidence() =>
         Encoding.UTF8.GetBytes(
-            "{\"board\":\"oc-fleet-demo\",\"cards\":10,\"columns\":6,\"detail\":\"example-task-05\","
+            "{\"board\":\"oc-fleet-demo\",\"cards\":10,\"columns\":8,\"detail\":\"example-task-05\","
             + "\"detailCards\":1,\"detailScreenshot\":\"board-prototype-detail.png\","
             + "\"screenshot\":\"board-prototype.png\",\"sync\":true}\n");
 
@@ -262,6 +262,8 @@ internal static class PngValidator
         (247, 118, 142, 100, "blocked accent"),
         (125, 207, 255, 100, "backlog accent"),
         (154, 165, 206, 100, "done accent"),
+        (209, 154, 102, 100, "cancelled accent"),
+        (122, 129, 153, 100, "archived accent"),
     ];
 
     private static readonly (int R, int G, int B, int Minimum, string Name)[] DetailAccents =

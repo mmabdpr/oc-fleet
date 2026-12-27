@@ -109,6 +109,7 @@ public sealed class BoardMeasureTests
         JsonElement root = report.RootElement;
         Assert.Equal("Release, framework-dependent native host", root.GetProperty("configuration").GetString());
         Assert.Equal(10, root.GetProperty("fixture").GetProperty("tasks").GetInt32());
+        Assert.Equal(8, root.GetProperty("fixture").GetProperty("columns").GetInt32());
         Assert.Equal(2, root.GetProperty("startup").GetProperty("runs").GetInt32());
         Assert.Equal(2, root.GetProperty("startup").GetProperty("samplesMs").GetArrayLength());
         Assert.Equal(15, root.GetProperty("idle").GetProperty("samples").GetInt32());

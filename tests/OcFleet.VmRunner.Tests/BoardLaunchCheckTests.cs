@@ -187,7 +187,7 @@ public sealed class BoardLaunchCheckTests
             var payload = new Dictionary<string, object?>
             {
                 ["board"] = "oc-fleet-demo",
-                ["columns"] = 6,
+                ["columns"] = 8,
                 ["cards"] = cards,
                 ["filter"] = detail ? "example-task-05" : null,
                 ["detail"] = detail ? "example-task-05" : null,

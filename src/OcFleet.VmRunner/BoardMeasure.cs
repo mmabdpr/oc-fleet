@@ -112,7 +112,7 @@ internal sealed class BoardMeasure(
                     RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(),
                     Environment.OSVersion.Version.ToString()),
                 "Release, framework-dependent native host",
-                new FixtureInfo(10, 6),
+                new FixtureInfo(10, 8),
                 startup,
                 idle,
                 active,
