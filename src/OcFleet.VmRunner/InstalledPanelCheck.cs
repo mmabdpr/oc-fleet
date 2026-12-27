@@ -1002,6 +1002,7 @@ internal sealed class InstalledPanelCheck(
         waiter.Sleep(TimeSpan.FromSeconds(2));
         Capture(drive, evidenceRoot, "00-desktop.png", WideWidth, WideHeight, log);
         StartSession(drive);
+        RenameSession(drive, log);
         string sessionTitle = ObserveSessionTitle(drive);
         log.Add($"session_title={sessionTitle}");
         OpenSettings(drive);
@@ -1241,6 +1242,76 @@ internal sealed class InstalledPanelCheck(
         waiter.Sleep(TimeSpan.FromSeconds(2));
     }
 
+    private void RenameSession(IDriveClient drive, List<string> log)
+    {
+        RunCommand(drive, log, "Rename session");
+        RenameScope scope = WaitForRenameScope(drive);
+        drive.Click(scope.Input);
+        waiter.Sleep(TimeSpan.FromMilliseconds(300));
+        drive.Press("a", ctrl: true);
+        drive.Type("Greeting");
+        waiter.Sleep(TimeSpan.FromMilliseconds(300));
+        drive.Click(scope.Save);
+        WaitForNodeGone(drive, node => node.Role == "dialog", "rename session dialog", out _);
+        waiter.Sleep(TimeSpan.FromMilliseconds(500));
+    }
+
+    private RenameScope WaitForRenameScope(IDriveClient drive)
+    {
+        for (var attempt = 0; attempt < WaitAttempts; attempt++)
+        {
+            UiSnapshot snapshot = drive.Snapshot();
+            if (FindRenameScope(snapshot) is { } scope)
+            {
+                return scope;
+            }
+
+            waiter.Sleep(TimeSpan.FromMilliseconds(500));
+        }
+
+        throw new InstalledPanelException(
+            $"rename session dialog with input and Save was not observed; visible nodes: {Describe(drive.Snapshot())}");
+    }
+
+    private static RenameScope? FindRenameScope(UiSnapshot snapshot)
+    {
+        Dictionary<string, UiNode> byId = IndexNodes(snapshot);
+        foreach (string dialogId in Dialogs(snapshot).Select(dialog => dialog.Id))
+        {
+            if (!dialogId.Contains("rename", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            UiNode? input = null;
+            UiNode? save = null;
+            foreach (UiNode node in snapshot.Nodes)
+            {
+                if (!IsWithin(node, dialogId, byId))
+                {
+                    continue;
+                }
+
+                if (node.Role == "textbox")
+                {
+                    input = node;
+                }
+
+                if (node.Role == "button" && node.Id.Contains("save", StringComparison.OrdinalIgnoreCase))
+                {
+                    save = node;
+                }
+            }
+
+            if (input is not null && save is not null)
+            {
+                return new RenameScope(input, save);
+            }
+        }
+
+        return null;
+    }
+
     private string ObserveSessionTitle(IDriveClient drive)
     {
         for (var attempt = 0; attempt < WaitAttempts; attempt++)
@@ -1392,6 +1463,8 @@ internal sealed class InstalledPanelCheck(
 
         Capture(drive, evidenceRoot, "08-board-horizontal.png", WideWidth, WideHeight, log);
     }
+
+    private sealed record RenameScope(UiNode Input, UiNode Save);
 
     private sealed record PopupScope(UiNode Action, UiNode Title);
 
@@ -2102,7 +2175,7 @@ internal sealed class InstalledPanelCheck(
     {
         ProcessResult result = process.Run(new ProcessRequest(
             "/bin/sh",
-            ["-c", $"kill -{signal} -- \"$1\"", "installed-panel", pid.ToString(CultureInfo.InvariantCulture)],
+            ["-c", "kill -s \"$1\" \"$2\"", "installed-panel", signal, pid.ToString(CultureInfo.InvariantCulture)],
             repoRoot,
             ProcessTimeouts.ProbeMilliseconds));
         if (result.Succeeded)

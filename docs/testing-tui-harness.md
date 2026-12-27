@@ -198,8 +198,12 @@ interface and requires a `ui` role handshake with the `opencode-rune` 2.6.1
 server, the required UI capabilities, and the image surface. In a disposable
 generic git workspace it verifies:
 
-1. Plugin consent (`Enable`) clears, and a composer prompt opens a routed session
-   whose selected session tab is observed before any panel check.
+1. Plugin consent (`Enable`) clears, and a composer prompt opens a session; the
+   harness then uses the Desktop command palette `Rename session` dialog to
+   save the deterministic title `Greeting` and observes the selected session
+   tab before any panel check. Model auto-titling and model availability are
+   not required, and a missing rename dialog, input, or Save button fails
+   closed.
 2. The default Desktop layout is observed as `Tabs` in Settings.
 3. A project with no fleet board shows the missing-board guidance naming
    `fleet_init` and offers Check again; submitting the `fleet_init` prompt
@@ -246,7 +250,8 @@ attestation fails, the guest proof is wrong, the server or Drive endpoint does
 not become ready or fails its handshake, required UI nodes or snapshots are
 missing, scroll or task overlay checks fail, `fleet_init` does not create the
 board, the installed engine rejects seeded tasks, required screenshots are
-missing or invalid, or teardown or evidence collection cannot be completed.
+missing or invalid, the rename dialog or selected route cannot be observed, or
+teardown or evidence collection cannot be completed.
 
 ## Coverage boundaries
 

@@ -396,12 +396,15 @@ directory and drives the built-in OpenCode Drive loopback WebSocket interface
 (handshake, snapshot/state observations, input, resize, and capture).
 The handshake must report role `ui`, server `opencode-rune` version 2.6.1, the
 required UI capabilities, and the image surface. In the generic workspace it
-verifies plugin consent, a routed session tab, default `Tabs` layout, missing
-board guidance naming `fleet_init`, board creation through the `fleet_init`
-tool, task seeding through the installed engine and refresh, populated columns,
-task detail overlay dismissal, vertical column and horizontal board scroll via
-card element positions, Settings selection of `Sidebar`, and the explicit popup
-and narrow popup behaviors. Every side case reads the selected session
+verifies plugin consent, opens a composer prompt to create a routed session,
+then uses the Desktop command palette `Rename session` dialog to save the
+deterministic title `Greeting` before observing the selected session tab; model
+auto-titling and model availability are never required. Default `Tabs` layout,
+missing board guidance naming `fleet_init`, board creation through the
+`fleet_init` tool, task seeding through the installed engine and refresh,
+populated columns, task detail overlay dismissal, vertical column and
+horizontal board scroll via card element positions, Settings selection of
+`Sidebar`, and the explicit popup and narrow popup behaviors. Every side case reads the selected session
 entry for its layout (selected `tab` for `Tabs`, selected non-tab sidebar entry
 for `Sidebar`) and accepts its action and Fleet board title only outside
 dialogs; the selected entry is a route proxy, not a URL. Popup cases read the
@@ -423,9 +426,10 @@ observed=sidebar layout=Sidebar route_source=selected-sidebar-entry route_before
 observed=sidebar-popup layout=Sidebar route_source=selected-sidebar-entry route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000
 ```
 
-If Drive exposes no selected session entry, no dialog ancestor for the popup
-action and title, or an unselected popup route title, the harness fails closed
-with a `failure=` line and visible nodes; there is no label-only fallback.
+If Drive exposes no selected session entry, no rename dialog input and Save
+button, no dialog ancestor for the popup action and title, or an unselected
+popup route title, the harness fails closed with a `failure=` line and visible
+nodes; there is no label-only fallback.
 
 It writes `run.log`, `app.log`, `server.log`, `opencode.log` (when present),
 and screenshots to `artifacts/installed-panel`, which the runner collects into
