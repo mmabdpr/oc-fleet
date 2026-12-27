@@ -1725,10 +1725,33 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const withSelectionConflicts = (projectRoot: string, view: JsonObject): JsonObject => {
-        const report = withOverrideReport(projectRoot, {}) as { conflicts?: unknown[] }
-        return Array.isArray(view.conflicts) && view.conflicts.length > 0
-            ? view
-            : { ...view, conflicts: report.conflicts ?? [] }
+        const report = withOverrideReport(projectRoot, {}) as {
+            conflicts?: Array<Record<string, unknown>>
+        }
+        const hostConflicts = report.conflicts ?? []
+        const engineConflicts = Array.isArray(view.conflicts) ? (view.conflicts as Array<Record<string, unknown>>) : []
+        const conflictKey = (entry: Record<string, unknown>, enclosingRole?: unknown): string =>
+            JSON.stringify([entry.role ?? enclosingRole ?? null, entry.source_path, entry.model, entry.error])
+        const merged: Array<Record<string, unknown>> = []
+        const seen = new Set<string>()
+        for (const entry of [...engineConflicts, ...hostConflicts]) {
+            const key = conflictKey(entry)
+            if (seen.has(key)) continue
+            seen.add(key)
+            merged.push(entry)
+        }
+        const roles = (view.roles as Array<Record<string, unknown>>).map((row) => {
+            const role = row.role as string
+            const existing = Array.isArray(row.conflicts) ? (row.conflicts as Array<Record<string, unknown>>) : []
+            const additions = hostConflicts.filter(
+                (entry) =>
+                    typeof entry.role === "string" &&
+                    entry.role === role &&
+                    !existing.some((current) => conflictKey(current, role) === conflictKey(entry)),
+            )
+            return additions.length === 0 ? row : { ...row, conflicts: [...existing, ...additions] }
+        })
+        return { ...view, conflicts: merged, roles }
     }
 
     // Applied routing drift is host state the engine cannot see. Only an

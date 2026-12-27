@@ -29,10 +29,17 @@ const VIEW: SettingsView = {
     needs_recovery: false,
 }
 
+const MENU_TITLE =
+    "Fleet settings\nGlobal override for primary (x/pin) in /user/opencode.jsonc is ignored; the fleet config wins."
+
 type Script = { selects?: unknown[]; prompts?: Array<string | undefined>; confirms?: Array<boolean | undefined> }
 
 function recordingApi(script: Script = {}) {
     const selects: Array<{ title: string; options: readonly SelectOption<unknown>[]; current?: unknown }> = []
+    const prompts: Array<{
+        title: string
+        options?: { description?: string; placeholder?: string; value?: string }
+    }> = []
     const toasts: Array<{ message: string; variant?: string }> = []
     const confirms: Array<{ title: string; message: string }> = []
     const calls: Array<{ method: string; params?: Record<string, unknown> }> = []
@@ -50,7 +57,8 @@ function recordingApi(script: Script = {}) {
             confirms.push({ title, message })
             return script.confirms?.[c++]
         },
-        async prompt() {
+        async prompt(title: string, options?: { description?: string; placeholder?: string; value?: string }) {
+            prompts.push({ title, options })
             return script.prompts?.[p++]
         },
         async select<T>(title: string, options: readonly SelectOption<T>[], current?: T) {
@@ -61,7 +69,7 @@ function recordingApi(script: Script = {}) {
             toasts.push({ message, variant })
         },
     }
-    return { api, selects, toasts, confirms, calls }
+    return { api, selects, prompts, toasts, confirms, calls }
 }
 
 function recordingPort(
@@ -324,18 +332,44 @@ test("a typed model reference is saved after the Other choice", async () => {
     assert.deepEqual(saves, [{ models: { worker: "p/typed" } }])
 })
 
-test("a dismissed typed model or model dropdown saves nothing", async () => {
+test("dismissing the model picker saves nothing", async () => {
     // Arrange
-    const { api } = recordingApi({
-        selects: ["role:worker", "__other__", "role:worker", undefined, undefined],
-        prompts: [undefined],
-    })
-    const { port, saves } = recordingPort()
+    const { api, selects } = recordingApi({ selects: ["role:worker", undefined, undefined] })
+    const { port, saves, events } = recordingPort()
 
     // Act
     await settingsMenu(api, port)
 
     // Assert
+    assert.deepEqual(
+        selects.map(({ title }) => title),
+        [MENU_TITLE, "Model for worker", MENU_TITLE],
+    )
+    assert.deepEqual(events, ["load", "load"])
+    assert.deepEqual(saves, [])
+})
+
+test("dismissing the Other model prompt saves nothing", async () => {
+    // Arrange
+    const { api, selects, prompts } = recordingApi({
+        selects: ["role:worker", "__other__", undefined],
+        prompts: [undefined],
+    })
+    const { port, saves, events } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(
+        selects.map(({ title }) => title),
+        [MENU_TITLE, "Model for worker", MENU_TITLE],
+    )
+    assert.deepEqual(
+        prompts.map(({ title }) => title),
+        ["Model for worker"],
+    )
+    assert.deepEqual(events, ["load", "load"])
     assert.deepEqual(saves, [])
 })
 
@@ -377,17 +411,59 @@ test("a role without an effort pin offers only effort levels and preselects noth
     assert.deepEqual(saves, [{ efforts: { architect: "low" } }])
 })
 
-test("dismissed effort or field dropdowns save nothing", async () => {
+test("dismissing the effort picker saves nothing", async () => {
     // Arrange
-    const { api } = recordingApi({
-        selects: ["role:primary", "effort", undefined, "role:primary", undefined, "role:unknown", undefined],
+    const { api, selects, prompts } = recordingApi({
+        selects: ["role:primary", "effort", undefined, undefined],
     })
-    const { port, saves } = recordingPort()
+    const { port, saves, events } = recordingPort()
 
     // Act
     await settingsMenu(api, port)
 
     // Assert
+    assert.deepEqual(
+        selects.map(({ title }) => title),
+        [MENU_TITLE, "Change", "Effort for primary", MENU_TITLE],
+    )
+    assert.deepEqual(prompts, [])
+    assert.deepEqual(events, ["load", "load"])
+    assert.deepEqual(saves, [])
+})
+
+test("dismissing the Change picker saves nothing", async () => {
+    // Arrange
+    const { api, selects, prompts } = recordingApi({ selects: ["role:primary", undefined, undefined] })
+    const { port, saves, events } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(
+        selects.map(({ title }) => title),
+        [MENU_TITLE, "Change", MENU_TITLE],
+    )
+    assert.deepEqual(prompts, [])
+    assert.deepEqual(events, ["load", "load"])
+    assert.deepEqual(saves, [])
+})
+
+test("an unknown role input opens no editor and saves nothing", async () => {
+    // Arrange
+    const { api, selects, prompts } = recordingApi({ selects: ["role:unknown", undefined] })
+    const { port, saves, events } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(
+        selects.map(({ title }) => title),
+        [MENU_TITLE, MENU_TITLE],
+    )
+    assert.deepEqual(prompts, [])
+    assert.deepEqual(events, ["load", "load"])
     assert.deepEqual(saves, [])
 })
 

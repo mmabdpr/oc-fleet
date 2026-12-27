@@ -5165,35 +5165,129 @@ test("fleet_model_selections never writes host state or the engine config", asyn
     }
 })
 
-test("fleet_model_selections reports a global override conflict with its source file", async () => {
+test("fleet_model_selections reports host-only override conflicts with row markers", async () => {
     // Arrange
     const h = await harness({ config: ROUTED_CONFIG, overrides: { overrides: [SELECTIONS_PIN], unreadable: [] } })
     try {
         h.setEngine("model_selections", () => SELECTIONS_VIEW)
+        const hostConflict = { role: "worker", source_path: "/user/opencode.jsonc", model: "other/pinned" }
 
         // Act
         const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
 
         // Assert
-        const view = JSON.parse(result.content) as { conflicts: Array<{ source_path: string }> }
-        assert.equal(view.conflicts[0].source_path, "/user/opencode.jsonc")
+        assert.deepEqual(JSON.parse(result.content), {
+            roles: [{ role: "worker", conflicts: [hostConflict] }],
+            conflicts: [hostConflict],
+            effort_levels: ["low"],
+            needs_recovery: false,
+        })
+        assert.deepEqual(selectionCalls(h), [{ method: "model_selections", params: {}, root: ROOT }])
     } finally {
         h.runCleanup()
     }
 })
 
-test("fleet_model_selections keeps the engine conflicts when it reports any", async () => {
+test("fleet_model_selections merges mixed engine and host diagnostics without replacing engine values", async () => {
     // Arrange
-    const h = await harness({ config: ROUTED_CONFIG, overrides: { overrides: [SELECTIONS_PIN], unreadable: [] } })
+    const engineWorkerConflict = {
+        role: "worker",
+        source_path: "/user/opencode.jsonc",
+        model: "other/engine-only",
+    }
+    const engineVerifierConflict = {
+        role: "verifier",
+        source_path: "/shared/opencode.jsonc",
+        model: "other/shared-pin",
+    }
+    const hostSharedPin = {
+        role: "verifier" as const,
+        model: "other/shared-pin",
+        sourcePath: "/shared/opencode.jsonc",
+    }
+    const hostOnlyPin = { role: "scout" as const, model: "other/host-only", sourcePath: "/user/opencode.jsonc" }
+    const hostScoutConflict = {
+        role: "scout",
+        source_path: "/user/opencode.jsonc",
+        model: "other/host-only",
+    }
+    const hostReadError = { source_path: "/broken/opencode.jsonc", error: "permission denied" }
+    const engineView = {
+        roles: [
+            {
+                role: "worker",
+                model: "provider-x/worker-model",
+                effort: null,
+                source: "repo_config",
+                conflicts: [{ source_path: "/user/opencode.jsonc", model: "other/engine-only" }],
+            },
+            {
+                role: "verifier",
+                model: "provider-x/verifier-model",
+                effort: null,
+                source: "repo_config",
+                conflicts: [{ source_path: "/shared/opencode.jsonc", model: "other/shared-pin" }],
+            },
+            {
+                role: "scout",
+                model: "provider-x/scout-model",
+                effort: null,
+                source: "repo_config",
+                conflicts: [],
+            },
+            {
+                role: "fleet",
+                model: "provider-x/fleet-model",
+                effort: null,
+                source: "repo_config",
+                conflicts: [],
+            },
+            {
+                role: "architect",
+                model: "provider-x/architect-model",
+                effort: "high",
+                source: "repo_config",
+                conflicts: [],
+            },
+        ],
+        conflicts: [engineWorkerConflict, engineVerifierConflict],
+        effort_levels: ["low", "high"],
+        needs_recovery: true,
+        recovery_hint: "engine recovery hint",
+    }
+    const h = await harness({
+        config: ROUTED_CONFIG,
+        overrides: {
+            overrides: [hostSharedPin, hostOnlyPin],
+            unreadable: [{ sourcePath: hostReadError.source_path, error: hostReadError.error }],
+        },
+    })
     try {
-        const engineConflict = { role: "scout", source_path: "/engine/file.json" }
-        h.setEngine("model_selections", () => ({ ...SELECTIONS_VIEW, conflicts: [engineConflict] }))
+        h.setEngine("model_selections", () => engineView)
 
         // Act
         const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
 
         // Assert
-        assert.deepEqual((JSON.parse(result.content) as { conflicts: unknown }).conflicts, [engineConflict])
+        const view = JSON.parse(result.content) as typeof engineView & {
+            roles: Array<{ role: string; conflicts: unknown[] }>
+        }
+        assert.deepEqual(view, {
+            ...engineView,
+            roles: [
+                engineView.roles[0],
+                engineView.roles[1],
+                { ...engineView.roles[2], conflicts: [hostScoutConflict] },
+                engineView.roles[3],
+                engineView.roles[4],
+            ],
+            conflicts: [engineWorkerConflict, engineVerifierConflict, hostScoutConflict, hostReadError],
+        })
+        assert.deepEqual(
+            view.roles.filter((row) => row.conflicts.length > 0).map((row) => row.role),
+            ["worker", "verifier", "scout"],
+        )
+        assert.deepEqual(selectionCalls(h), [{ method: "model_selections", params: {}, root: ROOT }])
     } finally {
         h.runCleanup()
     }
@@ -5228,6 +5322,93 @@ test("fleet_set_model_selections is a pass-through that replaces any caller loop
         ])
         assert.equal((JSON.parse(result.content) as { needs_recovery: boolean }).needs_recovery, true)
         assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_set_model_selections enriches a successful save reply with merged diagnostics and markers", async () => {
+    // Arrange
+    const engineConflict = { role: "worker", source_path: "/engine/save.jsonc", model: "other/engine-save" }
+    const hostOnlyConflict = { role: "scout", source_path: "/host/save.jsonc", model: "other/host-save" }
+    const hostReadError = { source_path: "/broken/opencode.jsonc", error: "permission denied" }
+    const savedView = {
+        roles: [
+            {
+                role: "worker",
+                model: "provider-x/worker-updated",
+                effort: null,
+                source: "repo_config",
+                conflicts: [{ source_path: "/engine/save.jsonc", model: "other/engine-save" }],
+            },
+            {
+                role: "scout",
+                model: "provider-x/scout-model",
+                effort: null,
+                source: "repo_config",
+                conflicts: [],
+            },
+            {
+                role: "fleet",
+                model: "provider-x/fleet-model",
+                effort: null,
+                source: "repo_config",
+                conflicts: [],
+            },
+        ],
+        conflicts: [engineConflict],
+        effort_levels: ["low", "high"],
+        needs_recovery: true,
+        recovery_hint: "engine save hint",
+    }
+    const h = await harness({
+        config: ROUTED_CONFIG,
+        overrides: {
+            overrides: [
+                { role: "worker", model: "other/engine-save", sourcePath: "/engine/save.jsonc" },
+                { role: "scout", model: "other/host-save", sourcePath: "/host/save.jsonc" },
+            ],
+            unreadable: [{ sourcePath: hostReadError.source_path, error: hostReadError.error }],
+        },
+    })
+    try {
+        liveLoop(h, STALE_LOOP_MODEL)
+        h.setEngine("set_model_selections", () => savedView)
+        const setsBefore = h.storage.sets.length
+
+        // Act
+        const result = await h.tool("fleet_set_model_selections").execute(
+            {
+                models: { worker: "provider-x/worker-updated" },
+                efforts: { primary: "low" },
+                loop_model: "caller/stale",
+            },
+            { sessionID: PARENT },
+        )
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), {
+            ...savedView,
+            roles: [savedView.roles[0], { ...savedView.roles[1], conflicts: [hostOnlyConflict] }, savedView.roles[2]],
+            conflicts: [engineConflict, hostOnlyConflict, hostReadError],
+        })
+        assert.deepEqual(selectionCalls(h), [
+            {
+                method: "set_model_selections",
+                params: {
+                    models: { worker: "provider-x/worker-updated" },
+                    efforts: { primary: "low" },
+                    loop_model: "provider-x/old-loop-model",
+                },
+                root: ROOT,
+            },
+        ])
+        assert.equal(h.storage.sets.length, setsBefore)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "model_recover" || call.method === "loop_restart"),
+            false,
+        )
     } finally {
         h.runCleanup()
     }

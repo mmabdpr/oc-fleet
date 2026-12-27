@@ -130,7 +130,7 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `/fleet restart-loop` footer hint appears in the popup, Inbox, narrow, loading,
   and error frames. A real-terminal interaction case clicks `[ restart loop ]`
   and asserts both the rendered running-loop state and the persisted fresh loop
-  session.
+  session. The 150x45 TUI help test checks both lines of the closing mouse hint, which previously fell off-screen.
 - Settings view: the fleet command menu opens Settings in the side, popup, and
   narrow-popup layouts for the GUI (`gui-settings-side`, `gui-settings-popup`,
   `gui-settings-popup-narrow`) and the panel, popup, and narrow-popup views for
