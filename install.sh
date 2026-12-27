@@ -188,6 +188,19 @@ verify_gui_package() {
     const { createRequire } = require("node:module")
     const root = process.argv[1]
     const gui = path.join(root, "gui")
+    const allowedTopLevel = new Set([
+      "package.json",
+      "package-lock.json",
+      "boundary-manifest.json",
+      "src",
+      "gui",
+      "node_modules",
+    ])
+    for (const name of fs.readdirSync(root)) {
+      if (!allowedTopLevel.has(name)) {
+        throw new Error(`plugin package at ${root} contains unexpected top-level entry ${name}`)
+      }
+    }
     const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
     const expected = path.join(gui, "plugin.toml")
     if (!manifest.exports || manifest.exports["./gui-experimental"] !== "./gui/plugin.toml") {

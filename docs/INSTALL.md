@@ -199,11 +199,13 @@ checkout you built from:
 ```
 
 `--verify` is read-only. It checks the installed Psychoscript GUI package,
-compares the installed plugin metadata, boundary manifest, `src/`, and
-zero-build `gui/` files with the checkout, confirms the installed release
-archive exists, and compares the installed engine with `artifacts/engine` when
-that build output is present. When `artifacts/engine` is absent it prints a
-note that engine comparison was skipped. It exits non-zero with a reinstall
+rejects unexpected top-level entries in the installed plugin folder (such as a
+leftover duplicate runtime directory), compares the installed plugin metadata,
+boundary manifest, `src/`, and zero-build `gui/` files with the checkout,
+confirms the installed release archive exists, and compares the installed
+engine with `artifacts/engine` when that build output is present. When
+`artifacts/engine` is absent it prints a note that engine comparison was
+skipped. It exits non-zero with a reinstall
 hint when the installed plugin package, files, archive, or engine are stale or
 incomplete, so an older GUI or engine cannot silently keep running after a fix
 lands. It requires Node.js plus the standard `diff` and `cmp` utilities; it

@@ -1686,6 +1686,7 @@ function createRenamedEntryGuiPackage(): TempPackageFixture {
     writeFileSync(
         join(guiDir, "plugin.toml"),
         [
+            "# Fixture manifest with a differently named entry",
             'id = "oc-fleet-fixture"',
             'name = "Fleet Fixture"',
             'version = "0.0.0"',
@@ -1700,6 +1701,23 @@ function createRenamedEntryGuiPackage(): TempPackageFixture {
         join(fixture.root, "package.json"),
         JSON.stringify({
             name: "oc-fleet-fixture-gui",
+            version: "0.0.0",
+            exports: { "./gui-experimental": "./gui/plugin.toml" },
+        }),
+    )
+    return fixture
+}
+
+function createManifestGuiPackage(packageName: string, manifest: string): TempPackageFixture {
+    const fixture = createTempPackageFixture()
+    const guiDir = join(fixture.root, "gui")
+    mkdirSync(guiDir)
+    writeFileSync(join(guiDir, "plugin.toml"), manifest)
+    writeFileSync(join(guiDir, "init.js"), "module.exports = {}\n")
+    writeFileSync(
+        join(fixture.root, "package.json"),
+        JSON.stringify({
+            name: packageName,
             version: "0.0.0",
             exports: { "./gui-experimental": "./gui/plugin.toml" },
         }),
@@ -1984,6 +2002,88 @@ describe("Desktop GUI plugin host server", () => {
 
         // Assert
         expect(String(failure)).toContain("entry missing.js is missing")
+    })
+
+    it("fails closed when the GUI manifest repeats a top-level key", async () => {
+        // Arrange
+        const fixture = createManifestGuiPackage(
+            "oc-fleet-fixture-duplicate-entry",
+            'id = "oc-fleet-fixture"\nentry = "init.js"\nentry = "init.js"\n',
+        )
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("has a duplicate key entry")
+    })
+
+    it("fails closed when the GUI manifest contains an invalid TOML line", async () => {
+        // Arrange
+        const fixture = createManifestGuiPackage(
+            "oc-fleet-fixture-invalid-line",
+            'entry = "init.js"\nnot a TOML assignment\n',
+        )
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("has an invalid line")
+    })
+
+    it("fails closed when the GUI manifest contains an invalid TOML value", async () => {
+        // Arrange
+        const fixture = createManifestGuiPackage("oc-fleet-fixture-invalid-value", "entry = init.js\n")
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("has an invalid value for entry")
+    })
+
+    it("fails closed when the GUI manifest entry is not a string", async () => {
+        // Arrange
+        const fixture = createManifestGuiPackage("oc-fleet-fixture-non-string-entry", "entry = 42\n")
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("has an invalid entry 42")
     })
 
     it("serves deterministic board RPC responses", async () => {

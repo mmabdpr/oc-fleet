@@ -39,6 +39,33 @@ type PackageMetadata = {
 }
 
 /**
+ * Strictly parses the top-level TOML key/value manifest a Psychoscript GUI
+ * package declares. Duplicate keys, unsupported lines, and invalid values fail
+ * closed before an entry can be resolved, matching the Desktop host contract.
+ */
+export function parsePluginManifest(source: string, manifestPath: string): Record<string, unknown> {
+    const values: Record<string, unknown> = {}
+    for (const line of source.split(/\r?\n/)) {
+        const trimmed = line.trim()
+        if (trimmed.length === 0 || trimmed.startsWith("#")) continue
+        const match = /^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.+)$/.exec(trimmed)
+        if (!match) {
+            throw new Error(`plugin manifest ${manifestPath} has an invalid line: ${line}`)
+        }
+        const key = match[1]
+        if (Object.hasOwn(values, key)) {
+            throw new Error(`plugin manifest ${manifestPath} has a duplicate key ${key}`)
+        }
+        try {
+            values[key] = JSON.parse(match[2])
+        } catch (error) {
+            throw new Error(`plugin manifest ${manifestPath} has an invalid value for ${key}`, { cause: error })
+        }
+    }
+    return values
+}
+
+/**
  * Resolves the package's single GUI export and manifest entry once so the
  * server, browser fixture, and package smoke test all load the same runtime.
  */
@@ -57,14 +84,14 @@ export async function resolvePluginGui(packageRoot: string = pluginRoot): Promis
     if (!manifestPath.endsWith(".toml")) {
         throw new Error(`package ${metadata.name} export ./gui-experimental must resolve to a plugin.toml manifest`)
     }
-    const manifest = await readFile(manifestPath, "utf8")
-    const entryMatch = /^\s*entry\s*=\s*"([^"]*)"\s*$/m.exec(manifest)
-    if (!entryMatch) {
+    const manifest = parsePluginManifest(await readFile(manifestPath, "utf8"), manifestPath)
+    const entry = manifest.entry
+    if (entry === undefined) {
         throw new Error(`plugin manifest ${manifestPath} has no entry`)
     }
-    const entry = entryMatch[1]
-    if (!entry || !/^[A-Za-z0-9][A-Za-z0-9_.-]*\.js$/.test(entry)) {
-        throw new Error(`plugin manifest ${manifestPath} has an invalid entry ${entry}`)
+    if (typeof entry !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]*\.js$/.test(entry)) {
+        const entryLabel = typeof entry === "string" ? entry : JSON.stringify(entry)
+        throw new Error(`plugin manifest ${manifestPath} has an invalid entry ${String(entryLabel)}`)
     }
     const guiDir = dirname(manifestPath)
     const modules = (await readdir(guiDir)).filter((name) => name.endsWith(".js")).sort()
