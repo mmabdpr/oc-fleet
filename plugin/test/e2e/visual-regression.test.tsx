@@ -102,6 +102,24 @@ async function expectTuiBaseline(scenario: string, frame: string, options: TuiCa
     expect(diffTuiBaseline(expected, normalized)).toEqual([])
 }
 
+async function recordTuiArtifact(scenario: string, frame: string, options: TuiCaptureOptions): Promise<void> {
+    const normalized = normalizeTuiFrame(frame)
+    const svg = renderTerminalFrameSvg(frame, options)
+    await writeFileEnsured(join(artifactsDir, "tui", `${scenario}.txt`), `${normalized}\n`)
+    await writeFileEnsured(join(artifactsDir, "screenshots", "tui", `${scenario}.svg`), svg)
+    expect(analyzeTuiLayout(frame, tuiAnalysisOptions(options))).toEqual([])
+}
+
+async function clickTuiText(host: Awaited<ReturnType<typeof launchTuiHost>>, needle: string): Promise<void> {
+    await host.sync()
+    const point = host.findText(needle)
+    if (!point) throw new Error(`missing "${needle}" in the rendered TUI.\n${host.text()}`)
+    host.press(point)
+    await host.sync()
+    host.release(point)
+    await host.sync()
+}
+
 async function expectDesignTokens(tokens: DesignTokenBaseline): Promise<void> {
     const serialized = `${JSON.stringify(tokens, null, 2)}\n`
     await writeFileEnsured(join(artifactsDir, "gui", "design-tokens.json"), serialized)
@@ -1190,6 +1208,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             // Assert
             expect(frame).toContain("architect: p/b-model · effort high · override")
             expect(frame).toContain("Model differs")
+            expect(frame).not.toContain("[ host route: home ]")
             await expectTuiBaseline("tui-settings-panel", frame, options)
         },
         TEST_TIMEOUT_MS,
@@ -1219,7 +1238,109 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             // Assert
             expect(frame).toContain("architect: p/b-model · effort high · override")
             expect(frame).toContain("Model differs")
+            expect(frame).not.toContain("[ host route: home ]")
             await expectTuiBaseline("tui-settings-popup", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the Inbox home-route settings menu as VM text and SVG artifacts without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "popup",
+                overlay: true,
+                action: "inbox",
+                command: "settings",
+            }
+
+            // Act
+            const frame = await captureTui(options, [
+                "[ host route: home ]",
+                "[ host panel: fullscreen ]",
+                "Fleet settings",
+                "Model differs",
+                "Restart Fleet loop",
+                "· override",
+            ])
+
+            // Assert
+            expect(frame).toContain("[ host route: home ]")
+            expect(frame).toContain("fleet: p/a-model")
+            expect(frame).toContain("architect: p/b-model · effort high · override")
+            expect(frame).toContain("primary: p/b-model · effort medium")
+            expect(frame).not.toContain("Default")
+            await recordTuiArtifact("tui-settings-inbox", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the Inbox home-route effort picker as VM text and SVG artifacts without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "popup",
+                overlay: true,
+                action: "inbox",
+                command: "settings",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["[ host route: home ]", "Fleet settings"], async (host) => {
+                await clickTuiText(host, "primary: p/b-model · effort medium")
+                await host.waitForText("Change")
+                await clickTuiText(host, "Effort")
+                await host.waitForText("Effort for primary")
+            })
+
+            // Assert
+            expect(frame).toContain("[ host route: home ]")
+            expect(frame).toContain("Effort for primary")
+            expect(frame).toContain("low")
+            expect(frame).toContain("medium")
+            expect(frame).toContain("high")
+            expect(frame).not.toContain("Default")
+            await recordTuiArtifact("tui-settings-inbox-effort", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the Inbox home-route model picker as VM text and SVG artifacts without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "popup",
+                overlay: true,
+                action: "inbox",
+                command: "settings",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["[ host route: home ]", "Fleet settings"], async (host) => {
+                await clickTuiText(host, "primary: p/b-model · effort medium")
+                await host.waitForText("Change")
+                await clickTuiText(host, "Model")
+                await host.waitForText("Model for primary")
+            })
+
+            // Assert
+            expect(frame).toContain("[ host route: home ]")
+            expect(frame).toContain("Model for primary")
+            expect(frame).toContain("p/a-model")
+            expect(frame).toContain("p/b-model")
+            expect(frame).toContain("p/c-model")
+            expect(frame).toContain("Other model…")
+            expect(frame).not.toContain("Default")
+            await recordTuiArtifact("tui-settings-inbox-model", frame, options)
         },
         TEST_TIMEOUT_MS,
     )
