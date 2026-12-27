@@ -58,10 +58,10 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
         Assert.Equal(Path.GetFileName(temp.Root), snapshot.Subject);
         Assert.Contains(" · Ready 1 · Review 0 · Blocked 1 · Done 0 (0 unmerged)", snapshot.Summary, StringComparison.Ordinal);
         Assert.Equal(
-            ["doing", "ready", "review", "blocked", "backlog", "done"],
+            ["doing", "ready", "review", "blocked", "backlog", "done", "cancelled", "archived"],
             snapshot.Columns.Select(column => column.Key));
         Assert.Equal(
-            ["DOING", "READY", "REVIEW", "BLOCKED", "BACKLOG", "DONE"],
+            ["DOING", "READY", "REVIEW", "BLOCKED", "BACKLOG", "DONE", "CANCELLED", "ARCHIVED"],
             snapshot.Columns.Select(column => column.Label));
 
         BoardCardSnapshot readyCard = Assert.Single(snapshot.Columns[1].Cards);
@@ -111,6 +111,185 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
         Assert.Equal(
             before,
             board.ListTasks().Select(task => (task.Id, task.Title, task.Status)).ToArray());
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void ReadRoutesTerminalTasksToCancelledAndArchivedLanesWithoutChangingActiveCounts()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        FleetBoard board = temp.Open();
+        _ = board.AddTask(new AddTaskRequest
+        {
+            Title = "Active ready task",
+            Acceptance = "Still active work.",
+            Ready = true,
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            Priority = 10,
+        });
+        FleetTask cancelled = board.AddTask(new AddTaskRequest
+        {
+            Title = "Cancelled task",
+            Acceptance = "Unarchived cancellation.",
+            Size = TaskSize.Xs,
+            Risk = TaskRisk.Trivial,
+            Priority = 20,
+        });
+        _ = board.CancelTask(cancelled.Id, "superseded");
+        FleetTask archivedCancelled = board.AddTask(new AddTaskRequest
+        {
+            Title = "Archived cancellation",
+            Acceptance = "Archived cancellation.",
+            Size = TaskSize.Xs,
+            Risk = TaskRisk.Trivial,
+            Priority = 30,
+        });
+        _ = board.CancelTask(archivedCancelled.Id, "obsolete");
+        _ = board.ArchiveTask(archivedCancelled.Id, "cleanup");
+        FleetTask archivedDone = board.AddTask(new AddTaskRequest
+        {
+            Title = "Archived done task",
+            Acceptance = "Integrated work archived after done.",
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            Priority = 40,
+        });
+        var store = new SqliteBoardStore(temp.Root);
+        using (FleetDbContext database = store.Create())
+        {
+            TaskEntity entity = database.Tasks.Single(item => item.Id == archivedDone.Id);
+            entity.Status = TaskStatus.Done;
+            entity.CompletedAt = "2026-01-01T11:00:00Z";
+            entity.IntegratedAt = "2026-01-01T11:15:00Z";
+            database.SaveChanges();
+        }
+
+        _ = board.ArchiveTask(archivedDone.Id, "cleanup");
+        var adapter = new BoardQuerySnapshotReadAdapter(
+            new BoardQueryHandler(new FleetBoardReadAdapter(board)));
+
+        // Act
+        BoardSnapshot snapshot = adapter.Read();
+
+        // Assert
+        Assert.Equal(
+            ["doing", "ready", "review", "blocked", "backlog", "done", "cancelled", "archived"],
+            snapshot.Columns.Select(column => column.Key));
+        Assert.Equal(
+            ["DOING", "READY", "REVIEW", "BLOCKED", "BACKLOG", "DONE", "CANCELLED", "ARCHIVED"],
+            snapshot.Columns.Select(column => column.Label));
+        Assert.Equal(
+            [0, 1, 0, 0, 0, 0, 1, 2],
+            snapshot.Columns.Select(column => column.Cards.Count));
+        Assert.Contains(
+            "Ready 1 · Review 0 · Blocked 0 · Done 0 (0 unmerged)",
+            snapshot.Summary,
+            StringComparison.Ordinal);
+        Assert.Equal([cancelled.Id], snapshot.Columns[6].Cards.Select(card => card.Id));
+        Assert.Equal(
+            new[] { archivedCancelled.Id, archivedDone.Id }.Order(StringComparer.Ordinal),
+            snapshot.Columns[7].Cards.Select(card => card.Id).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(
+            snapshot.Columns.Take(6).SelectMany(column => column.Cards),
+            card => card.Id == archivedCancelled.Id || card.Id == archivedDone.Id);
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void ReadWithArchivedAndCancelledTasksLeavesTheRealSqliteBoardFilesByteIdentical()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        FleetBoard board = temp.Open();
+        FleetTask cancelled = board.AddTask(new AddTaskRequest
+        {
+            Title = "Read-only cancellation",
+            Size = TaskSize.Xs,
+        });
+        _ = board.CancelTask(cancelled.Id, "obsolete");
+        FleetTask archived = board.AddTask(new AddTaskRequest
+        {
+            Title = "Read-only archived task",
+            Size = TaskSize.Xs,
+        });
+        _ = board.CancelTask(archived.Id, "superseded");
+        _ = board.ArchiveTask(archived.Id, "cleanup");
+        var adapter = new BoardQuerySnapshotReadAdapter(
+            new BoardQueryHandler(new FleetBoardReadAdapter(board)));
+        var before = temp.Snapshot();
+
+        // Act
+        BoardSnapshot snapshot = adapter.Read();
+
+        // Assert
+        Assert.Equal(cancelled.Id, Assert.Single(snapshot.Columns[6].Cards).Id);
+        Assert.Equal(archived.Id, Assert.Single(snapshot.Columns[7].Cards).Id);
+        Assert.Equal(before, temp.Snapshot());
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void DetailAdapterReadsUnarchivedCancellationWithStoredStatusHistoryAndNoWrites()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        FleetBoard board = temp.Open();
+        FleetTask task = board.AddTask(new AddTaskRequest
+        {
+            Title = "Cancelled detail task",
+            Acceptance = "Detail keeps stored status.",
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            Priority = 10,
+        });
+        _ = board.CancelTask(task.Id, "no longer needed");
+        var adapter = new BoardQueryDetailReadAdapter(
+            new BoardQueryHandler(new FleetBoardReadAdapter(board)));
+        var before = temp.Snapshot();
+
+        // Act
+        BoardTaskDetailSnapshot detail = adapter.Read(task.Id);
+
+        // Assert
+        Assert.Equal(task.Id, detail.Id);
+        Assert.Equal("cancelled", detail.Status);
+        Assert.Equal("no longer needed", detail.BlockedReason);
+        Assert.Contains(detail.Activity, activity => activity.Kind == "cancelled");
+        Assert.Equal(before, temp.Snapshot());
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void DetailAdapterReadsArchivedCancellationWithStoredStatusHistoryAndNoWrites()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        FleetBoard board = temp.Open();
+        FleetTask task = board.AddTask(new AddTaskRequest
+        {
+            Title = "Archived detail task",
+            Acceptance = "Detail keeps stored status.",
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            Priority = 10,
+        });
+        _ = board.CancelTask(task.Id, "obsolete");
+        _ = board.ArchiveTask(task.Id, "cleanup");
+        var adapter = new BoardQueryDetailReadAdapter(
+            new BoardQueryHandler(new FleetBoardReadAdapter(board)));
+        var before = temp.Snapshot();
+
+        // Act
+        BoardTaskDetailSnapshot detail = adapter.Read(task.Id);
+
+        // Assert
+        Assert.Equal(task.Id, detail.Id);
+        Assert.Equal("cancelled", detail.Status);
+        Assert.Contains(detail.Activity, activity => activity.Kind == "cancelled");
+        Assert.Contains(detail.Activity, activity => activity.Kind == "archived");
+        Assert.Equal(before, temp.Snapshot());
     }
 
     // Test kind: contract test.

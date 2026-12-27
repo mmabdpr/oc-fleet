@@ -295,7 +295,7 @@ internal static class AvaloniaBoardViewAdapter
 
         return new Border
         {
-            Width = 212,
+            Width = 160,
             VerticalAlignment = VerticalAlignment.Top,
             Background = Panel,
             BorderBrush = Line,
@@ -484,6 +484,8 @@ internal static class AvaloniaBoardViewAdapter
         "blocked" => Danger,
         "backlog" => Brush.Parse("#7DCFFF"),
         "done" => Brush.Parse("#9AA5CE"),
+        "cancelled" => Brush.Parse("#D19A66"),
+        "archived" => Brush.Parse("#7A8199"),
         _ => Muted,
     };
 }

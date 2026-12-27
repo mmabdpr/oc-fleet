@@ -11,14 +11,16 @@ namespace BoardPrototype.Core;
 /// </summary>
 public static class BoardProjection
 {
-    private static readonly (TaskStatus Status, string Label)[] ColumnOrder =
+    private static readonly (string Key, string Label)[] ColumnOrder =
     [
-        (TaskStatus.Doing, "DOING"),
-        (TaskStatus.Ready, "READY"),
-        (TaskStatus.Review, "REVIEW"),
-        (TaskStatus.Blocked, "BLOCKED"),
-        (TaskStatus.Backlog, "BACKLOG"),
-        (TaskStatus.Done, "DONE"),
+        ("doing", "DOING"),
+        ("ready", "READY"),
+        ("review", "REVIEW"),
+        ("blocked", "BLOCKED"),
+        ("backlog", "BACKLOG"),
+        ("done", "DONE"),
+        ("cancelled", "CANCELLED"),
+        ("archived", "ARCHIVED"),
     ];
 
     public static BoardSnapshot Create(BoardStatus status, IReadOnlyList<FleetTask> tasks)
@@ -28,11 +30,11 @@ public static class BoardProjection
 
         BoardColumnSnapshot[] columns = ColumnOrder
             .Select(column => new BoardColumnSnapshot(
-                column.Status.ToDb(),
+                column.Key,
                 column.Label,
                 tasks
-                    .Where(task => task.Status == column.Status)
-                    .Select(task => Card(task, column.Status))
+                    .Where(task => string.Equals(LaneKey(task), column.Key, StringComparison.Ordinal))
+                    .Select(Card)
                     .ToArray()))
             .ToArray();
 
@@ -61,7 +63,10 @@ public static class BoardProjection
         return string.IsNullOrWhiteSpace(name) ? root : name;
     }
 
-    private static BoardCardSnapshot Card(FleetTask task, TaskStatus columnStatus) =>
+    private static string LaneKey(FleetTask task) =>
+        !string.IsNullOrWhiteSpace(task.ArchivedAt) ? "archived" : task.Status.ToDb();
+
+    private static BoardCardSnapshot Card(FleetTask task) =>
         new(
             task.Id,
             task.Title,
@@ -71,9 +76,9 @@ public static class BoardProjection
             task.Approvals,
             task.ReviewCount,
             task.Deps.ToArray(),
-            columnStatus == TaskStatus.Blocked ? task.BlockedReason : null,
+            task.Status == TaskStatus.Blocked ? task.BlockedReason : null,
             task.LeaseExpired,
-            columnStatus == TaskStatus.Done && string.IsNullOrWhiteSpace(task.IntegratedAt),
+            task.Status == TaskStatus.Done && string.IsNullOrWhiteSpace(task.IntegratedAt),
             task.Owner,
             task.Touches.ToArray(),
             task.CreatedAt,

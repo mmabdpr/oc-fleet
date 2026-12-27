@@ -19,7 +19,13 @@ public sealed class BoardMeasureTests
         public bool CreateApp { get; set; } = true;
         public bool InvalidSample { get; set; }
         public bool TimeoutProcess { get; set; }
+        public string? ProcStat { get; set; }
+        public bool WriteRuntimeConfig { get; set; } = true;
+        public string RuntimeConfigContent { get; set; } =
+            "{\"runtimeOptions\":{\"configProperties\":{\"System.GC.ConserveMemory\":2}}}";
+        public int? FailProcAfterSuccesses { get; set; }
         private int _psCalls;
+        private int _procCalls;
 
         public MeasureFixture()
         {
@@ -42,33 +48,65 @@ public sealed class BoardMeasureTests
 
         private ProcessResult HandleRun(ProcessRequest request)
         {
+            if (request.FileName == "cat")
+            {
+                return HandleCat();
+            }
+
             if (request.FileName == "ps")
             {
-                _psCalls++;
-                if (InvalidSample)
-                {
-                    return new ProcessResult(0, Encoding.UTF8.GetBytes("bad"), []);
-                }
-
-                var line = _psCalls == 1 ? "102400 1.0 00:00:01" : "204800 4.0 00:00:04";
-                return new ProcessResult(0, Encoding.UTF8.GetBytes(line), []);
+                return HandlePs();
             }
 
             if (request.Arguments.Count > 0 && request.Arguments[0] == "publish")
             {
-                var arguments = request.Arguments.ToList();
-                var destinationIndex = arguments.IndexOf("-o");
-                var destination = arguments[destinationIndex + 1];
-                PublishDestinations.Add(destination);
-                Directory.CreateDirectory(destination);
-                if (CreateApp)
-                {
-                    File.WriteAllBytes(Path.Combine(destination, "BoardPrototype"), [1, 2, 3]);
-                    File.WriteAllText(Path.Combine(destination, "extra.txt"), "extra");
-                }
+                HandlePublish(request);
             }
 
             return new ProcessResult(0, [], []);
+        }
+
+        private ProcessResult HandleCat()
+        {
+            _procCalls++;
+            var fail = ProcStat is null
+                || (FailProcAfterSuccesses is not null && _procCalls > FailProcAfterSuccesses);
+            return fail
+                ? new ProcessResult(1, [], Encoding.UTF8.GetBytes("cat: process stat unavailable"))
+                : new ProcessResult(0, Encoding.UTF8.GetBytes(ProcStat!), []);
+        }
+
+        private ProcessResult HandlePs()
+        {
+            _psCalls++;
+            if (InvalidSample)
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("bad"), []);
+            }
+
+            var line = _psCalls == 1 ? "102400 1.0 00:00:01" : "204800 4.0 00:00:04";
+            return new ProcessResult(0, Encoding.UTF8.GetBytes(line), []);
+        }
+
+        private void HandlePublish(ProcessRequest request)
+        {
+            var arguments = request.Arguments.ToList();
+            var destinationIndex = arguments.IndexOf("-o");
+            var destination = arguments[destinationIndex + 1];
+            PublishDestinations.Add(destination);
+            Directory.CreateDirectory(destination);
+            if (CreateApp)
+            {
+                File.WriteAllBytes(Path.Combine(destination, "BoardPrototype"), [1, 2, 3]);
+                File.WriteAllText(Path.Combine(destination, "extra.txt"), "extra");
+            }
+
+            if (WriteRuntimeConfig)
+            {
+                File.WriteAllText(
+                    Path.Combine(destination, "BoardPrototype.runtimeconfig.json"),
+                    RuntimeConfigContent);
+            }
         }
 
         private FakeProcessHandle HandleStart(ProcessRequest request)
@@ -76,8 +114,10 @@ public sealed class BoardMeasureTests
             var args = request.Arguments.ToList();
             var readyIndex = args.IndexOf("--ready-file");
             var ready = args[readyIndex + 1];
+            var rootIndex = args.IndexOf("--root");
+            var board = Path.GetFileName(Path.TrimEndingDirectorySeparator(args[rootIndex + 1]));
             Clock.UtcNow = Clock.UtcNow.AddMilliseconds(100);
-            File.WriteAllBytes(ready, BoardTestData.ReadyJson());
+            File.WriteAllBytes(ready, BoardTestData.ReadyJson(payload => payload["board"] = board));
             return new FakeProcessHandle { Id = 4242, WaitResult = !TimeoutProcess };
         }
     }
@@ -109,6 +149,7 @@ public sealed class BoardMeasureTests
         JsonElement root = report.RootElement;
         Assert.Equal("Release, framework-dependent native host", root.GetProperty("configuration").GetString());
         Assert.Equal(10, root.GetProperty("fixture").GetProperty("tasks").GetInt32());
+        Assert.Equal(8, root.GetProperty("fixture").GetProperty("columns").GetInt32());
         Assert.Equal(2, root.GetProperty("startup").GetProperty("runs").GetInt32());
         Assert.Equal(2, root.GetProperty("startup").GetProperty("samplesMs").GetArrayLength());
         Assert.Equal(15, root.GetProperty("idle").GetProperty("samples").GetInt32());
@@ -265,6 +306,157 @@ public sealed class BoardMeasureTests
         Assert.Contains("timed out waiting for the native host", error.Message, StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test for Linux process CPU sampling.
+    [Fact]
+    public void MeasureUsesLinuxProcStatCpuSecondsForSampling()
+    {
+        // Arrange
+        using var fixture = new MeasureFixture
+        {
+            ProcStat = "4242 (BoardPrototype) S 1 2 3 4 5 6 7 8 9 10 150 0 0 0",
+        };
+        BoardMeasure measure = fixture.Build();
+
+        // Act
+        var exit = measure.Run(fixture.OutputPath, startupRuns: 1);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(32, fixture.Process.Requests.Count(request => request.FileName == "cat"));
+        Assert.Equal(30, fixture.Process.Requests.Count(request => request.FileName == "ps"));
+        using var report = JsonDocument.Parse(File.ReadAllText(fixture.OutputPath));
+        Assert.Equal(0.0, report.RootElement.GetProperty("idle").GetProperty("cpuAveragePercent").GetDouble());
+        Assert.Equal(0.0, report.RootElement.GetProperty("activeRefresh").GetProperty("cpuAveragePercent").GetDouble());
+    }
+
+    // Test kind: collaboration test for one process CPU source choice per scenario.
+    [Fact]
+    public void MeasureProbesProcStatOncePerScenarioWhenUnavailable()
+    {
+        // Arrange
+        using var fixture = new MeasureFixture();
+        BoardMeasure measure = fixture.Build();
+
+        // Act
+        var exit = measure.Run(fixture.OutputPath, startupRuns: 1);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(2, fixture.Process.Requests.Count(request => request.FileName == "cat"));
+        Assert.Equal(30, fixture.Process.Requests.Count(request => request.FileName == "ps"));
+    }
+
+    // Test kind: collaboration test for failing closed when proc stat is lost after selection.
+    [Fact]
+    public void MeasureAbortsWhenProcStatFailsAfterSelection()
+    {
+        // Arrange
+        using var fixture = new MeasureFixture
+        {
+            ProcStat = "4242 (BoardPrototype) S 1 2 3 4 5 6 7 8 9 10 150 0 0 0",
+            FailProcAfterSuccesses = 1,
+        };
+        BoardMeasure measure = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
+
+        // Assert
+        Assert.Contains("sample process stat failed", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ps");
+        Assert.False(File.Exists(fixture.OutputPath));
+    }
+
+    // Test kind: collaboration test for ambient GC conserve-memory override rejection.
+    [Theory]
+    [InlineData("DOTNET_GCConserveMemory")]
+    [InlineData("dotnet_gcconservememory")]
+    public void MeasureRejectsAmbientGCConserveMemoryOverride(string variable)
+    {
+        // Arrange
+        using var fixture = new MeasureFixture();
+        fixture.Environment[variable] = "2";
+        BoardMeasure measure = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
+
+        // Assert
+        Assert.Contains("DOTNET_GCConserveMemory", error.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Process.Requests);
+    }
+
+    // Test kind: collaboration test for published runtime config validation before launch.
+    [Theory]
+    [InlineData("missing", "was not produced")]
+    [InlineData("malformed", "is not valid JSON")]
+    [InlineData("missing-setting", "ConserveMemory to 2")]
+    [InlineData("wrong-setting", "ConserveMemory to 2")]
+    public void MeasureRejectsInvalidPublishedRuntimeConfig(string mode, string expected)
+    {
+        // Arrange
+        using var fixture = new MeasureFixture();
+        switch (mode)
+        {
+            case "missing":
+                fixture.WriteRuntimeConfig = false;
+                break;
+            case "malformed":
+                fixture.RuntimeConfigContent = "{";
+                break;
+            case "missing-setting":
+                fixture.RuntimeConfigContent = "{\"runtimeOptions\":{\"configProperties\":{}}}";
+                break;
+            default:
+                fixture.RuntimeConfigContent =
+                    "{\"runtimeOptions\":{\"configProperties\":{\"System.GC.ConserveMemory\":3}}}";
+                break;
+        }
+
+        BoardMeasure measure = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
+
+        // Assert
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ps" || request.FileName == "cat");
+        Assert.False(File.Exists(fixture.OutputPath));
+    }
+
+    // Test kind: collaboration test for process CPU sampling fallback.
+    [Fact]
+    public void MeasureFallsBackToPsCpuTimeWhenProcStatIsUnavailable()
+    {
+        // Arrange
+        using var fixture = new MeasureFixture();
+        BoardMeasure measure = fixture.Build();
+
+        // Act
+        var exit = measure.Run(fixture.OutputPath, startupRuns: 1);
+
+        // Assert
+        Assert.Equal(0, exit);
+        using var report = JsonDocument.Parse(File.ReadAllText(fixture.OutputPath));
+        Assert.Equal(100.0, report.RootElement.GetProperty("idle").GetProperty("cpuAveragePercent").GetDouble());
+        Assert.Equal(0.0, report.RootElement.GetProperty("activeRefresh").GetProperty("cpuAveragePercent").GetDouble());
+    }
+
+    // Test kind: state-based unit test for malformed process stat input.
+    [Fact]
+    public void MeasureFailsWhenProcessStatCannotBeParsed()
+    {
+        // Arrange
+        using var fixture = new MeasureFixture { ProcStat = "not a stat line" };
+        BoardMeasure measure = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
+
+        // Assert
+        Assert.Contains("cannot parse process stat", error.Message, StringComparison.Ordinal);
+    }
+
     // Test kind: state-based unit test for CPU time parsing.
     [Theory]
     [InlineData("00:00:01", 1.0)]
@@ -291,6 +483,132 @@ public sealed class BoardMeasureTests
 
         // Assert
         Assert.Contains("cannot parse CPU time", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for Linux process stat CPU time parsing.
+    [Theory]
+    [InlineData("4242 (BoardPrototype) S 1 2 3 4 5 6 7 8 9 10 45 22 0 0", 0.67)]
+    [InlineData("7 (name (with) parens) R 1 2 3 4 5 6 7 8 9 10 1 2 100 200", 0.03)]
+    public void MeasureParsesProcStatCpuTime(string stat, double expected)
+    {
+        // Act
+        var parsed = BoardMeasure.ParseProcStatCpuSeconds(stat);
+
+        // Assert
+        Assert.Equal(expected, parsed, 3);
+    }
+
+    // Test kind: state-based unit test for invalid process stat formats.
+    [Theory]
+    [InlineData("42 no closing paren")]
+    [InlineData("42 (x)")]
+    [InlineData("42 (x) S 1 2")]
+    [InlineData("42 (x) S 1 2 3 4 5 6 7 8 9 10 x 22")]
+    [InlineData("42 (x) S 1 2 3 4 5 6 7 8 9 10 45 y")]
+    public void MeasureRejectsInvalidProcStatCpuTime(string stat)
+    {
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => BoardMeasure.ParseProcStatCpuSeconds(stat));
+
+        // Assert
+        Assert.Contains("cannot parse process stat", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for valid published runtime config.
+    [Fact]
+    public void MeasureAcceptsValidRuntimeConfig()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var path = workspace.PathFor("BoardPrototype.runtimeconfig.json");
+        File.WriteAllText(path, "{\"runtimeOptions\":{\"configProperties\":{\"System.GC.ConserveMemory\":2}}}");
+
+        // Act
+        Exception? error = Record.Exception(() => BoardMeasure.ValidateRuntimeConfig(path));
+
+        // Assert
+        Assert.Null(error);
+    }
+
+    // Test kind: state-based unit test for missing published runtime config file.
+    [Fact]
+    public void MeasureRejectsMissingRuntimeConfigFile()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var path = workspace.PathFor("missing.runtimeconfig.json");
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => BoardMeasure.ValidateRuntimeConfig(path));
+
+        // Assert
+        Assert.Contains("was not produced", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for malformed published runtime config file.
+    [Fact]
+    public void MeasureRejectsMalformedRuntimeConfigFile()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var path = workspace.PathFor("BoardPrototype.runtimeconfig.json");
+        File.WriteAllText(path, "{");
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => BoardMeasure.ValidateRuntimeConfig(path));
+
+        // Assert
+        Assert.Contains("is not valid JSON", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for structural runtime config validation.
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    [InlineData("{\"runtimeOptions\":[]}")]
+    [InlineData("{\"runtimeOptions\":{}}")]
+    [InlineData("{\"runtimeOptions\":{\"configProperties\":[]}}")]
+    [InlineData("{\"runtimeOptions\":{\"configProperties\":{}}}")]
+    [InlineData("{\"runtimeOptions\":{\"configProperties\":{\"System.GC.ConserveMemory\":\"2\"}}}")]
+    [InlineData("{\"runtimeOptions\":{\"configProperties\":{\"System.GC.ConserveMemory\":99999999999999999999}}}")]
+    [InlineData("{\"runtimeOptions\":{\"configProperties\":{\"System.GC.ConserveMemory\":3}}}")]
+    public void MeasureRejectsRuntimeConfigWithoutConserveMemoryTwo(string content)
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var path = workspace.PathFor("BoardPrototype.runtimeconfig.json");
+        File.WriteAllText(path, content);
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => BoardMeasure.ValidateRuntimeConfig(path));
+
+        // Assert
+        Assert.Contains(
+            "runtimeOptions.configProperties.System.GC.ConserveMemory to 2",
+            error.Message,
+            StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for process CPU source selection.
+    [Fact]
+    public void MeasureSelectsProcStatCpuSourceWhenProbeSucceeds()
+    {
+        // Act
+        ProcessCpuSource source = BoardMeasure.SelectCpuSource(true);
+
+        // Assert
+        Assert.Equal(ProcessCpuSource.ProcStat, source);
+    }
+
+    // Test kind: state-based unit test for process CPU source fallback selection.
+    [Fact]
+    public void MeasureSelectsPsCpuSourceWhenProbeUnavailable()
+    {
+        // Act
+        ProcessCpuSource source = BoardMeasure.SelectCpuSource(false);
+
+        // Assert
+        Assert.Equal(ProcessCpuSource.Ps, source);
     }
 
     // Test kind: state-based unit test for host runtime identifiers.
