@@ -2322,11 +2322,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     return { result: { ok: true } }
                 }
                 const projectRoot = rpcRoot(input)
+                const selectionParams = params ?? {}
                 if (method === "model_selections") {
-                    return { result: await modelSelectionsFor(projectRoot, params ?? {}) }
+                    return { result: await modelSelectionsFor(projectRoot, selectionParams) }
                 }
                 if (method === "set_model_selections") {
-                    return { result: await setModelSelectionsFor(projectRoot, params ?? {}) }
+                    return { result: await setModelSelectionsFor(projectRoot, selectionParams) }
                 }
                 if (method === "model_recover") {
                     const parent = typeof params?.parent === "string" ? params.parent : undefined
