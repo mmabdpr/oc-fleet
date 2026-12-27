@@ -1,65 +1,65 @@
 {
   "environment": {
-    "platform": "Darwin",
+    "platform": "Ubuntu 26.04 LTS",
     "machine": "arm64",
-    "release": "27.2.0"
+    "release": "7.0.0.48"
   },
   "configuration": "Release, framework-dependent native host",
   "fixture": {
     "tasks": 10,
-    "columns": 6
+    "columns": 8
   },
   "startup": {
     "runs": 5,
     "samplesMs": [
-      2060.4,
-      1292.3,
-      1116.9,
-      1335.7,
-      1087.3
+      1324.4,
+      961,
+      1007.8,
+      1010,
+      961.3
     ],
-    "medianMs": 1292.3,
-    "minMs": 1087.3,
-    "maxMs": 2060.4
+    "medianMs": 1007.8,
+    "minMs": 961,
+    "maxMs": 1324.4
   },
   "idle": {
-    "readyAtMs": 1329.6,
+    "readyAtMs": 906.9,
     "samples": 15,
-    "rssMedianMiB": 225.2,
-    "rssPeakMiB": 226.9,
-    "rssMinMiB": 225.1,
-    "cpuAveragePercent": 4.79,
-    "cpuPsMedianPercent": 0.7,
-    "cpuPsPeakPercent": 22.6,
+    "rssMedianMiB": 245.9,
+    "rssPeakMiB": 249.9,
+    "rssMinMiB": 245.8,
+    "cpuAveragePercent": 5.43,
+    "cpuPsMedianPercent": 27.7,
+    "cpuPsPeakPercent": 50.8,
     "refreshMs": 3000
   },
   "activeRefresh": {
-    "readyAtMs": 1355.8,
+    "readyAtMs": 1009.9,
     "samples": 15,
-    "rssMedianMiB": 227.5,
-    "rssPeakMiB": 228.8,
-    "rssMinMiB": 225.1,
-    "cpuAveragePercent": 16.32,
-    "cpuPsMedianPercent": 12.0,
-    "cpuPsPeakPercent": 64.9,
+    "rssMedianMiB": 250.9,
+    "rssPeakMiB": 251.9,
+    "rssMinMiB": 247.2,
+    "cpuAveragePercent": 18.98,
+    "cpuPsMedianPercent": 41.4,
+    "cpuPsPeakPercent": 55.7,
     "refreshMs": 1000
   },
   "footprint": {
     "frameworkDependent": {
-      "totalMiB": 38.0,
-      "fileCount": 52,
+      "totalMiB": 32.6,
+      "fileCount": 51,
       "largestFiles": [
         {
-          "name": "libSkiaSharp.dylib",
-          "sizeMiB": 14.5
+          "name": "libSkiaSharp.so",
+          "sizeMiB": 10.35
         },
         {
           "name": "Microsoft.EntityFrameworkCore.dll",
           "sizeMiB": 2.89
         },
         {
-          "name": "libHarfBuzzSharp.dylib",
-          "sizeMiB": 2.79
+          "name": "libHarfBuzzSharp.so",
+          "sizeMiB": 2.53
         },
         {
           "name": "Avalonia.Base.dll",
@@ -74,50 +74,50 @@
           "sizeMiB": 1.81
         },
         {
-          "name": "libe_sqlite3.dylib",
-          "sizeMiB": 1.62
+          "name": "libe_sqlite3.so",
+          "sizeMiB": 1.46
         },
         {
-          "name": "libAvaloniaNative.dylib",
-          "sizeMiB": 1.48
+          "name": "Avalonia.Controls.dll",
+          "sizeMiB": 1.28
         }
       ]
     },
     "selfContained": {
-      "totalMiB": 123.5,
+      "totalMiB": 119.2,
       "fileCount": 247,
       "largestFiles": [
         {
           "name": "System.Private.CoreLib.dll",
-          "sizeMiB": 18.12
+          "sizeMiB": 18.17
         },
         {
-          "name": "libSkiaSharp.dylib",
-          "sizeMiB": 14.5
+          "name": "libSkiaSharp.so",
+          "sizeMiB": 10.35
         },
         {
           "name": "System.Private.Xml.dll",
           "sizeMiB": 8.29
         },
         {
-          "name": "libcoreclr.dylib",
-          "sizeMiB": 5.2
+          "name": "libcoreclr.so",
+          "sizeMiB": 5
         },
         {
           "name": "System.Linq.Expressions.dll",
           "sizeMiB": 4.6
         },
         {
+          "name": "libclrjit.so",
+          "sizeMiB": 3.64
+        },
+        {
+          "name": "System.Security.Cryptography.dll",
+          "sizeMiB": 3.17
+        },
+        {
           "name": "System.Data.Common.dll",
           "sizeMiB": 3.03
-        },
-        {
-          "name": "Microsoft.EntityFrameworkCore.dll",
-          "sizeMiB": 2.89
-        },
-        {
-          "name": "libHarfBuzzSharp.dylib",
-          "sizeMiB": 2.79
         }
       ]
     }
