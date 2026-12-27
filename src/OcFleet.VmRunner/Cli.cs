@@ -400,7 +400,7 @@ internal sealed class CliApplication(
     {
         if (args.Length == 0)
         {
-            throw new UsageException("installed-panel requires probe, install, or run");
+            throw new UsageException("installed-panel requires probe or run");
         }
 
         var subcommand = args[0];
@@ -413,7 +413,6 @@ internal sealed class CliApplication(
         return subcommand switch
         {
             "probe" => RunInstalledPanelProbe(rest, check),
-            "install" => RunInstalledPanelInstall(rest, check, environment),
             "run" => RunInstalledPanelRun(rest, check, environment, currentDirectory),
             _ => throw new UsageException($"unknown installed-panel command '{subcommand}'"),
         };
@@ -427,33 +426,6 @@ internal sealed class CliApplication(
         }
 
         return check.Probe();
-    }
-
-    private static int RunInstalledPanelInstall(
-        string[] args,
-        InstalledPanelCheck check,
-        IReadOnlyDictionary<string, string?> environment)
-    {
-        string? profileRoot = null;
-        for (var index = 0; index < args.Length; index++)
-        {
-            var flag = args[index];
-            if (flag == "--profile")
-            {
-                profileRoot = TakeValue(args, ref index, flag);
-            }
-            else
-            {
-                throw new UsageException($"unknown installed-panel install option '{flag}'");
-            }
-        }
-
-        if (profileRoot is null)
-        {
-            throw new UsageException("installed-panel install requires --profile <directory>");
-        }
-
-        return check.Install(profileRoot, RequireBuildStamp(environment));
     }
 
     private static int RunInstalledPanelRun(

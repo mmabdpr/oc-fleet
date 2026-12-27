@@ -240,12 +240,13 @@ It writes screenshots, `app.log`, `server.log`, `opencode.log`, and `run.log`
 under `artifacts/installed-panel`, collected by the runner into
 `artifacts/ui-vm/<run-id>/artifacts/installed-panel`. Review the screenshots and
 observed lines for clipping, spacing, contrast, expected route/view-action state,
-plugin version/stamp, Desktop package version (2.6.1 arm64), and teardown result.
-The harness fails closed and writes `failure=` evidence when attestation fails,
-the guest proof is wrong, the server or Drive endpoint does not become ready or
-fails its handshake, required UI nodes or snapshots are missing, scroll or task
-overlay checks fail, `fleet_init` does not create the board, the installed
-engine rejects seeded tasks, or required screenshots are missing or invalid.
+plugin version/stamp, Desktop package version (2.6.1 arm64), and verified
+teardown result. The harness fails closed and writes `failure=` evidence when
+attestation fails, the guest proof is wrong, the server or Drive endpoint does
+not become ready or fails its handshake, required UI nodes or snapshots are
+missing, scroll or task overlay checks fail, `fleet_init` does not create the
+board, the installed engine rejects seeded tasks, required screenshots are
+missing or invalid, or teardown or evidence collection cannot be completed.
 
 ## Coverage boundaries
 

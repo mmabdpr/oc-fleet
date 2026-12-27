@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -11,6 +12,50 @@ namespace OcFleet.VmRunner.Tests;
 public sealed class InstalledPanelCheckTests
 {
     private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+    private sealed class PanelProcessHandle : IProcessHandle
+    {
+        public int Id { get; set; }
+
+        public bool HasExited { get; set; }
+
+        public int ExitCode { get; set; }
+
+        public string Stderr { get; set; } = string.Empty;
+
+        public bool WaitResult { get; set; } = true;
+
+        public bool KillThrows { get; set; }
+
+        public int KillCount { get; private set; }
+
+        public bool Disposed { get; private set; }
+
+        public bool WaitForExit(int timeoutMilliseconds)
+        {
+            _ = timeoutMilliseconds;
+            if (WaitResult)
+            {
+                HasExited = true;
+            }
+
+            return WaitResult;
+        }
+
+        public string ReadStandardError() => Stderr;
+
+        public void Kill()
+        {
+            if (KillThrows)
+            {
+                throw new InvalidOperationException("process already exited");
+            }
+
+            KillCount++;
+        }
+
+        public void Dispose() => Disposed = true;
+    }
 
     private sealed class PanelFixture : IDisposable
     {
@@ -26,7 +71,9 @@ public sealed class InstalledPanelCheckTests
 
         public StringWriter Output { get; } = new();
 
-        public List<FakeProcessHandle> Handles { get; } = [];
+        public List<PanelProcessHandle> Handles { get; } = [];
+
+        public List<int> SignaledPids { get; } = [];
 
         public FakeDriveClient Drive { get; }
 
@@ -51,8 +98,6 @@ public sealed class InstalledPanelCheckTests
         public ProcessResult Verify { get; set; } = ProcessText("installed oc-fleet 0.8.23+abc1234 matches this checkout\n");
 
         public ProcessResult Seed { get; set; } = ProcessText("ok\n");
-
-        public ProcessResult Teardown { get; set; } = Success();
 
         public bool PromptByLabel { get; set; }
 
@@ -152,9 +197,41 @@ public sealed class InstalledPanelCheckTests
 
         public bool NoOpencodeLog { get; set; }
 
-        public bool DeleteTempRootOnTeardown { get; set; }
+        public bool EmptyOpencodeLogDirectory { get; set; }
+
+        public bool EmptyOpencodeLogDirectoryCreated { get; private set; }
+
+        public bool MakeOpencodeLogUnreadable { get; set; }
 
         public bool MakeTempRootReadOnlyOnTeardown { get; set; }
+
+        public bool ListProcessesFails { get; set; }
+
+        public bool ListProcessesTimesOut { get; set; }
+
+        public string? MalformedTeardownListing { get; set; }
+
+        public bool SuppressHandlesInTeardownListing { get; set; }
+
+        public bool SurvivingSessionMember { get; set; }
+
+        public int SignalsBeforeExit { get; set; } = 1;
+
+        public bool KillSignalsFail { get; set; }
+
+        public bool KillFailureStillExits { get; set; }
+
+        public bool HandlesExitDuringRun { get; set; }
+
+        public bool WaitForExitTimesOut { get; set; }
+
+        public bool HandleKillThrows { get; set; }
+
+        public bool WrongLaunchSession { get; set; }
+
+        public bool OmitLaunchHandle { get; set; }
+
+        public Exception? DriveDisposeError { get; set; }
 
         public bool BoardRequested { get; set; }
 
@@ -177,6 +254,8 @@ public sealed class InstalledPanelCheckTests
         private bool _serverLogWritten;
         private bool _driveLogWritten;
         private bool _rootRemoved;
+        private int _nextPid = 4242;
+        private readonly Dictionary<int, int> _signalCounts = [];
 
         public PanelFixture()
         {
@@ -206,55 +285,89 @@ public sealed class InstalledPanelCheckTests
             Workspace.Dispose();
         }
 
-        private FakeProcessHandle HandleStart(ProcessRequest request)
+        private PanelProcessHandle HandleStart(ProcessRequest request)
         {
-            var handle = new FakeProcessHandle();
+            var handle = new PanelProcessHandle
+            {
+                Id = _nextPid++,
+                WaitResult = !WaitForExitTimesOut,
+                KillThrows = HandleKillThrows,
+            };
             Handles.Add(handle);
-            if (request.Arguments.Count > 1
-                && request.Arguments[1].Contains("serve --hostname", StringComparison.Ordinal))
+            if (request.Arguments.Count > 1)
             {
-                ServerLogPath = request.Arguments[4];
-                ProfileRoot = Path.GetDirectoryName(request.WorkingDirectory);
-                var stateHome = request.Environment!["XDG_STATE_HOME"];
-                ManifestPath = Path.Combine(
-                    stateHome,
-                    "opencode-drive",
-                    "instances",
-                    "oc-fleet-installed-panel.json");
-                ManifestContent = File.ReadAllText(ManifestPath);
-                if (ServerDelayed || ServerMissingDirectory)
+                if (request.Arguments[1].Contains("serve --hostname", StringComparison.Ordinal))
                 {
-                    File.Delete(ServerLogPath);
+                    StartServer(request);
                 }
-                else
+                else if (request.Arguments[1].Contains("dbus-run-session", StringComparison.Ordinal))
                 {
-                    File.WriteAllText(ServerLogPath, ServerOutput());
-                }
-            }
-            else if (request.Arguments.Count > 1
-                && request.Arguments[1].Contains("dbus-run-session", StringComparison.Ordinal))
-            {
-                WorkspacePath = request.Arguments[5];
-                ProfileRoot = request.Environment!["RUNE_DIRS_ROOT"];
-                AppLogPath = request.Arguments[6];
-                if (DriveDelayed)
-                {
-                    File.Delete(AppLogPath);
-                }
-                else
-                {
-                    File.WriteAllText(AppLogPath, DriveOutput());
-                }
-
-                if (!NoOpencodeLog)
-                {
-                    var logDirectory = Path.Combine(request.Environment["XDG_DATA_HOME"], "opencode", "log");
-                    Directory.CreateDirectory(logDirectory);
-                    File.WriteAllText(Path.Combine(logDirectory, "opencode.log"), "loading plugin\n");
+                    StartDesktop(request);
                 }
             }
 
             return handle;
+        }
+
+        private void StartServer(ProcessRequest request)
+        {
+            ServerLogPath = request.Arguments[4];
+            ProfileRoot = Path.GetDirectoryName(request.WorkingDirectory);
+            var stateHome = request.Environment!["XDG_STATE_HOME"];
+            ManifestPath = Path.Combine(
+                stateHome,
+                "opencode-drive",
+                "instances",
+                "oc-fleet-installed-panel.json");
+            ManifestContent = File.ReadAllText(ManifestPath);
+            if (ServerDelayed || ServerMissingDirectory)
+            {
+                File.Delete(ServerLogPath);
+            }
+            else
+            {
+                File.WriteAllText(ServerLogPath, ServerOutput());
+            }
+        }
+
+        private void StartDesktop(ProcessRequest request)
+        {
+            WorkspacePath = request.Arguments[5];
+            ProfileRoot = request.Environment!["RUNE_DIRS_ROOT"];
+            AppLogPath = request.Arguments[6];
+            if (DriveDelayed)
+            {
+                File.Delete(AppLogPath);
+            }
+            else
+            {
+                File.WriteAllText(AppLogPath, DriveOutput());
+            }
+
+            WriteOpencodeLog(request);
+        }
+
+        private void WriteOpencodeLog(ProcessRequest request)
+        {
+            var logDirectory = Path.Combine(request.Environment!["XDG_DATA_HOME"], "opencode", "log");
+            if (NoOpencodeLog)
+            {
+                if (EmptyOpencodeLogDirectory)
+                {
+                    _ = Directory.CreateDirectory(logDirectory);
+                    EmptyOpencodeLogDirectoryCreated = true;
+                }
+
+                return;
+            }
+
+            _ = Directory.CreateDirectory(logDirectory);
+            var logPath = Path.Combine(logDirectory, "opencode.log");
+            File.WriteAllText(logPath, "loading plugin\n");
+            if (MakeOpencodeLogUnreadable && !OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(logPath, UnixFileMode.None);
+            }
         }
 
         private string ServerOutput()
@@ -290,6 +403,14 @@ public sealed class InstalledPanelCheckTests
         private void HandleSleep(TimeSpan duration)
         {
             _ = duration;
+            if (HandlesExitDuringRun)
+            {
+                foreach (PanelProcessHandle handle in Handles)
+                {
+                    handle.HasExited = true;
+                }
+            }
+
             WriteDelayedLogs();
             RemoveProfileIfRequested();
             CreateBoardIfRequested();
@@ -339,6 +460,7 @@ public sealed class InstalledPanelCheckTests
             "git" => HandleGit(request),
             "bash" => request.Arguments.Count > 1 && request.Arguments[1] == "--verify" ? Verify : Install,
             "dotnet" => Seed,
+            "ps" => HandleProcessListing(request),
             "/bin/sh" => HandleShell(request),
             _ => Success(),
         };
@@ -370,21 +492,143 @@ public sealed class InstalledPanelCheckTests
 
             if (script.Contains("ps -eo", StringComparison.Ordinal))
             {
-                return HandleTeardown(request);
+                return HandleLegacyTeardown(request);
+            }
+
+            if (script.Contains("kill -", StringComparison.Ordinal))
+            {
+                return HandleSignal(request);
             }
 
             return Success();
         }
 
-        private ProcessResult HandleTeardown(ProcessRequest request)
+        private ProcessResult HandleLegacyTeardown(ProcessRequest request)
+        {
+            ApplyTeardownSideEffects(request);
+            return Success();
+        }
+
+        private ProcessResult HandleProcessListing(ProcessRequest request)
+        {
+            bool teardown = IsTeardownListing(request);
+            if (teardown)
+            {
+                ApplyTeardownSideEffects(request);
+                ProcessResult? failure = TeardownListingOverride();
+                if (failure is not null)
+                {
+                    return failure;
+                }
+            }
+
+            var lines = new List<string>();
+            if (!(teardown && SuppressHandlesInTeardownListing))
+            {
+                AddHandleLines(lines, teardown);
+            }
+
+            if (teardown && SurvivingSessionMember && Handles.Count > 0)
+            {
+                lines.Add($"9001 {Handles[^1].Id}");
+            }
+
+            lines.Add("9999 9998");
+            return ProcessText(string.Join('\n', lines) + "\n");
+        }
+
+        private static bool IsTeardownListing(ProcessRequest request) =>
+            request.Environment is not null && request.Environment.ContainsKey("OC_FLEET_PANEL_ROOT");
+
+        private ProcessResult? TeardownListingOverride()
+        {
+            if (ListProcessesFails)
+            {
+                return Exit(1, string.Empty, "ps failed");
+            }
+
+            if (ListProcessesTimesOut)
+            {
+                return new ProcessResult(124, [], [], TimedOut: true);
+            }
+
+            return MalformedTeardownListing is null ? null : ProcessText(MalformedTeardownListing);
+        }
+
+        private void AddHandleLines(List<string> lines, bool teardown)
+        {
+            for (var index = 0; index < Handles.Count; index++)
+            {
+                PanelProcessHandle handle = Handles[index];
+                if (handle.HasExited)
+                {
+                    continue;
+                }
+
+                if (!teardown && index == 0 && OmitLaunchHandle)
+                {
+                    continue;
+                }
+
+                if (!teardown && index == 0 && WrongLaunchSession)
+                {
+                    lines.Add($"{handle.Id} {handle.Id + 1000}");
+                }
+                else
+                {
+                    lines.Add($"{handle.Id} {handle.Id}");
+                }
+            }
+        }
+
+        private ProcessResult HandleSignal(ProcessRequest request)
+        {
+            var pid = int.Parse(request.Arguments[3], System.Globalization.CultureInfo.InvariantCulture);
+            SignaledPids.Add(pid);
+            if (KillSignalsFail)
+            {
+                if (KillFailureStillExits)
+                {
+                    ExitHandle(pid);
+                }
+
+                return Exit(1, string.Empty, "kill failed");
+            }
+
+            if (pid == 9001 && SurvivingSessionMember)
+            {
+                return Success();
+            }
+
+            PanelProcessHandle? handle = Handles.Find(candidate => candidate.Id == pid);
+            if (handle is not null)
+            {
+                _ = _signalCounts.TryGetValue(pid, out var count);
+                count++;
+                _signalCounts[pid] = count;
+                if (count >= SignalsBeforeExit)
+                {
+                    ExitHandle(pid);
+                }
+            }
+
+            return Success();
+        }
+
+        private void ExitHandle(int pid)
+        {
+            PanelProcessHandle? handle = Handles.Find(candidate => candidate.Id == pid);
+            if (handle is not null)
+            {
+                handle.HasExited = true;
+                handle.ExitCode = 143;
+            }
+        }
+
+        private void ApplyTeardownSideEffects(ProcessRequest request)
         {
             var panelRoot = request.Environment!["OC_FLEET_PANEL_ROOT"];
             LastTempRoot = Path.GetDirectoryName(panelRoot);
-            if (DeleteTempRootOnTeardown && LastTempRoot is not null && Directory.Exists(LastTempRoot))
-            {
-                Directory.Delete(LastTempRoot, recursive: true);
-            }
-
             if (MakeTempRootReadOnlyOnTeardown
                 && LastTempRoot is not null
                 && Directory.Exists(LastTempRoot)
@@ -392,8 +636,6 @@ public sealed class InstalledPanelCheckTests
             {
                 File.SetUnixFileMode(LastTempRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
             }
-
-            return Teardown;
         }
 
         private static ProcessResult Success() => new(0, [], []);
@@ -625,7 +867,14 @@ public sealed class InstalledPanelCheckTests
             return new CapturedImage(fixture.CaptureFormat, width, height, 1, data);
         }
 
-        public void Dispose() => Disposed = true;
+        public void Dispose()
+        {
+            Disposed = true;
+            if (fixture.DriveDisposeError is not null)
+            {
+                ExceptionDispatchInfo.Capture(fixture.DriveDisposeError).Throw();
+            }
+        }
 
         private bool HandlePrimaryClick(UiNode node)
         {
@@ -1198,71 +1447,6 @@ public sealed class InstalledPanelCheckTests
     }
 
     [Fact]
-    public void InstallPreparesIsolatedProfileAndVerifiesStampedPlugin()
-    {
-        // Test kind: collaboration test.
-        using var fixture = new PanelFixture();
-        var profile = fixture.Workspace.PathFor("profile");
-
-        var exit = fixture.CreateCheck().Install(profile, "abc1234");
-
-        Assert.Equal(0, exit);
-        Assert.Equal("installed-panel", fixture.Guard.Surface);
-        Assert.Equal($"installed-panel: installed oc-fleet plugin in isolated profile {profile}\n", fixture.Output.ToString());
-        Assert.True(File.Exists(Path.Combine(profile, "home", ".config", "opencode", "opencode.json")));
-        Assert.True(File.Exists(Path.Combine(profile, "workspace", "README.md")));
-        Assert.True(Directory.Exists(Path.Combine(profile, "workspace", ".git")));
-        Assert.True(Directory.Exists(Path.Combine(profile, "run")));
-        Assert.True(Directory.Exists(Path.Combine(profile, "tmp")));
-        var installs = fixture.Process.Requests
-            .Where(request => request.FileName == "bash")
-            .ToList();
-        Assert.Equal(2, installs.Count);
-        Assert.Equal(["install.sh"], installs[0].Arguments);
-        Assert.Equal(["install.sh", "--verify"], installs[1].Arguments);
-        Assert.All(installs, request =>
-        {
-            Assert.Equal(fixture.RepoRoot, request.WorkingDirectory);
-            Assert.Equal("abc1234", request.Environment!["OC_FLEET_BUILD_STAMP"]);
-        });
-        Assert.Empty(fixture.Handles);
-        Assert.Equal(0, fixture.Drive.HandshakeCount);
-    }
-
-    [Theory]
-    [InlineData("installed-panel is not isolated")]
-    [InlineData(null)]
-    public void InstallRejectsFailedAttestationBeforeDispatch(string? message)
-    {
-        // Test kind: collaboration test.
-        using var fixture = new PanelFixture();
-        fixture.Guard.Result = new GuardResult(1, null, message);
-        var profile = fixture.Workspace.PathFor("profile");
-
-        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Install(profile, "abc1234"));
-
-        Assert.Equal(message ?? "installed-panel is not isolated", error.Message);
-        Assert.Equal("installed-panel", fixture.Guard.Surface);
-        Assert.Empty(fixture.Process.Requests);
-        Assert.False(Directory.Exists(profile));
-    }
-
-    [Fact]
-    public void InstallReportsProfileSetupFailure()
-    {
-        // Test kind: collaboration test.
-        using var fixture = new PanelFixture();
-        fixture.Chmod = Exit(1);
-
-        var error = Assert.Throws<InstalledPanelException>(
-            () => fixture.CreateCheck().Install(fixture.Workspace.PathFor("profile"), "abc1234"));
-
-        Assert.Equal("prepare isolated runtime directory failed with exit 1", error.Message);
-        Assert.Equal("installed-panel", fixture.Guard.Surface);
-        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "bash");
-    }
-
-    [Fact]
     public void RunRecordsObservedRouteAndViewActionStateForCurrentLayouts()
     {
         // Test kind: collaboration test.
@@ -1276,11 +1460,14 @@ public sealed class InstalledPanelCheckTests
         Assert.Equal(1, fixture.Drive.HandshakeCount);
         Assert.True(fixture.Drive.Disposed);
         Assert.Equal(2, fixture.Handles.Count);
+        Assert.Equal([4242, 4243], fixture.Handles.Select(handle => handle.Id));
         Assert.All(fixture.Handles, handle =>
         {
             Assert.Equal(1, handle.KillCount);
             Assert.True(handle.Disposed);
         });
+        Assert.Equal([4242, 4243], fixture.SignaledPids.Distinct().OrderBy(pid => pid));
+        Assert.DoesNotContain(9999, fixture.SignaledPids);
         Assert.NotNull(fixture.LastTempRoot);
         Assert.False(Directory.Exists(fixture.LastTempRoot));
         Assert.Empty(Directory.GetDirectories(fixture.Workspace.Root, "installed-panel-*"));
@@ -1299,6 +1486,8 @@ public sealed class InstalledPanelCheckTests
         Assert.Contains("seeded_tasks=18\n", runLog, StringComparison.Ordinal);
         Assert.Contains("command=Fleet: Toggle panel\n", runLog, StringComparison.Ordinal);
         Assert.Contains("command=Fleet: Switch board view\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
         Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
         Assert.Contains("log=app.log\n", runLog, StringComparison.Ordinal);
         Assert.Contains("log=server.log\n", runLog, StringComparison.Ordinal);
@@ -1387,16 +1576,13 @@ public sealed class InstalledPanelCheckTests
     }
 
     [Fact]
-    public void RunSupportsLabelledComposerRgbaCaptureAndBestEffortTeardown()
+    public void RunSupportsLabelledComposerAndRgbaCapture()
     {
         // Test kind: collaboration test.
         using var fixture = new PanelFixture
         {
             PromptByLabel = true,
             CaptureColorType = 6,
-            NoOpencodeLog = true,
-            Teardown = Exit(7),
-            DeleteTempRootOnTeardown = true,
         };
         var evidence = fixture.Workspace.PathFor("evidence");
 
@@ -1404,12 +1590,524 @@ public sealed class InstalledPanelCheckTests
 
         Assert.Equal(0, exit);
         var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
-        Assert.Contains("teardown=cleanup-exit-7\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("log=opencode.log\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("failure=", runLog, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(evidence, "app.log")));
+        Assert.True(File.Exists(Path.Combine(evidence, "server.log")));
+        Assert.True(File.Exists(Path.Combine(evidence, "opencode.log")));
+        Assert.Equal(33, new FileInfo(Path.Combine(evidence, "05-columns.png")).Length);
+    }
+
+    [Fact]
+    public void RunCopiesLogsAndSucceedsWhenOptionalLogDirectoryHasNoLogFile()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture
+        {
+            NoOpencodeLog = true,
+            EmptyOpencodeLogDirectory = true,
+        };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("log=app.log\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("log=server.log\n", runLog, StringComparison.Ordinal);
         Assert.DoesNotContain("log=opencode.log", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("failure=", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.True(fixture.EmptyOpencodeLogDirectoryCreated);
+        Assert.False(File.Exists(Path.Combine(evidence, "opencode.log")));
+    }
+
+    [Fact]
+    public void RunFailsAndStillStopsProcessesWhenOptionalLogCannotBeRead()
+    {
+        // Test kind: collaboration test.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var fixture = new PanelFixture { MakeOpencodeLogUnreadable = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith(
+            "cleanup failed: collect-logs: collect opencode.log failed reading ",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.True(fixture.Drive.Disposed);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("log=app.log\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("log=server.log\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("log=opencode.log", runLog, StringComparison.Ordinal);
+        Assert.Contains("cleanup_error=collect-logs: collect opencode.log failed reading ", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("failure=cleanup failed: collect-logs: ", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("verified installed Desktop panel", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(evidence, "app.log")));
         Assert.True(File.Exists(Path.Combine(evidence, "server.log")));
         Assert.False(File.Exists(Path.Combine(evidence, "opencode.log")));
-        Assert.Equal(33, new FileInfo(Path.Combine(evidence, "05-columns.png")).Length);
+    }
+
+    [Fact]
+    public void RunFailsAndStillStopsProcessesWhenEvidenceLogCannotBeWritten()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+        _ = Directory.CreateDirectory(Path.Combine(evidence, "app.log"));
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith(
+            "cleanup failed: collect-logs: collect app.log failed writing ",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.True(fixture.Drive.Disposed);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.DoesNotContain("log=app.log", runLog, StringComparison.Ordinal);
+        Assert.Contains("log=server.log\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("log=opencode.log\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("cleanup_error=collect-logs: collect app.log failed writing ", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("failure=cleanup failed: collect-logs: ", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("verified installed Desktop panel", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(evidence, "app.log")));
+        Assert.True(Directory.Exists(Path.Combine(evidence, "app.log")));
+        Assert.True(File.Exists(Path.Combine(evidence, "server.log")));
+        Assert.True(File.Exists(Path.Combine(evidence, "opencode.log")));
+    }
+
+    [Fact]
+    public void RunFailsAndStillTearsDownWhenDriveDisposalFails()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture
+        {
+            DriveDisposeError = new InstalledPanelException("drive dispose failed"),
+        };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Equal("cleanup failed: dispose-drive: drive dispose failed", error.Message);
+        Assert.True(fixture.Drive.Disposed);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("log=app.log\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("log=server.log\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("log=opencode.log\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("cleanup_error=dispose-drive: drive dispose failed\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("failure=cleanup failed: dispose-drive: drive dispose failed\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("verified installed Desktop panel", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenTeardownProcessListingFails()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { ListProcessesFails = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Equal(
+            "cleanup failed: teardown: desktop: list guest processes failed with exit 1: ps failed; "
+            + "server: list guest processes failed with exit 1: ps failed",
+            error.Message);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        Assert.NotNull(fixture.LastTempRoot);
+        Assert.True(Directory.Exists(fixture.LastTempRoot));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("cleanup_error=teardown: desktop: list guest processes failed with exit 1: ps failed", runLog, StringComparison.Ordinal);
+        Assert.Contains("failure=cleanup failed: teardown: ", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("verified installed Desktop panel", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenTeardownProcessListingTimesOut()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { ListProcessesTimesOut = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Contains(
+            "desktop: list guest processes failed with exit 124 (timed out)",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "server: list guest processes failed with exit 124 (timed out)",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.All(fixture.Handles, handle => Assert.True(handle.Disposed));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("cleanup_error=teardown: ", runLog, StringComparison.Ordinal);
+        Assert.Contains("(timed out)", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("not-a-process\n")]
+    [InlineData("abc 1\n")]
+    [InlineData("1 abc\n")]
+    [InlineData("0 1\n")]
+    [InlineData("1 0\n")]
+    public void RunFailsWhenTeardownProcessListingIsMalformed(string listing)
+    {
+        // Test kind: state-based unit test.
+        using var fixture = new PanelFixture { MalformedTeardownListing = listing };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Contains(
+            $"guest process listing contains invalid line '{listing.Trim()}'",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.All(fixture.Handles, handle => Assert.True(handle.Disposed));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("cleanup_error=teardown: ", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenTeardownFindsSurvivingSessionMember()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { SurvivingSessionMember = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Contains(
+            "desktop: owned desktop session 4243 still has member processes: 9001",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.Contains(9001, fixture.SignaledPids);
+        Assert.DoesNotContain(9999, fixture.SignaledPids);
+        Assert.All(fixture.Handles, handle => Assert.True(handle.Disposed));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("cleanup_error=teardown: desktop: owned desktop session 4243 still has member processes: 9001\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+        Assert.Contains("failure=cleanup failed: teardown: ", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenLaunchedProcessDoesNotExitWithinBoundedTeardownWait()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture
+        {
+            SuppressHandlesInTeardownListing = true,
+            WaitForExitTimesOut = true,
+        };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Contains(
+            "desktop: launched desktop pid 4243 did not exit within bounded teardown wait",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "server: launched server pid 4242 did not exit within bounded teardown wait",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.Empty(fixture.SignaledPids);
+        Assert.All(fixture.Handles, handle => Assert.True(handle.Disposed));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("cleanup_error=teardown: ", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown_session=", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenStoppingSessionMemberFails()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { KillSignalsFail = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Contains(
+            "desktop: stop desktop session member pid 4243 failed with exit 1: kill failed",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "server: stop server session member pid 4242 failed with exit 1: kill failed",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.Equal([4242, 4243], fixture.SignaledPids.Distinct().OrderBy(pid => pid));
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("cleanup_error=teardown: ", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+        Assert.Contains("failure=cleanup failed: teardown: ", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenTrackedHandleKillThrowsAndProcessStaysAlive()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture
+        {
+            HandleKillThrows = true,
+            WaitForExitTimesOut = true,
+        };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Contains(
+            "desktop: stop launched desktop pid 4243 failed: process already exited",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "server: stop launched server pid 4242 failed: process already exited",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(0, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("cleanup_error=teardown: ", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunSucceedsWhenKillReportsProcessAlreadyExited()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { HandleKillThrows = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(0, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        Assert.Empty(fixture.SignaledPids);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunSucceedsWhenOwnedProcessExitsDuringBoundedTeardownPolling()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { SignalsBeforeExit = 2 };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.Equal(2, fixture.SignaledPids.Count(pid => pid == 4243));
+        Assert.Equal(2, fixture.SignaledPids.Count(pid => pid == 4242));
+        Assert.DoesNotContain(9999, fixture.SignaledPids);
+        Assert.All(fixture.Handles, handle => Assert.True(handle.Disposed));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("failure=", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunSucceedsWhenLaunchedProcessesAlreadyExited()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { HandlesExitDuringRun = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.Empty(fixture.SignaledPids);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(0, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("failure=", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunSucceedsWhenSignalReportsFailureButMemberIsAlreadyGone()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture
+        {
+            KillSignalsFail = true,
+            KillFailureStillExits = true,
+        };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.Equal([4242, 4243], fixture.SignaledPids.Distinct().OrderBy(pid => pid));
+        Assert.All(fixture.Handles, handle => Assert.True(handle.Disposed));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("failure=", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunSucceedsWhenOwnedProcessExitsOnFinalTeardownAttempt()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { SignalsBeforeExit = 20 };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.Equal(20, fixture.SignaledPids.Count(pid => pid == 4243));
+        Assert.Equal(20, fixture.SignaledPids.Count(pid => pid == 4242));
+        Assert.All(fixture.Handles, handle => Assert.True(handle.Disposed));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("failure=", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunSignalsOnlyOwnedSessionsAndLeavesUnrelatedProcessUntouched()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.Equal([4242, 4243], fixture.SignaledPids.Distinct().OrderBy(pid => pid));
+        Assert.DoesNotContain(9999, fixture.SignaledPids);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.DoesNotContain("9999", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenLaunchProcessIsInAnotherSession()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { WrongLaunchSession = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Equal(
+            "launched server pid 4242 is in session 5242; expected its own session 4242",
+            error.Message);
+        Assert.Single(fixture.Handles);
+        Assert.True(fixture.Handles[0].Disposed);
+        Assert.Single(Directory.GetDirectories(fixture.Workspace.Root, "installed-panel-*"));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains(
+            "cleanup_error=teardown: server: launched server pid 4242 did not have a verified dedicated session\n",
+            runLog,
+            StringComparison.Ordinal);
+        Assert.Contains("failure=launched server pid 4242 is in session 5242; expected its own session 4242\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenLaunchProcessIsMissingFromGuestListing()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { OmitLaunchHandle = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Equal(
+            "launched server pid 4242 was not observed in the guest process listing",
+            error.Message);
+        Assert.Single(fixture.Handles);
+        Assert.True(fixture.Handles[0].Disposed);
+        Assert.Single(Directory.GetDirectories(fixture.Workspace.Root, "installed-panel-*"));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains(
+            "cleanup_error=teardown: server: launched server pid 4242 did not have a verified dedicated session\n",
+            runLog,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunRetainsPrimaryUiFailureWhenTeardownAlsoFails()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture
+        {
+            NoSessionTitle = true,
+            ListProcessesFails = true,
+        };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith("a routed session tab was not observed; visible nodes: ", error.Message, StringComparison.Ordinal);
+        Assert.True(fixture.Drive.Disposed);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        Assert.NotNull(fixture.LastTempRoot);
+        Assert.True(Directory.Exists(fixture.LastTempRoot));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("failure=a routed session tab was not observed; visible nodes: ", runLog, StringComparison.Ordinal);
+        Assert.Contains("cleanup_error=teardown: desktop: list guest processes failed with exit 1: ps failed", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(evidence, "run.log")));
     }
 
     [Theory]
@@ -1483,6 +2181,7 @@ public sealed class InstalledPanelCheckTests
         var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
         Assert.Contains("failure=install oc-fleet plugin failed with exit 2: npm failed\n", runLog, StringComparison.Ordinal);
         Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown_session=", runLog, StringComparison.Ordinal);
         Assert.DoesNotContain("log=app.log", runLog, StringComparison.Ordinal);
         Assert.Empty(fixture.Handles);
         Assert.Equal(0, fixture.Drive.HandshakeCount);
@@ -1530,6 +2229,8 @@ public sealed class InstalledPanelCheckTests
         }
 
         var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown_session=desktop", runLog, StringComparison.Ordinal);
         Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
         if (scenario != "missing-directory")
         {
@@ -1538,6 +2239,9 @@ public sealed class InstalledPanelCheckTests
 
         Assert.DoesNotContain("log=app.log", runLog, StringComparison.Ordinal);
         Assert.Single(fixture.Handles);
+        Assert.Equal(4242, fixture.Handles[0].Id);
+        Assert.Equal([4242], fixture.SignaledPids.Distinct().OrderBy(pid => pid));
+        Assert.DoesNotContain(9999, fixture.SignaledPids);
         Assert.True(fixture.Handles[0].Disposed);
     }
 
@@ -2658,15 +3362,15 @@ public sealed class InstalledPanelCheckTests
     public void DriveClientDisposeIsIdempotent()
     {
         // Arrange
-        using var client = new DriveClient(new Uri("ws://127.0.0.1:9000/"));
+        var client = new DriveClient(new Uri("ws://127.0.0.1:9000/"));
+        client.Dispose();
         Action dispose = client.Dispose;
 
         // Act
-        dispose();
-        dispose();
+        var error = Record.Exception(dispose);
 
         // Assert
-        Assert.True(true);
+        Assert.Null(error);
     }
 
     private static void Invoke(string operation, DriveClient client)

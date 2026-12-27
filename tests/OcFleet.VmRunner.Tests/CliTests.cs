@@ -955,9 +955,8 @@ public sealed class CliTests
     private static readonly string[] InstalledPanelOnlyArgs = ["installed-panel"];
     private static readonly string[] InstalledPanelUnknownSubcommandArgs = ["installed-panel", "bad"];
     private static readonly string[] InstalledPanelProbeUnknownOptionArgs = ["installed-panel", "probe", "--bad"];
-    private static readonly string[] InstalledPanelInstallMissingProfileArgs = ["installed-panel", "install"];
-    private static readonly string[] InstalledPanelInstallUnknownOptionArgs = ["installed-panel", "install", "--bad"];
-    private static readonly string[] InstalledPanelInstallMissingValueArgs = ["installed-panel", "install", "--profile"];
+    private static readonly string[] InstalledPanelInstallArgs = ["installed-panel", "install"];
+    private static readonly string[] InstalledPanelInstallProfileArgs = ["installed-panel", "install", "--profile", "/tmp/profile"];
     private static readonly string[] InstalledPanelRunUnknownOptionArgs = ["installed-panel", "run", "--bad"];
     private static readonly string[] InstalledPanelRunMissingValueArgs = ["installed-panel", "run", "--evidence-dir"];
 
@@ -967,9 +966,8 @@ public sealed class CliTests
         InstalledPanelOnlyArgs,
         InstalledPanelUnknownSubcommandArgs,
         InstalledPanelProbeUnknownOptionArgs,
-        InstalledPanelInstallMissingProfileArgs,
-        InstalledPanelInstallUnknownOptionArgs,
-        InstalledPanelInstallMissingValueArgs,
+        InstalledPanelInstallArgs,
+        InstalledPanelInstallProfileArgs,
         InstalledPanelRunUnknownOptionArgs,
         InstalledPanelRunMissingValueArgs,
     ];
@@ -1020,48 +1018,56 @@ public sealed class CliTests
         Assert.Empty(fixture.Driver.Operations);
     }
 
-    // Test kind: collaboration test for installed-panel install dispatch.
+    // Test kind: collaboration test for rejecting the removed installed-panel install bypass.
     [Fact]
-    public void CliInstalledPanelInstallPreparesIsolatedProfile()
+    public void CliInstalledPanelRejectsInstallForExistingProfileWithoutChanges()
     {
         // Arrange
         using var fixture = new CliFixture();
         fixture.Environment["OC_FLEET_BUILD_STAMP"] = "abc1234";
-        var profile = fixture.Workspace.PathFor("profile");
-        fixture.Process.RunHandler = request => request.FileName switch
-        {
-            "cat" => TextResult("ID=ubuntu\nVERSION_ID=\"26.04\"\n"),
-            "dpkg" => TextResult("arm64\n"),
-            "dpkg-query" => TextResult("install ok installed|2.6.1|arm64\n"),
-            "bash" => request.Arguments.Contains("--verify")
-                ? TextResult("installed oc-fleet 0.8.23+abc1234 matches this checkout\n")
-                : TextResult("installed oc-fleet 0.8.23+abc1234\n"),
-            _ => new ProcessResult(0, [], []),
-        };
+        var profile = fixture.Workspace.PathFor("existing-profile");
+        var config = Path.Combine(profile, "home", ".config", "opencode");
+        _ = Directory.CreateDirectory(config);
+        var sentinel = Path.Combine(config, "opencode.json");
+        File.WriteAllText(sentinel, "existing profile sentinel");
 
         // Act
         var exit = fixture.Run(["installed-panel", "install", "--profile", profile]);
 
         // Assert
-        Assert.Equal(0, exit);
-        Assert.Contains("installed oc-fleet plugin in isolated profile", fixture.Output.ToString(), StringComparison.Ordinal);
-        Assert.True(File.Exists(Path.Combine(profile, "home", ".config", "opencode", "opencode.json")));
-        Assert.Contains(
-            fixture.Process.Requests,
-            request => request.FileName == "bash"
-                && request.Arguments.SequenceEqual(["install.sh", "--verify"])
-                && request.Environment is not null
-                && request.Environment.GetValueOrDefault("OC_FLEET_BUILD_STAMP") == "abc1234");
+        Assert.Equal(2, exit);
+        Assert.Contains("unknown installed-panel command 'install'", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Process.Requests);
         Assert.Empty(fixture.Driver.Operations);
+        Assert.Equal("existing profile sentinel", File.ReadAllText(sentinel));
+        Assert.Equal([sentinel], Directory.GetFiles(profile, "*", SearchOption.AllDirectories));
+    }
+
+    // Test kind: collaboration test for rejecting the removed installed-panel install bypass.
+    [Fact]
+    public void CliInstalledPanelRejectsInstallWithoutCreatingProfile()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Environment["OC_FLEET_BUILD_STAMP"] = "abc1234";
+        var profile = fixture.Workspace.PathFor("new-profile");
+
+        // Act
+        var exit = fixture.Run(["installed-panel", "install", "--profile", profile]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("unknown installed-panel command 'install'", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Process.Requests);
+        Assert.Empty(fixture.Driver.Operations);
+        Assert.False(Directory.Exists(profile));
     }
 
     // Test kind: state-based unit test for installed-panel build stamp requirements.
     [Theory]
-    [InlineData("install", "missing")]
-    [InlineData("install", "blank")]
-    [InlineData("run", "missing")]
-    [InlineData("run", "blank")]
-    public void CliInstalledPanelRequiresBuildStamp(string command, string stampState)
+    [InlineData("missing")]
+    [InlineData("blank")]
+    public void CliInstalledPanelRequiresBuildStamp(string stampState)
     {
         // Arrange
         using var fixture = new CliFixture();
@@ -1070,12 +1076,8 @@ public sealed class CliTests
             fixture.Environment["OC_FLEET_BUILD_STAMP"] = "   ";
         }
 
-        string[] args = command == "install"
-            ? ["installed-panel", "install", "--profile", fixture.Workspace.PathFor("profile")]
-            : ["installed-panel", "run"];
-
         // Act
-        var exit = fixture.Run(args);
+        var exit = fixture.Run(["installed-panel", "run"]);
 
         // Assert
         Assert.Equal(2, exit);

@@ -325,22 +325,32 @@ VM only after verifying the publisher SHA-256, asset size, and package metadata.
 The release asset is `opencode-desktop-linux-arm64.deb` from the official
 OpenCode Desktop `v2.6.1` release, SHA-256
 `c4a496af7d469dcb0e0a9f6477b55ab9a51ceb762842de192bc785b92b7764f1`, size
-145911728 bytes. Download and verify through guarded guest commands first; do
-not install on a mismatch:
+145911728 bytes. Verify and install inside one guarded root exec so no shared
+fixed path, second invocation, or retry can let an unverified file reach
+`apt-get`. The command uses a fail-fast shell, restrictive umask, a root-owned
+`mktemp -d` staging directory, an EXIT trap that removes the staged directory
+on success or failure, and the canonical pinned URL. It verifies SHA-256,
+bytes, package, version, and architecture on the staged file, then passes that
+exact absolute path to `apt-get`; do not split verification and installation:
 
 ```sh
-bash scripts/oc-fleet-vm.sh exec -- bash -lc '
+bash scripts/oc-fleet-vm.sh exec --as-root -- bash -lc '
 set -euo pipefail
-asset=/var/tmp/opencode-desktop-linux-arm64.deb
-curl -fL --retry 3 -o "$asset" \
+umask 077
+stage=$(mktemp -d /var/tmp/opencode-desktop.XXXXXX)
+test "$(stat -c %u "$stage")" = 0
+cleanup() { rm -rf -- "$stage"; }
+trap cleanup EXIT
+deb="$stage/opencode-desktop-linux-arm64.deb"
+curl -fL -o "$deb" \
   https://github.com/anomalyco/opencode/releases/download/v2.6.1/opencode-desktop-linux-arm64.deb
-printf "%s  %s\n" "c4a496af7d469dcb0e0a9f6477b55ab9a51ceb762842de192bc785b92b7764f1" "$asset" | sha256sum -c -
-test "$(stat -c %s "$asset")" = 145911728
-test "$(dpkg-deb -f "$asset" Package)" = opencode
-test "$(dpkg-deb -f "$asset" Version)" = 2.6.1
-test "$(dpkg-deb -f "$asset" Architecture)" = arm64
+printf "%s  %s\n" "c4a496af7d469dcb0e0a9f6477b55ab9a51ceb762842de192bc785b92b7764f1" "$deb" | sha256sum -c -
+test "$(stat -c %s "$deb")" = 145911728
+test "$(dpkg-deb -f "$deb" Package)" = opencode
+test "$(dpkg-deb -f "$deb" Version)" = 2.6.1
+test "$(dpkg-deb -f "$deb" Architecture)" = arm64
+apt-get install -y "$deb"
 '
-bash scripts/oc-fleet-vm.sh exec --as-root -- apt-get install -y /var/tmp/opencode-desktop-linux-arm64.deb
 ```
 
 Confirm the installed package and non-root launcher paths with read-only guarded
@@ -367,11 +377,13 @@ The suite resolves the short commit stamp, copies the checkout into the guest,
 and runs the C# guest harness with `OC_FLEET_BUILD_STAMP`. The harness requires
 an attested `installed-panel` surface before any profile setup or UI process,
 then probes Ubuntu, arm64, package status/version/architecture, both executable
-paths, and the required desktop/build tools read-only. It creates an isolated
-temporary `HOME`/XDG profile and generic git workspace under the per-run guest
-root, runs `bash install.sh` and `bash install.sh --verify` with the commit
-stamp, and starts an isolated loopback OpenCode server plus the installed
-Desktop launcher as the non-root guest user under `dbus-run-session`:
+paths, and the required desktop/build tools read-only. It allocates a fresh
+private profile under the attested guest run root, creates the isolated
+temporary `HOME`/XDG profile and generic git workspace there, runs
+`bash install.sh` and `bash install.sh --verify` with the commit stamp, and
+starts an isolated loopback OpenCode server plus the installed Desktop launcher
+as the non-root guest user under `dbus-run-session`, each in its own `setsid`
+session verified against the tracked launcher PID:
 
 - `/usr/share/opencode/opencode-cli serve --hostname 127.0.0.1 --port 0` with a run-local
   `OPENCODE_SERVER_PASSWORD` and `OPENCODE_DISABLE_MODELS_FETCH=1`.
@@ -424,29 +436,41 @@ fails, the guest is not Ubuntu arm64, package/version/launcher or tools are
 missing or mismatched, the server or Drive endpoint does not become ready or
 fails its handshake, required UI nodes or observations are missing, scroll or
 task-overlay checks fail, `fleet_init` does not create the board, the installed
-engine rejects seeded tasks, or required screenshots are missing or invalid. Do
-not substitute host UI, another VM, a headless browser, or fixtures for a failed
+engine rejects seeded tasks, required screenshots are missing or invalid,
+teardown cannot be verified, or required evidence collection fails. Do not
+substitute host UI, another VM, a headless browser, or fixtures for a failed
 installed-panel run.
 
 If the guest default `/tmp` tmpfs is too small for the isolated plugin build,
 pass `--guest-root /var/tmp/oc-fleet-ui` so the per-run workspace and temporary
 profile live on the larger guest filesystem; this is the same option used above.
-Teardown copies the profile logs to evidence first, kills only the server and
-Desktop processes started by the harness, sweeps only guest processes whose
-command line references the isolated profile root, removes only that temporary
-profile, and leaves the selected VM profile and installed package untouched. No
+Teardown closes the Drive client, copies the profile logs directly into
+evidence, and stops only the tracked server and Desktop/dbus handles and the
+members of their verified `setsid` sessions. Only a missing file or directory
+from opening an optional log source means that log is absent; read or
+destination write failures are recorded as cleanup errors, while disposal,
+evidence collection, teardown, and safe temporary cleanup are still attempted
+independently. Each session is revalidated from a fresh
+`ps -eo pid=,sid=` listing, signalled with bounded polling, and required to have
+an exited handle and empty member scan before it is reported stopped. Unknown
+ownership, listing failure, timeout, signal failure, or surviving members fail
+the run; `teardown=owned-service-stopped` is emitted only after every launched
+session is proven stopped. A failed teardown retains only that temporary
+profile for diagnosis and still writes `run.log` with any primary failure and
+`cleanup_error=` lines; a successful teardown removes only that temporary
+profile. The selected VM profile and installed package are left untouched. No
 user config, session, or database outside the disposable guest profile is read
 or modified, and layouts are selected through the Desktop Settings UI, never by
 editing config or database files.
 
 Rollback is manual and only after all active runs on the selected VM have
 finished (the runner reports and leaves active runs untouched): remove only the
-package introduced by this procedure through guarded root exec, then delete the
-downloaded asset:
+package introduced by this procedure through guarded root exec. The guarded
+install's `EXIT` trap removes its private staging directory and `.deb` on both
+success and failure, so no shared staging path remains to delete:
 
 ```sh
 bash scripts/oc-fleet-vm.sh exec --as-root -- apt-get remove -y opencode
-bash scripts/oc-fleet-vm.sh exec -- rm -f /var/tmp/opencode-desktop-linux-arm64.deb
 ```
 
 Do not remove baseline packages installed by `provision --apply`, and do not

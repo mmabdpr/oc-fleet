@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.ComponentModel;
 using System.Globalization;
 using System.Net.WebSockets;
 using System.Text;
@@ -421,6 +422,10 @@ internal sealed class InstalledPanelCheck(
     private const int WaitAttempts = 60;
     private const int StartupAttempts = 120;
     private const int FileAttempts = 60;
+    private const int TeardownAttempts = 20;
+    private const int TeardownTermAttempts = 10;
+    private const string PanelRootEnvironment = "OC_FLEET_PANEL_ROOT";
+    private static readonly TimeSpan TeardownPollInterval = TimeSpan.FromMilliseconds(250);
     private const string MissingBoardGuidance =
         "Fleet is not initialized in this workspace. Create a board with the fleet_init tool, then choose Check again.";
     private const string FleetBoardTitle = "Fleet board";
@@ -448,6 +453,19 @@ internal sealed class InstalledPanelCheck(
     private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
     private sealed record GuestProbe(string OsId, string OsVersion, string Architecture, string PackageVersion);
+
+    private sealed record ProcessEntry(int Pid, int SessionId);
+
+    private sealed class LaunchedProcess(string label, IProcessHandle handle)
+    {
+        public string Label { get; } = label;
+
+        public IProcessHandle Handle { get; } = handle;
+
+        public int SessionId => Handle.Id;
+
+        public bool SessionVerified { get; set; }
+    }
 
     private sealed record ProfileLayout(
         string Root,
@@ -501,26 +519,15 @@ internal sealed class InstalledPanelCheck(
         return 0;
     }
 
-    public int Install(string profileRoot, string buildStamp)
-    {
-        RequireAttestation();
-        string root = Path.GetFullPath(profileRoot);
-        Directory.CreateDirectory(root);
-        ProfileLayout profile = CreateProfile(root);
-        InstallPlugin(profile, buildStamp, null);
-        output.WriteLine($"installed-panel: installed oc-fleet plugin in isolated profile {profile.Root}");
-        return 0;
-    }
-
     public int Run(string evidenceDirectory, string buildStamp)
     {
         RequireAttestation();
         GuestProbe probe = ProbeGuest();
         string evidenceRoot = Path.GetFullPath(evidenceDirectory);
-        Directory.CreateDirectory(evidenceRoot);
+        _ = Directory.CreateDirectory(evidenceRoot);
         string parent = Path.GetDirectoryName(Path.GetFullPath(repoRoot))!;
         string tempRoot = Path.Combine(parent, $"installed-panel-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempRoot);
+        _ = Directory.CreateDirectory(tempRoot);
         var log = new List<string>
         {
             $"guest_os={probe.OsId} {probe.OsVersion}",
@@ -530,7 +537,7 @@ internal sealed class InstalledPanelCheck(
             $"build_stamp={buildStamp}",
         };
         ProfileLayout? profile = null;
-        var handles = new List<IProcessHandle>();
+        var launched = new List<LaunchedProcess>();
         IDriveClient? drive = null;
         VmRunnerException? failure = null;
         try
@@ -538,34 +545,117 @@ internal sealed class InstalledPanelCheck(
             profile = CreateProfile(Path.Combine(tempRoot, "profile"));
             InstallPlugin(profile, buildStamp, log);
             log.Add("plugin_install=ok");
-            drive = RunUi(profile, evidenceRoot, handles, log);
+            drive = RunUi(profile, evidenceRoot, launched, log);
         }
         catch (VmRunnerException exception)
         {
             failure = exception;
         }
-        finally
-        {
-            drive?.Dispose();
-            if (profile is not null)
-            {
-                CopyEvidence(profile, evidenceRoot, log);
-                Teardown(profile, handles, log);
-            }
 
+        var cleanupFailures = new List<string>();
+        DisposeDrive(drive, cleanupFailures, log);
+        var teardownSucceeded = false;
+        if (profile is not null)
+        {
+            CopyEvidenceSafely(profile, evidenceRoot, cleanupFailures, log);
+            teardownSucceeded = TeardownSafely(profile, launched, cleanupFailures, log);
+        }
+
+        if (profile is null || teardownSucceeded)
+        {
             DeleteDirectory(tempRoot);
         }
 
-        if (failure is not null)
+        return FinishRun(evidenceRoot, failure, cleanupFailures, log);
+    }
+
+    private int FinishRun(
+        string evidenceRoot,
+        VmRunnerException? failure,
+        List<string> cleanupFailures,
+        List<string> log)
+    {
+        VmRunnerException? finalFailure = failure;
+        if (finalFailure is null && cleanupFailures.Count > 0)
         {
-            log.Add($"failure={failure.Message}");
+            finalFailure = new InstalledPanelException(
+                "cleanup failed: " + string.Join("; ", cleanupFailures));
+        }
+
+        if (finalFailure is not null)
+        {
+            log.Add($"failure={finalFailure.Message}");
             WriteEvidence(evidenceRoot, log);
-            throw failure;
+            throw finalFailure;
         }
 
         WriteEvidence(evidenceRoot, log);
         output.WriteLine($"installed-panel: verified installed Desktop panel; evidence is in {evidenceRoot}");
         return 0;
+    }
+
+    private static void DisposeDrive(
+        IDriveClient? drive,
+        List<string> cleanupFailures,
+        List<string> log)
+    {
+        if (drive is null)
+        {
+            return;
+        }
+
+        try
+        {
+            drive.Dispose();
+        }
+        catch (VmRunnerException error)
+        {
+            RecordCleanupFailure(cleanupFailures, log, "dispose-drive", error);
+        }
+    }
+
+    private static void CopyEvidenceSafely(
+        ProfileLayout profile,
+        string evidenceRoot,
+        List<string> cleanupFailures,
+        List<string> log)
+    {
+        try
+        {
+            CopyEvidence(profile, evidenceRoot, log);
+        }
+        catch (VmRunnerException error)
+        {
+            RecordCleanupFailure(cleanupFailures, log, "collect-logs", error);
+        }
+    }
+
+    private bool TeardownSafely(
+        ProfileLayout profile,
+        List<LaunchedProcess> launched,
+        List<string> cleanupFailures,
+        List<string> log)
+    {
+        try
+        {
+            Teardown(profile, launched, log);
+            return true;
+        }
+        catch (VmRunnerException error)
+        {
+            RecordCleanupFailure(cleanupFailures, log, "teardown", error);
+            return false;
+        }
+    }
+
+    private static void RecordCleanupFailure(
+        List<string> cleanupFailures,
+        List<string> log,
+        string stage,
+        VmRunnerException error)
+    {
+        cleanupFailures.Add($"{stage}: {error.Message}");
+        log.Add($"cleanup_error={stage}: {error.Message}");
     }
 
     private void RequireAttestation()
@@ -748,7 +838,11 @@ internal sealed class InstalledPanelCheck(
         }
     }
 
-    private IDriveClient RunUi(ProfileLayout profile, string evidenceRoot, List<IProcessHandle> handles, List<string> log)
+    private IDriveClient RunUi(
+        ProfileLayout profile,
+        string evidenceRoot,
+        List<LaunchedProcess> launched,
+        List<string> log)
     {
         WriteDriveManifest(profile);
         var password = Guid.NewGuid().ToString("N");
@@ -757,18 +851,21 @@ internal sealed class InstalledPanelCheck(
         Dictionary<string, string> serverEnvironment = profile.Environment();
         serverEnvironment["OPENCODE_SERVER_PASSWORD"] = password;
         serverEnvironment["OPENCODE_DISABLE_MODELS_FETCH"] = "1";
-        handles.Add(process.Start(new ProcessRequest(
-            "/bin/sh",
-            [
-                "-c",
-                "exec \"$1\" serve --hostname 127.0.0.1 --port 0 > \"$2\" 2>&1",
-                "installed-panel",
-                CliPath,
-                serverLog,
-            ],
-            profile.Workspace,
-            ProcessTimeouts.CommandMilliseconds,
-            serverEnvironment)));
+        _ = StartTracked(
+            new ProcessRequest(
+                "/bin/sh",
+                [
+                    "-c",
+                    "exec setsid \"$1\" serve --hostname 127.0.0.1 --port 0 > \"$2\" 2>&1",
+                    "installed-panel",
+                    CliPath,
+                    serverLog,
+                ],
+                profile.Workspace,
+                ProcessTimeouts.CommandMilliseconds,
+                serverEnvironment),
+            "server",
+            launched);
         string serverUrl = WaitForServer(serverLog);
         log.Add($"server={serverUrl}");
         var appLog = Path.Combine(profile.Root, "app.log");
@@ -778,20 +875,23 @@ internal sealed class InstalledPanelCheck(
         launchEnvironment["OPENCODE_DRIVE"] = DriveInstance;
         launchEnvironment["OPENCODE_SERVER_PASSWORD"] = password;
         launchEnvironment["OPENCODE_DISABLE_MODELS_FETCH"] = "1";
-        handles.Add(process.Start(new ProcessRequest(
-            "/bin/sh",
-            [
-                "-c",
-                "exec dbus-run-session -- \"$1\" --server \"$2\" --directory \"$3\" > \"$4\" 2>&1",
-                "installed-panel",
-                LauncherPath,
-                serverUrl,
+        _ = StartTracked(
+            new ProcessRequest(
+                "/bin/sh",
+                [
+                    "-c",
+                    "exec setsid dbus-run-session -- \"$1\" --server \"$2\" --directory \"$3\" > \"$4\" 2>&1",
+                    "installed-panel",
+                    LauncherPath,
+                    serverUrl,
+                    profile.Workspace,
+                    appLog,
+                ],
                 profile.Workspace,
-                appLog,
-            ],
-            profile.Workspace,
-            ProcessTimeouts.CommandMilliseconds,
-            launchEnvironment)));
+                ProcessTimeouts.CommandMilliseconds,
+                launchEnvironment),
+            "desktop",
+            launched);
         Uri endpoint = WaitForDrive(appLog);
         log.Add($"drive_endpoint={endpoint.GetLeftPart(UriPartial.Authority)}");
         IDriveClient drive = CreateDriveClient(endpoint);
@@ -1784,50 +1884,297 @@ internal sealed class InstalledPanelCheck(
         log.Add("seeded_tasks=18");
     }
 
-    private void Teardown(ProfileLayout profile, List<IProcessHandle> handles, List<string> log)
+    private IProcessHandle StartTracked(
+        ProcessRequest request,
+        string label,
+        List<LaunchedProcess> launched)
     {
-        foreach (IProcessHandle handle in handles)
+        IProcessHandle handle = process.Start(request);
+        var item = new LaunchedProcess(label, handle);
+        launched.Add(item);
+        VerifySession(item);
+        return handle;
+    }
+
+    private void VerifySession(LaunchedProcess launched)
+    {
+        List<ProcessEntry> entries = ListGuestProcesses(null);
+        ProcessEntry? leader = entries.Find(entry => entry.Pid == launched.Handle.Id);
+        if (leader is null)
         {
-            handle.Kill();
-            handle.Dispose();
+            throw new InstalledPanelException(
+                $"launched {launched.Label} pid {launched.Handle.Id} was not observed in the guest process listing");
         }
 
-        handles.Clear();
-        var environment = new Dictionary<string, string>(StringComparer.Ordinal)
+        if (leader.SessionId != launched.SessionId)
         {
-            ["OC_FLEET_PANEL_ROOT"] = profile.Root,
-        };
-        ProcessResult stopped = process.Run(new ProcessRequest(
-            "/bin/sh",
-            [
-                "-c",
-                "ps -eo pid=,args= | awk -v d=\"$OC_FLEET_PANEL_ROOT/\" 'index($0,d){print $1}' | xargs -r kill 2>/dev/null || true",
-            ],
-            profile.Root,
+            throw new InstalledPanelException(
+                $"launched {launched.Label} pid {launched.Handle.Id} is in session {leader.SessionId}; "
+                + $"expected its own session {launched.SessionId}");
+        }
+
+        launched.SessionVerified = true;
+    }
+
+    private List<ProcessEntry> ListGuestProcesses(ProfileLayout? teardownProfile)
+    {
+        Dictionary<string, string>? environment = teardownProfile is null
+            ? null
+            : new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [PanelRootEnvironment] = teardownProfile.Root,
+            };
+        ProcessResult result = process.Run(new ProcessRequest(
+            "ps",
+            ["-eo", "pid=,sid="],
+            repoRoot,
             ProcessTimeouts.ProbeMilliseconds,
             environment));
-        log.Add(stopped.Succeeded ? "teardown=owned-service-stopped" : $"teardown=cleanup-exit-{stopped.ExitCode}");
+        return ParseProcessListing(result);
     }
 
-    private static void CopyEvidence(ProfileLayout profile, string evidenceRoot, List<string> log)
+    private static List<ProcessEntry> ParseProcessListing(ProcessResult result)
     {
-        CopyIfExists(Path.Combine(profile.Root, "app.log"), Path.Combine(evidenceRoot, "app.log"), log);
-        CopyIfExists(Path.Combine(profile.Root, "server.log"), Path.Combine(evidenceRoot, "server.log"), log);
-        CopyIfExists(
-            Path.Combine(profile.DataHome, "opencode", "log", "opencode.log"),
-            Path.Combine(evidenceRoot, "opencode.log"),
-            log);
+        _ = Require(result, "list guest processes");
+        var entries = new List<ProcessEntry>();
+        foreach (var line in result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            entries.Add(ParseProcessEntry(line));
+        }
+
+        return entries;
     }
 
-    private static void CopyIfExists(string source, string destination, List<string> log)
+    private static ProcessEntry ParseProcessEntry(string line)
     {
-        if (!File.Exists(source))
+        string[] fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (fields.Length != 2)
+        {
+            throw new InstalledPanelException($"guest process listing contains invalid line '{line}'");
+        }
+
+        bool validPid = int.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out int pid)
+            && pid > 0;
+        bool validSession = int.TryParse(
+            fields[1],
+            NumberStyles.None,
+            CultureInfo.InvariantCulture,
+            out int session) && session > 0;
+        if (!validPid || !validSession)
+        {
+            throw new InstalledPanelException($"guest process listing contains invalid line '{line}'");
+        }
+
+        return new ProcessEntry(pid, session);
+    }
+
+    private void Teardown(ProfileLayout profile, List<LaunchedProcess> launched, List<string> log)
+    {
+        var failures = new List<string>();
+        for (var index = launched.Count - 1; index >= 0; index--)
+        {
+            LaunchedProcess item = launched[index];
+            try
+            {
+                StopOwnedProcess(profile, item, log);
+            }
+            catch (InstalledPanelException error)
+            {
+                failures.Add($"{item.Label}: {error.Message}");
+            }
+        }
+
+        launched.Clear();
+        if (failures.Count > 0)
+        {
+            throw new InstalledPanelException(string.Join("; ", failures));
+        }
+
+        log.Add("teardown=owned-service-stopped");
+    }
+
+    private void StopOwnedProcess(ProfileLayout profile, LaunchedProcess launched, List<string> log)
+    {
+        try
+        {
+            StopTrackedHandle(launched);
+            WaitForSessionEmpty(profile, launched, log);
+        }
+        finally
+        {
+            launched.Handle.Dispose();
+        }
+    }
+
+    private static void StopTrackedHandle(LaunchedProcess launched)
+    {
+        IProcessHandle handle = launched.Handle;
+        if (handle.HasExited)
         {
             return;
         }
 
-        File.Copy(source, destination, overwrite: true);
-        log.Add($"log={Path.GetFileName(destination)}");
+        try
+        {
+            handle.Kill();
+        }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception)
+        {
+            if (!handle.HasExited && !handle.WaitForExit(0))
+            {
+                throw new InstalledPanelException(
+                    $"stop launched {launched.Label} pid {handle.Id} failed: {error.Message}");
+            }
+        }
+    }
+
+    private void WaitForSessionEmpty(ProfileLayout profile, LaunchedProcess launched, List<string> log)
+    {
+        for (var attempt = 0; attempt < TeardownAttempts; attempt++)
+        {
+            List<int> members = SessionMembers(profile, launched);
+            if (SessionStopped(launched, members))
+            {
+                log.Add($"teardown_session={launched.Label} session={launched.SessionId} members=0");
+                return;
+            }
+
+            SignalMembers(profile, launched, members, attempt);
+            waiter.Sleep(TeardownPollInterval);
+        }
+
+        List<int> remaining = SessionMembers(profile, launched);
+        if (SessionStopped(launched, remaining))
+        {
+            log.Add($"teardown_session={launched.Label} session={launched.SessionId} members=0");
+            return;
+        }
+
+        if (remaining.Count > 0)
+        {
+            throw new InstalledPanelException(
+                $"owned {launched.Label} session {launched.SessionId} still has member processes: "
+                + string.Join(",", remaining));
+        }
+
+        throw new InstalledPanelException(
+            $"launched {launched.Label} pid {launched.Handle.Id} did not exit within bounded teardown wait");
+    }
+
+    private static bool SessionStopped(LaunchedProcess launched, List<int> members)
+    {
+        if (members.Count > 0)
+        {
+            return false;
+        }
+
+        return launched.Handle.HasExited || launched.Handle.WaitForExit(0);
+    }
+
+    private List<int> SessionMembers(ProfileLayout profile, LaunchedProcess launched)
+    {
+        if (!launched.SessionVerified)
+        {
+            throw new InstalledPanelException(
+                $"launched {launched.Label} pid {launched.Handle.Id} did not have a verified dedicated session");
+        }
+
+        return ListGuestProcesses(profile)
+            .Where(entry => entry.SessionId == launched.SessionId)
+            .Select(entry => entry.Pid)
+            .ToList();
+    }
+
+    private void SignalMembers(
+        ProfileLayout profile,
+        LaunchedProcess launched,
+        List<int> members,
+        int attempt)
+    {
+        var signal = attempt < TeardownTermAttempts ? "TERM" : "KILL";
+        foreach (int pid in members)
+        {
+            SignalMember(profile, launched, pid, signal);
+        }
+    }
+
+    private void SignalMember(ProfileLayout profile, LaunchedProcess launched, int pid, string signal)
+    {
+        ProcessResult result = process.Run(new ProcessRequest(
+            "/bin/sh",
+            ["-c", $"kill -{signal} -- \"$1\"", "installed-panel", pid.ToString(CultureInfo.InvariantCulture)],
+            repoRoot,
+            ProcessTimeouts.ProbeMilliseconds));
+        if (result.Succeeded)
+        {
+            return;
+        }
+
+        if (!SessionMembers(profile, launched).Contains(pid))
+        {
+            return;
+        }
+
+        throw ProcessFailure(result, $"stop {launched.Label} session member pid {pid}");
+    }
+
+    private static void CopyEvidence(ProfileLayout profile, string evidenceRoot, List<string> log)
+    {
+        var failures = new List<string>();
+        CopyOptionalLog(
+            Path.Combine(profile.Root, "app.log"),
+            Path.Combine(evidenceRoot, "app.log"),
+            log,
+            failures);
+        CopyOptionalLog(
+            Path.Combine(profile.Root, "server.log"),
+            Path.Combine(evidenceRoot, "server.log"),
+            log,
+            failures);
+        CopyOptionalLog(
+            Path.Combine(profile.DataHome, "opencode", "log", "opencode.log"),
+            Path.Combine(evidenceRoot, "opencode.log"),
+            log,
+            failures);
+        if (failures.Count > 0)
+        {
+            throw new InstalledPanelException(string.Join("; ", failures));
+        }
+    }
+
+    private static void CopyOptionalLog(
+        string source,
+        string destination,
+        List<string> log,
+        List<string> failures)
+    {
+        var name = Path.GetFileName(destination);
+        byte[] content;
+        try
+        {
+            content = File.ReadAllBytes(source);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            failures.Add($"collect {name} failed reading {source}: {error.Message}");
+            return;
+        }
+
+        try
+        {
+            File.WriteAllBytes(destination, content);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            failures.Add($"collect {name} failed writing {destination}: {error.Message}");
+            return;
+        }
+
+        log.Add($"log={name}");
     }
 
     private static void DeleteDirectory(string path)
@@ -1849,14 +2196,19 @@ internal sealed class InstalledPanelCheck(
     {
         if (result.ExitCode != 0 || result.TimedOut)
         {
-            var detail = (result.StdOut.Trim() + "\n" + result.StdErr.Trim()).Trim();
-            throw new InstalledPanelException(
-                $"{action} failed with exit {result.ExitCode}"
-                + (result.TimedOut ? " (timed out)" : string.Empty)
-                + (detail.Length == 0 ? string.Empty : $": {detail}"));
+            throw ProcessFailure(result, action);
         }
 
         return result;
+    }
+
+    private static InstalledPanelException ProcessFailure(ProcessResult result, string action)
+    {
+        var detail = (result.StdOut.Trim() + "\n" + result.StdErr.Trim()).Trim();
+        return new InstalledPanelException(
+            $"{action} failed with exit {result.ExitCode}"
+            + (result.TimedOut ? " (timed out)" : string.Empty)
+            + (detail.Length == 0 ? string.Empty : $": {detail}"));
     }
 
     private static void WriteEvidence(string evidenceRoot, List<string> log)
