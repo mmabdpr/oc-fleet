@@ -48,8 +48,6 @@ internal sealed partial class VmRunnerService(
     int readyAttempts = 300,
     int channelAttempts = 60)
 {
-    private const string ChannelDirectory = AgentScripts.ChannelRoot;
-    private const string ChannelSocket = ChannelDirectory + "/attest.sock";
     private const int ErrorTailCharacters = 600;
     private const string InstallDependenciesLabel = "install dependencies";
     private const int MaxLaunchAttempts = 3;
@@ -61,7 +59,6 @@ internal sealed partial class VmRunnerService(
         "PrlJob_GetResult: Invalid argument",
         "PrlJob_GetRetCode: Invalid argument",
     ];
-    private const string ChannelReady = ChannelDirectory + "/ready";
     private const string AgentRelativePath = "plugin/test/e2e/harness/isolation-agent.ts";
     private const string BaselinesRelativePath = "plugin/test/e2e/visual/baselines";
 
@@ -263,7 +260,6 @@ internal sealed partial class VmRunnerService(
             case VmPowerState.Running:
                 StaleRecoveryOutcome? early = VerifyRunningStaleRun(
                     driver,
-                    candidate,
                     paths,
                     runId,
                     lease,
@@ -304,7 +300,6 @@ internal sealed partial class VmRunnerService(
 
     private static StaleRecoveryOutcome? VerifyRunningStaleRun(
         IVmDriver driver,
-        RunCandidate candidate,
         GuestPaths paths,
         string runId,
         IRunLease lease,
@@ -312,7 +307,7 @@ internal sealed partial class VmRunnerService(
         out string verdict)
     {
         verdict = string.Empty;
-        var guestRoot = RecordedGuestRoot(candidate, lease);
+        var guestRoot = RecordedGuestRoot(lease);
         if (guestRoot is null)
         {
             return KeepRecord(
@@ -402,13 +397,8 @@ internal sealed partial class VmRunnerService(
         }
     }
 
-    private static string? RecordedGuestRoot(RunCandidate candidate, IRunLease lease)
+    private static string? RecordedGuestRoot(IRunLease lease)
     {
-        if (candidate.Legacy)
-        {
-            return AgentScripts.DefaultGuestRoot;
-        }
-
         var recorded = lease.ReadGuestRoot();
         return recorded is not null && AgentScripts.IsValidGuestRoot(recorded) ? recorded : null;
     }
@@ -453,15 +443,10 @@ internal sealed partial class VmRunnerService(
         runId.Length > 0 && RunIdPattern().IsMatch(runId);
 
     private static GuestPaths PathsFor(RunCandidate candidate) =>
-        candidate.Legacy
-            ? new GuestPaths(
-                ChannelSocket,
-                ChannelReady,
-                AgentScripts.PidPath(ChannelDirectory, candidate.RunId))
-            : new GuestPaths(
-                AgentScripts.SocketPath(candidate.RunId),
-                AgentScripts.ReadyPath(candidate.RunId),
-                AgentScripts.RunPidPath(candidate.RunId));
+        new(
+            AgentScripts.SocketPath(candidate.RunId),
+            AgentScripts.ReadyPath(candidate.RunId),
+            AgentScripts.RunPidPath(candidate.RunId));
 
     private sealed record GuestPaths(string SocketPath, string ReadyPath, string PidPath);
 

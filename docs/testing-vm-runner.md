@@ -197,24 +197,9 @@ concurrent run that arrives while another run is deciding to stop waits on the
 gate and re-reads the power state after the stop, instead of starting on a VM
 about to be stopped.
 
-A new run never takes the old VM-global `vm-<sanitised>.lock` file, so distinct
-new runs stay concurrent. When a legacy `.unsafe` marker exists, `check` and
-`recover` probe the old `vm-<sanitised>.lock` while the marker is held: if the
-old lock is held, the legacy run is active and is reported untouched; only an
-unheld leftover old lock leaves the legacy marker stale. Legacy markers record
-no guest root, so recovery always uses the default `/tmp/oc-fleet-ui` for them;
-a workspace left by a legacy run that used a custom guest root must be removed
-manually after checking the guest. Clearing an ownership record treats an
-already missing path and proven contention with another clearer as cleared,
-while permission and other I/O failures still fail closed.
-
-Residual risk: an older runner binary does not honor the new per-VM power gate
-and may still stop the VM while a newer run is active. An older runner also
-takes the old VM-global lock before it writes its `.unsafe` marker, so during
-that short lock-before-marker window a newer `check` or `recover` sees neither
-the legacy lock nor a legacy marker. Do not stop a VM that a legacy-active run
-holds, and avoid mixing an old runner with concurrent new runs until the old
-runner is replaced by the rebuilt runner.
+Clearing an ownership record treats an already missing path and proven contention
+with another clearer as cleared, while permission and other I/O failures still
+fail closed.
 
 A stale record observed while the VM is stopped is not cleared blindly: it stays
 cleanup-pending and exits 0 without guest commands, because the guest cannot be
@@ -387,10 +372,7 @@ Every run creates and exclusively holds a host-local ownership record keyed by
 the selected VM identity and its unique run id, and holds it from before the
 guest agent launches until its exit and guest cleanup are verified. While the
 record handle is held the run is active; a record whose handle is gone is a
-stale candidate. A legacy single-run `.unsafe` marker is classified by probing
-the old VM-global `vm-<sanitised>.lock` while the marker is held: a held old
-lock marks the legacy run active and untouched, while an unheld leftover old
-lock leaves the marker stale. New runs never take the old lock file.
+stale candidate.
 
 When a run cannot verify that its guest agent stopped, its ownership record
 stays behind and the stale run can be resolved with
@@ -404,15 +386,13 @@ stays behind and the stale run can be resolved with
    candidate that becomes active before recovery acquires it is also skipped.
 3. Each stale record is exclusively acquired before inspection, so only one
    recovery can process it. A record that does not name a valid run id is kept
-   and reported. For a non-legacy record on a running VM, recovery reads the
-   guest root from the exclusively held record and validates it as an absolute
-   path other than the filesystem root with no empty, `.` or `..` segments,
-   control characters, or Unicode replacement character. A missing, empty,
-   truncated, malformed, unreadable, or unsafe guest root keeps the record and
-   sends no guest command; the error names the run id so an operator can check
-   the guest before removing the record manually. Legacy
-   markers record no guest root and use the default `/tmp/oc-fleet-ui` without
-   reading the marker as a record.
+   and reported. For a running VM, recovery reads the guest root from the
+   exclusively held record and validates it as an absolute path other than the
+   filesystem root with no empty, `.` or `..` segments, control characters, or
+   Unicode replacement character. A missing, empty, truncated, malformed,
+   unreadable, or unsafe guest root keeps the record and sends no guest
+   command; the error names the run id so an operator can check the guest
+   before removing the record manually.
 4. When the VM is stopped, the guest cannot be inspected, so the record is
    reported as cleanup-pending and kept instead of cleared; the command exits 0
    without guest commands. A later running-VM recovery or run start sweep

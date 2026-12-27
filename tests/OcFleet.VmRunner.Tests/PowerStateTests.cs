@@ -242,7 +242,6 @@ public sealed class PowerStateTests
         // Assert
         RunCandidate candidate = Assert.Single(candidates);
         Assert.Equal("run-a", candidate.RunId);
-        Assert.False(candidate.Legacy);
         Assert.False(candidate.Active);
     }
 
@@ -261,6 +260,8 @@ public sealed class PowerStateTests
 
         // Assert
         Assert.NotNull(lease);
+        Assert.Equal(SelectedId, lease.VmId);
+        Assert.Equal("run-a", lease.RunId);
         RunCandidate active = Assert.Single(gate.Inspect(SelectedId));
         Assert.True(active.Active);
     }
@@ -290,7 +291,7 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        var candidate = new RunCandidate("run-gone", Legacy: false, Active: false);
+        var candidate = new RunCandidate("run-gone", Active: false);
 
         // Act
         IRunLease? lease = gate.AcquireStale(SelectedId, candidate);
@@ -549,84 +550,50 @@ public sealed class PowerStateTests
         }
     }
 
-    // Test kind: true external-boundary test that a legacy unsafe marker is a stale candidate.
-    [Fact]
-    public void FileRunLockReportsALegacyUnsafeMarkerAsAStaleCandidate()
+    // Test kind: true external-boundary test that an obsolete unsafe marker and old global lock
+    // are not run candidates whether the old lock is held or left behind.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FileRunLockInspectIgnoresObsoleteUnsafeMarkerAndOldGlobalLock(bool held)
     {
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
-
-        // Act
-        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
-
-        // Assert
-        Assert.Equal("run-legacy", candidate.RunId);
-        Assert.True(candidate.Legacy);
-        Assert.False(candidate.Active);
-    }
-
-    // Test kind: true external-boundary test that clearing an acquired legacy marker removes it.
-    [Fact]
-    public void FileRunLockClearRemovesAnAcquiredLegacyUnsafeMarker()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
-        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
-        using IRunLease? lease = gate.AcquireStale(SelectedId, candidate);
-        Assert.NotNull(lease);
-
-        // Act
-        lease.Clear();
-
-        // Assert
-        Assert.Empty(gate.Inspect(SelectedId));
-    }
-
-    // Test kind: true external-boundary test that an acquired legacy marker is reported active.
-    [Fact]
-    public void FileRunLockReportsAnAcquiredLegacyUnsafeMarkerAsActive()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
-        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
-        using IRunLease? lease = gate.AcquireStale(SelectedId, candidate);
-        Assert.NotNull(lease);
+        var marker = state.PathFor($"vm-{SelectedId}.unsafe");
+        File.WriteAllText(marker, "run-obsolete");
+        var oldLock = state.PathFor($"vm-{SelectedId}.lock");
+        using FileStream? oldLockHandle = held
+            ? new FileStream(oldLock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
+            : null;
+        if (!held)
+        {
+            File.WriteAllText(oldLock, "old");
+        }
 
         // Act
         IReadOnlyList<RunCandidate> candidates = gate.Inspect(SelectedId);
 
         // Assert
-        RunCandidate active = Assert.Single(candidates);
-        Assert.True(active.Legacy);
-        Assert.True(active.Active);
-        Assert.Equal("unknown", active.RunId);
+        Assert.Empty(candidates);
+        Assert.Equal("run-obsolete", File.ReadAllText(marker));
+        Assert.True(File.Exists(oldLock));
     }
 
-    // Test kind: true external-boundary test that the old VM-global lock file is ignored.
+    // Test kind: true external-boundary test that an obsolete unsafe marker is not a run candidate.
     [Fact]
-    public void FileRunLockIgnoresTheOldGlobalLockFile()
+    public void FileRunLockReportsNoObsoleteUnsafeMarkerCandidate()
     {
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        using var legacy = new FileStream(
-            state.PathFor($"vm-{SelectedId}.lock"),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-obsolete");
 
         // Act
-        using IRunLease lease = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
+        IReadOnlyList<RunCandidate> candidates = gate.Inspect(SelectedId);
 
         // Assert
-        Assert.Equal("run-a", lease.RunId);
-        Assert.Equal(SelectedId, lease.VmId);
+        Assert.Empty(candidates);
     }
 
     // Test kind: true external-boundary test that a missing VM registry directory has no records.
@@ -642,22 +609,6 @@ public sealed class PowerStateTests
 
         // Assert
         Assert.Empty(candidates);
-    }
-
-    // Test kind: true external-boundary test that an unreadable legacy marker is unavailable.
-    [Fact]
-    public void FileRunLockTreatsAnUnreadableLegacyMarkerAsUnavailable()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}.unsafe"));
-
-        // Act
-        RunLockUnavailableException error = Assert.Throws<RunLockUnavailableException>(() => gate.Inspect(SelectedId));
-
-        // Assert
-        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: true external-boundary test that a record that vanishes before classification is skipped.
@@ -727,7 +678,7 @@ public sealed class PowerStateTests
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
         Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}/run-run-a.lock"));
-        var candidate = new RunCandidate("run-a", Legacy: false, Active: false);
+        var candidate = new RunCandidate("run-a", Active: false);
 
         // Act
         RunLockUnavailableException error = Assert.Throws<RunLockUnavailableException>(() => gate.AcquireStale(SelectedId, candidate));
@@ -788,6 +739,22 @@ public sealed class PowerStateTests
         Assert.True(other);
     }
 
+    // Test kind: true external-boundary test that a stale record is not counted as an active run.
+    [Fact]
+    public void FileRunLockHasOtherActiveRunsIgnoresStaleRecords()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot).Dispose();
+
+        // Act
+        var other = gate.HasOtherActiveRuns(SelectedId, "run-b");
+
+        // Assert
+        Assert.False(other);
+    }
+
     // Test kind: true external-boundary test that lock and marker names sanitize the VM id.
     [Fact]
     public void FileRunLockNeutralizesPathCharactersInTheVmId()
@@ -819,173 +786,6 @@ public sealed class PowerStateTests
         // Assert
         Assert.NotNull(second);
         Assert.False(gate.HasOtherActiveRuns("99999999-2222-3333-4444-555555555555", "run-a"));
-    }
-
-    // Test kind: true external-boundary test that a legacy marker is active while the old runner
-    // still holds the VM-global lock, never a stale candidate.
-    [Fact]
-    public void FileRunLockReportsALegacyMarkerAsActiveWhileTheOldGlobalLockIsHeld()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
-        using var legacy = new FileStream(
-            state.PathFor($"vm-{SelectedId}.lock"),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
-
-        // Act
-        IReadOnlyList<RunCandidate> candidates = gate.Inspect(SelectedId);
-
-        // Assert
-        RunCandidate candidate = Assert.Single(candidates);
-        Assert.Equal("run-legacy", candidate.RunId);
-        Assert.True(candidate.Legacy);
-        Assert.True(candidate.Active);
-    }
-
-    // Test kind: true external-boundary test that a leftover old lock file without a holder leaves
-    // the legacy marker stale.
-    [Fact]
-    public void FileRunLockReportsALegacyMarkerAsStaleWhenTheOldGlobalLockIsOnlyLeftover()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.lock"), "old");
-
-        // Act
-        IReadOnlyList<RunCandidate> candidates = gate.Inspect(SelectedId);
-
-        // Assert
-        RunCandidate candidate = Assert.Single(candidates);
-        Assert.Equal("run-legacy", candidate.RunId);
-        Assert.True(candidate.Legacy);
-        Assert.False(candidate.Active);
-    }
-
-    // Test kind: true external-boundary test that stale acquisition re-probes the old lock while
-    // the marker is held and refuses a legacy run whose old global lock is still held.
-    [Fact]
-    public void FileRunLockAcquireStaleReturnsNullWhenTheLegacyOldGlobalLockIsHeld()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
-        using var legacy = new FileStream(
-            state.PathFor($"vm-{SelectedId}.lock"),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
-        var candidate = new RunCandidate("run-legacy", Legacy: true, Active: false);
-
-        // Act
-        using IRunLease? lease = gate.AcquireStale(SelectedId, candidate);
-
-        // Assert
-        Assert.Null(lease);
-    }
-
-    // Test kind: true external-boundary test that stale acquisition still acquires a legacy marker
-    // whose old global lock is only a leftover unheld file.
-    [Fact]
-    public void FileRunLockAcquireStaleAcquiresALegacyMarkerWhenTheOldGlobalLockIsOnlyLeftover()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.lock"), "old");
-        var candidate = new RunCandidate("run-legacy", Legacy: true, Active: false);
-
-        // Act
-        using IRunLease? lease = gate.AcquireStale(SelectedId, candidate);
-
-        // Assert
-        Assert.NotNull(lease);
-        Assert.Equal("run-legacy", lease.RunId);
-        Assert.Equal(SelectedId, lease.VmId);
-    }
-
-    // Test kind: true external-boundary test that an unreadable old global lock fails closed when
-    // inspecting a legacy marker.
-    [Fact]
-    public void FileRunLockReportsAnUnreadableLegacyOldGlobalLockAsUnavailable()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
-        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}.lock"));
-
-        // Act
-        RunLockUnavailableException error = Assert.Throws<RunLockUnavailableException>(() => gate.Inspect(SelectedId));
-
-        // Assert
-        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
-    }
-
-    // Test kind: true external-boundary test that an unreadable old global lock fails closed when
-    // stale acquisition re-probes it.
-    [Fact]
-    public void FileRunLockAcquireStaleReportsAnUnreadableLegacyOldGlobalLockAsUnavailable()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
-        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}.lock"));
-        var candidate = new RunCandidate("run-legacy", Legacy: true, Active: false);
-
-        // Act
-        RunLockUnavailableException error = Assert.Throws<RunLockUnavailableException>(() => gate.AcquireStale(SelectedId, candidate));
-
-        // Assert
-        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
-    }
-
-    // Test kind: true external-boundary test that a legacy marker held by the old runner counts as
-    // another active run even when its recorded id equals the caller's run id.
-    [Fact]
-    public void FileRunLockHasOtherActiveRunsDetectsAHeldLegacyRunEvenWithTheSameRunId()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-a");
-        using var legacy = new FileStream(
-            state.PathFor($"vm-{SelectedId}.lock"),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
-
-        // Act
-        var other = gate.HasOtherActiveRuns(SelectedId, "run-a");
-
-        // Assert
-        Assert.True(other);
-    }
-
-    // Test kind: true external-boundary test that a leftover legacy marker without a held old lock
-    // does not count as an active run.
-    [Fact]
-    public void FileRunLockHasOtherActiveRunsIgnoresAnUnheldLegacyMarker()
-    {
-        // Arrange
-        using var state = new TestWorkspace();
-        var gate = new FileRunLock(state.Root);
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-a");
-        File.WriteAllText(state.PathFor($"vm-{SelectedId}.lock"), "old");
-
-        // Act
-        var other = gate.HasOtherActiveRuns(SelectedId, "run-a");
-
-        // Assert
-        Assert.False(other);
     }
 
     // Test kind: true external-boundary test that the per-VM power gate excludes a second holder.
@@ -1302,7 +1102,7 @@ public sealed class PowerStateTests
             _ = producer.RunId;
         }
 
-        using IRunLease stale = gate.AcquireStale(SelectedId, new RunCandidate("run-a", Legacy: false, Active: false))
+        using IRunLease stale = gate.AcquireStale(SelectedId, new RunCandidate("run-a", Active: false))
             ?? throw new InvalidOperationException("the stale record was not acquired");
 
         // Act
@@ -1470,7 +1270,7 @@ public sealed class PowerStateTests
         Directory.CreateDirectory(vmDirectory);
         File.WriteAllText(Path.Combine(vmDirectory, "run-run-a.lock"), content);
         var gate = new FileRunLock(state.Root);
-        using IRunLease lease = gate.AcquireStale(SelectedId, new RunCandidate("run-a", Legacy: false, Active: false))
+        using IRunLease lease = gate.AcquireStale(SelectedId, new RunCandidate("run-a", Active: false))
             ?? throw new InvalidOperationException("the stale record was not acquired");
 
         // Act
@@ -1490,7 +1290,7 @@ public sealed class PowerStateTests
         Directory.CreateDirectory(vmDirectory);
         File.WriteAllText(Path.Combine(vmDirectory, "run-run-a.lock"), new string('a', 5000));
         var gate = new FileRunLock(state.Root);
-        using IRunLease lease = gate.AcquireStale(SelectedId, new RunCandidate("run-a", Legacy: false, Active: false))
+        using IRunLease lease = gate.AcquireStale(SelectedId, new RunCandidate("run-a", Active: false))
             ?? throw new InvalidOperationException("the stale record was not acquired");
 
         // Act
@@ -1519,7 +1319,6 @@ public sealed class PowerStateTests
         // Assert
         RunCandidate candidate = Assert.Single(candidates);
         Assert.Equal("run-a", candidate.RunId);
-        Assert.False(candidate.Legacy);
         Assert.False(candidate.Active);
         Assert.True(File.Exists(emptyRecord));
     }
