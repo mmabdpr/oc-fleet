@@ -2239,6 +2239,38 @@ public sealed class InstalledPanelCheckTests
         Assert.True(File.Exists(Path.Combine(evidence, "run.log")));
     }
 
+    // Test kind: collaboration guardrail; failing to start the process listing or signal helper
+    // while tearing down the desktop session is recorded for that session, the server session is
+    // still torn down, the primary UI failure is preserved, and no teardown receipt is emitted.
+    [Theory]
+    [InlineData("process-list")]
+    [InlineData("signal-helper")]
+    public void RunReportsDesktopProcessStartupFailureAndStillTearsDownServer(string failure)
+    {
+        using var fixture = new PanelFixture { NoSessionTitle = true };
+        FailDesktopProcessStartup(fixture, failure);
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith("a routed session tab was not observed; visible nodes: ", error.Message, StringComparison.Ordinal);
+        Assert.Equal(2, fixture.Handles.Count);
+        Assert.All(fixture.Handles, handle => Assert.True(handle.Disposed));
+        Assert.Equal(1, fixture.Handles[0].KillCount);
+        Assert.Equal(1, fixture.Handles[1].KillCount);
+        Assert.Contains(4242, fixture.SignaledPids);
+        Assert.DoesNotContain("installed-panel: teardown=verified", fixture.Output.ToString(), StringComparison.Ordinal);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains(
+            failure == "process-list"
+                ? "cleanup_error=teardown: desktop: cannot start process 'ps': boom"
+                : "cleanup_error=teardown: desktop: cannot start process '/bin/sh': boom",
+            runLog,
+            StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void RunStopsOwnedSessionsAndWritesFailureEvidenceWhenScreenshotCannotBeWritten()
     {
@@ -4097,6 +4129,28 @@ public sealed class InstalledPanelCheckTests
                     _stop.Token);
             }
         }
+    }
+
+    private static void FailDesktopProcessStartup(PanelFixture fixture, string failure)
+    {
+        Func<ProcessRequest, ProcessResult> defaults = fixture.Process.RunHandler;
+        var failed = false;
+        fixture.Process.RunHandler = request =>
+        {
+            var matches = failure == "process-list"
+                ? request.FileName == "ps" && request.Environment?.ContainsKey("OC_FLEET_PANEL_ROOT") == true
+                : request.FileName == "/bin/sh" && request.Arguments.Count > 4 && request.Arguments[4] == "4243";
+            if (!failed && matches)
+            {
+                failed = true;
+                throw new ProcessUnavailableException(
+                    failure == "process-list"
+                        ? "cannot start process 'ps': boom"
+                        : "cannot start process '/bin/sh': boom");
+            }
+
+            return defaults(request);
+        };
     }
 
     private static ProcessResult ProcessText(string text) => new(0, Encoding.UTF8.GetBytes(text), []);

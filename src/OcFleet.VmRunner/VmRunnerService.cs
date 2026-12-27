@@ -59,7 +59,10 @@ internal sealed partial class VmRunnerService(
     internal const string HoldReleaseAction = "cleanup-hold-release";
     internal const string CleanupHoldArmed = "armed";
     internal const string CleanupHoldReleased = "released";
-    private const int CleanupHoldVerifyExitCode = 75;
+    internal const string TrustedChannelOwnerUid = "0";
+    private const int CleanupHoldPresentExitCode = 75;
+    private const int CleanupHoldStagingExitCode = 76;
+    private const int CleanupHoldChannelExitCode = 77;
 
     private static readonly string[] TransientLaunchMessages =
     [
@@ -136,12 +139,18 @@ internal sealed partial class VmRunnerService(
 
             GuestPaths paths = PathsFor(candidate);
             ProcessResult result = driver.Execute(new ExecCommand(
-                ["sh", "-c", AgentScripts.Verify(paths.PidPath, candidate.RunId)],
+                ["sh", "-c", VerifyStaleRunScript(paths.PidPath, candidate.RunId, AgentScripts.ChannelDirectory(candidate.RunId))],
                 "/",
                 AsRoot: true,
                 TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
                 AuditAction: RecoveryActions.AgentVerify,
                 ReadOnlyProbe: true));
+            if (TryDescribeCleanupPending(result, candidate.RunId, out var pending))
+            {
+                output.WriteLine($"ui-vm: stale run {candidate.RunId} is cleanup-pending: {pending}.");
+                continue;
+            }
+
             output.WriteLine(result.Succeeded
                 ? $"ui-vm: stale run {candidate.RunId} has no live agent; run recover to remove its guest state and clear the record when its recorded guest root is valid."
                 : $"ui-vm: stale run {candidate.RunId} may still have a live agent; run recover to verify and stop it.");
@@ -276,13 +285,15 @@ internal sealed partial class VmRunnerService(
                     runId,
                     lease,
                     error,
-                    out var runningVerdict);
+                    out var runningVerdict,
+                    out var runningClearRecord);
                 if (early is not null)
                 {
                     return early.Value;
                 }
 
                 verdict = runningVerdict;
+                clearRecord = runningClearRecord;
                 break;
             default:
                 return KeepRecord(error, $"the VM power state is {state}, so the guest for run {runId} cannot be verified");
@@ -316,9 +327,11 @@ internal sealed partial class VmRunnerService(
         string runId,
         IRunLease lease,
         TextWriter error,
-        out string verdict)
+        out string verdict,
+        out bool clearRecord)
     {
         verdict = string.Empty;
+        clearRecord = true;
         var guestRoot = RecordedGuestRoot(lease);
         if (guestRoot is null)
         {
@@ -328,17 +341,17 @@ internal sealed partial class VmRunnerService(
         }
 
         ProcessResult verify = driver.Execute(new ExecCommand(
-            ["sh", "-c", VerifyStaleRunScript(paths.PidPath, runId, CleanupHoldPath(guestRoot, runId))],
+            ["sh", "-c", VerifyStaleRunScript(paths.PidPath, runId, AgentScripts.ChannelDirectory(runId))],
             "/",
             AsRoot: true,
             TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
             AuditAction: RecoveryActions.AgentVerify,
             ReadOnlyProbe: true));
-        if (IsCleanupHoldVerification(verify))
+        if (TryDescribeCleanupPending(verify, runId, out var pending))
         {
-            return KeepRecord(
-                error,
-                $"run {runId} has a guest cleanup hold from unverified installed-panel teardown");
+            verdict = $"pending: {pending}";
+            clearRecord = false;
+            return null;
         }
 
         if (verify.Succeeded)
@@ -440,37 +453,81 @@ internal sealed partial class VmRunnerService(
         return true;
     }
 
-    private static string CleanupHoldPath(string guestRoot, string runId) =>
-        $"{guestRoot}/{runId}/{CleanupHoldFileName}";
-
-    internal static string ArmCleanupHoldScript(string guestRoot, string runId)
+    private static string TrustedChannelFunctions(string expectedOwnerUid)
     {
-        var directory = ShellQuote.Quote($"{guestRoot}/{runId}");
-        var hold = ShellQuote.Quote(CleanupHoldPath(guestRoot, runId));
-        var staging = ShellQuote.Quote(CleanupHoldPath(guestRoot, runId) + ".tmp");
+        var owner = ShellQuote.Quote(expectedOwnerUid);
+        return "trusted_dir() { "
+            + "trusted_path=\"$1\"; "
+            + "if [ ! -e \"$trusted_path\" ] && [ ! -L \"$trusted_path\" ]; then echo \"the cleanup channel directory is missing: $trusted_path\" >&2; return 1; fi; "
+            + "trusted_listing=\"$(ls -ldn \"$trusted_path\" 2>/dev/null)\" || { echo \"cannot inspect the cleanup channel directory: $trusted_path\" >&2; return 1; }; "
+            + "set -f; set -- $trusted_listing; set +f; "
+            + "trusted_mode=\"${1-}\"; trusted_user=\"${3-}\"; "
+            + "case \"$trusted_mode\" in d*) ;; *) echo \"the cleanup channel directory is not a real directory: $trusted_path\" >&2; return 1;; esac; "
+            + "case \"$trusted_mode\" in d????w*|d???????w*) echo \"the cleanup channel directory is guest-writable: $trusted_path\" >&2; return 1;; esac; "
+            + $"if [ \"$trusted_user\" != {owner} ]; then echo \"the cleanup channel directory is not owned by the expected user: $trusted_path\" >&2; return 1; fi; "
+            + "return 0; }; "
+            + "trusted_channel() { "
+            + "trusted_channel_path=\"$1\"; "
+            + "trusted_dir \"$trusted_channel_path\" || return 1; "
+            + "trusted_parent=\"${trusted_channel_path%/*}\"; "
+            + "if [ -z \"$trusted_parent\" ]; then trusted_parent=/; fi; "
+            + "if [ \"$trusted_parent\" != \"$trusted_channel_path\" ]; then trusted_dir \"$trusted_parent\" || return 1; fi; "
+            + "return 0; }; ";
+    }
+
+    internal static string ArmCleanupHoldScript(
+        string channelDirectory,
+        string runId,
+        string expectedOwnerUid = TrustedChannelOwnerUid)
+    {
+        var channel = ShellQuote.Quote(channelDirectory);
+        var hold = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}");
+        var staging = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}.tmp");
         var expected = ShellQuote.Quote(runId);
         return "set -eu; "
-            + $"test -d {directory} || {{ echo \"the guest run directory is missing\" >&2; exit 1; }}; "
+            + TrustedChannelFunctions(expectedOwnerUid)
+            + $"trusted_channel {channel} || exit 1; "
+            + $"rm -f {staging}; "
             + $"printf '%s\\n' {expected} > {staging}; "
             + $"mv -f {staging} {hold}; "
-            + $"content=\"$(cat {hold})\" || {{ echo \"cannot read the guest cleanup hold\" >&2; exit 1; }}; "
-            + $"test \"$content\" = {expected} || {{ echo \"the guest cleanup hold does not match the run\" >&2; exit 1; }}; "
+            + $"content=\"$(cat {hold})\" || {{ echo \"cannot read the installed-panel cleanup hold\" >&2; exit 1; }}; "
+            + $"test \"$content\" = {expected} || {{ echo \"the installed-panel cleanup hold does not match the run\" >&2; exit 1; }}; "
             + $"printf '%s\\n' {CleanupHoldArmed}";
     }
 
-    internal static string ReleaseCleanupHoldScript(string guestRoot, string runId)
+    internal static string ReleaseCleanupHoldScript(
+        string channelDirectory,
+        string expectedOwnerUid = TrustedChannelOwnerUid)
     {
-        var hold = ShellQuote.Quote(CleanupHoldPath(guestRoot, runId));
-        return $"set -eu; rm -f {hold}; printf '%s\\n' {CleanupHoldReleased}";
+        var channel = ShellQuote.Quote(channelDirectory);
+        var hold = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}");
+        var staging = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}.tmp");
+        return "set -eu; "
+            + TrustedChannelFunctions(expectedOwnerUid)
+            + $"trusted_channel {channel} || exit 1; "
+            + $"rm -f {hold} {staging}; "
+            + $"if [ -e {hold} ] || [ -L {hold} ] || [ -e {staging} ] || [ -L {staging} ]; then echo \"cannot remove the installed-panel cleanup hold\" >&2; exit 1; fi; "
+            + $"printf '%s\\n' {CleanupHoldReleased}";
     }
 
-    internal static string VerifyStaleRunScript(string pidPath, string runId, string holdPath)
+    internal static string VerifyStaleRunScript(
+        string pidPath,
+        string runId,
+        string channelDirectory,
+        string expectedOwnerUid = TrustedChannelOwnerUid)
     {
-        var hold = ShellQuote.Quote(holdPath);
-        var staging = ShellQuote.Quote(holdPath + ".tmp");
-        return $"if [ -e {hold} ] || [ -L {hold} ] || [ -e {staging} ] || [ -L {staging} ]; then "
-            + "echo \"a guest cleanup hold is present for this run\" >&2; exit "
-            + CleanupHoldVerifyExitCode.ToString(CultureInfo.InvariantCulture)
+        var channel = ShellQuote.Quote(channelDirectory);
+        var hold = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}");
+        var staging = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}.tmp");
+        return TrustedChannelFunctions(expectedOwnerUid)
+            + $"if ! trusted_channel {channel}; then exit {CleanupHoldChannelExitCode.ToString(CultureInfo.InvariantCulture)}; fi; "
+            + $"if [ -e {hold} ] || [ -L {hold} ]; then "
+            + "echo \"an installed-panel cleanup hold marker is present for this run\" >&2; exit "
+            + CleanupHoldPresentExitCode.ToString(CultureInfo.InvariantCulture)
+            + "; fi; "
+            + $"if [ -e {staging} ] || [ -L {staging} ]; then "
+            + "echo \"an installed-panel cleanup hold staging file is present for this run\" >&2; exit "
+            + CleanupHoldStagingExitCode.ToString(CultureInfo.InvariantCulture)
             + "; fi; "
             + AgentScripts.Verify(pidPath, runId);
     }
@@ -502,8 +559,29 @@ internal sealed partial class VmRunnerService(
             AgentScripts.ReadyPath(candidate.RunId),
             AgentScripts.RunPidPath(candidate.RunId));
 
-    private static bool IsCleanupHoldVerification(ProcessResult verify) =>
-        !verify.TimedOut && verify.ExitCode == CleanupHoldVerifyExitCode;
+    private static bool TryDescribeCleanupPending(ProcessResult verify, string runId, out string pending)
+    {
+        pending = string.Empty;
+        if (verify.TimedOut)
+        {
+            return false;
+        }
+
+        switch (verify.ExitCode)
+        {
+            case CleanupHoldPresentExitCode:
+                pending = $"{runId} has an installed-panel cleanup hold marker in its trusted channel directory";
+                return true;
+            case CleanupHoldStagingExitCode:
+                pending = $"{runId} has an installed-panel cleanup hold staging file in its trusted channel directory";
+                return true;
+            case CleanupHoldChannelExitCode:
+                pending = $"the cleanup channel directory for run {runId} is missing, untrusted, or could not be inspected";
+                return true;
+            default:
+                return false;
+        }
+    }
 
     private static bool ShouldRetainGuestState(VmRunRequest request, SuiteExecutionState suiteState) =>
         request.Suite == "installed-panel" && suiteState.Dispatched && !suiteState.TeardownVerified;
@@ -511,7 +589,6 @@ internal sealed partial class VmRunnerService(
     private static bool ArmInstalledPanelHold(
         IVmDriver driver,
         VmRunRequest request,
-        string guestRoot,
         string runId,
         List<string> logLines)
     {
@@ -520,7 +597,7 @@ internal sealed partial class VmRunnerService(
             return false;
         }
 
-        ArmCleanupHold(driver, guestRoot, runId);
+        ArmCleanupHold(driver, runId);
         logLines.Add("cleanup_hold=armed");
         return true;
     }
@@ -639,7 +716,14 @@ internal sealed partial class VmRunnerService(
                 () => agentLaunched = true,
                 () => launchOutcomeKnown = true,
                 logLines);
-            holdArmed = ArmInstalledPanelHold(driver, request, guestRoot, runId, logLines);
+            if (request.Suite == "installed-panel")
+            {
+                // The trusted hold must guard cleanup from the moment arming is attempted, so a
+                // failed or uncertain arming is treated as an unverified installed-panel dispatch.
+                suiteState.Dispatched = true;
+            }
+
+            holdArmed = ArmInstalledPanelHold(driver, request, runId, logLines);
 
             primaryError = RunSuites(
                 driver,
@@ -917,7 +1001,7 @@ internal sealed partial class VmRunnerService(
             {
                 if (holdArmed)
                 {
-                    ReleaseCleanupHold(driver, guestRoot, runId, logLines);
+                    ReleaseCleanupHold(driver, runId, logLines);
                 }
 
                 RemoveOwnGuestState(driver, guestRoot, runId);
@@ -1133,10 +1217,10 @@ internal sealed partial class VmRunnerService(
         }
     }
 
-    private static void ArmCleanupHold(IVmDriver driver, string guestRoot, string runId)
+    private static void ArmCleanupHold(IVmDriver driver, string runId)
     {
         ProcessResult result = driver.Execute(new ExecCommand(
-            ["sh", "-c", ArmCleanupHoldScript(guestRoot, runId)],
+            ["sh", "-c", ArmCleanupHoldScript(AgentScripts.ChannelDirectory(runId), runId)],
             "/",
             AsRoot: true,
             AuditAction: HoldArmAction,
@@ -1151,12 +1235,11 @@ internal sealed partial class VmRunnerService(
 
     private static void ReleaseCleanupHold(
         IVmDriver driver,
-        string guestRoot,
         string runId,
         List<string> logLines)
     {
         ProcessResult result = driver.Execute(new ExecCommand(
-            ["sh", "-c", ReleaseCleanupHoldScript(guestRoot, runId)],
+            ["sh", "-c", ReleaseCleanupHoldScript(AgentScripts.ChannelDirectory(runId))],
             "/",
             AsRoot: true,
             AuditAction: HoldReleaseAction,

@@ -2104,7 +2104,7 @@ internal sealed class InstalledPanelCheck(
             {
                 StopOwnedProcess(profile, item, log);
             }
-            catch (InstalledPanelException error)
+            catch (Exception error) when (error is InstalledPanelException or ProcessUnavailableException)
             {
                 failures.Add($"{item.Label}: {error.Message}");
             }

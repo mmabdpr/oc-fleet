@@ -173,9 +173,10 @@ The selected VM can host more than one test run at a time. Each run has a unique
 run id and its own host-local ownership record, and the runner never takes a
 VM-global exclusive lock, so distinct runs are bounded only by real VM capacity.
 Guest resources are isolated per run: workspace
-`/tmp/oc-fleet-ui/<run-id>/repo`, channel directory
-`/var/run/oc-fleet-ui-isolation/<run-id>` holding the socket, ready file, and
-pid record, a per-run temporary directory `/tmp/oc-fleet-ui-tmp-<run-id>`
+`/tmp/oc-fleet-ui/<run-id>/repo`, root-owned channel directory
+`/var/run/oc-fleet-ui-isolation/<run-id>` holding the socket, ready file, pid
+record, and the installed-panel cleanup hold and staging files, a per-run
+temporary directory `/tmp/oc-fleet-ui-tmp-<run-id>`
 exposed to suites as `TMPDIR` so snap-confined browsers can create their
 profiles inside it, plus the agent log
 `/tmp/oc-fleet-ui-attest-<run-id>.log`. Pass `--guest-root` (for example
@@ -463,18 +464,29 @@ pass `--guest-root /var/tmp/oc-fleet-ui` so the per-run workspace and temporary
 profile live on the larger guest filesystem; this is the same option used above.
 
 Before dispatching the installed-panel suite, the runner arms a durable guest
-cleanup hold file `.oc-fleet-cleanup-hold` in the owned run directory and does
-not dispatch unless arming is confirmed. The runner logs `cleanup_hold=armed`
-and accepts only one exact `installed-panel: teardown=verified` receipt line on
-the guarded suite command result, independent of the command exit code or
-`run.log`. A timed-out, lost, absent, malformed, or conflicting receipt is
-unverified. Verified teardown permits artifact collection, hold release, exact
-guest run directory removal, ownership-record clearing, and normal VM stop
-handling even when the UI verification failed. An unverified receipt keeps the
-guest run directory, hold marker, and ownership record, suppresses automatic VM
-power-off, and records `cleanup=retained_unverified_teardown`; artifacts are
-still collected best-effort and the isolation channel agent is stopped
-independently.
+cleanup hold file `.oc-fleet-cleanup-hold` and its atomic staging file
+`.oc-fleet-cleanup-hold.tmp` inside the root-owned per-run channel directory
+`/var/run/oc-fleet-ui-isolation/<run-id>`, never in the guest workspace or owned
+run directory. Both the channel directory and its parent must exist, be real
+directories, be owned by root, and not be writable by group or other users
+before the runner writes, removes, or probes either marker; an unconfirmed arm
+does not dispatch the suite. The runner logs `cleanup_hold=armed` and accepts
+only one exact `installed-panel: teardown=verified` receipt line on the guarded
+suite command result, independent of the command exit code or `run.log`. A
+timed-out, lost, absent, malformed, or conflicting receipt is unverified.
+Verified teardown permits artifact collection, verified channel stop, hold
+release, exact guest run directory removal, ownership-record clearing, and
+normal VM stop handling even when the UI verification failed. An unconfirmed
+hold arm or unverified receipt keeps the guest run directory and ownership
+record, suppresses automatic VM power-off, and records
+`cleanup=retained_unverified_teardown`; a present hold marker stays in the
+trusted channel directory so recovery treats the run as cleanup-pending.
+Artifacts are still collected best-effort and the isolation channel agent is
+stopped independently; stopping the channel agent preserves the trusted channel
+directory and hold/staging files. Only a confirmed hold arm that is followed by
+verified teardown releases the hold before cleanup and record clearing, and a
+failed or untrusted hold release also retains guest state, the ownership
+record, and suppresses power-off.
 
 Teardown closes the Drive client, copies the profile logs directly into
 evidence, and stops only the tracked server and Desktop/dbus handles and the
@@ -485,9 +497,12 @@ evidence collection, teardown, and safe temporary cleanup are still attempted
 independently. Each session is revalidated from a fresh
 `ps -eo pid=,sid=` listing, signalled with bounded polling, and required to have
 an exited handle and empty member scan before it is reported stopped. Unknown
-ownership, listing failure, timeout, signal failure, or surviving members fail
-the run; `teardown=owned-service-stopped` is emitted only after every launched
-session is proven stopped. A failed teardown retains only that temporary
+ownership, listing failure, timeout, signal failure, surviving members, or a
+process-port startup failure when launching `ps` or the signal helper is
+recorded per owned session so every other owned session is still attempted,
+reported, and skipped; the run fails and `teardown=owned-service-stopped` and
+the verified teardown receipt are emitted only after every launched session is
+proven stopped. A failed teardown retains only that temporary
 profile for diagnosis and still writes `run.log` with any primary failure and
 `cleanup_error=` lines; a successful teardown removes only that temporary
 profile. File operation failures in profile, UI, or evidence work are converted
@@ -511,9 +526,9 @@ bash scripts/oc-fleet-vm.sh exec --as-root -- apt-get remove -y opencode
 
 Do not remove baseline packages installed by `provision --apply`, and do not
 roll back while another installed-panel run owns the VM. If an earlier
-installed-panel run retained guest state because its teardown could not be
-verified, resolve that held run as described under stale ownership recovery
-before removing the package.
+installed-panel run retained or left cleanup-pending guest state because its
+teardown or trusted hold check could not be verified, resolve that run as
+described under stale ownership recovery before removing the package.
 
 ### Transient guest exec failures
 
@@ -619,26 +634,36 @@ stays behind and the stale run can be resolved with
    exclusively acquires that stale record, removes the run's exact guest paths
    using its recorded guest root, and clears it. A suspended, paused, or unknown
    VM cannot be verified and keeps the record.
-5. A running VM is checked by a read-only guest script. It sends no signal and
-   writes nothing. In that same probe it first checks whether the owned run
-   directory holds `.oc-fleet-cleanup-hold` (or its staging file), such as when
-   an installed-panel teardown receipt was missing or unverified. A held run is
-   reported and kept without stopping any agent, deleting guest state, clearing
-   the ownership record, or powering off the VM; repeated recovery and run start
-   sweeps keep it the same way. To resolve a held run manually, confirm in the
-   guest that no owned Desktop, server, or channel process for the run remains,
-   remove only that hold file through guarded root exec, then run `recover`.
-   Without a hold, the probe passes only when the recorded process id is
-   confirmed absent (or now belongs to an unrelated process) and no process in
-   the listing carries the run marker, so an agent with a missing pid record is
-   still found. If no agent is alive, only that run's exact guest paths under
-   its recorded guest root are removed. Only a verify exit of 1 that did not
-   time out means an agent for that run is still alive; then an idempotent stop
-   script re-probes ownership before every signal and stops only a process
-   carrying the run marker, then removes the run's guest paths. A timed-out
-   verify or any other verify exit (for example 255) keeps the record and sends
-   no stop or cleanup; a driver failure also keeps the record and exits
-   nonzero.
+5. A running VM is checked by a read-only trusted-channel probe that uses the
+   same root read-only script for explicit recovery, stale run-start sweeps, and
+   `check`. It sends no signal and writes nothing. First it verifies the per-run
+   channel directory `/var/run/oc-fleet-ui-isolation/<run-id>` and its parent
+   exist, are real directories, are owned by root, and are not writable by group
+   or other users. A missing directory, non-directory or link, unexpected owner,
+   guest-writable permission, or failed trust inspection is reported as
+   cleanup-pending and kept without checking agent state, stopping an agent,
+   deleting guest state, clearing the ownership record, or powering off the VM;
+   it never falls back to a marker in the guest workspace or owned run directory.
+   Only after the directory is trusted does the probe positively establish that
+   both `.oc-fleet-cleanup-hold` and `.oc-fleet-cleanup-hold.tmp` are absent; a
+   hold marker, staging residue, or unavailable inspection is likewise reported
+   as cleanup-pending and kept the same way, including across repeated recovery
+   and run start sweeps. To resolve such a run manually, confirm in the guest
+   that no owned Desktop, server, or channel process for the run remains, remove
+   only the hold or staging files through guarded root exec (or, when the
+   trusted directory is missing or untrusted, restore only an empty root-owned,
+   non-guest-writable per-run channel directory rather than adding a marker to
+   the guest copy), then run `recover`. With both marker names confirmed absent,
+   the probe passes only when the recorded process id is confirmed absent (or
+   now belongs to an unrelated process) and no process in the listing carries
+   the run marker, so an agent with a missing pid record is still found. If no
+   agent is alive, only that run's exact guest paths under its recorded guest
+   root are removed. Only a verify exit of 1 that did not time out means an
+   agent for that run is still alive; then an idempotent stop script re-probes
+   ownership before every signal and stops only a process carrying the run
+   marker, then removes the run's guest paths. A timed-out verify or any other
+   verify exit (for example 255) keeps the record and sends no stop or cleanup;
+   a driver failure also keeps the record and exits nonzero.
 6. Only after the verified verdict is written to the run audit log (action
    `agent-verify`) is the acquired record cleared; a cleanup-pending stopped-VM
    verdict is audited without clearing. Records owned by active runs are

@@ -148,6 +148,41 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(4, fixture.Audit.Records.Count);
     }
 
+    // Test kind: collaboration read-only guardrail; Check runs the trusted-channel hold probe and
+    // reports a held stale run as cleanup-pending without reporting agent state or changing it.
+    [Fact]
+    public void CheckReportsStaleRunWithCleanupHoldAsPendingWithoutAgentStatus()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-held", Active: false));
+        fixture.RunLock.GuestRoots["run-held"] = "/var/tmp/oc-fleet-ui";
+        fixture.Driver.ExecuteHandler = command =>
+            command.AuditAction == RecoveryActions.AgentVerify
+                ? new ProcessResult(75, [], Encoding.UTF8.GetBytes("a guest cleanup hold is present for this run\n"))
+                : new ProcessResult(0, [], []);
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Check(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.Empty(fixture.RunLock.StaleAcquired);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        ExecCommand verify = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentVerify);
+        Assert.True(verify.AsRoot);
+        Assert.True(verify.ReadOnlyProbe);
+        Assert.Contains(AgentScripts.ChannelDirectory("run-held"), verify.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("cleanup-pending", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("installed-panel cleanup hold marker", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("has no live agent", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("may still have a live agent", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test between exec command and audited driver.
     [Fact]
     public void ExecRunsAuditedGuestCommandAndForwardsStreams()
@@ -1972,8 +2007,22 @@ public sealed class VmRunnerServiceTests
         Assert.True(release.AsRoot);
         Assert.True(release.RetryTransient);
         Assert.False(suite.RetryTransient);
-        Assert.Contains($"{guestRoot}/run-001/.oc-fleet-cleanup-hold", arm.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains($"{guestRoot}/run-001/.oc-fleet-cleanup-hold", release.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains(
+            $"{AgentScripts.ChannelDirectory("run-001")}/{VmRunnerService.CleanupHoldFileName}",
+            arm.Arguments[2],
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"{AgentScripts.ChannelDirectory("run-001")}/{VmRunnerService.CleanupHoldFileName}",
+            release.Arguments[2],
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            $"{guestRoot}/run-001/{VmRunnerService.CleanupHoldFileName}",
+            arm.Arguments[2],
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            $"{guestRoot}/run-001/{VmRunnerService.CleanupHoldFileName}",
+            release.Arguments[2],
+            StringComparison.Ordinal);
         Assert.True(commands.IndexOf(arm) < commands.IndexOf(suite));
         Assert.True(commands.IndexOf(suite) < commands.IndexOf(release));
         Assert.True(commands.IndexOf(release) < commands.IndexOf(cleanup));
@@ -1983,7 +2032,8 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("cleanup_hold=released", log, StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration guardrail; the suite is never dispatched without confirmed arming.
+    // Test kind: collaboration guardrail; the suite is never dispatched without confirmed arming,
+    // and hold uncertainty retains guest state, the ownership record, and suppresses power-off.
     [Theory]
     [InlineData("ok", 0, false)]
     [InlineData("armed", 1, false)]
@@ -1996,7 +2046,7 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.State = VmPowerState.Stopped;
         Func<ExecCommand, ProcessResult> defaults = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
             command.AuditAction == "cleanup-hold-arm"
@@ -2016,10 +2066,18 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(1, exit);
         Assert.DoesNotContain(fixture.Driver.Executes, IsInstalledPanelSuiteCommand);
         Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == "cleanup-hold-release");
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.Contains("start", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
         Assert.Contains(
             "cannot arm the installed-panel guest cleanup hold",
             fixture.Error.ToString(),
             StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("cleanup=retained_unverified_teardown", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop_skipped_uncleared_record", log, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test; a verified teardown receipt permits cleanup even when the
@@ -2161,7 +2219,7 @@ public sealed class VmRunnerServiceTests
         }
 
         // Assert
-        Assert.Equal([1, 1], exits);
+        Assert.Equal([0, 0], exits);
         Assert.Empty(fixture.RunLock.ClearedRunIds);
         Assert.True(fixture.RunLock.HasRecord("run-held"));
         Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
@@ -2174,11 +2232,53 @@ public sealed class VmRunnerServiceTests
         {
             Assert.True(command.ReadOnlyProbe);
             Assert.Contains(
+                AgentScripts.ChannelDirectory("run-held"),
+                command.Arguments[2],
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(
                 "/var/tmp/oc-fleet-ui/run-held/.oc-fleet-cleanup-hold",
                 command.Arguments[2],
                 StringComparison.Ordinal);
         });
-        Assert.Contains("guest cleanup hold", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains(
+            "pending: run-held has an installed-panel cleanup hold marker in its trusted channel directory",
+            fixture.Output.ToString(),
+            StringComparison.Ordinal);
+        Assert.Contains("cleanup-pending", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; a stale run remains cleanup-pending when staging residue
+    // or an unavailable trusted channel directory prevents proving the hold absent.
+    [Theory]
+    [InlineData(76, "installed-panel cleanup hold staging file")]
+    [InlineData(77, "cleanup channel directory")]
+    public void RecoverKeepsRunCleanupPendingWhenHoldStateCannotBeVerified(int verifyExit, string expected)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-held", Active: false));
+        fixture.RunLock.GuestRoots["run-held"] = "/var/tmp/oc-fleet-ui";
+        fixture.Driver.ExecuteHandler = command =>
+            command.AuditAction == RecoveryActions.AgentVerify
+                ? new ProcessResult(verifyExit, [], [])
+                : new ProcessResult(0, [], []);
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.True(fixture.RunLock.HasRecord("run-held"));
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        ExecCommand verify = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentVerify);
+        Assert.True(verify.ReadOnlyProbe);
+        Assert.Contains(AgentScripts.ChannelDirectory("run-held"), verify.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains(expected, fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("cleanup-pending", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
     // Test kind: collaboration guardrail; a new run's start sweep keeps a held stale run while
@@ -2214,13 +2314,17 @@ public sealed class VmRunnerServiceTests
             fixture.Driver.Executes,
             command => command.AuditAction == RecoveryActions.RunCleanup
                 && command.Arguments[2].Contains("run-held", StringComparison.Ordinal));
-        Assert.Contains("guest cleanup hold", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains(
+            "pending: run-held has an installed-panel cleanup hold marker in its trusted channel directory",
+            fixture.Output.ToString(),
+            StringComparison.Ordinal);
+        Assert.Contains("cleanup-pending", fixture.Output.ToString(), StringComparison.Ordinal);
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, "run-001", "run.log"));
         Assert.Contains("stale_cleanup=pending:run-held", log, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration guardrail; a release failure after a verified receipt keeps the
-    // run directory and ownership record instead of removing guest state.
+    // run directory and ownership record instead of removing guest state or powering off the VM.
     [Theory]
     [InlineData("ok", 0, false)]
     [InlineData("released", 1, false)]
@@ -2233,7 +2337,7 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.State = VmPowerState.Stopped;
         Func<ExecCommand, ProcessResult> defaults = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
             command.AuditAction == "cleanup-hold-release"
@@ -2241,7 +2345,7 @@ public sealed class VmRunnerServiceTests
                 : defaults(command);
         VmRunRequest request = fixture.Request(
             suite: "installed-panel",
-            keep: true,
+            keep: false,
             skipSetup: true,
             guestRoot: "/var/tmp/oc-fleet-ui") with
         { Workspace = workspace.Root };
@@ -2259,6 +2363,10 @@ public sealed class VmRunnerServiceTests
         Assert.Empty(fixture.RunLock.ClearedRunIds);
         Assert.True(fixture.RunLock.HasRecord("run-001"));
         Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.Contains("start", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("cleanup=stop_skipped_uncleared_record", log, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration guardrail; an exception during installed-panel dispatch is
@@ -2342,10 +2450,11 @@ public sealed class VmRunnerServiceTests
         Assert.DoesNotContain("cleanup=retained_unverified_teardown", log, StringComparison.Ordinal);
     }
 
-    // Test kind: contract test running the exact arm script through a real shell and temporary
-    // tree, proving the hold write is durable, matched, and safe to repeat.
+    // Test kind: contract test running the exact arm script through a real shell over a trusted
+    // temporary channel directory; it writes the matched hold atomically without touching the
+    // guest copy.
     [Fact]
-    public void CleanupHoldArmScriptWritesMatchingHoldAndRepeats()
+    public void CleanupHoldArmScriptWritesHoldInTrustedChannelDirectory()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -2354,29 +2463,30 @@ public sealed class VmRunnerServiceTests
 
         // Arrange
         using var workspace = new TestWorkspace();
-        var guestRoot = workspace.PathFor("guest");
         const string runId = "run-hold";
-        var runDirectory = Path.Combine(guestRoot, runId);
-        _ = Directory.CreateDirectory(runDirectory);
-        var holdPath = Path.Combine(runDirectory, VmRunnerService.CleanupHoldFileName);
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var holdPath = Path.Combine(channelDirectory, VmRunnerService.CleanupHoldFileName);
+        var guestRoot = workspace.PathFor("guest");
+        var guestRunDirectory = Path.Combine(guestRoot, runId);
+        _ = Directory.CreateDirectory(guestRunDirectory);
+        var guestHoldPath = Path.Combine(guestRunDirectory, VmRunnerService.CleanupHoldFileName);
 
         // Act
-        (int ExitCode, string Output, string Error) first = RunShell(VmRunnerService.ArmCleanupHoldScript(guestRoot, runId));
-        (int ExitCode, string Output, string Error) second = RunShell(VmRunnerService.ArmCleanupHoldScript(guestRoot, runId));
+        (int ExitCode, string Output, string Error) result = RunShell(
+            VmRunnerService.ArmCleanupHoldScript(channelDirectory, runId, CurrentUserId()));
 
         // Assert
-        Assert.Equal(0, first.ExitCode);
-        Assert.Equal("armed\n", first.Output);
-        Assert.Equal(0, second.ExitCode);
-        Assert.Equal("armed\n", second.Output);
+        Assert.True(result.ExitCode == 0, result.Error);
+        Assert.Equal("armed\n", result.Output);
+        Assert.False(File.Exists(guestHoldPath));
         Assert.Equal(runId + "\n", File.ReadAllText(holdPath));
-        Assert.Empty(Directory.GetFiles(runDirectory, "*.tmp"));
+        Assert.Empty(Directory.GetFiles(channelDirectory, "*.tmp"));
     }
 
-    // Test kind: contract test running the exact release script through a real shell and temporary
-    // tree, proving the hold removal is idempotent.
+    // Test kind: contract test running the exact arm script through a real shell with the hold
+    // already armed; repeating the arm is safe and leaves one matched hold with no staging.
     [Fact]
-    public void CleanupHoldReleaseScriptRemovesHoldAndRepeats()
+    public void CleanupHoldArmScriptRepeatsWhenHoldAlreadyArmed()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -2385,27 +2495,207 @@ public sealed class VmRunnerServiceTests
 
         // Arrange
         using var workspace = new TestWorkspace();
-        var guestRoot = workspace.PathFor("guest");
         const string runId = "run-hold";
-        var runDirectory = Path.Combine(guestRoot, runId);
-        _ = Directory.CreateDirectory(runDirectory);
-        var holdPath = Path.Combine(runDirectory, VmRunnerService.CleanupHoldFileName);
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var holdPath = Path.Combine(channelDirectory, VmRunnerService.CleanupHoldFileName);
         File.WriteAllText(holdPath, runId + "\n");
 
         // Act
-        (int ExitCode, string Output, string Error) first = RunShell(VmRunnerService.ReleaseCleanupHoldScript(guestRoot, runId));
-        (int ExitCode, string Output, string Error) second = RunShell(VmRunnerService.ReleaseCleanupHoldScript(guestRoot, runId));
+        (int ExitCode, string Output, string Error) result = RunShell(
+            VmRunnerService.ArmCleanupHoldScript(channelDirectory, runId, CurrentUserId()));
 
         // Assert
-        Assert.Equal(0, first.ExitCode);
-        Assert.Equal("released\n", first.Output);
-        Assert.Equal(0, second.ExitCode);
-        Assert.Equal("released\n", second.Output);
+        Assert.True(result.ExitCode == 0, result.Error);
+        Assert.Equal("armed\n", result.Output);
+        Assert.Equal(runId + "\n", File.ReadAllText(holdPath));
+        Assert.Empty(Directory.GetFiles(channelDirectory, "*.tmp"));
+    }
+
+    // Test kind: contract test running the exact arm script through a real shell against a
+    // guest-writable channel directory; arming is refused and no hold is written.
+    [Fact]
+    public void CleanupHoldArmScriptRejectsGuestWritableChannelDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-hold";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId, guestWritable: true);
+        var holdPath = Path.Combine(channelDirectory, VmRunnerService.CleanupHoldFileName);
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            VmRunnerService.ArmCleanupHoldScript(channelDirectory, runId, CurrentUserId()));
+
+        // Assert
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("guest-writable", result.Error, StringComparison.Ordinal);
         Assert.False(File.Exists(holdPath));
     }
 
+    // Test kind: contract test running the exact arm script through a real shell with a mismatched
+    // expected owner; arming is refused and no hold is written.
+    [Fact]
+    public void CleanupHoldArmScriptRejectsUnexpectedOwner()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-hold";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var holdPath = Path.Combine(channelDirectory, VmRunnerService.CleanupHoldFileName);
+        var unexpectedOwner = CurrentUserId() == "0" ? "1" : "0";
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            VmRunnerService.ArmCleanupHoldScript(channelDirectory, runId, unexpectedOwner));
+
+        // Assert
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("not owned", result.Error, StringComparison.Ordinal);
+        Assert.False(File.Exists(holdPath));
+    }
+
+    // Test kind: contract test running the exact arm script through a real shell with a missing
+    // channel directory; arming is refused with the trusted channel diagnostic.
+    [Fact]
+    public void CleanupHoldArmScriptRejectsMissingChannelDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-hold";
+        var channelDirectory = workspace.PathFor("channel/missing-run");
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            VmRunnerService.ArmCleanupHoldScript(channelDirectory, runId, CurrentUserId()));
+
+        // Assert
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("cleanup channel directory is missing", result.Error, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(channelDirectory));
+    }
+
+    // Test kind: contract test running the exact release script through a real shell over a trusted
+    // temporary channel directory; it removes the hold and staging residue.
+    [Fact]
+    public void CleanupHoldReleaseScriptRemovesHoldFromTrustedChannel()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-hold";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var holdPath = Path.Combine(channelDirectory, VmRunnerService.CleanupHoldFileName);
+        var stagingPath = holdPath + ".tmp";
+        File.WriteAllText(holdPath, runId + "\n");
+        File.WriteAllText(stagingPath, "stale\n");
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            VmRunnerService.ReleaseCleanupHoldScript(channelDirectory, CurrentUserId()));
+
+        // Assert
+        Assert.True(result.ExitCode == 0, result.Error);
+        Assert.Equal("released\n", result.Output);
+        Assert.False(File.Exists(holdPath));
+        Assert.False(File.Exists(stagingPath));
+    }
+
+    // Test kind: contract test running the exact release script through a real shell with no hold
+    // present; repeating the release is safe.
+    [Fact]
+    public void CleanupHoldReleaseScriptRepeatsWhenHoldAlreadyAbsent()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-hold";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var holdPath = Path.Combine(channelDirectory, VmRunnerService.CleanupHoldFileName);
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            VmRunnerService.ReleaseCleanupHoldScript(channelDirectory, CurrentUserId()));
+
+        // Assert
+        Assert.True(result.ExitCode == 0, result.Error);
+        Assert.Equal("released\n", result.Output);
+        Assert.False(File.Exists(holdPath));
+    }
+
+    // Test kind: contract test running the exact release script through a real shell against a
+    // guest-writable channel directory; release is refused.
+    [Fact]
+    public void CleanupHoldReleaseScriptRejectsGuestWritableChannelDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-hold";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId, guestWritable: true);
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            VmRunnerService.ReleaseCleanupHoldScript(channelDirectory, CurrentUserId()));
+
+        // Assert
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("guest-writable", result.Error, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test running the exact release script through a real shell with a
+    // mismatched expected owner; release is refused.
+    [Fact]
+    public void CleanupHoldReleaseScriptRejectsUnexpectedOwner()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-hold";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var unexpectedOwner = CurrentUserId() == "0" ? "1" : "0";
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            VmRunnerService.ReleaseCleanupHoldScript(channelDirectory, unexpectedOwner));
+
+        // Assert
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("not owned", result.Error, StringComparison.Ordinal);
+    }
+
     // Test kind: contract test for the read-only recovery verification script rejecting a held run
-    // through a real shell without deleting the hold.
+    // through a real shell without deleting the trusted hold.
     [Fact]
     public void VerifyStaleRunScriptRejectsHeldRunReadOnly()
     {
@@ -2416,28 +2706,205 @@ public sealed class VmRunnerServiceTests
 
         // Arrange
         using var workspace = new TestWorkspace();
-        var guestRoot = workspace.PathFor("guest");
         const string runId = "run-held";
-        var runDirectory = Path.Combine(guestRoot, runId);
-        _ = Directory.CreateDirectory(runDirectory);
-        var holdPath = Path.Combine(runDirectory, VmRunnerService.CleanupHoldFileName);
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var holdPath = Path.Combine(channelDirectory, VmRunnerService.CleanupHoldFileName);
         File.WriteAllText(holdPath, runId + "\n");
         var script = VmRunnerService.VerifyStaleRunScript(
             AgentScripts.RunPidPath(runId),
             runId,
-            holdPath);
+            channelDirectory,
+            CurrentUserId());
 
         // Act
         (int ExitCode, string Output, string Error) result = RunShell(script);
 
         // Assert
         Assert.Equal(75, result.ExitCode);
-        Assert.Contains("guest cleanup hold", result.Error, StringComparison.Ordinal);
+        Assert.Contains("cleanup hold marker", result.Error, StringComparison.Ordinal);
         Assert.Equal(runId + "\n", File.ReadAllText(holdPath));
     }
 
+    // Test kind: contract test for the read-only recovery verification script reporting staging
+    // residue separately from a hold marker through a real shell.
+    [Fact]
+    public void VerifyStaleRunScriptReportsStagingResidue()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-held";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var stagingPath = Path.Combine(channelDirectory, VmRunnerService.CleanupHoldFileName + ".tmp");
+        File.WriteAllText(stagingPath, "stale\n");
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.RunPidPath(runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(script);
+
+        // Assert
+        Assert.Equal(76, result.ExitCode);
+        Assert.Contains("staging", result.Error, StringComparison.Ordinal);
+        Assert.True(File.Exists(stagingPath));
+    }
+
+    // Test kind: contract test for the read-only recovery verification script reporting a missing
+    // channel directory through a real shell without checking the guest agent.
+    [Fact]
+    public void VerifyStaleRunScriptReportsMissingChannelDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-missing";
+        var channelDirectory = workspace.PathFor("channel/missing-run");
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.RunPidPath(runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { printf '%s\\n' init; }; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("cleanup channel directory is missing", result.Error, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for the read-only recovery verification script reporting a
+    // guest-writable channel directory through a real shell.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsGuestWritableChannelDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-untrusted";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId, guestWritable: true);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.RunPidPath(runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { printf '%s\\n' init; }; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("guest-writable", result.Error, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for the read-only recovery verification script reporting a
+    // guest-writable parent directory through a real shell.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsGuestWritableParentDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-untrusted-parent";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId, parentGuestWritable: true);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.RunPidPath(runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { printf '%s\\n' init; }; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("guest-writable", result.Error, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for the read-only recovery verification script rejecting a
+    // non-directory channel path through a real shell.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsNonDirectoryChannelPath()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-file";
+        var channelDirectory = workspace.PathFor("channel/not-a-directory");
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(channelDirectory)!);
+        File.WriteAllText(channelDirectory, "not a directory\n");
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.RunPidPath(runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { printf '%s\\n' init; }; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("not a real directory", result.Error, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for the read-only recovery verification script reporting an
+    // unavailable trust inspection through a real shell.
+    [Fact]
+    public void VerifyStaleRunScriptReportsChannelInspectionFailure()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-inspect";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.RunPidPath(runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { printf '%s\\n' init; }; ls() { return 2; }; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("cannot inspect", result.Error, StringComparison.Ordinal);
+    }
+
     // Test kind: contract test for the read-only recovery verification script running the agent
-    // check when no hold exists.
+    // check only after positively establishing both marker names absent in a trusted directory.
     [Fact]
     public void VerifyStaleRunScriptRunsAgentCheckWhenHoldAbsent()
     {
@@ -2448,11 +2915,13 @@ public sealed class VmRunnerServiceTests
 
         // Arrange
         using var workspace = new TestWorkspace();
-        var holdPath = Path.Combine(workspace.Root, VmRunnerService.CleanupHoldFileName);
+        const string runId = "run-clear";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
         var script = VmRunnerService.VerifyStaleRunScript(
-            AgentScripts.RunPidPath("run-clear"),
-            "run-clear",
-            holdPath);
+            AgentScripts.RunPidPath(runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
 
         // Act
         (int ExitCode, string Output, string Error) result = RunShell(
@@ -2461,6 +2930,43 @@ public sealed class VmRunnerServiceTests
         // Assert
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.Error);
+    }
+
+    // Test kind: contract test for the channel stop script through a real shell; stopping the
+    // agent preserves the cleanup hold, staging residue, and channel directory.
+    [Fact]
+    public void ChannelStopScriptPreservesCleanupHoldAndChannelDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-stop";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var holdPath = Path.Combine(channelDirectory, VmRunnerService.CleanupHoldFileName);
+        var stagingPath = holdPath + ".tmp";
+        var socketPath = Path.Combine(channelDirectory, "attest.sock");
+        var readyPath = Path.Combine(channelDirectory, "ready");
+        File.WriteAllText(holdPath, runId + "\n");
+        File.WriteAllText(stagingPath, "stale\n");
+        File.WriteAllText(socketPath, "socket\n");
+        File.WriteAllText(readyPath, "ready\n");
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { case \"$*\" in *\" -p \"*) return 1;; *) printf '%s\\n' init;; esac; }; "
+            + AgentScripts.Stop(socketPath, readyPath, Path.Combine(channelDirectory, $"agent-{runId}.pid"), runId, launchOutcomeKnown: true));
+
+        // Assert
+        Assert.True(result.ExitCode == 0, result.Error);
+        Assert.True(Directory.Exists(channelDirectory));
+        Assert.Equal(runId + "\n", File.ReadAllText(holdPath));
+        Assert.Equal("stale\n", File.ReadAllText(stagingPath));
+        Assert.False(File.Exists(socketPath));
+        Assert.False(File.Exists(readyPath));
     }
 
     // Test kind: collaboration contract test for bounded transient retry of the new idempotent
@@ -2499,8 +3005,8 @@ public sealed class VmRunnerServiceTests
         guestResults.Enqueue(new ProcessResult(255, [], Encoding.UTF8.GetBytes(transient)));
         guestResults.Enqueue(new ProcessResult(0, Encoding.UTF8.GetBytes(arm ? "armed\n" : "released\n"), []));
         var script = arm
-            ? VmRunnerService.ArmCleanupHoldScript("/tmp/guest", "run-001")
-            : VmRunnerService.ReleaseCleanupHoldScript("/tmp/guest", "run-001");
+            ? VmRunnerService.ArmCleanupHoldScript(AgentScripts.ChannelDirectory("run-001"), "run-001")
+            : VmRunnerService.ReleaseCleanupHoldScript(AgentScripts.ChannelDirectory("run-001"));
         var action = arm ? VmRunnerService.HoldArmAction : VmRunnerService.HoldReleaseAction;
 
         // Act
@@ -2516,6 +3022,50 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(2, requests.Count);
         Assert.Equal(requests[0], requests[1]);
         Assert.Single(delays);
+    }
+
+    private static string CreateTrustedChannelDirectory(
+        TestWorkspace workspace,
+        string name,
+        bool guestWritable = false,
+        bool parentGuestWritable = false)
+    {
+        var parent = workspace.PathFor("channel");
+        _ = Directory.CreateDirectory(parent);
+        SetDirectoryMode(parent, parentGuestWritable);
+        var channel = Path.Combine(parent, name);
+        _ = Directory.CreateDirectory(channel);
+        SetDirectoryMode(channel, guestWritable);
+        return channel;
+    }
+
+    private static void SetDirectoryMode(string path, bool guestWritable)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+            | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+        if (guestWritable)
+        {
+            mode |= UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
+        }
+
+        File.SetUnixFileMode(path, mode);
+    }
+
+    private static string CurrentUserId()
+    {
+        (int exitCode, string output, _) = RunShell("id -u");
+        if (exitCode != 0 || output.Trim().Length == 0)
+        {
+            throw new InvalidOperationException("cannot determine the current POSIX user id");
+        }
+
+        return output.Trim();
     }
 
     private static (int ExitCode, string Output, string Error) RunShell(string script)
