@@ -1557,11 +1557,11 @@ describe("board fixture states", () => {
 
         // Assert
         expect(tasks.map((task) => [task.id, task.tdd_phase])).toEqual([
-            ["T-0501", "red"],
-            ["T-0502", "green"],
-            ["T-0503", "skipped"],
-            ["T-0504", "none"],
-            ["T-0505", "red"],
+            ["T-9001", "red"],
+            ["T-9002", "green"],
+            ["T-9003", "skipped"],
+            ["T-9004", "none"],
+            ["T-9005", "red"],
         ])
     })
 
@@ -1644,11 +1644,11 @@ describe("board fixture states", () => {
 
             // Assert
             expect(tasks.map((task) => [task.id, task.tdd_phase])).toEqual([
-                ["T-0501", "red"],
-                ["T-0502", "green"],
-                ["T-0503", "skipped"],
-                ["T-0504", "none"],
-                ["T-0505", "red"],
+                ["T-9001", "red"],
+                ["T-9002", "green"],
+                ["T-9003", "skipped"],
+                ["T-9004", "none"],
+                ["T-9005", "red"],
             ])
         } finally {
             if (previous === undefined) delete process.env.TUI_HOST_ACTION

@@ -148,13 +148,16 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   crowded card, checks the single horizontally scrolling column row, the
   weak-text token color, and clean geometry. Separate one-Act scenarios cover the
   card detail: one opens a card and confirms the modal overlay is clean and the
-  RPC journal contains only read calls including `show`; another starts from an
-  open detail, dismisses it, and confirms the phase is still visible with no
-  write RPC. PTY scenarios cover the 150x45 panel, narrow 80x50 panel, and popup
-  opened with `v`; the panel and popup open and dismiss a card's detail and
-  confirm the phase remains visible. These scenarios write review PNG and TUI
-  text/SVG artifacts under `plugin/test/e2e/visual/artifacts/` without new layout
-  fingerprints.
+  RPC journal contains only the expected `show` read call; another starts from an
+  open detail, dismisses it, and confirms the phase is still visible with no RPC
+  call. The journal records attempted calls before fixture dispatch, so an
+  archive `export` or any write command fails the scenario. Separate one-Act PTY
+  scenarios cover the 150x45 panel, narrow 80x50 panel, popup opened with `v`,
+  and card detail opening and dismissal for both the 150x45 panel and the popup;
+  detail-open scenarios confirm the card detail, and dismissal scenarios confirm
+  the phase remains visible with clean geometry. These scenarios write review PNG
+  and TUI text/SVG artifacts under `plugin/test/e2e/visual/artifacts/` without
+  new layout fingerprints.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 
@@ -242,10 +245,29 @@ suite cannot launch the real OpenCode Desktop host. It loads the actual packaged
 GUI modules in real Chromium through the isolated fixture host, and screenshots
 are browser-fixture renders, not Desktop application captures. The selected
 isolated VM does not have an installed OpenCode Desktop, so Inbox scenarios there
-are fixture-host renders; installed-Desktop Inbox verification is operator-provided
-for a generic Inbox workspace using the checklist in
-[Installed-panel operator verification](testing-tui-harness.md#installed-panel-operator-verification),
-and fixture renders are not a substitute for that proof.
+are fixture-host renders, not Desktop captures. Two separate operator procedures
+cover the installed-plugin boundary, and fixture renders are not a substitute for
+either:
+
+- **Guarded-VM installed-panel check.** The VM-only click-through in
+  [Installed-panel operator verification](testing-tui-harness.md#installed-panel-operator-verification)
+  verifies the installed panel inside the assigned VM: missing-board guidance and
+  Check again, cards and columns with vertical and horizontal scrolling, and
+  stalled-engine Retry. It runs only through
+  [the isolated VM runner](testing-vm-runner.md) and does not verify the
+  installed Desktop Inbox layout.
+- **Operator-provided installed-Desktop Inbox verification.** Because the
+  selected VM has no installed OpenCode Desktop, the approved operator path
+  verifies the installed Desktop on a separate machine loading this commit in a
+  generic Inbox workspace. The operator must record exact evidence: Desktop
+  version, operating system, plugin version and commit SHA, and date;
+  confirmation that the workspace is generic and contains no private names; a
+  card showing the `TDD red`, `TDD green`, and `TDD skipped` phase labels while
+  `TDD none` is hidden; before and after images for the Inbox board and for the
+  card detail open and dismiss states; and the result of opening and dismissing
+  the card detail, including that the phase labels remain visible afterward.
+  Until that operator evidence is attached, installed-Desktop Inbox verification
+  is pending; guarded-VM fixture captures are not a substitute for it.
 
 Message-only variants are covered by the real Desktop interaction suite rather
 than dedicated screenshot baselines. The long deadline text uses the same

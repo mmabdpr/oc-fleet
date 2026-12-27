@@ -12,7 +12,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { createBoardDataPort, type WorkflowBoardSnapshot } from "./harness/board-data.ts"
+import { createBoardDataPort, type BoardDataPort, type WorkflowBoardSnapshot } from "./harness/board-data.ts"
 import { launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { diffDesignTokens, GUI_DESIGN_TOKEN_EXPRESSION, type DesignTokenBaseline } from "./harness/design-tokens.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
@@ -209,10 +209,10 @@ function phaseScenario(layout: string): string {
 }
 
 const PHASE_FLAG_TEXTS = [
-    "fleet-card-flags-T-0501=TDD red · worker",
-    "fleet-card-flags-T-0502=TDD green",
-    "fleet-card-flags-T-0503=TDD skipped",
-    "fleet-card-flags-T-0505=TDD red · worker · PR #9 · CI passing · review approved",
+    "fleet-card-flags-T-9001=TDD red · worker",
+    "fleet-card-flags-T-9002=TDD green",
+    "fleet-card-flags-T-9003=TDD skipped",
+    "fleet-card-flags-T-9005=TDD red · worker · PR #9 · CI passing · review approved",
 ]
 
 function phaseFlagTexts(geometry: VisualGeometry): string[] {
@@ -237,41 +237,62 @@ function assertSingleHorizontalColumnRow(geometry: VisualGeometry): void {
     }
 }
 
-const READ_ONLY_RPC_INNERS = new Set([
-    "attachments",
-    "board",
-    "board_review_status",
-    "board_tasks",
-    "context",
-    "delivery_list",
-    "delivery_status",
-    "doctor",
-    "export",
-    "glossary",
-    "list",
-    "loop",
-    "loop_preflight",
-    "loop_status",
-    "needs_tick",
-    "open_attachment",
-    "ping",
-    "postmortem_show",
-    "postmortems",
-    "rule_show",
-    "rules",
-    "rules_review_status",
-    "show",
-    "stats",
-    "status",
-    "sync_plan",
-    "sync_status",
-])
+type RecordedPortCall = { method: string; inner: string }
 
-function expectNoWriteRpc(server: PluginHostServer): void {
-    for (const call of server.rpcCalls()) {
-        expect(["call", "loop"]).toContain(call.method)
-        expect(READ_ONLY_RPC_INNERS.has(call.inner)).toBe(true)
+function recordBoardPortCalls(port: BoardDataPort): {
+    port: BoardDataPort
+    calls(): RecordedPortCall[]
+    clear(): void
+} {
+    const calls: RecordedPortCall[] = []
+    return {
+        port: {
+            call(method, params) {
+                calls.push({ method: "call", inner: method })
+                return port.call(method, params)
+            },
+            ensure() {
+                calls.push({ method: "ensure", inner: "ensure" })
+                return port.ensure()
+            },
+            loop() {
+                calls.push({ method: "loop", inner: "loop" })
+                return port.loop()
+            },
+            tick() {
+                calls.push({ method: "tick", inner: "tick" })
+                return port.tick()
+            },
+            pause() {
+                calls.push({ method: "pause", inner: "pause" })
+                return port.pause()
+            },
+            resume() {
+                calls.push({ method: "resume", inner: "resume" })
+                return port.resume()
+            },
+            restartLoop(input) {
+                calls.push({ method: "restart_loop", inner: "restart_loop" })
+                return port.restartLoop(input)
+            },
+        },
+        calls: () => calls.slice(),
+        clear: () => {
+            calls.length = 0
+        },
     }
+}
+
+const PHASE_DETAIL_OPEN_RPCS: readonly RecordedPortCall[] = [{ method: "call", inner: "show" }]
+
+function expectReadOnlyRpcCalls(calls: readonly RecordedPortCall[], expected: readonly RecordedPortCall[]): void {
+    // Attempted calls are recorded before fixture dispatch, so an archive export,
+    // a write command, or any unexpected read fails this exact journal comparison.
+    for (const call of calls) {
+        expect(["call", "loop"]).toContain(call.method)
+        expect(call.inner).not.toBe("export")
+    }
+    expect(calls).toEqual(expected)
 }
 
 async function openGlossaryFromFleetActions(host: DesktopGuiHost, server: PluginHostServer): Promise<void> {
@@ -310,10 +331,17 @@ function tuiAnalysisOptions(options: TuiCaptureOptions): TuiLayoutOptions {
     }
 }
 
-async function captureTui(
+type TuiHost = Awaited<ReturnType<typeof launchTuiHost>>
+
+type TuiScenarioSteps = {
+    arrange?: (host: TuiHost) => Promise<void>
+    act?: (host: TuiHost) => Promise<void>
+}
+
+async function captureTuiScenario(
     options: TuiCaptureOptions,
     waitFor: readonly string[],
-    afterOpen?: (host: Awaited<ReturnType<typeof launchTuiHost>>) => Promise<void>,
+    steps: TuiScenarioSteps,
 ): Promise<string> {
     const host = await launchTuiHost({
         cols: options.cols,
@@ -327,12 +355,21 @@ async function captureTui(
     try {
         await host.waitForText("Fleet board")
         for (const needle of waitFor) await host.waitForText(needle)
-        if (afterOpen) await afterOpen(host)
+        if (steps.arrange) await steps.arrange(host)
+        if (steps.act) await steps.act(host)
         await host.sync()
         return host.text()
     } finally {
         await host.dispose()
     }
+}
+
+async function captureTui(
+    options: TuiCaptureOptions,
+    waitFor: readonly string[],
+    afterOpen?: (host: TuiHost) => Promise<void>,
+): Promise<string> {
+    return captureTuiScenario(options, waitFor, { act: afterOpen })
 }
 
 async function waitForTuiSnapshot(
@@ -359,6 +396,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     let blockedServer: PluginHostServer
     let tokenServer: PluginHostServer
     let phaseServer: PluginHostServer
+    let phaseCalls: ReturnType<typeof recordBoardPortCalls>
     let longServer: PluginHostServer
     let wideHost: DesktopGuiHost
     let narrowHost: DesktopGuiHost
@@ -368,7 +406,8 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         emptyServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "empty" }) })
         blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
         tokenServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "tokens" }) })
-        phaseServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "phase" }) })
+        phaseCalls = recordBoardPortCalls(createBoardDataPort({ state: "phase" }))
+        phaseServer = await startPluginHostServer({ boardPort: phaseCalls.port })
         longServer = await startPluginHostServer({ boardPort: createBoardDataPort({ long: true }) })
         wideHost = await launchChromeGuiHost({ timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
         narrowHost = await launchChromeGuiHost({ width: 600, height: 1600, timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
@@ -650,7 +689,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const scenario = phaseScenario(layout)
 
             // Act
-            const capture = await captureGui(gui, url, ["fleet-title", "fleet-card-T-0501", "fleet-card-flags-T-0501"])
+            const capture = await captureGui(gui, url, ["fleet-title", "fleet-card-T-9001", "fleet-card-flags-T-9001"])
             await writeFileEnsured(
                 join(artifactsDir, "screenshots", "gui", `${scenario}.png`),
                 Buffer.from(capture.screenshotBase64, "base64"),
@@ -660,10 +699,10 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             assertSingleHorizontalColumnRow(capture.geometry)
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
             expect(phaseFlagTexts(capture.geometry)).toEqual(PHASE_FLAG_TEXTS)
-            const phaseFlag = capture.geometry.elements.find((item) => item.key === "fleet-card-flags-T-0501")
+            const phaseFlag = capture.geometry.elements.find((item) => item.key === "fleet-card-flags-T-9001")
             expect(phaseFlag?.text).toBe("TDD red · worker")
             expect(phaseFlag?.color).toBe("rgb(154, 160, 166)")
-            expect(capture.geometry.elements.find((item) => item.key === "fleet-card-blocked-T-0505")?.text).toBe(
+            expect(capture.geometry.elements.find((item) => item.key === "fleet-card-blocked-T-9005")?.text).toBe(
                 "Blocked: gate",
             )
         },
@@ -677,11 +716,12 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const url = `${phaseServer.url}/?${query}`
             const gui = host === "wide" ? wideHost : narrowHost
             const scenario = phaseScenario(layout)
-            await openGuiBoard(gui, url, ["fleet-title", "fleet-card-T-0501"])
+            await openGuiBoard(gui, url, ["fleet-title", "fleet-card-T-9001"])
             phaseServer.clearRpcCalls()
+            phaseCalls.clear()
 
             // Act
-            await gui.clickKey("fleet-card-T-0501")
+            await gui.clickKey("fleet-card-T-9001")
             await gui.waitForKey("host-dialog-task")
             await gui.waitForKey("fleet-detail-title")
             await waitForGuiText(gui, "fleet-detail-title", "Phase red")
@@ -696,7 +736,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
                 Buffer.from(await gui.screenshot(), "base64"),
             )
             expect(phaseServer.rpcCalls().some((call) => call.method === "call" && call.inner === "show")).toBe(true)
-            expectNoWriteRpc(phaseServer)
+            expectReadOnlyRpcCalls(phaseCalls.calls(), PHASE_DETAIL_OPEN_RPCS)
         },
         TEST_TIMEOUT_MS,
     )
@@ -708,31 +748,32 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const url = `${phaseServer.url}/?${query}`
             const gui = host === "wide" ? wideHost : narrowHost
             const scenario = phaseScenario(layout)
-            await openGuiBoard(gui, url, ["fleet-title", "fleet-card-T-0501"])
-            await gui.clickKey("fleet-card-T-0501")
+            await openGuiBoard(gui, url, ["fleet-title", "fleet-card-T-9001"])
+            await gui.clickKey("fleet-card-T-9001")
             await gui.waitForKey("host-dialog-task")
             await gui.waitForKey("fleet-detail-title")
             await waitForGuiText(gui, "fleet-detail-title", "Phase red")
             phaseServer.clearRpcCalls()
+            phaseCalls.clear()
 
             // Act
             await gui.clickKey("fleet-detail-close")
             await waitForGuiMissing(gui, "host-dialog-task")
 
             // Assert
-            await gui.waitForKey("fleet-card-T-0501")
-            await gui.waitForKey("fleet-card-flags-T-0501")
+            await gui.waitForKey("fleet-card-T-9001")
+            await gui.waitForKey("fleet-card-flags-T-9001")
             const restored = await gui.evaluate<VisualGeometry>(GUI_GEOMETRY_EXPRESSION)
             assertSingleHorizontalColumnRow(restored)
             expect(analyzeGuiLayout(restored)).toEqual([])
             expect(phaseFlagTexts(restored)).toEqual(PHASE_FLAG_TEXTS)
-            expect(await gui.text("fleet-card-flags-T-0501")).toBe("TDD red · worker")
+            expect(await gui.text("fleet-card-flags-T-9001")).toBe("TDD red · worker")
             await writeFileEnsured(
                 join(artifactsDir, "screenshots", "gui", `${scenario}-after-dismiss.png`),
                 Buffer.from(await gui.screenshot(), "base64"),
             )
             expect(phaseServer.rpcCalls().some((call) => call.inner === "show")).toBe(false)
-            expectNoWriteRpc(phaseServer)
+            expectReadOnlyRpcCalls(phaseCalls.calls(), [])
         },
         TEST_TIMEOUT_MS,
     )
@@ -1289,7 +1330,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
     )
 
     it(
-        "shows the test-first phase on the 150x45 PTY panel and keeps it after opening and dismissing a card",
+        "shows the test-first phase on the 150x45 PTY panel without layout violations",
         async () => {
             // Arrange
             const dir = await mkdtemp(join(tmpdir(), "fleet-tui-phase-"))
@@ -1303,14 +1344,82 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             }
             try {
                 // Act
-                const frame = await captureTui(options, ["T-0501"], async (host) => {
-                    host.key("enter")
-                    await host.waitForText("Metadata")
-                    host.key("escape")
-                    await host.waitForTextGone("Metadata")
-                    await host.waitForText("T-0501")
-                })
+                const frame = await captureTui(options, ["T-9001"])
                 await writeTuiArtifacts("tui-phase-panel", frame, options)
+
+                // Assert
+                expect(frame).toContain("TDD red")
+                expect(frame).toContain("TDD green")
+                expect(frame).toContain("TDD skipped")
+                expect(frame).not.toContain("TDD none")
+                expect(analyzeTuiLayout(frame, tuiAnalysisOptions(options))).toEqual([])
+            } finally {
+                await rm(dir, { recursive: true, force: true })
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "opens a card detail from the 150x45 PTY panel",
+        async () => {
+            // Arrange
+            const dir = await mkdtemp(join(tmpdir(), "fleet-tui-phase-"))
+            const statePath = join(dir, "state.json")
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "panel",
+                action: "phase",
+                statePath,
+            }
+            try {
+                // Act
+                const frame = await captureTuiScenario(options, ["T-9001"], {
+                    act: async (host) => {
+                        host.key("enter")
+                        await host.waitForText("Metadata")
+                    },
+                })
+                await writeTuiArtifacts("tui-phase-panel-detail", frame, options)
+
+                // Assert
+                expect(frame).toContain("Metadata")
+                expect(frame).toContain("T-9001 · Phase red")
+            } finally {
+                await rm(dir, { recursive: true, force: true })
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "keeps the test-first phase visible after dismissing a card detail from the 150x45 PTY panel",
+        async () => {
+            // Arrange
+            const dir = await mkdtemp(join(tmpdir(), "fleet-tui-phase-"))
+            const statePath = join(dir, "state.json")
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "panel",
+                action: "phase",
+                statePath,
+            }
+            try {
+                // Act
+                const frame = await captureTuiScenario(options, ["T-9001"], {
+                    arrange: async (host) => {
+                        host.key("enter")
+                        await host.waitForText("Metadata")
+                    },
+                    act: async (host) => {
+                        host.key("escape")
+                        await host.waitForTextGone("Metadata")
+                        await host.waitForText("T-9001")
+                    },
+                })
+                await writeTuiArtifacts("tui-phase-panel-after-dismiss", frame, options)
 
                 // Assert
                 expect(frame).toContain("TDD red")
@@ -1340,7 +1449,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             }
             try {
                 // Act
-                const frame = await captureTui(options, ["T-0501"])
+                const frame = await captureTui(options, ["T-9001"])
                 await writeTuiArtifacts("tui-phase-panel-narrow", frame, options)
 
                 // Assert
@@ -1357,7 +1466,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
     )
 
     it(
-        "shows the test-first phase on the PTY popup after opening it with keys and keeps it after a card detail",
+        "opens the PTY popup with keys and shows the test-first phase without layout violations",
         async () => {
             // Arrange
             const dir = await mkdtemp(join(tmpdir(), "fleet-tui-phase-"))
@@ -1371,18 +1480,98 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             }
             try {
                 // Act
-                const frame = await captureTui(options, ["T-0501"], async (host) => {
-                    host.write("v")
-                    await host.waitForText("[ view: popup ]")
-                    await host.waitForText("WIP")
-                    host.key("enter")
-                    await host.waitForText("Metadata")
-                    host.key("escape")
-                    await host.waitForTextGone("Metadata")
-                    await host.waitForText("[ view: popup ]")
-                    await host.waitForText("T-0501")
+                const frame = await captureTuiScenario(options, ["T-9001"], {
+                    act: async (host) => {
+                        host.write("v")
+                        await host.waitForText("[ view: popup ]")
+                        await host.waitForText("WIP")
+                    },
                 })
                 await writeTuiArtifacts("tui-phase-popup", frame, options)
+
+                // Assert
+                expect(frame).toContain("[ view: popup ]")
+                expect(frame).toContain("TDD red")
+                expect(frame).toContain("TDD green")
+                expect(frame).toContain("TDD skipped")
+                expect(frame).not.toContain("TDD none")
+                expect(analyzeTuiLayout(frame, tuiAnalysisOptions(options))).toEqual([])
+            } finally {
+                await rm(dir, { recursive: true, force: true })
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "opens a card detail from the PTY popup",
+        async () => {
+            // Arrange
+            const dir = await mkdtemp(join(tmpdir(), "fleet-tui-phase-"))
+            const statePath = join(dir, "state.json")
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "popup",
+                action: "phase",
+                statePath,
+            }
+            try {
+                // Act
+                const frame = await captureTuiScenario(options, ["T-9001"], {
+                    arrange: async (host) => {
+                        host.write("v")
+                        await host.waitForText("[ view: popup ]")
+                        await host.waitForText("WIP")
+                    },
+                    act: async (host) => {
+                        host.key("enter")
+                        await host.waitForText("Metadata")
+                    },
+                })
+                await writeTuiArtifacts("tui-phase-popup-detail", frame, options)
+
+                // Assert
+                expect(frame).toContain("Metadata")
+                expect(frame).toContain("T-9001 · Phase red")
+            } finally {
+                await rm(dir, { recursive: true, force: true })
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "keeps the test-first phase visible after dismissing a card detail from the PTY popup",
+        async () => {
+            // Arrange
+            const dir = await mkdtemp(join(tmpdir(), "fleet-tui-phase-"))
+            const statePath = join(dir, "state.json")
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "popup",
+                action: "phase",
+                statePath,
+            }
+            try {
+                // Act
+                const frame = await captureTuiScenario(options, ["T-9001"], {
+                    arrange: async (host) => {
+                        host.write("v")
+                        await host.waitForText("[ view: popup ]")
+                        await host.waitForText("WIP")
+                        host.key("enter")
+                        await host.waitForText("Metadata")
+                    },
+                    act: async (host) => {
+                        host.key("escape")
+                        await host.waitForTextGone("Metadata")
+                        await host.waitForText("[ view: popup ]")
+                        await host.waitForText("T-9001")
+                    },
+                })
+                await writeTuiArtifacts("tui-phase-popup-after-dismiss", frame, options)
 
                 // Assert
                 expect(frame).toContain("[ view: popup ]")

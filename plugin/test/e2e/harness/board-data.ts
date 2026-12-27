@@ -304,7 +304,7 @@ const blockedData: BoardFixtureData = {
 }
 
 const droppedPhaseTask = makeTask({
-    id: "T-0505",
+    id: "T-9005",
     title: "Phase blocked",
     status: "blocked",
     owner: "worker",
@@ -321,10 +321,10 @@ const droppedPhaseTask = makeTask({
 })
 
 const phaseTasks: BoardTask[] = [
-    makeTask({ id: "T-0501", title: "Phase red", status: "backlog", owner: "worker", tdd_phase: "red" }),
-    makeTask({ id: "T-0502", title: "Phase green", status: "backlog", tdd_phase: "green" }),
-    makeTask({ id: "T-0503", title: "Phase skipped", status: "backlog", tdd_phase: "skipped" }),
-    makeTask({ id: "T-0504", title: "Phase none", status: "backlog", tdd_phase: "none" }),
+    makeTask({ id: "T-9001", title: "Phase red", status: "backlog", owner: "worker", tdd_phase: "red" }),
+    makeTask({ id: "T-9002", title: "Phase green", status: "backlog", tdd_phase: "green" }),
+    makeTask({ id: "T-9003", title: "Phase skipped", status: "backlog", tdd_phase: "skipped" }),
+    makeTask({ id: "T-9004", title: "Phase none", status: "backlog", tdd_phase: "none" }),
     droppedPhaseTask,
 ]
 

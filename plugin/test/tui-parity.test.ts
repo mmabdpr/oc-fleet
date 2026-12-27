@@ -96,7 +96,7 @@ const ENGINE_PHASE_LIST_JSON = `[
         "integration_sha": null,
         "delivery": {
             "task_id": "T-0702",
-            "branch": "fleet/T-0702",
+            "branch": "fixture/topic",
             "provider": "github",
             "pull_request_number": 12,
             "checks_state": "passing",
