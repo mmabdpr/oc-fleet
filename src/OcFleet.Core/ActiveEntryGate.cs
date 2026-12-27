@@ -86,8 +86,8 @@ public interface IActiveEntryGate
 /// <summary>
 /// Enforces the Active-entry declaration and shipped-entry proof for runtime
 /// changes. Submit requires the exact proof command in evidence and runs it in
-/// the task worktree; Finish and Deliver validate recorded proof evidence and
-/// re-run the proof against the shipped artifact.
+/// the task worktree; Finish, Deliver, and Merge validate recorded proof
+/// evidence and re-run the proof against the shipped artifact.
 /// </summary>
 public sealed class ActiveEntryGate : IActiveEntryGate
 {
@@ -115,7 +115,13 @@ public sealed class ActiveEntryGate : IActiveEntryGate
 
         ActiveEntryPolicy.ValidateConfig(config);
         FleetTask task = _source.Task(taskId);
-        IReadOnlyList<string>? changed = _diffs.ChangedPaths(taskId, head ?? task.HeadSha);
+        // Submit may omit the head and rely on the task branch; never diff the
+        // stale stored head there. Finish, Deliver, and Merge validate the
+        // recorded submitted head.
+        string? diffHead = command.Equals("submit", StringComparison.OrdinalIgnoreCase)
+            ? head
+            : task.HeadSha;
+        IReadOnlyList<string>? changed = _diffs.ChangedPaths(taskId, diffHead);
         if (changed is null)
         {
             throw new FleetException(
@@ -311,8 +317,9 @@ public sealed class ActiveEntryBoardWritePort(IBoardWritePort inner, IActiveEntr
 }
 
 /// <summary>
-/// Delivery-port decorator: Deliver is checked before the push and provider
-/// write; other delivery commands pass straight through.
+/// Delivery-port decorator: Deliver and MergeDelivery are checked before the
+/// push, provider merge write, and internal task finish; other delivery
+/// commands pass straight through.
 /// </summary>
 public sealed class ActiveEntryDeliveryPort(IDeliveryCommandPort inner, IActiveEntryGate gate) : IDeliveryCommandPort
 {
@@ -336,5 +343,9 @@ public sealed class ActiveEntryDeliveryPort(IDeliveryCommandPort inner, IActiveE
         string actor) =>
         inner.RecordDeliveryReview(taskId, verdict, reviewer, summary, actor);
 
-    public FleetTask MergeDelivery(string taskId, string actor) => inner.MergeDelivery(taskId, actor);
+    public FleetTask MergeDelivery(string taskId, string actor)
+    {
+        gate.Check(taskId, "merge", null, null);
+        return inner.MergeDelivery(taskId, actor);
+    }
 }

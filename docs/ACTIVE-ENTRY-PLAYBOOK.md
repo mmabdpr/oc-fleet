@@ -71,7 +71,11 @@ matches a configured runtime pattern.
 
 - `runtime_patterns` are regular expressions matched against changed paths.
   Defaults cover source, package, service, plugin, and library surfaces while
-  excluding documentation, tests, config, and declaration-only files.
+  excluding documentation, tests, config, and declaration-only files. They are
+  a starting set, not an exhaustive map of every layout: root-level scripts,
+  custom source directories, and other project-specific runtime paths are not
+  matched until they are added to `runtime_patterns`, and changes that match no
+  runtime pattern are not gated.
 - `shipped_patterns` are regular expressions matched against `Entry:` after
   path normalization (`./` and backslash separators are handled). Defaults cover
   package-export runtime entries, built CLI/service output, and release
@@ -157,10 +161,12 @@ must be the built entrypoint that ships, and the proof must resolve it.
 The gate checks changed path patterns, declaration syntax, shipped entry
 patterns, proof evidence, and proof execution. It does not replace real UI
 verification, contract suites, or review of whether the proof command is
-semantically strong enough; reviewers and verifiers judge that. Proofs run once
-at Submit and are rerun at Finish and Deliver to catch an unloaded or dead
-artifact. A diff read failure fails closed and names the base-branch update
-needed to retry.
+semantically strong enough; reviewers and verifiers judge that. The proof
+check is mechanical: the command must reference the declared entry and exit
+zero, so a command that names the shipped artifact without exercising the
+changed behavior still passes the gate. Proofs run once at Submit and are rerun
+at Finish and Deliver to catch an unloaded or dead artifact. A diff read failure
+fails closed and names the base-branch update needed to retry.
 
 See [`CQRS.md`](CQRS.md), [`BOUNDARY-PLAYBOOK.md`](BOUNDARY-PLAYBOOK.md), and
 [`TESTING.md`](TESTING.md) for the related architecture and test workflows.

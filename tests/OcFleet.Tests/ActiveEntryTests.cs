@@ -594,7 +594,7 @@ public sealed class ActiveEntryTests
 
     // Test kind: collaboration test.
     [Fact]
-    public void GateRejectsUnexportedGuiSourceWhileShippedInitIsAllowed()
+    public void GateRejectsUnexportedGuiSource()
     {
         // Arrange
         var gate = new ActiveEntryGate(
@@ -610,7 +610,30 @@ public sealed class ActiveEntryTests
         // Assert
         Assert.Equal(ActiveEntryPolicy.ErrorUnexported, error.Code);
         Assert.Contains("plugin/src/gui.tsx", error.Message, StringComparison.Ordinal);
-        Assert.True(ActiveEntryPolicy.IsShippedEntry("plugin/gui/init.js", new ActiveEntryConfig()));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void GateSubmitWithoutHeadDiffsTheTaskBranchInsteadOfStaleStoredHead()
+    {
+        // Arrange
+        var diffs = new HeadDependentDiffs(
+            staleHead: "stale-sha",
+            stalePaths: ["docs/ACTIVE-ENTRY-PLAYBOOK.md"],
+            branchPaths: ["src/OcFleet.Core/ActiveEntryGate.cs"]);
+        var gate = new ActiveEntryGate(
+            new FakeSource(EntryTask("Runtime change after rework.", headSha: "stale-sha")),
+            diffs,
+            new RecordingProcessRunner());
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => gate.Check("T-0001", "submit", null, "tests passed"));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorMissingDeclaration, error.Code);
+        Assert.Contains("src/OcFleet.Core/ActiveEntryGate.cs", error.Message, StringComparison.Ordinal);
+        Assert.Equal(("T-0001", (string?)null), Assert.Single(diffs.Calls));
     }
 
     // Test kind: collaboration test.
@@ -995,10 +1018,48 @@ public sealed class ActiveEntryTests
     }
 
     // Test kind: collaboration test.
+    [Fact]
+    public void MergeRejectsBeforeInnerPortWhenGateRejects()
+    {
+        // Arrange
+        var inner = new RecordingDeliveryPort();
+        var gate = new RecordingGate
+        {
+            Error = new FleetException("no recorded proof", ActiveEntryPolicy.ErrorEvidenceMissing),
+        };
+        var port = new ActiveEntryDeliveryPort(inner, gate);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => port.MergeDelivery("T-0001", "fleet"));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorEvidenceMissing, error.Code);
+        Assert.Empty(inner.Calls);
+        Assert.Equal(("T-0001", "merge", (string?)null, (string?)null), Assert.Single(gate.Calls));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void DeliveryPortForwardsMergeAfterGateAllows()
+    {
+        // Arrange
+        var inner = new RecordingDeliveryPort();
+        var gate = new RecordingGate();
+        var port = new ActiveEntryDeliveryPort(inner, gate);
+
+        // Act
+        _ = port.MergeDelivery("T-0001", "fleet");
+
+        // Assert
+        Assert.Equal(["merge"], inner.Calls);
+        Assert.Equal(("T-0001", "merge", (string?)null, (string?)null), Assert.Single(gate.Calls));
+    }
+
+    // Test kind: collaboration test.
     [Theory]
     [InlineData("refresh")]
     [InlineData("review")]
-    [InlineData("merge")]
     public void DeliveryPortPassesOtherCommandsThroughWithoutGate(string command)
     {
         // Arrange
@@ -1146,12 +1207,11 @@ public sealed class ActiveEntryTests
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
 
-    private static object RunDelivery(ActiveEntryDeliveryPort port, string command) =>
+    private static DeliveryRecord RunDelivery(ActiveEntryDeliveryPort port, string command) =>
         command switch
         {
             "refresh" => port.RefreshDelivery("T-0001", "actor"),
             "review" => port.RecordDeliveryReview("T-0001", ReviewVerdict.Approve, "r", "s", "actor"),
-            "merge" => port.MergeDelivery("T-0001", "actor"),
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
 
@@ -1172,6 +1232,20 @@ public sealed class ActiveEntryTests
         {
             Calls.Add((taskId, head));
             return paths;
+        }
+    }
+
+    private sealed class HeadDependentDiffs(
+        string staleHead,
+        IReadOnlyList<string> stalePaths,
+        IReadOnlyList<string> branchPaths) : IActiveEntryDiffSource
+    {
+        public List<(string TaskId, string? Head)> Calls { get; } = [];
+
+        public IReadOnlyList<string>? ChangedPaths(string taskId, string? head)
+        {
+            Calls.Add((taskId, head));
+            return head == staleHead ? stalePaths : branchPaths;
         }
     }
 
