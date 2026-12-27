@@ -1959,7 +1959,7 @@ internal sealed class InstalledPanelCheck(
             fields[1],
             NumberStyles.None,
             CultureInfo.InvariantCulture,
-            out int session) && session > 0;
+            out int session);
         if (!validPid || !validSession)
         {
             throw new InstalledPanelException($"guest process listing contains invalid line '{line}'");

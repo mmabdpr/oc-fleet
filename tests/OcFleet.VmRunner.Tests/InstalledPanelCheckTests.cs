@@ -211,6 +211,8 @@ public sealed class InstalledPanelCheckTests
 
         public string? MalformedTeardownListing { get; set; }
 
+        public bool IncludeKernelThread { get; set; }
+
         public bool SuppressHandlesInTeardownListing { get; set; }
 
         public bool SurvivingSessionMember { get; set; }
@@ -531,6 +533,11 @@ public sealed class InstalledPanelCheckTests
             if (teardown && SurvivingSessionMember && Handles.Count > 0)
             {
                 lines.Add($"9001 {Handles[^1].Id}");
+            }
+
+            if (IncludeKernelThread)
+            {
+                lines.Add("2       0");
             }
 
             lines.Add("9999 9998");
@@ -1773,12 +1780,27 @@ public sealed class InstalledPanelCheckTests
         Assert.DoesNotContain("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void RunAcceptsKernelThreadsWithoutSessionInGuestListing()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { IncludeKernelThread = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("teardown=owned-service-stopped", runLog, StringComparison.Ordinal);
+        Assert.Equal([4243, 4242], fixture.SignaledPids);
+    }
+
     [Theory]
     [InlineData("not-a-process\n")]
     [InlineData("abc 1\n")]
     [InlineData("1 abc\n")]
     [InlineData("0 1\n")]
-    [InlineData("1 0\n")]
+    [InlineData("1 -1\n")]
     public void RunFailsWhenTeardownProcessListingIsMalformed(string listing)
     {
         // Test kind: state-based unit test.
