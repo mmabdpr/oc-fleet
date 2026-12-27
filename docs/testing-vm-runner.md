@@ -216,11 +216,20 @@ inspected while stopped. When the VM is running again, recovery or a new run's
 start sweep exclusively acquires that stale record, reads and validates its
 recorded guest root, and removes only that run's exact guest paths (workspace
 under the recorded root, channel directory, temporary directory, and log; never
-a glob) before clearing the record. If cleanup fails, the record is kept for a
-later attempt. A running-VM record with a missing, empty, truncated,
-malformed, unreadable, or unsafe guest root keeps the record, sends no guest
-command, and reports the run id so an operator can check the guest and remove
-the record manually.
+a glob) before clearing the record. A record clears on a running VM only when
+its trusted per-run channel directory survives and the existing checks pass; if
+cleanup fails, the record is kept for a later attempt. After a guest boot,
+volatile `/var/run` loses the per-run channel directory, so a stale record from
+any suite in that state never clears through `recover` or a run start sweep: it
+stays cleanup-pending until manual recovery and keeps blocking automatic
+power-off. To recover it manually, keep the VM running, confirm no run-owned
+process remains, restore the missing parent `/var/run/oc-fleet-ui-isolation` and
+the per-run channel directory empty, both root-owned and mode 0755, then run
+`recover` (see
+[Recovering from a stale ownership record](#recovering-from-a-stale-ownership-record)).
+A running-VM record with a missing, empty, truncated, malformed, unreadable, or
+unsafe guest root keeps the record, sends no guest command, and reports the run
+id so an operator can check the guest and remove the record manually.
 
 ## Board app native window checks
 
@@ -636,8 +645,13 @@ stays behind and the stale run can be resolved with
    reported as cleanup-pending and kept instead of cleared; the command exits 0
    without guest commands. A later running-VM recovery or run start sweep
    exclusively acquires that stale record, removes the run's exact guest paths
-   using its recorded guest root, and clears it. A suspended, paused, or unknown
-   VM cannot be verified and keeps the record.
+   using its recorded guest root, and clears it only when its trusted per-run
+   channel directory survives and the existing checks pass. After a guest boot,
+   volatile `/var/run` loses the per-run channel directory, so a stale record
+   from any suite in that state stays cleanup-pending through `recover` and run
+   start sweeps, keeps blocking automatic power-off, and needs manual recovery
+   as described in step 5. A suspended, paused, or unknown VM cannot be verified
+   and keeps the record.
 5. A running VM is checked by a read-only trusted-channel probe that uses the
    same root read-only script for explicit recovery, stale run-start sweeps, and
    `check`. It sends no signal and writes nothing. First it verifies the per-run
@@ -654,12 +668,15 @@ stays behind and the stale run can be resolved with
    metadata lookup error cannot be mistaken for absence; a hold marker, staging
    residue, or unavailable directory-entry inspection is likewise reported as
    cleanup-pending and kept the same way, including across repeated recovery and
-   run start sweeps. To resolve such a run manually, confirm in the guest
-   that no owned Desktop, server, or channel process for the run remains, remove
-   only the hold or staging files through guarded root exec (or, when the
-   trusted directory is missing or untrusted, restore only an empty root-owned,
-   non-guest-writable per-run channel directory rather than adding a marker to
-   the guest copy), then run `recover`. With both marker names confirmed absent,
+   run start sweeps. To resolve such a run manually, keep the VM running, confirm
+   in the guest that no run-owned Desktop, server, channel, or shell process for
+   the run remains, and then recover the trusted channel state: remove only the
+   hold or staging files through guarded root exec, or, when the trusted
+   directory is missing or untrusted, restore the missing parent
+   `/var/run/oc-fleet-ui-isolation` and the per-run channel directory empty, both
+   root-owned and mode 0755. Never add or copy hold markers, delete the ownership
+   record by hand, or weaken the probe. Then run `recover`. With both marker
+   names confirmed absent,
    the probe passes only when the recorded process id is confirmed absent (or
    now belongs to an unrelated process) and no process in the listing carries
    the run marker, so an agent with a missing pid record is still found. If no

@@ -118,9 +118,11 @@ host and never changes the user's OpenCode layout or edits `drafts.sqlite`.
   palette path, narrow popup without a shell tab, press-only versus release/click
   sorting, the sort dialog, task detail as an overlay with the board mounted,
   closing via the UI control and host dismissal, and restoring the narrow popup.
-  Narrow-width cases in the sidebar and popup layouts also filter the
-  whole board and a single column by tag, asserting non-matching cards are
-  hidden, matching cards remain, and card tag chips stay inside card bounds. A `?state=timeout` scenario returns the host's bare `timeout` RPC
+  Narrow-width coverage includes the supported sidebar and popup layouts;
+  those cases also filter the whole board and a single column by tag,
+  asserting non-matching cards are hidden, matching cards remain, and card tag
+  chips stay inside card bounds. A `?state=timeout` scenario returns the
+  host's bare `timeout` RPC
   failure and asserts the panel shows the bounded, actionable retry message instead
   of the opaque host text. A `?state=missing` scenario returns an uninitialized
   `ensure` result and asserts the missing-board guidance, while
@@ -144,8 +146,8 @@ never changes the `/` and `/plugin/*.js` routes. The board loads only through
 the explicit `/solid/` route; there is no renderer query alias on the default page.
 
 - `GET /solid/` serves `fixtures/solid-board-host.html`, which loads the bundle.
-  Query parameters: `mode=sidebar|popup` (default `sidebar`; any other
-  value returns HTTP 400), `width`, `directory`. Popup uses the popup
+  Query parameters: `mode=sidebar` (default) and `mode=popup` select the
+  supported layouts, with `width` and `directory`. Popup uses the popup
   fallback, as in the real host.
 - `GET /solid/board.js` serves an in-memory bundle of `src/gui.tsx` built by the
   injectable `SolidBoardBundler` port (`harness/solid-board-bundle.ts`, default
@@ -159,12 +161,12 @@ the explicit `/solid/` route; there is no renderer query alias on the default pa
   imports.
 - `createBoardDataPort({ state: "tagged" })` adds deterministic tags to some
   backlog tasks.
-- `desktop-solid-board.test.tsx` mounts the board in the side and popup layouts
-  and checks that it stays inside the viewport, that its columns share one
+- `desktop-solid-board.test.tsx` covers the supported side and popup layouts,
+  checking that the board stays inside the viewport, that its columns share one
   horizontally scrollable row, and that task detail opens as an overlay: a
   full-panel overlay in the side panel, and a fixed modal over the viewport in
   the popup. It saves board and task
-  detail screenshots per layout under `artifacts/e2e/desktop-solid-board/` for
+  detail screenshots per captured layout under `artifacts/e2e/desktop-solid-board/` for
   visual review.
   `solidBoardTagSelectors` (`harness/solid-board-bundle.ts`) names the tag chip
   and tag filter selectors; assertions on them belong to the tag feature,
