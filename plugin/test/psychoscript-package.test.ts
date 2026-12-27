@@ -18,6 +18,7 @@ import { join, relative, resolve, sep } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import vm from "node:vm"
+import { resolvePluginGui } from "./e2e/harness/plugin-host-server.ts"
 
 // Boundary kind (R-0003): contract tests for the packaged Psychoscript plugin
 // and its exports. They assert the semantic packaging contract clients and the
@@ -63,17 +64,19 @@ function guiFiles(): string[] {
         .sort()
 }
 
-test("package export ./gui-experimental resolves to plugin/gui/plugin.toml", () => {
+test("package smoke test resolves the one GUI export and manifest entry through the shared harness resolver", async () => {
     // Arrange
-    const requireFromPlugin = createRequire(join(pluginRoot, "package.json"))
-    const expected = join(guiRoot, "plugin.toml")
+    const expectedManifest = join(guiRoot, "plugin.toml")
 
     // Act
-    const resolved = requireFromPlugin.resolve("oc-fleet/gui-experimental")
+    const gui = await resolvePluginGui(pluginRoot)
 
     // Assert
-    assert.equal(resolve(resolved), expected)
-    assert.equal(existsSync(resolved), true)
+    assert.equal(resolve(gui.manifestPath), expectedManifest)
+    assert.equal(resolve(gui.guiDir), guiRoot)
+    assert.equal(existsSync(gui.manifestPath), true)
+    assert.equal(gui.entryPath, join(guiRoot, gui.entry))
+    assert.ok(gui.modules.includes(gui.entry))
 })
 
 test("package metadata exports the Psychoscript manifest and packages the gui folder", () => {
@@ -127,16 +130,45 @@ test("the plugin source tree contains no retired desktop GUI implementation or b
     assert.deepEqual(staleBuild, { viteConfig: false, dist: false })
 })
 
-test("install.sh has no retired GUI build or dist copy path", () => {
-    // Arrange
-    const installer = readFileSync(resolve(pluginRoot, "..", "install.sh"), "utf8")
+// Boundary kind (R-0003): true external-boundary integration for the installer
+// upgrade contract. Seeds an isolated home with a retired GUI bundle, runs the
+// real installer once on POSIX, and checks the installed package is replaced as
+// a unit so the obsolete bundle disappears and the current export resolves.
+test(
+    "install.sh replaces a seeded installed package and removes the retired GUI bundle",
+    { skip: process.platform === "win32" },
+    async (t) => {
+        // Arrange
+        const fixture = createInstallFixture(true)
+        t.after(() => cleanupInstallFixture(fixture))
+        mkdirSync(join(fixture.installedPlugin, "dist"), { recursive: true })
+        writeFileSync(join(fixture.installedPlugin, "dist", "gui-experimental.cjs"), "module.exports = {}\n")
+        writeFileSync(join(fixture.installedPlugin, "stale-install-marker.txt"), "old install\n")
 
-    // Act
-    const retired = installer.split(/\r?\n/).filter((line) => /build:gui|plugin\/dist/.test(line))
+        // Act
+        const result = runInstallScript(fixture)
 
-    // Assert
-    assert.deepEqual(retired, [])
-})
+        // Assert
+        assert.equal(result.status, 0, result.stderr)
+        assert.equal(existsSync(join(fixture.installedPlugin, "dist")), false)
+        assert.equal(existsSync(join(fixture.installedPlugin, "dist", "gui-experimental.cjs")), false)
+        assert.equal(existsSync(join(fixture.installedPlugin, "stale-install-marker.txt")), false)
+        const installedGui = join(fixture.installedPlugin, "gui")
+        const gui = await resolvePluginGui(fixture.installedPlugin)
+        assert.equal(realpathSync(gui.manifestPath), realpathSync(join(installedGui, "plugin.toml")))
+        assert.equal(realpathSync(gui.entryPath), realpathSync(join(installedGui, gui.entry)))
+        assert.deepEqual(
+            gui.modules,
+            readdirSync(guiRoot, { encoding: "utf8" })
+                .filter((name) => name.endsWith(".js"))
+                .sort(),
+        )
+        assert.equal(existsSync(join(fixture.installedPlugin, "dist")), false)
+        const releasePlugin = join(fixture.repository, "artifacts", "releases", `oc-fleet-${fixture.version}`, "plugin")
+        assert.equal(existsSync(join(releasePlugin, "dist")), false)
+        assert.deepEqual(stagingDirectories(fixture.home), [])
+    },
+)
 
 test("plugin.toml matches the package identity and declares the Psychoscript contract", () => {
     // Arrange

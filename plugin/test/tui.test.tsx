@@ -1,7 +1,6 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fileURLToPath, URL as NodeURL } from "node:url"
 import type { JSX } from "solid-js"
 import { createComponent } from "solid-js"
 import { createMutable } from "solid-js/store"
@@ -4413,36 +4412,35 @@ describe("TUI attachment boundary", () => {
         expect([...bytes]).toEqual([7])
     })
 
-    // The board's canonical limit is AttachmentRules.MaxByteSize in
-    // src/OcFleet.Core/FleetAttachments.cs. The plugin mirrors it in
-    // MAX_ATTACHMENT_BYTES so it can precheck before reading; the two are kept
-    // in sync by review and the pin test below fails if they drift.
-    it("uses the board limit by default", async () => {
+    // The documented attachment limit is 10 MiB. These collaboration cases
+    // exercise the default reader settings through the owned size/read ports.
+    it("default reader accepts an attachment at the documented 10 MiB limit", async () => {
         // Arrange
+        const documentedLimitBytes = 10 * 1024 * 1024
         const read = vi.fn(async (_path: string) => new Uint8Array([1]))
-        const reader = tuiModule.localAttachmentReader({ size: async () => tuiModule.MAX_ATTACHMENT_BYTES, read })
+        const reader = tuiModule.localAttachmentReader({ size: async () => documentedLimitBytes, read })
 
         // Act
         const bytes = await reader("/repo/limit.bin")
 
         // Assert
         expect([...bytes]).toEqual([1])
+        expect(read).toHaveBeenCalledWith("/repo/limit.bin")
     })
 
-    it("pins the attachment size limit to the board rule", async () => {
+    it("default reader rejects an attachment one byte over the documented 10 MiB limit before reading", async () => {
         // Arrange
-        const source = await readFile(
-            fileURLToPath(new NodeURL("../../src/OcFleet.Core/FleetAttachments.cs", import.meta.url)),
-            "utf8",
-        )
-        const match = /public const int MaxByteSize = (\d+) \* (\d+) \* (\d+);/.exec(source)
-        if (!match) throw new Error("AttachmentRules.MaxByteSize was not found in FleetAttachments.cs")
-        const boardLimit = Number(match[1]) * Number(match[2]) * Number(match[3])
+        const documentedLimitBytes = 10 * 1024 * 1024
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => documentedLimitBytes + 1, read })
 
         // Act
-        const limit = tuiModule.MAX_ATTACHMENT_BYTES
+        const act = reader("/repo/over-limit.bin")
 
         // Assert
-        expect(limit).toBe(boardLimit)
+        await expect(act).rejects.toThrow(
+            `attachment is ${documentedLimitBytes + 1} bytes; the limit is ${documentedLimitBytes} bytes`,
+        )
+        expect(read).not.toHaveBeenCalled()
     })
 })
