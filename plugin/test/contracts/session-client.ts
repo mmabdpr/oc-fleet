@@ -29,6 +29,11 @@ type RealUserFiles = NonNullable<
     Extract<Awaited<ReturnType<RealSessionHost["context"]>>[number], { type: "user" }>["files"]
 >
 type AdapterFiles = NonNullable<SessionMessage["files"]>
+type RealListInput = NonNullable<Parameters<RealSessionHost["list"]>[0]>
+type RealListResult = Awaited<ReturnType<RealSessionHost["list"]>>
+type AdapterListInput = Parameters<SessionHost["list"]>[0]
+type AdapterListResult = Awaited<ReturnType<SessionHost["list"]>>
+type AdapterListNextCursor = NonNullable<AdapterListResult["cursor"]>["next"]
 
 /**
  * Compile-time structural checks against the installed OpenCode SDK. These
@@ -43,6 +48,27 @@ export type SessionSdkConformance = {
     realHostIsTyped: Assert<IsAny<RealSessionHost> extends false ? true : false>
     get: Assert<RealSessionHost["get"] extends SessionHost["get"] ? true : false>
     list: Assert<RealSessionHost["list"] extends SessionHost["list"] ? true : false>
+    listCursorInputName: Assert<"cursor" extends keyof RealListInput ? true : false>
+    listCursorInputType: Assert<
+        IsAny<RealListInput["cursor"]> extends false
+            ? RealListInput["cursor"] extends string | undefined
+                ? true
+                : false
+            : false
+    >
+    listCursorOutputName: Assert<"cursor" extends keyof RealListResult ? true : false>
+    listCursorNextName: Assert<"next" extends keyof RealListResult["cursor"] ? true : false>
+    listCursorNextType: Assert<
+        IsAny<RealListResult["cursor"]["next"]> extends false
+            ? RealListResult["cursor"]["next"] extends string | null | undefined
+                ? true
+                : false
+            : false
+    >
+    listCursorForwardInput: Assert<RealListInput["cursor"] extends AdapterListInput["cursor"] ? true : false>
+    listCursorForwardOutput: Assert<
+        NonNullable<RealListResult["cursor"]["next"]> extends AdapterListNextCursor ? true : false
+    >
     switchAgent: Assert<RealSessionHost["switchAgent"] extends SessionHost["switchAgent"] ? true : false>
     update: Assert<RealSessionHost["update"] extends SessionHost["update"] ? true : false>
     remove: Assert<RealSessionHost["remove"] extends SessionHost["remove"] ? true : false>
@@ -103,10 +129,16 @@ const CONTEXT_MESSAGES: readonly SessionMessage[] = [{ type: "assistant", text: 
 const FORM_LIST: readonly SessionForm[] = [{ title: "Approval" }]
 
 type SessionListInput = Parameters<SessionClient["list"]>[0]
+type SessionPageResponse = {
+    data: SessionRecord[]
+    cursor: { next?: string }
+}
+type SessionListQuery = SessionListInput & { cursor?: string; limit?: number }
+const SESSION_PAGE_LIMIT = 50
 
 type SessionStore = {
     get(sessionID: string): SessionRecord
-    list(input: SessionListInput): SessionRecord[]
+    list(input: SessionListQuery): SessionPageResponse
     switchAgent(sessionID: string, agent: string): void
     update(sessionID: string, changes: { title?: string; archived?: boolean }): void
     remove(sessionID: string): void
@@ -116,7 +148,8 @@ type SessionStore = {
 /**
  * In-memory session store shared by the host fixture and the exported memory
  * client. It is a faithful store rather than a call recorder: `list` applies
- * every filter, commands mutate stored state, and reads observe earlier writes.
+ * every filter, paginates at the host default page size, commands mutate
+ * stored state, and reads observe earlier writes.
  */
 function memorySessionStore(): SessionStore {
     const sessions = new Map<string, SessionRecord>(SEEDED_SESSIONS.map((record) => [record.id, record]))
@@ -130,21 +163,40 @@ function memorySessionStore(): SessionStore {
         return record
     }
 
+    const offsetFor = (cursor: string | undefined): number => {
+        if (cursor === undefined) {
+            return 0
+        }
+        const match = /^page:(\d+)$/.exec(cursor)
+        if (!match) {
+            throw new Error(`unknown session cursor: ${cursor}`)
+        }
+        return Number(match[1])
+    }
+
+    const list = (input: SessionListQuery): SessionPageResponse => {
+        const matching = [...sessions.values()].filter((record) => {
+            if (record.location?.directory !== input.directory) {
+                return false
+            }
+            if (input.parentID !== undefined && (record.parentID ?? null) !== input.parentID) {
+                return false
+            }
+            if (input.archived !== undefined && (record.time.archived !== undefined) !== input.archived) {
+                return false
+            }
+            return true
+        })
+        const offset = offsetFor(input.cursor)
+        const limit = input.limit ?? SESSION_PAGE_LIMIT
+        const data = matching.slice(offset, offset + limit)
+        const next = offset + data.length
+        return { data, cursor: next < matching.length ? { next: `page:${next}` } : {} }
+    }
+
     return {
         get: require,
-        list: (input) =>
-            [...sessions.values()].filter((record) => {
-                if (record.location?.directory !== input.directory) {
-                    return false
-                }
-                if (input.parentID !== undefined && (record.parentID ?? null) !== input.parentID) {
-                    return false
-                }
-                if (input.archived !== undefined && (record.time.archived !== undefined) !== input.archived) {
-                    return false
-                }
-                return true
-            }),
+        list,
         switchAgent: (sessionID, agent) => {
             sessions.set(sessionID, { ...require(sessionID), agent })
         },
@@ -190,7 +242,7 @@ export function sessionHostFixture(): SessionHostFixture {
         },
         list: async (input) => {
             calls.push({ method: "list", input })
-            return { data: store.list(input) }
+            return store.list(input)
         },
         switchAgent: async (input) => {
             calls.push({ method: "switchAgent", input })
@@ -269,7 +321,12 @@ export function memorySessionClient(): SessionContractSubject {
         },
         list: async (input) => {
             calls.push({ method: "list", input })
-            return store.list(input)
+            return store.list(input).data
+        },
+        listPage: async (input) => {
+            calls.push({ method: "list", input })
+            const response = store.list(input)
+            return { records: response.data, continuation: response.cursor.next }
         },
         context: async (sessionID) => {
             calls.push({ method: "context", input: { sessionID } })
@@ -407,6 +464,51 @@ const queryCases: readonly ContractCase<SessionContractSubject>[] = [
 
             // Assert
             assert.deepEqual(sessionIDs(records), ["ses_archived"])
+        },
+    },
+    {
+        name: "listPage returns a page of records and an opaque continuation",
+        async run(_t, subject) {
+            // Act
+            const page = await subject.client.listPage({ directory: "/repo", archived: false, limit: 2 })
+
+            // Assert
+            assert.deepEqual(subject.calls, [
+                { method: "list", input: { directory: "/repo", archived: false, limit: 2 } },
+            ])
+            assert.deepEqual(sessionIDs(page.records), ["ses_child", "ses_root"])
+            assert.equal(typeof page.continuation, "string")
+            assert.notEqual(page.continuation, "")
+        },
+    },
+    {
+        name: "listPage forwards the continuation cursor and ends at exhaustion",
+        async run(_t, subject) {
+            // Arrange
+            const first = await subject.client.listPage({ directory: "/repo", archived: false, limit: 2 })
+            const continuation = first.continuation
+            if (continuation === undefined) {
+                throw new Error("fixture did not return a continuation cursor")
+            }
+            subject.calls.length = 0
+
+            // Act
+            const page = await subject.client.listPage({
+                directory: "/repo",
+                archived: false,
+                limit: 2,
+                cursor: continuation,
+            })
+
+            // Assert
+            assert.deepEqual(subject.calls, [
+                {
+                    method: "list",
+                    input: { directory: "/repo", archived: false, limit: 2, cursor: continuation },
+                },
+            ])
+            assert.deepEqual(sessionIDs(page.records), ["ses_loop"])
+            assert.equal(page.continuation, undefined)
         },
     },
     {
@@ -620,6 +722,7 @@ type FailureInvocation = {
 const failureInvocations: readonly FailureInvocation[] = [
     { name: "get", run: (client) => client.get(LOOP_SESSION.id) },
     { name: "list", run: (client) => client.list({ directory: "/repo" }) },
+    { name: "listPage", run: (client) => client.listPage({ directory: "/repo" }) },
     { name: "context", run: (client) => client.context(LOOP_SESSION.id) },
     { name: "forms", run: (client) => client.forms(LOOP_SESSION.id) },
     { name: "switchAgent", run: (client) => client.switchAgent(LOOP_SESSION.id, "fleet-loop") },

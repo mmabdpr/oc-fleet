@@ -29,8 +29,6 @@ import type {
 } from "./ports.ts"
 import {
     LOOP_AGENT,
-    LOOP_PARENT_KEY,
-    LOOP_SESSION_KEY,
     LOOP_TITLE,
     FORCE_TICK_PROMPT,
     TICK_PROMPT,
@@ -587,6 +585,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
+    // A workspace has a tracked Fleet loop only when its current scoped
+    // tracking key holds a nonempty session id. Missing, empty, or unreadable
+    // storage counts as untracked so routing-marker writes never invent tracking.
+    const hasTrackedLoop = async (projectRoot: string): Promise<boolean> => {
+        const tracked = await ctx.storage.get(sessionKeyFor(projectRoot)).catch(() => undefined)
+        return typeof tracked === "string" && tracked.length > 0
+    }
+
     // Model routing comes from the project's local configuration, never from
     // public agent frontmatter. A missing or invalid section is reported here
     // and fails each loop session creation with the same clear config error.
@@ -616,8 +622,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             // Seed the status fingerprint only when this root already has a tracked
             // loop; a fresh root records it when the tick creates the loop.
-            const tracked = await ctx.storage.get(sessionKeyFor(root)).catch(() => undefined)
-            if (typeof tracked === "string" && tracked.length > 0) {
+            if (await hasTrackedLoop(root)) {
                 try {
                     await ctx.storage.set(loopRoutingMarkerKey(root), fingerprint)
                 } catch (error) {
@@ -717,10 +722,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const loopIDsFor = async (projectRoot: string): Promise<string[]> => {
         const stored = await ctx.storage.get(sessionKeyFor(projectRoot)).catch(() => undefined)
-        const legacy = await ctx.storage.get(LOOP_SESSION_KEY).catch(() => undefined)
         return [
             ...new Set(
-                [loopSessions.get(projectRoot), stored, legacy].filter(
+                [loopSessions.get(projectRoot), stored].filter(
                     (value): value is string => typeof value === "string" && value.length > 0,
                 ),
             ),
@@ -834,10 +838,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         if (stored === sessionID) {
             await ctx.storage.remove(sessionKeyFor(projectRoot)).catch(() => undefined)
         }
-        const legacy = await ctx.storage.get(LOOP_SESSION_KEY).catch(() => undefined)
-        if (legacy === sessionID) {
-            await ctx.storage.remove(LOOP_SESSION_KEY).catch(() => undefined)
-        }
         await deps
             .engine(projectRoot)
             .call("loop_reset", {}, projectRoot)
@@ -881,9 +881,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         // Persisting here only matters once a loop is tracked; an untracked root
         // keeps query/command probes free of unrelated writes and records the
         // applied fingerprint with the loop placement instead.
-        const stored = await getStorageString(sessionKeyFor(projectRoot)).catch(() => undefined)
-        const legacy = await getStorageString(LOOP_SESSION_KEY).catch(() => undefined)
-        if (stored === undefined && legacy === undefined) {
+        if (!(await hasTrackedLoop(projectRoot))) {
             return
         }
         await ctx.storage.set(loopRoutingMarkerKey(projectRoot), fingerprint)
@@ -1100,15 +1098,26 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
-    const existingLoopSession = async (projectRoot: string): Promise<string | undefined> => {
+    // Pure scan over the current live and root-scoped tracked candidates. It
+    // never mutates local tracking, so a status read cannot change what a later
+    // command selects.
+    const findOwnedLoopSession = async (projectRoot: string): Promise<string | undefined> => {
         for (const candidate of await loopIDsFor(projectRoot)) {
             const info = await getSessionInfo(candidate)
             if (info && ownsSession(projectRoot, info)) {
-                loopSessions.set(projectRoot, candidate)
                 return candidate
             }
         }
         return undefined
+    }
+
+    // Command paths explicitly cache the owned Fleet loop they resolve.
+    const existingLoopSession = async (projectRoot: string): Promise<string | undefined> => {
+        const found = await findOwnedLoopSession(projectRoot)
+        if (found) {
+            loopSessions.set(projectRoot, found)
+        }
+        return found
     }
 
     // Cross-instance lease for loop compaction. The owner token travels with
@@ -1270,6 +1279,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 })
             }, LOOP_LEASE_RENEW_MS)
             return {
+                owner,
                 release: async () => {
                     // Stop renewing first, then let a pending renewal settle so it cannot
                     // re-grant the lease after the release.
@@ -1288,6 +1298,94 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         },
     }
 
+    // Refuse to create a replacement beside a live Fleet loop for this project:
+    // verify the engine's last placement with a strict host lookup, and page
+    // through the host's unarchived sessions for the project for a Fleet loop
+    // even when no placement was recorded. Missing, archived, or foreign
+    // sessions do not block; a failed probe or repeated continuation cursor
+    // fails closed so no duplicate loop is created.
+    const assertNoLiveLoopBeforeCreate = async (projectRoot: string): Promise<number> => {
+        let placement: string | null | undefined
+        let generation: number
+        try {
+            const snapshot = await enginePort(projectRoot).call<LoopCandidateSnapshot>(
+                "loop_candidate_read",
+                {},
+                projectRoot,
+            )
+            generation = snapshot.generation
+            placement = snapshot.placement
+        } catch (error) {
+            throw new Error(
+                "The Fleet loop cannot verify that no other Fleet loop is live for this project before creating one: " +
+                    `${message(error)}. No Fleet loop was created; retry once the engine is reachable.`,
+                { cause: error },
+            )
+        }
+        if (placement) {
+            let info: Awaited<ReturnType<typeof targetSession>>
+            try {
+                info = await targetSession(placement)
+            } catch (error) {
+                throw new Error(
+                    "The Fleet loop cannot verify the existing loop placement before creating another: " +
+                        `${message(error)}. No Fleet loop was created; retry once the host session lookup succeeds.`,
+                    { cause: error },
+                )
+            }
+            if (info && ownsSession(projectRoot, info)) {
+                throw new Error(
+                    "A Fleet loop is already live for this project (existing loop placement); " +
+                        "archive it before creating another.",
+                )
+            }
+        }
+        const seenContinuations = new Set<string>()
+        let cursor: string | undefined
+        for (;;) {
+            let page: Awaited<ReturnType<typeof session.listPage>>
+            try {
+                page = await session.listPage({
+                    directory: projectRoot,
+                    archived: false,
+                    ...(cursor === undefined ? {} : { cursor }),
+                })
+            } catch (error) {
+                throw new Error(
+                    "The Fleet loop cannot list sessions for this project before creating one: " +
+                        `${message(error)}. No Fleet loop was created; retry once the host session list succeeds.`,
+                    { cause: error },
+                )
+            }
+            for (const info of page.records) {
+                if (info.time.archived) {
+                    continue
+                }
+                if (!ownsSession(projectRoot, info)) {
+                    continue
+                }
+                if (info.agent === LOOP_AGENT || info.title === LOOP_TITLE) {
+                    throw new Error(
+                        "A live Fleet loop already exists for this project; archive it before creating another.",
+                    )
+                }
+            }
+            const continuation = page.continuation
+            if (continuation === undefined) {
+                return generation
+            }
+            if (seenContinuations.has(continuation)) {
+                throw new Error(
+                    "The Fleet loop cannot list sessions for this project before creating one: " +
+                        "the host session list repeated a continuation cursor. " +
+                        "No Fleet loop was created; retry once the host session list succeeds.",
+                )
+            }
+            seenContinuations.add(continuation)
+            cursor = continuation
+        }
+    }
+
     // Reserve a stable id in the engine before the host create, then resolve it
     // with the created session, or release it when the host explicitly refused.
     // An unresolved reservation (crash, lease loss, lost reply) is never
@@ -1295,16 +1393,24 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const fencedCreateSession = async (
         input: Parameters<typeof session.create>[0],
         projectRoot: string,
+        owner: string,
     ): Promise<Awaited<ReturnType<typeof session.create>>> => {
+        const generation = await assertNoLiveLoopBeforeCreate(projectRoot)
         const port = enginePort(projectRoot)
         const id = deps.ids.uuid()
         const reserved = await port.call<{ action: string; generation: number }>(
             "loop_create_reserve",
-            { id },
+            { id, owner, generation },
             projectRoot,
         )
-        if (reserved.action !== "reserved") {
+        if (reserved.action === "pending") {
             throw new Error("A previous loop session create is still unresolved; no second loop session was created.")
+        }
+        if (reserved.action !== "reserved") {
+            throw new Error(
+                "The Fleet loop lease or lifecycle changed before the create reservation; no Fleet loop was created. " +
+                    "Retry once the current loop operation finishes.",
+            )
         }
         let created: Awaited<ReturnType<typeof session.create>>
         try {
@@ -1346,7 +1452,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         },
         sessionInfo: getSessionInfo,
         readSessionKey: (projectRoot) => getStorageString(sessionKeyFor(projectRoot)),
-        readLegacySessionKey: () => getStorageString(LOOP_SESSION_KEY),
         rememberSession: rememberSession,
         prepareSession: prepareLoopSession,
         retireSession: async (projectRoot, sessionID) => {
@@ -1372,7 +1477,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         resolveRouting: resolveRouting,
         liveSession: (projectRoot) => loopSessions.get(projectRoot),
         readSessionKey: (projectRoot) => getStorageString(sessionKeyFor(projectRoot)),
-        readLegacySessionKey: () => getStorageString(LOOP_SESSION_KEY),
         sessionInfo: getSessionInfo,
         readAppliedModel: readAppliedModel,
         readRoutingFingerprint: readRoutingFingerprint,
@@ -1393,7 +1497,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         archiveSession: async (sessionID) => {
             await session.update(sessionID, { archived: true })
         },
-        rememberAppliedModel: rememberAppliedModel,
+        // Recovery always records the applied model, but it records the routing
+        // fingerprint only while the root still has nonempty scoped tracking;
+        // missing, empty, or unreadable tracking counts as untracked.
+        rememberAppliedModel: async (projectRoot, model, appliedRouting) => {
+            const tracked = appliedRouting !== undefined && (await hasTrackedLoop(projectRoot))
+            await rememberAppliedModel(projectRoot, model, tracked ? appliedRouting : undefined)
+        },
         rememberRoutingFingerprint: rememberRoutingFingerprint,
         createSession: fencedCreateSession,
         logError: (message) => {
@@ -1877,8 +1987,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         info: { id: string; parentID?: string | null },
     ): Promise<string | undefined> => {
         const remembered = await ctx.storage.get(loopParentKey(projectRoot)).catch(() => undefined)
-        const legacy = await ctx.storage.get(LOOP_PARENT_KEY).catch(() => undefined)
-        const candidates = [info.parentID, remembered, legacy].filter(
+        const candidates = [info.parentID, remembered].filter(
             (value): value is string => typeof value === "string" && value.length > 0,
         )
         for (const candidate of new Set(candidates)) {
@@ -1965,9 +2074,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const loopInfo = async (projectRoot: string) => {
-        const sessionID = await existingLoopSession(projectRoot)
+        const sessionID = await findOwnedLoopSession(projectRoot)
         if (!sessionID) {
-            loopSessions.delete(projectRoot)
             return loopDefaults(projectRoot, await engineLoopStatus(projectRoot))
         }
 

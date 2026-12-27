@@ -7,8 +7,6 @@ export const TICK_PROMPT = "fleet tick"
 export const FORCE_TICK_PROMPT = "fleet tick (forced)"
 export const LOOP_AGENT = "fleet-loop"
 export const LOOP_TITLE = "Fleet loop · background"
-export const LOOP_SESSION_KEY = "fleet-loop-session"
-export const LOOP_PARENT_KEY = "fleet-loop-parent"
 export const LOOP_MODEL_MARKER_KEY = "fleet-loop-model"
 export const LOOP_ROUTING_MARKER_KEY = "fleet-agent-routing"
 
@@ -29,8 +27,8 @@ export const AGENT_MODEL_IDS: Readonly<Record<AgentModelRole, string>> = {
     scout: "fleet-scout",
 }
 
-export const loopSessionKey = (projectRoot: string) => `${LOOP_SESSION_KEY}:${projectRoot}`
-export const loopParentKey = (projectRoot: string) => `${LOOP_PARENT_KEY}:${projectRoot}`
+export const loopSessionKey = (projectRoot: string) => `fleet-loop-session:${projectRoot}`
+export const loopParentKey = (projectRoot: string) => `fleet-loop-parent:${projectRoot}`
 export const loopModelMarkerKey = (projectRoot: string) => `${LOOP_MODEL_MARKER_KEY}:${projectRoot}`
 export const loopRoutingMarkerKey = (projectRoot: string) => `${LOOP_ROUTING_MARKER_KEY}:${projectRoot}`
 
@@ -63,8 +61,8 @@ export type LoopParentScope = {
 
 /**
  * A loop parent must be a live root foreground fleet agent session. Reject archived and child
- * sessions, loop sessions (including legacy loops that were created as the
- * `fleet` agent under the loop title), known loop ids, and sessions from other
+ * sessions, loop sessions (including sessions created as the `fleet` agent
+ * under the loop title), known loop ids, and sessions from other
  * project roots so a tick can never nest the loop under itself, another loop,
  * or a worker child.
  */
@@ -323,6 +321,8 @@ export type LoopSessionCreated = LoopSessionInfo
 
 /** A held single-owner loop lease; releasing it lets the next caller create or replace the loop. */
 export type LoopLeaseHandle = {
+    /** Opaque acquisition token of the live lease holder, passed to fenced engine commands. */
+    readonly owner: string
     /**
      * Stop renewing and give the lease up. The port renews a live holder on its
      * own schedule; a holder that crashes stops renewing and lapses.
@@ -360,12 +360,12 @@ export async function withLoopLease<T>(
     projectRoot: string,
     lease: LoopLeasePort,
     whenHeld: () => T | Promise<T>,
-    run: () => Promise<T>,
+    run: (handle: LoopLeaseHandle) => Promise<T>,
 ): Promise<T> {
     const handle = await lease.acquire(projectRoot)
     if (!handle) return whenHeld()
     try {
-        return await run()
+        return await run(handle)
     } finally {
         await handle.release()
     }
@@ -578,8 +578,6 @@ export type LoopSessionDeps = {
     sessionInfo(sessionID: string): Promise<LoopSessionInfo | undefined>
     /** Persisted per-root loop session key, or undefined when unset. */
     readSessionKey(projectRoot: string): Promise<string | undefined>
-    /** Legacy shared loop session key, or undefined when unset. */
-    readLegacySessionKey(): Promise<string | undefined>
     rememberSession(projectRoot: string, sessionID: string): Promise<void>
     prepareSession(projectRoot: string, session: LoopSessionInfo, parentSessionID?: string): Promise<void>
     /** Archive a live loop session that cannot be used or replaced in place. */
@@ -588,7 +586,7 @@ export type LoopSessionDeps = {
     archiveSession(sessionID: string): Promise<void>
     /** The configured loop model; throws a clear config error when unset or invalid. */
     resolveModel(projectRoot: string): SessionModel
-    createSession(input: LoopSessionCreateInput, projectRoot: string): Promise<LoopSessionCreated>
+    createSession(input: LoopSessionCreateInput, projectRoot: string, owner: string): Promise<LoopSessionCreated>
     /**
      * Record the model applied to a loop session and, when the caller applied
      * it, the all-role routing fingerprint that was actually applied.
@@ -619,7 +617,7 @@ export function ensureLoopSession(
         projectRoot,
         deps.lease,
         () => reuseLiveLoopReadOnly(projectRoot, deps),
-        () => ensureLoopSessionLeased(projectRoot, parentSessionID, deps),
+        (handle) => ensureLoopSessionLeased(projectRoot, parentSessionID, deps, handle.owner),
     )
 }
 
@@ -652,9 +650,9 @@ export function rotateLoopSession(
         () => {
             throw new LoopLeaseHeldError()
         },
-        async () => {
+        async (handle) => {
             await retire()
-            return ensureLoopSessionLeased(projectRoot, parentSessionID, deps)
+            return ensureLoopSessionLeased(projectRoot, parentSessionID, deps, handle.owner)
         },
     )
 }
@@ -663,6 +661,7 @@ async function ensureLoopSessionLeased(
     projectRoot: string,
     parentSessionID: string | undefined,
     deps: LoopSessionDeps,
+    owner: string,
 ): Promise<string> {
     await replayBeforeStart(projectRoot, deps)
     const parent = await deps.resolveParent(projectRoot, parentSessionID)
@@ -697,21 +696,6 @@ async function ensureLoopSessionLeased(
         }
     }
 
-    // Migrate the old shared key only when its session belongs to this root.
-    const legacy = await deps.readLegacySessionKey().catch(() => undefined)
-    if (typeof legacy === "string" && legacy.length > 0 && legacy !== stored) {
-        const info = await deps.sessionInfo(legacy)
-        if (info && ownsSession(info)) {
-            if (info.parentID) {
-                await deps.rememberSession(projectRoot, legacy)
-                await deps.prepareSession(projectRoot, info, parent)
-                return legacy
-            }
-            if (!parent) requireLoopParent()
-            await deps.retireSession(projectRoot, legacy)
-        }
-    }
-
     if (!parent) requireLoopParent()
     const model = deps.resolveModel(projectRoot)
     let created: LoopSessionCreated
@@ -719,6 +703,7 @@ async function ensureLoopSessionLeased(
         created = await deps.createSession(
             { title: LOOP_TITLE, agent: LOOP_AGENT, parentID: parent, model },
             projectRoot,
+            owner,
         )
     } catch (error) {
         throw new Error(
@@ -844,7 +829,6 @@ export function serializeAppliedModel(model: SessionModel): string {
 export type LoopSessionLookupDeps = {
     liveSession(projectRoot: string): string | undefined
     readSessionKey(projectRoot: string): Promise<string | undefined>
-    readLegacySessionKey(): Promise<string | undefined>
     sessionInfo(sessionID: string): Promise<LoopSessionInfo | undefined>
 }
 
@@ -859,8 +843,7 @@ export async function findLoopSession(
     deps: LoopSessionLookupDeps,
 ): Promise<FoundLoopSession | undefined> {
     const stored = await deps.readSessionKey(projectRoot).catch(() => undefined)
-    const legacy = await deps.readLegacySessionKey().catch(() => undefined)
-    const candidates = [deps.liveSession(projectRoot), stored, legacy].filter(
+    const candidates = [deps.liveSession(projectRoot), stored].filter(
         (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     )
     for (const sessionID of new Set(candidates)) {
@@ -1053,7 +1036,7 @@ export type LoopModelRecoveryDeps = LoopModelStatusDeps & {
     archiveSession(sessionID: string): Promise<void>
     rememberAppliedModel(projectRoot: string, model: SessionModel, appliedRouting?: string): Promise<void>
     rememberRoutingFingerprint(projectRoot: string, fingerprint: string): Promise<void>
-    createSession(input: LoopSessionCreateInput, projectRoot: string): Promise<LoopSessionCreated>
+    createSession(input: LoopSessionCreateInput, projectRoot: string, owner: string): Promise<LoopSessionCreated>
     logError(message: string): void
 }
 
@@ -1083,7 +1066,7 @@ export function recoverLoopModel(
                 "Another Fleet loop operation holds the loop lease; run fleet_models to check the result or retry fleet_model_recover.",
             error: new LoopLeaseHeldError().message,
         }),
-        () => recoverLoopModelLeased(projectRoot, parentSessionID, deps),
+        (handle) => recoverLoopModelLeased(projectRoot, parentSessionID, deps, handle.owner),
     )
 }
 
@@ -1091,6 +1074,7 @@ async function recoverLoopModelLeased(
     projectRoot: string,
     parentSessionID: string | undefined,
     deps: LoopModelRecoveryDeps,
+    owner: string,
 ): Promise<LoopModelRecoveryResult> {
     let routing: AgentModelRouting
     try {
@@ -1280,6 +1264,7 @@ async function recoverLoopModelLeased(
                 model: configured,
             },
             projectRoot,
+            owner,
         )
     } catch (error) {
         return noLiveLoop(describeError(error))
@@ -1419,20 +1404,22 @@ export type LoopCandidateOutcome = {
 
 /**
  * Settle a stored replacement candidate under the loop lease. A candidate that
- * is the tracked live loop session was committed, so only the record is
- * cleared. Otherwise the candidate is archived (a session that no longer
- * exists counts as archived) and the record is cleared only after the archive
- * is confirmed; a failed archive keeps the record for the next retry. Never
- * throws.
+ * is the tracked live Fleet loop or the engine's committed placement was
+ * committed, so only the record is cleared. Otherwise the candidate is archived
+ * (a session that no longer exists counts as archived) and the record is
+ * cleared only after the archive is confirmed; a failed archive keeps the
+ * record for the next retry. Never throws.
  */
 export async function settleLoopCandidate(projectRoot: string, deps: LoopCandidateDeps): Promise<LoopCandidateOutcome> {
     let candidate: string | null | undefined
     try {
-        candidate = (await deps.candidates.readCandidate(projectRoot)).candidate
+        const snapshot = await deps.candidates.readCandidate(projectRoot)
+        candidate = snapshot.candidate
         if (!candidate) return { action: "none" }
         const tracked = await findLoopSession(projectRoot, deps)
+        const committed = tracked?.id === candidate || snapshot.placement === candidate
         let action: "committed" | "archived" = "committed"
-        if (tracked?.id !== candidate) {
+        if (!committed) {
             action = "archived"
             const info = await deps.sessionInfo(candidate).catch(() => undefined)
             if (info) await deps.archiveSession(candidate)
@@ -1530,7 +1517,7 @@ export function restartLoopSession(
             next_step:
                 "Another Fleet loop operation holds the loop lease; run fleet_models to check the result or retry fleet_loop_restart.",
         }),
-        () => restartLoopSessionLeased(projectRoot, parentSessionID, expectedSession, deps),
+        (handle) => restartLoopSessionLeased(projectRoot, parentSessionID, expectedSession, deps, handle.owner),
     )
 }
 
@@ -1539,6 +1526,7 @@ async function restartLoopSessionLeased(
     parentSessionID: string | undefined,
     expectedSession: string | undefined,
     deps: LoopRestartDeps,
+    owner: string,
 ): Promise<LoopRestartResult> {
     const found = await findLoopSession(projectRoot, deps)
     let plan: LoopRestartPlan
@@ -1658,6 +1646,7 @@ async function restartLoopSessionLeased(
                 model: configured,
             },
             projectRoot,
+            owner,
         )
     } catch (error) {
         return noLiveLoop(describeError(error))

@@ -1658,7 +1658,15 @@ internal sealed class FleetEngine(
     private object LoopCreateReserve(JsonElement parameters)
     {
         var id = Required(parameters, "id");
-        var generation = _lifecycle.Generation;
+        var owner = Required(parameters, "owner");
+        var generation = RequiredGeneration(parameters);
+        LoopLease? lease = _lease.Status();
+        if (lease is null
+            || !string.Equals(lease.Owner, owner, StringComparison.Ordinal)
+            || _lifecycle.Generation != generation)
+        {
+            return new { action = "stale", generation = _lifecycle.Generation, pending = _lifecycle.PendingCreate };
+        }
         var reserved = _lifecycle.Reserve(generation, id);
         return reserved is { } after
             ? new { action = "reserved", generation = after, pending = _lifecycle.PendingCreate }
@@ -1679,14 +1687,17 @@ internal sealed class FleetEngine(
     }
 
     /// <summary>Query: projects the stored candidate, placement and generation without writing.</summary>
-    private object LoopCandidateRead() =>
-        new
+    private object LoopCandidateRead()
+    {
+        var generation = _lifecycle.Generation;
+        return new
         {
             candidate = _lifecycle.Candidate,
             placement = _lifecycle.Placement,
-            generation = _lifecycle.Generation,
+            generation,
             quota_stop = _lifecycle.PendingQuotaStop,
         };
+    }
 
     /// <summary>
     /// Command: journals the intent to retire a stale session before the plugin
