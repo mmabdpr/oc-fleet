@@ -1039,7 +1039,7 @@ describe("TUI board shell (state-based render tests)", () => {
         const rows = wrapFooterItems([...hints, "[ close ]"], contentWidth, gap)
         expect(rows).toHaveLength(2)
         expect(rows[1]).toContain("[ close ]")
-        expect(hints).toContain("g board tags · f lane tags")
+        expect(hints).toContain("g/f tags · /fleet restart-loop")
         expect(hints.every((hint) => displayWidth(hint) <= contentWidth)).toBe(true)
     })
 
@@ -1049,7 +1049,7 @@ describe("TUI board shell (state-based render tests)", () => {
 
         // Assert
         expect(hints).toContain("l loop · c orchestrator · click/wheel work")
-        expect(hints).toContain("g board tags · f lane tags")
+        expect(hints).toContain("g/f tags · /fleet restart-loop")
     })
 
     // Collaboration test through the TUI composition root.
@@ -1070,7 +1070,7 @@ describe("TUI board shell (state-based render tests)", () => {
             expect(rows).toHaveLength(2)
             expect(rows[1]).toContain("[ close ]")
             expect(rendered).toContain("[ tags ]")
-            expect(items).toContain("g board tags · f lane tags")
+            expect(items).toContain("g/f tags · /fleet restart-loop")
             expect(items).toContain("t tick · p pause/resume · s sort · d direction · y link sorts")
             expect(items).toContain("l loop · c orchestrator")
             expect(items.every((item) => displayWidth(item) <= contentWidth)).toBe(true)

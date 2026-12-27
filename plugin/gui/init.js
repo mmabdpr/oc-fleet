@@ -57,6 +57,7 @@ module.exports = plugin.defineWindow((ctx) => {
             tick: () => host.spawn(() => controller.runTick()),
             pause: () => host.spawn(() => controller.pauseFleet()),
             resume: () => host.spawn(() => controller.resumeFleet()),
+            restartLoop: () => host.spawn(() => controller.restartLoop(session)),
             add: () => host.spawn(() => controller.add()),
             search: () => host.spawn(() => controller.search()),
             clearFilter: () => controller.clearFilter(),

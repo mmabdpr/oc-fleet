@@ -737,6 +737,7 @@ const adapterControlCases: readonly AdapterControlCase[] = [
     { method: "tick", expected: { started: true } },
     { method: "pause", expected: { paused: true } },
     { method: "resume", expected: {} },
+    { method: "restart_loop", expected: { ok: true, action: "restarted", session: "ses_stub_restart" } },
 ]
 
 type PortCase = {
@@ -751,6 +752,11 @@ const portCases: readonly PortCase[] = [
     { name: "tick", invoke: (port) => port.tick(), expected: { started: false } },
     { name: "pause", invoke: (port) => port.pause(), expected: { paused: false } },
     { name: "resume", invoke: (port) => port.resume(), expected: {} },
+    {
+        name: "restart_loop",
+        invoke: (port) => port.restartLoop(),
+        expected: { ok: true, action: "restarted", session: "ses_loop_restart" },
+    },
     { name: "unknown call", invoke: (port) => port.call("missing"), expected: undefined },
 ]
 
@@ -789,6 +795,10 @@ function createStubBoardPort(): { port: BoardDataPort; calls: StubPortCall[] } {
             resume() {
                 calls.push({ method: "resume" })
                 return {}
+            },
+            restartLoop() {
+                calls.push({ method: "restart_loop" })
+                return { ok: true, action: "restarted", session: "ses_stub_restart" }
             },
         },
     }
@@ -835,6 +845,63 @@ describe("deterministic board data port (state-based unit tests)", () => {
             parent: "s-parent",
             running: true,
         })
+    })
+
+    it("restarts the deterministic loop with the expected session and refreshes the live session", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const reply = port.restartLoop({ expected_session: "ses_loop" })
+
+        // Assert
+        expect(reply).toEqual({
+            ok: true,
+            action: "restarted",
+            session: "ses_loop_restart",
+            previous_session: "ses_loop",
+        })
+        expect(port.loop()).toEqual({
+            paused: false,
+            ticks: 0,
+            session: "ses_loop_restart",
+            running: true,
+        })
+    })
+
+    it("serves a long done task list for wrapped toolbar checks", () => {
+        // Arrange
+        const port = createBoardDataPort({ long: true })
+
+        // Act
+        const tasks = port.call("board_tasks") as Array<{ id: string; status: string }>
+
+        // Assert
+        expect(tasks.filter((task) => task.status === "done")).toHaveLength(18)
+        expect(tasks.some((task) => task.id === "T-0501")).toBe(true)
+    })
+
+    it("counts a long done list in the status query", () => {
+        // Arrange
+        const port = createBoardDataPort({ long: true })
+
+        // Act
+        const status = port.call("status") as { counts: { done: number } }
+
+        // Assert
+        expect(status.counts.done).toBe(18)
+    })
+
+    it("counts a long done list in the stats query", () => {
+        // Arrange
+        const port = createBoardDataPort({ long: true })
+
+        // Act
+        const stats = port.call("stats") as { total: number; counts: { done: number } }
+
+        // Assert
+        expect(stats.total).toBe(24)
+        expect(stats.counts.done).toBe(18)
     })
 
     it("adds an attachment with supplied metadata", () => {
@@ -1382,6 +1449,49 @@ describe("mutable workflow board fixture (state-based unit tests)", () => {
 
         // Assert
         expect(loop).toEqual({ paused: false, ticks: 0 })
+    })
+
+    it("restarts the workflow loop session with an expected session", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const reply = port.restartLoop({ expected_session: "ses_child" })
+
+        // Assert
+        expect(reply).toEqual({
+            ok: true,
+            action: "restarted",
+            session: "ses_loop_restart",
+            previous_session: "ses_child",
+        })
+        expect(port.loop()).toEqual({ paused: false, ticks: 0, session: "ses_loop_restart", running: true })
+        expect(port.snapshot().loop).toEqual({
+            paused: false,
+            ticks: 0,
+            session: "ses_loop_restart",
+            running: true,
+        })
+        expect(port.snapshot().loopState.paused).toBe(false)
+    })
+
+    it("restarts the workflow loop session without an expected session", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const reply = port.restartLoop()
+
+        // Assert
+        expect(reply).toEqual({ ok: true, action: "restarted", session: "ses_loop_restart" })
+        expect(port.loop()).toEqual({ paused: false, ticks: 0, session: "ses_loop_restart", running: true })
+        expect(port.snapshot().loop).toEqual({
+            paused: false,
+            ticks: 0,
+            session: "ses_loop_restart",
+            running: true,
+        })
+        expect(port.snapshot().loopState.paused).toBe(false)
     })
 
     it("pauses the workflow board state", () => {

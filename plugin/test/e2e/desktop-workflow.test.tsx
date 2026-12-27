@@ -564,6 +564,160 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     )
 
     it(
+        "restarts the loop from the sidebar toolbar and reports the fresh session",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "restart-loop-sidebar")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await openBoard(host, server)
+                server.clearRpcCalls()
+
+                // Act
+                await host.clickKey("fleet-restart-loop")
+
+                // Assert
+                await host.waitForKey("host-toast")
+                expect(
+                    await waitUntil(
+                        () => host.text("host-toast"),
+                        (value) => value === "Loop restarted. New session ses_loop_restart.",
+                    ),
+                ).toBe("Loop restarted. New session ses_loop_restart.")
+                expect(await host.attribute("host-toast", "data-variant")).toBe("success")
+                expect(
+                    server.rpcCalls().some((call) => call.method === "restart_loop" && call.directory === "/workspace"),
+                ).toBe(true)
+                expect(
+                    await waitUntil(
+                        () => host.text("fleet-tick-line"),
+                        (value) => value.includes("loop running"),
+                    ),
+                ).toContain("loop running")
+                expect(boardPort.snapshot().loop).toEqual({
+                    paused: false,
+                    ticks: 0,
+                    session: "ses_loop_restart",
+                    running: true,
+                })
+                await captureStage(host, artifacts, "restart-loop-sidebar", "Loop restarted from the sidebar toolbar")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "restarts the loop from the popup toolbar and reports the fresh session",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "restart-loop-popup")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await host.navigate(`${server.url}/?mode=popup`)
+                await host.waitForKey("host-command-open")
+                await host.clickKey("host-command-open")
+                await host.waitForKey("host-dialog-board")
+                await host.waitForKey("fleet-card-T-0101")
+                await host.waitForKey("fleet-restart-loop")
+                server.clearRpcCalls()
+
+                // Act
+                await host.clickKey("fleet-restart-loop")
+
+                // Assert
+                await host.waitForKey("host-toast")
+                expect(
+                    await waitUntil(
+                        () => host.text("host-toast"),
+                        (value) => value === "Loop restarted. New session ses_loop_restart.",
+                    ),
+                ).toBe("Loop restarted. New session ses_loop_restart.")
+                expect(await host.attribute("host-toast", "data-variant")).toBe("success")
+                expect(
+                    server.rpcCalls().some((call) => call.method === "restart_loop" && call.directory === "/workspace"),
+                ).toBe(true)
+                expect(
+                    await waitUntil(
+                        () => host.text("fleet-tick-line"),
+                        (value) => value.includes("loop running"),
+                    ),
+                ).toContain("loop running")
+                await captureStage(host, artifacts, "restart-loop-popup", "Loop restarted from the popup toolbar")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "restarts the loop from the Inbox popup toolbar and reports the fresh session",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "restart-loop-inbox")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await host.navigate(`${server.url}/?mode=inbox`)
+                await host.waitForKey("host-command-open")
+                await host.clickKey("host-command-open")
+                await host.waitForKey("host-dialog-board")
+                await host.waitForKey("fleet-card-T-0101")
+                await host.waitForKey("fleet-restart-loop")
+                server.clearRpcCalls()
+
+                // Act
+                await host.clickKey("fleet-restart-loop")
+
+                // Assert
+                await host.waitForKey("host-toast")
+                expect(
+                    await waitUntil(
+                        () => host.text("host-toast"),
+                        (value) => value === "Loop restarted. New session ses_loop_restart.",
+                    ),
+                ).toBe("Loop restarted. New session ses_loop_restart.")
+                expect(await host.attribute("host-toast", "data-variant")).toBe("success")
+                expect(
+                    server.rpcCalls().some((call) => call.method === "restart_loop" && call.directory === "/workspace"),
+                ).toBe(true)
+                expect(
+                    await waitUntil(
+                        () => host.text("fleet-tick-line"),
+                        (value) => value.includes("loop running"),
+                    ),
+                ).toContain("loop running")
+                await captureStage(host, artifacts, "restart-loop-inbox", "Loop restarted from the Inbox popup toolbar")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
         "claims a task through the task-actions select dialog and owner prompt",
         async () => {
             // Arrange

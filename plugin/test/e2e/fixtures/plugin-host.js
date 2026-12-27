@@ -707,7 +707,7 @@
                     return { ok: false, status: 500, json: { error: "timeout" }, text: "", error: "" }
                 }
                 const output = (value) => ({ ok: true, status: 200, json: { output: value }, text: "", error: "" })
-                if (method === "loop") return output(fixtureLoopReply())
+                if (method === "loop" && loopMode) return output(fixtureLoopReply())
                 if (fixtureState === "missing") {
                     if (method === "ensure") {
                         return output({

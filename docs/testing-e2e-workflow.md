@@ -15,17 +15,19 @@ without mocking unowned host APIs.
   mutable isolated board fixture on the same seed data as the read-only port. It
   also returns a deterministic project-rules response (`{ count, rules, markdown }`)
   with one fixture rule (`R-0001`). Each instance owns its board, loop
-  controls, call journal, and `snapshot()`; `add`, `claim`, `tick`, `pause`, and
-  `resume` mutate only that instance and notify an optional observer. Query read
-  models are cached until a mutation invalidates them, so silent refreshes keep
-  object identities and do not recreate cards while a test clicks them;
-  `snapshot()` returns isolated copies.
+  controls, call journal, and `snapshot()`; `add`, `claim`, `tick`, `pause`,
+  `resume`, and `restartLoop` mutate only that instance and notify an optional
+  observer. Query read models are cached until a mutation invalidates them, so
+  silent refreshes keep object identities and do not recreate cards while a test
+  clicks them; `snapshot()` returns isolated copies. A restart returns a fresh
+  loop session and the loop query reports it so the GUI refresh updates the
+  visible loop state.
 - Desktop GUI workflows start a fresh loopback fixture server and workflow port
   per scenario. The fixture query string selects the layout: `?mode=side`
   (default, routed session with a shell tab), `?mode=popup` (narrow, no session
   tab), `?mode=inbox` (routed session without a shell tab, non-narrow), and
-  `?mode=no-session`. Workflow tests exercise the side panel and the Inbox
-  forced-popup path; interaction tests cover popup and no-session.
+  `?mode=no-session`. Workflow tests exercise the side panel, popup, and Inbox
+  forced-popup paths; interaction tests cover no-session.
 - TUI workflows launch the real OpenTUI/Solid host fixture in a new PTY per
   scenario with a temporary `TUI_HOST_STATE_PATH` snapshot, which selects the
   mutable workflow port; tests assert the rendered screen and persisted fixture
@@ -48,6 +50,11 @@ without mocking unowned host APIs.
 - runs a forced tick and checks the notice plus tick and loop counters;
 - pauses from the toolbar and checks the Resume label, paused counts, tick line,
   and fixture pause state;
+- restarts the loop from the sidebar, popup, and Inbox popup toolbars and checks
+  the `restart_loop` RPC call, the fresh-session toast, and the refreshed loop
+  state in the tick line and fixture snapshot; a restart reply or board reload
+  that arrives after the workspace changes is ignored so one workspace never
+  publishes another workspace's board;
 - claims a task via the actions menu, select dialog, and owner prompt and checks
   the moved card, flags, toast, and fixture state;
 - switches side panel and popup with the view control with fixture state unchanged;

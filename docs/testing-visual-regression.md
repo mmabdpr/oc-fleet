@@ -81,8 +81,10 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `fixtures/tui-host.tsx` reads `TUI_HOST_STATE`
   (`populated|empty|loading|error|blocked`), the optional `TUI_HOST_ACTION`
   (`glossary` waits for the `oc-fleet.open` keymap command and runs
-  `/fleet glossary` through the real keymap dispatch), and the opt-in
-  `TUI_HOST_SCENARIO` (`orchestrator-open|orchestrator-return`).
+  `/fleet glossary` through the real keymap dispatch; `inbox` switches the board
+  to the popup presentation and navigates the host to the home route, modeling
+  the Inbox layout), and the opt-in `TUI_HOST_SCENARIO`
+  (`orchestrator-open|orchestrator-return`).
 - `harness/board-data.ts` owns the fixture data: populated, empty, blocked (with a
   reason), a token-variant board covering `XS`/`S`/`M`/`L` sizes and
   trivial/standard/risky/unclassified risks, and glossary rows with active terms,
@@ -97,6 +99,12 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   Mobile asserts `mobile` placement at 500px and columns in one fixed-width row:
   230px each, same vertical position, left to right, `overflowX: auto` with
   `scrollWidth > clientWidth`, no wrap.
+- Long-list toolbar: a populated fixture with 18 long-title Done tasks is checked
+  at 360px, 500px, and 623px. The analyzer reports no layout violations, the
+  `Restart loop` control stays inside the toolbar row (wrapping at 360px and
+  500px, single row at 623px), columns remain in one horizontal row, all 18
+  Done cards render, and the panel and Done card list keep their vertical scroll
+  configuration.
 - Task detail: `gui-side-task-detail` (overlay `host-dialog-task` with the board
   mounted: `fleet-columns` and `host-dialog-task-frame` present) and
   `gui-inbox-task-detail` (board dialog and `fleet-columns` absent,
@@ -116,8 +124,13 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   loop-parent scenarios asserting the toolbar keeps no loop or orchestrator
   buttons, each asserting no layout violations and canonical labels.
 - TUI: 150x45 populated panel, empty, loading, error, blocked, open sort dialog,
-  orchestrator open and return actions, and the TUI help dialog; narrow 80x50
-  panel and 150x45 popup populated only.
+  orchestrator open and return actions, the TUI help dialog, the 150x45 popup,
+  and the Inbox home-route popup; the narrow 80x50 panel is also covered.
+  Populated frames include the `[ restart loop ]` toolbar control, and the
+  `/fleet restart-loop` footer hint appears in the popup, Inbox, narrow, loading,
+  and error frames. A real-terminal interaction case clicks `[ restart loop ]`
+  and asserts both the rendered running-loop state and the persisted fresh loop
+  session.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 

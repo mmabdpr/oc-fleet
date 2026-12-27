@@ -93,6 +93,7 @@
     "fleet-panel",
     "fleet-pause",
     "fleet-refresh",
+    "fleet-restart-loop",
     "fleet-retry",
     "fleet-run",
     "fleet-search",

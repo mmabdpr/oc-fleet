@@ -90,6 +90,7 @@ const HANDLER_NAMES: ReadonlyArray<keyof BoardViewHandlers> = [
     "tick",
     "pause",
     "resume",
+    "restartLoop",
     "add",
     "search",
     "clearFilter",
@@ -371,6 +372,7 @@ const controls: readonly ControlCase[] = [
         handler: "resume",
         model: boardModelFor({ status: { ...baseState.status, paused: true } }),
     },
+    { key: "fleet-restart-loop", handler: "restartLoop" },
     { key: "fleet-add", handler: "add" },
     { key: "fleet-fleet-actions", handler: "fleetActions" },
     { key: "fleet-search", handler: "search" },
@@ -1667,6 +1669,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
                     "fleet-switch-view",
                     "fleet-run",
                     "fleet-pause",
+                    "fleet-restart-loop",
                     "fleet-add",
                     "fleet-fleet-actions",
                     "fleet-search",
@@ -1777,6 +1780,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
                     "fleet-switch-view",
                     "fleet-run",
                     "fleet-pause",
+                    "fleet-restart-loop",
                     "fleet-add",
                     "fleet-fleet-actions",
                     "fleet-search",
@@ -1809,6 +1813,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
                     "fleet-switch-view",
                     "fleet-run",
                     "fleet-pause",
+                    "fleet-restart-loop",
                     "fleet-add",
                     "fleet-fleet-actions",
                     "fleet-search",
@@ -1816,6 +1821,54 @@ const cases: ContractCase<BoardUiSubject>[] = [
             )
             assert.equal(findUiNode(rendered.node, "fleet-open-loop"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-open-orchestrator"), undefined)
+        },
+    },
+    {
+        name: "renders an enabled Restart loop control in the board toolbar",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(boardModel, handlers)
+
+            // Assert
+            const restart = findUiNode(rendered.node, "fleet-restart-loop")
+            assert.equal(restart?.type, "button")
+            assert.equal(restart?.props.text, "Restart loop")
+            assert.equal(restart?.props.variant, "neutral")
+            assert.equal(restart?.props.disabled, false)
+            assert.equal(restart?.props.loading, false)
+        },
+    },
+    {
+        name: "disables the Restart loop control when the board cannot act",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(boardModelFor({ busy: true }), handlers)
+
+            // Assert
+            const restart = findUiNode(rendered.node, "fleet-restart-loop")
+            assert.equal(restart?.props.disabled, true)
+            assert.equal(restart?.props.loading, false)
+        },
+    },
+    {
+        name: "shows the Restart loop control disabled and loading while a restart is in flight",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(boardModelFor({ restarting: true }), handlers)
+
+            // Assert
+            const restart = findUiNode(rendered.node, "fleet-restart-loop")
+            assert.equal(restart?.props.disabled, true)
+            assert.equal(restart?.props.loading, true)
         },
     },
 ]

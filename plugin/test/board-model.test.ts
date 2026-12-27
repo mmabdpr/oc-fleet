@@ -12,6 +12,7 @@ import {
     TASK_ACTION_LABELS as SHARED_TASK_ACTION_LABELS,
 } from "../src/ui-actions.ts"
 import { projectGlossary } from "../src/glossary-view.ts"
+import { loopRestartToast as sharedLoopRestartToast, type LoopRestartReply } from "../src/loop-restart.ts"
 import {
     displayWidth as sharedDisplayWidth,
     effectiveTags as sharedEffectiveTags,
@@ -145,6 +146,7 @@ function baseState(overrides: Partial<BoardState> = {}): BoardState {
         loop: null,
         loaded: false,
         refreshing: false,
+        restarting: false,
         fleetMissing: false,
         filter: "",
         sort: defaultSortFixture(),
@@ -2007,6 +2009,7 @@ test("initialBoardState returns the idle in-process board projection", () => {
         loop: null,
         loaded: false,
         refreshing: false,
+        restarting: false,
         fleetMissing: false,
         filter: "",
         tagFilters: { board: [], lanes: {} },
@@ -2157,6 +2160,18 @@ test("boardModel treats an absent glossary state as closed", () => {
     // Assert
     assert.equal(projected.glossary, null)
     assert.equal(projected.region, "board")
+})
+
+test("boardModel projects the restart-in-flight flag", () => {
+    // Arrange
+    const state = readyState({ restarting: true })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    assert.equal(projected.restarting, true)
+    assert.equal(projected.canAct, true)
 })
 
 test("boardModel marks an uninitialized board as missing", () => {
@@ -3057,6 +3072,73 @@ for (const entry of actionParityCases) {
         )
     })
 }
+
+const restartToastCases: Array<{ name: string; reply: LoopRestartReply }> = [
+    { name: "restarted names the fresh session", reply: { ok: true, action: "restarted", session: "ses_new" } },
+    { name: "restarted without a session names unknown", reply: { ok: true, action: "restarted" } },
+    {
+        name: "restarted retirement failure keeps the default variant and appends the next step",
+        reply: {
+            ok: true,
+            action: "restarted",
+            session: "ses_new",
+            retirement_failed: true,
+            next_step: "Retire the old session manually.",
+        },
+    },
+    {
+        name: "restarted retirement failure without a next step omits the suffix",
+        reply: { ok: true, action: "restarted", session: "ses_new", retirement_failed: true },
+    },
+    {
+        name: "restarted with a next step keeps the success text",
+        reply: { ok: true, action: "restarted", session: "ses_new", next_step: "Run a tick." },
+    },
+    {
+        name: "already_replaced names the live session",
+        reply: { ok: true, action: "already_replaced", session: "ses_live" },
+    },
+    { name: "already_replaced without a session names unknown", reply: { action: "already_replaced" } },
+    { name: "busy includes the next step", reply: { action: "busy", next_step: "Wait for the tick." } },
+    { name: "busy without a next step omits the suffix", reply: { action: "busy" } },
+    { name: "no_session includes the next step", reply: { action: "no_session", next_step: "Run a tick first." } },
+    { name: "no_session without a next step omits the suffix", reply: { action: "no_session" } },
+    {
+        name: "failed reports the error and next step",
+        reply: { action: "failed", error: "engine refused", next_step: "Check the log." },
+    },
+    { name: "failed without an error reports the action", reply: { action: "failed" } },
+    {
+        name: "config-error reports the configuration error",
+        reply: { action: "config-error", error: "invalid loop model" },
+    },
+    { name: "unknown action reports the action name", reply: { action: "mystery" } },
+    { name: "empty reply reports unknown error", reply: {} },
+]
+
+for (const entry of restartToastCases) {
+    test(`loopRestartToast maps ${entry.name} and matches the shared contract`, () => {
+        // Arrange
+        const reply = entry.reply
+
+        // Act
+        const actual = model.loopRestartToast(reply)
+
+        // Assert
+        assert.deepEqual(actual, sharedLoopRestartToast(reply))
+    })
+}
+
+test("loopRestartToast treats a missing reply as an unknown restart failure", () => {
+    // Arrange
+    const reply = null as unknown as LoopRestartReply
+
+    // Act
+    const actual = model.loopRestartToast(reply)
+
+    // Assert
+    assert.deepEqual(actual, { text: "Loop restart failed: unknown error.", variant: "error" })
+})
 
 test("formatWhen formats timestamps and placeholders", () => {
     // Arrange
