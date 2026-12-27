@@ -14,7 +14,7 @@ only this tool. There is no secondary script runtime and no alternate VM backend
   any record. Active runs are reported and left untouched; stale runs are
   reported with a read-only guest probe. It exits 0 after a successful policy and
   driver check.
-- `run --suite <e2e|visual|coverage|all|board>` runs the suite inside the
+- `run --suite <e2e|visual|coverage|all|board|installed-panel>` runs the suite inside the
   selected assigned VM with durable evidence under `artifacts/ui-vm/<run-id>/`.
   Multiple runs with distinct run ids can run concurrently on the same VM with
   isolated per-run resources.
@@ -124,12 +124,16 @@ authorize a hosted UI route.
 - `--suite all`: e2e then coverage.
 - `--suite board`: native board app launch check, measurement, and packaged smoke
   launch; setup dependency installation is skipped.
+- `--suite installed-panel`: provisions nothing, but verifies the installed
+  OpenCode Desktop package and drives the installed Fleet panel click-through in
+  an isolated guest profile; setup dependency installation is skipped. See
+  "OpenCode Desktop and installed-panel verification".
 - `--skip-setup` omits `npm ci`; `--keep` leaves the selected VM running.
 
 Evidence goes to a fresh `artifacts/ui-vm/<run-id>/` with `run.log`,
 per-command `.stdout.txt`/`.stderr.txt` under `commands/`, and available copies
-of `artifacts/e2e`, `plugin/coverage`, `plugin/test/e2e/visual/artifacts`, and
-`artifacts/board-prototype`. Reusing an evidence directory is refused. Each run
+of `artifacts/e2e`, `plugin/coverage`, `plugin/test/e2e/visual/artifacts`,
+`artifacts/board-prototype`, and `artifacts/installed-panel`. Reusing an evidence directory is refused. Each run
 uses its own guest workspace, channel directory, temporary directory, log, and
 agent process record, so concurrent runs on the same VM do not share workspace,
 channel, temporary, log, or agent process-record paths and each run gets its own
@@ -156,7 +160,7 @@ stop decision are serialized by the per-VM power gate described below.
 Reviewed visual baseline updates run only through
 `bash scripts/oc-fleet-vm.sh run --update-baselines --review-note "..."` with a
 trimmed note of at least 12 characters; the note cannot be combined with
-`--suite board`. Baselines are copied back only after the whole run succeeds. The
+`--suite board` or `--suite installed-panel`. Baselines are copied back only after the whole run succeeds. The
 review manifest records only file hashes and is not visual evidence. When a
 layout change adds keys, the VM visual gate rejects stale baselines until the
 layout snapshots, screenshots, and manifest are regenerated together through this
@@ -295,6 +299,143 @@ pin rolls back that requirement. To bump the SDK, take the version and the two
 `linux-x64`/`linux-arm64` `tar.gz` SHA-512 values from the official release
 metadata (`releases.json` of the 11.0 channel), update them in the catalog and
 `global.json`, and raise the catalog version.
+
+### OpenCode Desktop and installed-panel verification
+
+The installed-panel suite requires the selected assigned VM to be Ubuntu 26.04
+arm64 with the official OpenCode Desktop 2.6.1 arm64 package installed. Confirm
+the allowlisted guest target and baseline tooling through the guarded runner:
+
+```sh
+bash scripts/oc-fleet-vm.sh check
+bash scripts/oc-fleet-vm.sh exec -- cat /etc/os-release
+bash scripts/oc-fleet-vm.sh exec -- dpkg --print-architecture
+bash scripts/oc-fleet-vm.sh provision --apply
+bash scripts/oc-fleet-vm.sh exec -- sh -c 'for tool in dbus-run-session git node npm dotnet; do command -v "$tool" || exit 1; done'
+```
+
+The probe expects `ID=ubuntu`, `VERSION_ID="26.04"`, `arm64`, and all five
+commands on `PATH`. If `dbus-run-session` is missing, install only the
+distribution package that provides it in the selected VM through guarded root
+exec. Keep the local UUID binding in `.fleet/vm-targets.json`; never add a
+target override.
+
+Install the official OpenCode Desktop 2.6.1 arm64 release inside the selected
+VM only after verifying the publisher SHA-256, asset size, and package metadata.
+The release asset is `opencode-desktop-linux-arm64.deb` from the official
+OpenCode Desktop `v2.6.1` release, SHA-256
+`c4a496af7d469dcb0e0a9f6477b55ab9a51ceb762842de192bc785b92b7764f1`, size
+145911728 bytes. Download and verify through guarded guest commands first; do
+not install on a mismatch:
+
+```sh
+bash scripts/oc-fleet-vm.sh exec -- bash -lc '
+set -euo pipefail
+asset=/var/tmp/opencode-desktop-linux-arm64.deb
+curl -fL --retry 3 -o "$asset" \
+  https://github.com/anomalyco/opencode/releases/download/v2.6.1/opencode-desktop-linux-arm64.deb
+printf "%s  %s\n" "c4a496af7d469dcb0e0a9f6477b55ab9a51ceb762842de192bc785b92b7764f1" "$asset" | sha256sum -c -
+test "$(stat -c %s "$asset")" = 145911728
+test "$(dpkg-deb -f "$asset" Package)" = opencode
+test "$(dpkg-deb -f "$asset" Version)" = 2.6.1
+test "$(dpkg-deb -f "$asset" Architecture)" = arm64
+'
+bash scripts/oc-fleet-vm.sh exec --as-root -- apt-get install -y /var/tmp/opencode-desktop-linux-arm64.deb
+```
+
+Confirm the installed package and non-root launcher paths with read-only guarded
+commands, and retain their audit records:
+
+```sh
+bash scripts/oc-fleet-vm.sh exec -- dpkg-query -W -f='${Status}|${Version}|${Architecture}\n' opencode
+bash scripts/oc-fleet-vm.sh exec -- sh -c 'test -x /usr/bin/opencode && test -x /usr/share/opencode/opencode-cli'
+```
+
+The package query must print `install ok installed|2.6.1|arm64`. The guarded
+runner records run identity, UTC time, commands, outputs, exit codes, and
+durations under `.fleet/vm-audit/`; keep the provisioning command outputs and
+the later run id as audit evidence.
+
+Run the installed-panel verification through the guarded runner from a clean
+worktree at the commit under test:
+
+```sh
+bash scripts/oc-fleet-vm.sh run --guest-root /var/tmp/oc-fleet-ui --suite installed-panel
+```
+
+The suite resolves the short commit stamp, copies the checkout into the guest,
+and runs the C# guest harness with `OC_FLEET_BUILD_STAMP`. The harness requires
+an attested `installed-panel` surface before any profile setup or UI process,
+then probes Ubuntu, arm64, package status/version/architecture, both executable
+paths, and the required desktop/build tools read-only. It creates an isolated
+temporary `HOME`/XDG profile and generic git workspace under the per-run guest
+root, runs `bash install.sh` and `bash install.sh --verify` with the commit
+stamp, and starts an isolated loopback OpenCode server plus the installed
+Desktop launcher as the non-root guest user under `dbus-run-session`:
+
+- `/usr/share/opencode/opencode-cli serve --hostname 127.0.0.1 --port 0` with a run-local
+  `OPENCODE_SERVER_PASSWORD` and `OPENCODE_DISABLE_MODELS_FETCH=1`.
+- `/usr/bin/opencode --server <server-url> --directory <generic-workspace>` with
+  `RUNE_DIRS_ROOT` set to the isolated profile, `OPENCODE_DRIVE=oc-fleet-installed-panel`,
+  `OPENCODE_SERVER_PASSWORD`, and `OPENCODE_DISABLE_MODELS_FETCH=1`.
+
+The harness writes the Drive instance manifest under the isolated XDG state
+directory and drives the built-in OpenCode Drive loopback WebSocket interface
+(handshake, snapshot/state observations, input, resize, and capture).
+The handshake must report role `ui`, server `opencode-rune` version 2.6.1, the
+required UI capabilities, and the image surface. In the generic workspace it
+verifies plugin consent, a routed session tab, default `Tabs` layout, missing
+board guidance naming `fleet_init`, board creation through the `fleet_init`
+tool, task seeding through the installed engine and refresh, populated columns,
+task detail overlay dismissal, vertical column and horizontal board scroll via
+card element positions, Settings selection of `Sidebar`, and the explicit popup
+and narrow popup behaviors. It records exact observed route and view-action
+state for all five current cases:
+
+```text
+observed=tabs layout=Tabs route=session view=side action=Popup enabled=true surface=fleet-board viewport=1600x1000
+observed=tabs-popup layout=Tabs route=session view=popup action=Side panel enabled=true surface=fleet-board viewport=1600x1000
+observed=narrow-popup layout=Tabs route=session view=popup action=Popup only enabled=false surface=fleet-board viewport=760x900
+observed=sidebar layout=Sidebar route=session view=side action=Popup enabled=true surface=fleet-board viewport=1600x1000
+observed=sidebar-popup layout=Sidebar route=session view=popup action=Side panel enabled=true surface=fleet-board viewport=1600x1000
+```
+
+It writes `run.log`, `app.log`, `server.log`, `opencode.log` (when present),
+and screenshots to `artifacts/installed-panel`, which the runner collects into
+`artifacts/ui-vm/<run-id>/artifacts/installed-panel`. Review the screenshots
+and observed lines before accepting the run; a screenshot or input alone is not
+proof. The harness fails closed and writes `failure=` evidence when attestation
+fails, the guest is not Ubuntu arm64, package/version/launcher or tools are
+missing or mismatched, the server or Drive endpoint does not become ready or
+fails its handshake, required UI nodes or observations are missing, scroll or
+task-overlay checks fail, `fleet_init` does not create the board, the installed
+engine rejects seeded tasks, or required screenshots are missing or invalid. Do
+not substitute host UI, another VM, a headless browser, or fixtures for a failed
+installed-panel run.
+
+If the guest default `/tmp` tmpfs is too small for the isolated plugin build,
+pass `--guest-root /var/tmp/oc-fleet-ui` so the per-run workspace and temporary
+profile live on the larger guest filesystem; this is the same option used above.
+Teardown copies the profile logs to evidence first, kills only the server and
+Desktop processes started by the harness, sweeps only guest processes whose
+command line references the isolated profile root, removes only that temporary
+profile, and leaves the selected VM profile and installed package untouched. No
+user config, session, or database outside the disposable guest profile is read
+or modified, and layouts are selected through the Desktop Settings UI, never by
+editing config or database files.
+
+Rollback is manual and only after all active runs on the selected VM have
+finished (the runner reports and leaves active runs untouched): remove only the
+package introduced by this procedure through guarded root exec, then delete the
+downloaded asset:
+
+```sh
+bash scripts/oc-fleet-vm.sh exec --as-root -- apt-get remove -y opencode
+bash scripts/oc-fleet-vm.sh exec -- rm -f /var/tmp/opencode-desktop-linux-arm64.deb
+```
+
+Do not remove baseline packages installed by `provision --apply`, and do not
+roll back while another installed-panel run owns the VM.
 
 ### Transient guest exec failures
 

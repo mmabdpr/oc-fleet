@@ -46,7 +46,8 @@ internal sealed partial class VmRunnerService(
     TextWriter output,
     TextWriter error,
     int readyAttempts = 300,
-    int channelAttempts = 60)
+    int channelAttempts = 60,
+    string installedPanelBuildStamp = "")
 {
     private const int ErrorTailCharacters = 600;
     private const string InstallDependenciesLabel = "install dependencies";
@@ -92,6 +93,11 @@ internal sealed partial class VmRunnerService(
     private static readonly string[] BoardArtifacts =
     [
         "artifacts/board-prototype",
+    ];
+
+    private static readonly string[] InstalledPanelArtifacts =
+    [
+        "artifacts/installed-panel",
     ];
 
     public int Check(string root)
@@ -481,6 +487,17 @@ internal sealed partial class VmRunnerService(
         var workspace = Path.GetFullPath(request.Workspace);
         var repo = $"{guestRoot}/{runId}/repo";
         Dictionary<string, string> guestEnvironment = GuestEnvironment(runId);
+        if (request.Suite == "installed-panel")
+        {
+            // The guest's /tmp is a small quota-limited tmpfs shared with other runs; keep the
+            // .NET build and harness scratch on the guest root filesystem instead.
+            guestEnvironment["TMPDIR"] = "/var/tmp";
+            guestEnvironment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+            guestEnvironment["DOTNET_NOLOGO"] = "1";
+            guestEnvironment["MSBUILDDISABLENODEREUSE"] = "1";
+            guestEnvironment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+        }
+
         var commandsDirectory = Path.Combine(runDirectory, "commands");
         Directory.CreateDirectory(commandsDirectory);
 
@@ -1299,7 +1316,7 @@ internal sealed partial class VmRunnerService(
         return singleLine.Length <= ErrorTailCharacters ? singleLine : "..." + singleLine[^ErrorTailCharacters..];
     }
 
-    private static string? RunSuites(
+    private string? RunSuites(
         IVmDriver driver,
         VmRunRequest request,
         string repo,
@@ -1323,11 +1340,11 @@ internal sealed partial class VmRunnerService(
         return null;
     }
 
-    private static void AddSuiteSteps(
+    private void AddSuiteSteps(
         VmRunRequest request,
         List<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)> steps)
     {
-        if (!request.SkipSetup && request.Suite != "board")
+        if (!request.SkipSetup && request.Suite is not ("board" or "installed-panel"))
         {
             steps.Add((InstallDependenciesLabel, "plugin", ["npm", "ci"], null));
         }
@@ -1386,7 +1403,7 @@ internal sealed partial class VmRunnerService(
         return null;
     }
 
-    private static IReadOnlyList<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)> Suites(
+    private IReadOnlyList<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)> Suites(
         string suite)
     {
         return suite switch
@@ -1405,6 +1422,12 @@ internal sealed partial class VmRunnerService(
                     ["BOARD_PROTOTYPE_ARTIFACTS"] = "artifacts/board-prototype/publish",
                 }),
                 ("package-smoke", ".", ["bash", "apps/board-prototype/scripts/package.sh", "--rids", "host", "--smoke", "--output-dir", "artifacts/board-prototype/package"], null),
+            ],
+            "installed-panel" => [
+                ("installed-panel", ".", ["dotnet", "run", "--project", "src/OcFleet.VmRunner/OcFleet.VmRunner.csproj", "-c", "Release", "--", "installed-panel", "run", "--evidence-dir", "artifacts/installed-panel"], new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["OC_FLEET_BUILD_STAMP"] = installedPanelBuildStamp,
+                }),
             ],
             _ => throw new PolicyDeniedException($"unsupported VM suite '{suite}'"),
         };
@@ -1427,9 +1450,12 @@ internal sealed partial class VmRunnerService(
         string suite,
         List<string> logLines)
     {
-        IEnumerable<string> paths = suite == "board"
-            ? PluginArtifacts.Concat(BoardArtifacts)
-            : PluginArtifacts;
+        IEnumerable<string> paths = suite switch
+        {
+            "board" => PluginArtifacts.Concat(BoardArtifacts),
+            "installed-panel" => PluginArtifacts.Concat(InstalledPanelArtifacts),
+            _ => PluginArtifacts,
+        };
         foreach (var relative in paths)
         {
             var guestPath = $"{repo}/{relative}";

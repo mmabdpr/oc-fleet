@@ -936,7 +936,7 @@ public sealed class CliTests
         Assert.Contains("at least 12 characters", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
-    // Test kind: state-based unit test for help-free error code mapping.
+    // Test kind: collaboration test for help-free error code mapping.
     [Fact]
     public void CliMapsCommandPolicyExceptionToUsageError()
     {
@@ -951,4 +951,271 @@ public sealed class CliTests
         Assert.Equal(2, exit);
         Assert.Contains("denied command", fixture.Error.ToString(), StringComparison.Ordinal);
     }
+
+    private static readonly string[] InstalledPanelOnlyArgs = ["installed-panel"];
+    private static readonly string[] InstalledPanelUnknownSubcommandArgs = ["installed-panel", "bad"];
+    private static readonly string[] InstalledPanelProbeUnknownOptionArgs = ["installed-panel", "probe", "--bad"];
+    private static readonly string[] InstalledPanelInstallMissingProfileArgs = ["installed-panel", "install"];
+    private static readonly string[] InstalledPanelInstallUnknownOptionArgs = ["installed-panel", "install", "--bad"];
+    private static readonly string[] InstalledPanelInstallMissingValueArgs = ["installed-panel", "install", "--profile"];
+    private static readonly string[] InstalledPanelRunUnknownOptionArgs = ["installed-panel", "run", "--bad"];
+    private static readonly string[] InstalledPanelRunMissingValueArgs = ["installed-panel", "run", "--evidence-dir"];
+
+    // Test kind: state-based unit test for installed-panel subcommand argument validation.
+    public static TheoryData<string[]> InvalidInstalledPanelArguments() =>
+    [
+        InstalledPanelOnlyArgs,
+        InstalledPanelUnknownSubcommandArgs,
+        InstalledPanelProbeUnknownOptionArgs,
+        InstalledPanelInstallMissingProfileArgs,
+        InstalledPanelInstallUnknownOptionArgs,
+        InstalledPanelInstallMissingValueArgs,
+        InstalledPanelRunUnknownOptionArgs,
+        InstalledPanelRunMissingValueArgs,
+    ];
+
+    // Test kind: state-based unit test for installed-panel argument validation.
+    [Theory]
+    [MemberData(nameof(InvalidInstalledPanelArguments))]
+    public void CliInstalledPanelRejectsInvalidSubcommandsAndOptions(string[] args)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(args);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Empty(fixture.Driver.Operations);
+        Assert.Empty(fixture.Process.Requests);
+    }
+
+    // Test kind: collaboration test for read-only installed-panel probe.
+    [Fact]
+    public void CliInstalledPanelProbeRunsReadOnlyProbe()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Process.RunHandler = request => request.FileName switch
+        {
+            "cat" => TextResult("ID=ubuntu\nVERSION_ID=\"26.04\"\n"),
+            "dpkg" => TextResult("arm64\n"),
+            "dpkg-query" => TextResult("install ok installed|2.6.1|arm64\n"),
+            _ => new ProcessResult(0, [], []),
+        };
+
+        // Act
+        var exit = fixture.Run(["installed-panel", "probe"]);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains(
+            "installed-panel: guest ubuntu 26.04 arm64; opencode 2.6.1; launcher /usr/bin/opencode; desktop tools ready",
+            fixture.Output.ToString(),
+            StringComparison.Ordinal);
+        Assert.Equal(
+            ["cat", "dpkg", "dpkg-query", "/bin/sh", "/bin/sh", "/bin/sh"],
+            fixture.Process.Requests.Select(request => request.FileName));
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test for installed-panel install dispatch.
+    [Fact]
+    public void CliInstalledPanelInstallPreparesIsolatedProfile()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Environment["OC_FLEET_BUILD_STAMP"] = "abc1234";
+        var profile = fixture.Workspace.PathFor("profile");
+        fixture.Process.RunHandler = request => request.FileName switch
+        {
+            "cat" => TextResult("ID=ubuntu\nVERSION_ID=\"26.04\"\n"),
+            "dpkg" => TextResult("arm64\n"),
+            "dpkg-query" => TextResult("install ok installed|2.6.1|arm64\n"),
+            "bash" => request.Arguments.Contains("--verify")
+                ? TextResult("installed oc-fleet 0.8.23+abc1234 matches this checkout\n")
+                : TextResult("installed oc-fleet 0.8.23+abc1234\n"),
+            _ => new ProcessResult(0, [], []),
+        };
+
+        // Act
+        var exit = fixture.Run(["installed-panel", "install", "--profile", profile]);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("installed oc-fleet plugin in isolated profile", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(profile, "home", ".config", "opencode", "opencode.json")));
+        Assert.Contains(
+            fixture.Process.Requests,
+            request => request.FileName == "bash"
+                && request.Arguments.SequenceEqual(["install.sh", "--verify"])
+                && request.Environment is not null
+                && request.Environment.GetValueOrDefault("OC_FLEET_BUILD_STAMP") == "abc1234");
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: state-based unit test for installed-panel build stamp requirements.
+    [Theory]
+    [InlineData("install", "missing")]
+    [InlineData("install", "blank")]
+    [InlineData("run", "missing")]
+    [InlineData("run", "blank")]
+    public void CliInstalledPanelRequiresBuildStamp(string command, string stampState)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        if (stampState == "blank")
+        {
+            fixture.Environment["OC_FLEET_BUILD_STAMP"] = "   ";
+        }
+
+        string[] args = command == "install"
+            ? ["installed-panel", "install", "--profile", fixture.Workspace.PathFor("profile")]
+            : ["installed-panel", "run"];
+
+        // Act
+        var exit = fixture.Run(args);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("requires OC_FLEET_BUILD_STAMP", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Process.Requests);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test for failed attestation before installed-panel run dispatch.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CliInstalledPanelRunRejectsFailedGuardBeforeDispatch(bool explicitEvidence)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Environment["OC_FLEET_UI_ISOLATION"] = "bad";
+        fixture.Environment["OC_FLEET_BUILD_STAMP"] = "abc1234";
+        string[] args = explicitEvidence
+            ? ["installed-panel", "run", "--evidence-dir", fixture.Workspace.PathFor("evidence")]
+            : ["installed-panel", "run"];
+
+        // Act
+        var exit = fixture.Run(args);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("installed-panel", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("refusing", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Process.Requests);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test for installed-panel suite build stamp resolution and dispatch.
+    [Fact]
+    public void CliRunInstalledPanelResolvesBuildStampAndDispatchesSuite()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var workspace = fixture.Workspace.PathFor("workspace");
+        Directory.CreateDirectory(workspace);
+        var artifacts = fixture.Workspace.PathFor("artifacts");
+        fixture.Process.RunHandler = request => WorktreeAndStampHandler(fixture.Workspace, request);
+
+        // Act
+        var exit = fixture.Run(
+        [
+            "run",
+            "--workspace", workspace,
+            "--suite", "installed-panel",
+            "--artifacts", artifacts,
+            "--keep",
+            "--skip-setup",
+        ]);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("run run-cli completed", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(artifacts, "run-cli", "run.log")));
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.DoesNotContain("npm ci", fixture.Driver.Executes.Select(command => string.Join(' ', command.Arguments)));
+        var command = Assert.Single(fixture.Driver.Executes, IsInstalledPanelCommand);
+        Assert.NotNull(command.Environment);
+        Assert.Equal("abc1234", command.Environment.GetValueOrDefault("OC_FLEET_BUILD_STAMP"));
+        Assert.Equal("/var/tmp", command.Environment.GetValueOrDefault("TMPDIR"));
+    }
+
+    // Test kind: state-based unit test for installed-panel build stamp resolution failures.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CliRunInstalledPanelRejectsMissingBuildStamp(bool failed)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var workspace = fixture.Workspace.PathFor("workspace");
+        Directory.CreateDirectory(workspace);
+        fixture.Process.RunHandler = request =>
+        {
+            if (request.FileName == "git" && request.Arguments.Count > 0 && request.Arguments[0] == "worktree")
+            {
+                return TextResult($"worktree {fixture.Workspace.Root}\n");
+            }
+
+            if (request.FileName == "git" && request.Arguments.Count > 0 && request.Arguments[0] == "rev-parse")
+            {
+                return failed ? new ProcessResult(1, [], []) : TextResult("\n");
+            }
+
+            return new ProcessResult(0, [], []);
+        };
+
+        // Act
+        var exit = fixture.Run(["run", "--workspace", workspace, "--suite", "installed-panel", "--skip-setup"]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("cannot determine the short commit stamp", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: state-based unit test for installed-panel baseline update refusal.
+    [Fact]
+    public void CliRunInstalledPanelRejectsBaselineUpdates()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["run", "--update-baselines", "--review-note", "review note enough", "--suite", "installed-panel"]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("--update-baselines cannot be combined with --suite installed-panel", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Operations);
+        Assert.Empty(fixture.Process.Requests);
+    }
+
+    private static ProcessResult WorktreeAndStampHandler(TestWorkspace workspace, ProcessRequest request)
+    {
+        if (request.FileName == "git" && request.Arguments.Count > 0)
+        {
+            if (request.Arguments[0] == "worktree")
+            {
+                return TextResult($"worktree {workspace.Root}\n");
+            }
+
+            if (request.Arguments[0] == "rev-parse")
+            {
+                return TextResult("abc1234\n");
+            }
+        }
+
+        return new ProcessResult(0, [], []);
+    }
+
+    private static bool IsInstalledPanelCommand(ExecCommand command) =>
+        command.Arguments.Count > 0
+        && command.Arguments[0] == "dotnet"
+        && command.Arguments.Contains("installed-panel");
+
+    private static ProcessResult TextResult(string text) => new(0, Encoding.UTF8.GetBytes(text), []);
 }

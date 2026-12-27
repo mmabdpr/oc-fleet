@@ -49,7 +49,7 @@ public sealed class VmRunnerServiceTests
 
         public FakeRunLock RunLock { get; } = new();
 
-        public VmRunnerService Build(int readyAttempts = 5, int channelAttempts = 5)
+        public VmRunnerService Build(int readyAttempts = 5, int channelAttempts = 5, string installedPanelBuildStamp = "")
         {
             var policy = new VmPolicy("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"]);
             return new VmRunnerService(
@@ -66,7 +66,8 @@ public sealed class VmRunnerServiceTests
                 Output,
                 Error,
                 readyAttempts,
-                channelAttempts);
+                channelAttempts,
+                installedPanelBuildStamp);
         }
 
         public VmRunnerService BuildWithDefaults()
@@ -210,6 +211,48 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("bash apps/board-prototype/scripts/measure.sh artifacts/board-prototype/measurements.json", fixture.Executes.Keys);
         Assert.Contains("bash apps/board-prototype/scripts/package.sh --rids host --smoke --output-dir artifacts/board-prototype/package", fixture.Executes.Keys);
         Assert.Contains(fixture.Driver.Executes, command => command.Environment?.GetValueOrDefault("BOARD_PROTOTYPE_ARTIFACTS") == "artifacts/board-prototype/publish");
+    }
+
+    // Test kind: collaboration test for installed-panel suite, stamp environment, and artifact collection.
+    [Fact]
+    public void RunInstalledPanelSuiteSkipsSetupUsesStampAndCollectsArtifacts()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.PathExistsHandler = () => true;
+        VmRunRequest request = fixture.Request(suite: "installed-panel", keep: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(installedPanelBuildStamp: "abc1234");
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.DoesNotContain("npm ci", fixture.Executes.Keys);
+        var command = Assert.Single(
+            fixture.Driver.Executes,
+            executed => executed.Arguments.Count > 0
+                && executed.Arguments[0] == "dotnet"
+                && executed.Arguments.Contains("installed-panel"));
+        Assert.Equal(
+            [
+                "dotnet", "run", "--project", "src/OcFleet.VmRunner/OcFleet.VmRunner.csproj",
+                "-c", "Release", "--", "installed-panel", "run", "--evidence-dir", "artifacts/installed-panel",
+            ],
+            command.Arguments);
+        Assert.NotNull(command.Environment);
+        Assert.Equal("abc1234", command.Environment.GetValueOrDefault("OC_FLEET_BUILD_STAMP"));
+        Assert.Equal("/var/tmp", command.Environment.GetValueOrDefault("TMPDIR"));
+        Assert.Equal("1", command.Environment.GetValueOrDefault("DOTNET_CLI_TELEMETRY_OPTOUT"));
+        Assert.Equal("1", command.Environment.GetValueOrDefault("DOTNET_NOLOGO"));
+        Assert.Equal("1", command.Environment.GetValueOrDefault("MSBUILDDISABLENODEREUSE"));
+        Assert.Equal("0", command.Environment.GetValueOrDefault("DOTNET_CLI_USE_MSBUILD_SERVER"));
+        Assert.Equal(4, fixture.Driver.CopyOuts.Count);
+        Assert.Contains(fixture.Driver.CopyOuts, copy => copy.Contains("artifacts/installed-panel", StringComparison.Ordinal));
+        var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
+        Assert.All(fixture.Driver.CopyOutRoots, root => Assert.Equal(runDirectory, root));
     }
 
     // Test kind: collaboration test for the all suite.

@@ -118,7 +118,7 @@ host and never changes the user's OpenCode layout or edits `drafts.sqlite`.
   palette path, narrow popup without a shell tab, press-only versus release/click
   sorting, the sort dialog, task detail as an overlay with the board mounted,
   closing via the UI control and host dismissal, and restoring the narrow popup.
-  Narrow-width cases in the sidebar, popup, and Inbox layouts also filter the
+  Narrow-width cases in the sidebar and popup layouts also filter the
   whole board and a single column by tag, asserting non-matching cards are
   hidden, matching cards remain, and card tag chips stay inside card bounds. A `?state=timeout` scenario returns the host's bare `timeout` RPC
   failure and asserts the panel shows the bounded, actionable retry message instead
@@ -130,6 +130,11 @@ host and never changes the user's OpenCode layout or edits `drafts.sqlite`.
   `desktop-workflow.test.tsx` extends this to
   [click-through journeys](testing-e2e-workflow.md).
 
+Set `OPENCODE_GUI_BROWSER` (preferred) or `CHROME_PATH` to a Chrome or Chromium
+executable when it is not in a standard macOS or Linux location. The real-browser
+suite fails with an unavailability message instead of skipping silently; the
+adapter contract and failure-class tests still run without a browser.
+
 ### Solid board host (opt-in)
 
 The default host serves the packaged Psychoscript modules. For features that
@@ -139,8 +144,8 @@ never changes the `/` and `/plugin/*.js` routes. The board loads only through
 the explicit `/solid/` route; there is no renderer query alias on the default page.
 
 - `GET /solid/` serves `fixtures/solid-board-host.html`, which loads the bundle.
-  Query parameters: `mode=sidebar|popup|inbox` (default `sidebar`; any other
-  value returns HTTP 400), `width`, `directory`. Popup and Inbox use the popup
+  Query parameters: `mode=sidebar|popup` (default `sidebar`; any other
+  value returns HTTP 400), `width`, `directory`. Popup uses the popup
   fallback, as in the real host.
 - `GET /solid/board.js` serves an in-memory bundle of `src/gui.tsx` built by the
   injectable `SolidBoardBundler` port (`harness/solid-board-bundle.ts`, default
@@ -154,11 +159,11 @@ the explicit `/solid/` route; there is no renderer query alias on the default pa
   imports.
 - `createBoardDataPort({ state: "tagged" })` adds deterministic tags to some
   backlog tasks.
-- `desktop-solid-board.test.tsx` mounts the board in the side, popup, and Inbox
-  layouts and checks that it stays inside the viewport, that its columns share one
+- `desktop-solid-board.test.tsx` mounts the board in the side and popup layouts
+  and checks that it stays inside the viewport, that its columns share one
   horizontally scrollable row, and that task detail opens as an overlay: a
   full-panel overlay in the side panel, and a fixed modal over the viewport in
-  the popup and in Inbox, which uses the popup fallback. It saves board and task
+  the popup. It saves board and task
   detail screenshots per layout under `artifacts/e2e/desktop-solid-board/` for
   visual review.
   `solidBoardTagSelectors` (`harness/solid-board-bundle.ts`) names the tag chip
@@ -172,28 +177,66 @@ The fixture suite proves the packaged GUI modules, but the installed plugin is
 what users load. This click-through launches a live Desktop host, so it must run
 only inside the single assigned VM through the fail-closed allowlist guard
 described in [the isolated VM runner](testing-vm-runner.md), never against a
-user's live Desktop, OpenCode session, config, layout, or `drafts.sqlite`. After
-reinstalling the packaged plugin and reloading OpenCode there, verify in a
-disposable workspace:
+user's live Desktop, OpenCode session, config, layout, or `drafts.sqlite`. The
+guarded runner automates the click-through as the `installed-panel` suite after
+the selected Ubuntu arm64 VM has the official OpenCode Desktop 2.6.1 arm64
+package installed; see
+[OpenCode Desktop and installed-panel verification](testing-vm-runner.md#opencode-desktop-and-installed-panel-verification)
+for the guarded package install, digest and metadata verification, rollback, and
+failure procedure. Use `--guest-root /var/tmp/oc-fleet-ui` when the guest default
+`/tmp` tmpfs is too small for the isolated plugin build.
 
-1. A project with no fleet board shows the missing-board guidance, names the
-   `fleet_init` tool, and offers Check again instead of an opaque host timeout.
-2. After initializing a board, Check again loads the columns.
-3. A normally initialized project loads cards and each column scrolls vertically
-   while the board scrolls horizontally.
-4. Record the plugin version, reload time, and captured panel evidence in the
-   release notes.
+The suite attests the `installed-panel` surface before any profile write, then
+probes the guest operating system, architecture, package metadata, launchers,
+and required tools (`dbus-run-session`, `git`, `node`, `npm`, `dotnet`)
+read-only. It installs the checkout into an isolated temporary `HOME`/XDG
+profile with `bash install.sh` and `bash install.sh --verify`, using the short
+commit stamp, then starts a loopback OpenCode server and the installed OpenCode
+Desktop 2.6.1 launcher under `dbus-run-session` with a private Drive instance
+manifest. The harness drives the built-in OpenCode Drive loopback WebSocket
+interface and requires a `ui` role handshake with the `opencode-rune` 2.6.1
+server, the required UI capabilities, and the image surface. In a disposable
+generic git workspace it verifies:
 
-A stalled engine produces a bounded message within seconds and Retry starts a
-fresh engine. Verification boundary: run this click-through only through the
-guarded assigned-VM procedure in [the isolated VM runner](testing-vm-runner.md).
-Headless fixture and contract tests cover the missing and timeout branches but do
-not replace it, and it must not be reported as executed until that run completes.
+1. Plugin consent (`Enable`) clears, and a composer prompt opens a routed session
+   whose selected session tab is observed before any panel check.
+2. The default Desktop layout is observed as `Tabs` in Settings.
+3. A project with no fleet board shows the missing-board guidance naming
+   `fleet_init` and offers Check again; submitting the `fleet_init` prompt
+   creates `.fleet/board.sqlite3` in the generic workspace.
+4. Task seeding through the installed engine and refreshing loads the columns and
+   cards; task detail opens as an overlay and Escape dismisses it; the backlog
+   column scrolls vertically and the board scrolls horizontally, proven by
+   observed card element positions from `ui.state`.
+5. Current Desktop 2.6.1 layouts and explicit view actions are observed with
+   route and view-action state: `Tabs` wide side panel (`Popup`),
+   `Tabs` explicit popup (`Side panel`), narrow `Tabs` popup (`Popup only`,
+   asserted disabled), `Sidebar` side panel (`Popup`), and `Sidebar` explicit
+   popup (`Side panel`). Each case records an `observed=` line with layout,
+   session route, view (`side` or `popup`), action label, enabled state,
+   `fleet-board` surface, and viewport (`1600x1000` or `760x900`).
+6. Screenshots cover consent, desktop, missing board, `fleet_init`, columns, task
+   detail, scrolled column, horizontal scroll, popup, narrow, narrow popup,
+   Settings, Sidebar layout, selected sidebar session, sidebar panel, and sidebar
+   popup. Select layouts only through the Desktop Settings UI; never edit config
+   or database files to simulate a layout.
 
-Set `OPENCODE_GUI_BROWSER` (preferred) or `CHROME_PATH` to a Chrome or Chromium
-executable when it is not in a standard macOS or Linux location. The real-browser
-suite fails with an unavailability message instead of skipping silently; the
-adapter contract and failure-class tests still run without a browser.
+Run the automated verification through the guarded runner:
+
+```sh
+bash scripts/oc-fleet-vm.sh run --guest-root /var/tmp/oc-fleet-ui --suite installed-panel
+```
+
+It writes screenshots, `app.log`, `server.log`, `opencode.log`, and `run.log`
+under `artifacts/installed-panel`, collected by the runner into
+`artifacts/ui-vm/<run-id>/artifacts/installed-panel`. Review the screenshots and
+observed lines for clipping, spacing, contrast, expected route/view-action state,
+plugin version/stamp, Desktop package version (2.6.1 arm64), and teardown result.
+The harness fails closed and writes `failure=` evidence when attestation fails,
+the guest proof is wrong, the server or Drive endpoint does not become ready or
+fails its handshake, required UI nodes or snapshots are missing, scroll or task
+overlay checks fail, `fleet_init` does not create the board, the installed
+engine rejects seeded tasks, or required screenshots are missing or invalid.
 
 ## Coverage boundaries
 
