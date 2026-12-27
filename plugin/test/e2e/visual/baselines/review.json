@@ -1,15 +1,15 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Add Restart loop action to the active board toolbar across sidebar popup and Inbox, accent the TUI restart control and show /fleet restart-loop footer hint, add TUI Inbox home-route baseline, and keep all four semantic risk token guards",
+  "note": "Reviewed supported sidebar, popup, and narrow popup GUI and TUI baselines",
   "entries": [
     {
       "path": "gui/design-tokens.json",
       "sha256": "a86ccc67a0a8b8f72dd1bd21a9d6896863ca6e149cdc8dbf3726c79e56421db0"
     },
     {
-      "path": "gui/gui-glossary-inbox.json",
-      "sha256": "3e5515f96e31c431dcc487e6e21ad956f45681fdd9d628a1bc2281890897fbd7"
+      "path": "gui/gui-glossary-narrow-popup.json",
+      "sha256": "d7c539de2528a78c8ff0f915d2ca84260c5adb29cfdeb140cb7c94adf83df67c"
     },
     {
       "path": "gui/gui-glossary-popup.json",
@@ -20,16 +20,16 @@
       "sha256": "4625853ba1cf487775001fc3674ed4f1939b7de071e86c27a070f617eb897fc2"
     },
     {
-      "path": "gui/gui-inbox-popup.json",
-      "sha256": "1b86215cd5c56ad7f1d23eed148de328e59cdc2dd8008b035d889bcade4a7fdc"
-    },
-    {
-      "path": "gui/gui-inbox-task-detail.json",
-      "sha256": "d3877062493393965a534956da20e3a3970e30b2c4493c9e4f3e05c4bfc1d81a"
-    },
-    {
       "path": "gui/gui-mobile.json",
       "sha256": "4f89787037628379e2ced6e46fc1577250fb7e1cea818e3a42b48b3600923ac6"
+    },
+    {
+      "path": "gui/gui-narrow-popup-task-detail.json",
+      "sha256": "f93f26b2df9b268a01deedcce9e802c5232764711b8b0e1cecb80fd908b44714"
+    },
+    {
+      "path": "gui/gui-narrow-popup.json",
+      "sha256": "130f11c8123aea5597cb7b97d7f30cc68972493f3b73f6b2bcea08f8ce4d60b2"
     },
     {
       "path": "gui/gui-narrow-side.json",
@@ -76,7 +76,7 @@
       "sha256": "8a45567a49d3d36d95cf82efc1662fb6092f58a2cac09295fb6797f5bd56e3ff"
     },
     {
-      "path": "screenshots/gui/gui-glossary-inbox.png",
+      "path": "screenshots/gui/gui-glossary-narrow-popup.png",
       "sha256": "53b796cc33a5f976e1f14661d1aa668a67411a771dbf26a9f1d34e626ad69d1f"
     },
     {
@@ -88,16 +88,16 @@
       "sha256": "237ecf4c2c382dc251305f7370af593dd4f53dc4d6b0dc221915b6b8b15be997"
     },
     {
-      "path": "screenshots/gui/gui-inbox-popup.png",
-      "sha256": "348b56829e3a3cd16563ec3e271a158705268b1735f06a702e23771c92030b70"
+      "path": "screenshots/gui/gui-mobile.png",
+      "sha256": "6c99d8f8ae56a8d79a754e589727c3f56cb6486d3ee6bd8324871cad898face0"
     },
     {
-      "path": "screenshots/gui/gui-inbox-task-detail.png",
+      "path": "screenshots/gui/gui-narrow-popup-task-detail.png",
       "sha256": "1c2a27fd0178c89a7dd496d4c6d8e09e41fe1c2809a07299f356a6df85ad5c87"
     },
     {
-      "path": "screenshots/gui/gui-mobile.png",
-      "sha256": "6c99d8f8ae56a8d79a754e589727c3f56cb6486d3ee6bd8324871cad898face0"
+      "path": "screenshots/gui/gui-narrow-popup.png",
+      "sha256": "348b56829e3a3cd16563ec3e271a158705268b1735f06a702e23771c92030b70"
     },
     {
       "path": "screenshots/gui/gui-narrow-side.png",
@@ -164,10 +164,6 @@
       "sha256": "0f031ee2baf97c12a29906ebaf67f6dbb29a2a4d469e053c2adcd0fe7ff6fa3c"
     },
     {
-      "path": "screenshots/tui/tui-inbox.svg",
-      "sha256": "5ae29fe6f5e450c36dd9703c9d4611551a65bba374695686108660f538edc530"
-    },
-    {
       "path": "screenshots/tui/tui-loading.svg",
       "sha256": "c70bb045a445ae3f63304fc59fe514798abc6a5f8583b41ef33274ad0cf92e22"
     },
@@ -226,10 +222,6 @@
     {
       "path": "tui/tui-help.txt",
       "sha256": "20f6411fce7fdb78d20bda76989c64aa56a5ca1ddab62fbe8628bd69da4943a3"
-    },
-    {
-      "path": "tui/tui-inbox.txt",
-      "sha256": "5d9d4e3c41bee3545c3bfbacef502944f182f556e1861ae75a5e2f8ad9d7c788"
     },
     {
       "path": "tui/tui-loading.txt",

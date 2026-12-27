@@ -98,7 +98,9 @@ host and never changes the user's OpenCode layout or edits `drafts.sqlite`.
   insertion via `Input.insertText`, screenshots via `Page.captureScreenshot`,
   SIGTERM-to-SIGKILL teardown, profile removal with retries).
 - `harness/plugin-host-server.ts`: serves the fixture page, packaged GUI modules,
-  and deterministic board RPC over loopback.
+  and deterministic board RPC over loopback. `createBoardDataPort({ state:
+  "tagged" })` adds deterministic tags to some backlog tasks for fixture
+  coverage.
 - `fixtures/plugin-host.js`: browser-side host adapter emulating the Desktop host
   services the GUI uses (prompt, confirm, alert, select, toast, layout, sessions,
   dialogs, tabs). It is not the real Desktop host. Task detail renders as a
@@ -118,11 +120,9 @@ host and never changes the user's OpenCode layout or edits `drafts.sqlite`.
   palette path, narrow popup without a shell tab, press-only versus release/click
   sorting, the sort dialog, task detail as an overlay with the board mounted,
   closing via the UI control and host dismissal, and restoring the narrow popup.
-  Narrow-width coverage includes the supported sidebar and popup layouts;
-  those cases also filter the whole board and a single column by tag,
-  asserting non-matching cards are hidden, matching cards remain, and card tag
-  chips stay inside card bounds. A `?state=timeout` scenario returns the
-  host's bare `timeout` RPC
+  Narrow-width cases in the sidebar and popup layouts also filter the
+  whole board and a single column by tag, asserting non-matching cards are
+  hidden, matching cards remain, and card tag chips stay inside card bounds. A `?state=timeout` scenario returns the host's bare `timeout` RPC
   failure and asserts the panel shows the bounded, actionable retry message instead
   of the opaque host text. A `?state=missing` scenario returns an uninitialized
   `ensure` result and asserts the missing-board guidance, while
@@ -136,42 +136,6 @@ Set `OPENCODE_GUI_BROWSER` (preferred) or `CHROME_PATH` to a Chrome or Chromium
 executable when it is not in a standard macOS or Linux location. The real-browser
 suite fails with an unavailability message instead of skipping silently; the
 adapter contract and failure-class tests still run without a browser.
-
-### Solid board host (opt-in)
-
-The default host serves the packaged Psychoscript modules. For features that
-only exist in the Solid GUI board (`plugin/src/gui.tsx`), start the server with
-`startPluginHostServer({ solidBoard: true })`. The option is off by default and
-never changes the `/` and `/plugin/*.js` routes. The board loads only through
-the explicit `/solid/` route; there is no renderer query alias on the default page.
-
-- `GET /solid/` serves `fixtures/solid-board-host.html`, which loads the bundle.
-  Query parameters: `mode=sidebar` (default) and `mode=popup` select the
-  supported layouts, with `width` and `directory`. Popup uses the popup
-  fallback, as in the real host.
-- `GET /solid/board.js` serves an in-memory bundle of `src/gui.tsx` built by the
-  injectable `SolidBoardBundler` port (`harness/solid-board-bundle.ts`, default
-  adapter: the installed Vite toolchain). A bundler failure returns HTTP 500 with
-  `solid board bundle failed: <reason>`. Nothing is written to disk and no
-  artifact is committed.
-- `fixtures/solid-board-host.tsx` replaces `@opencode/plugin/gui` with a small
-  browser shim covering only what the board imports (`Plugin`, `Command`,
-  `MenuItem`, `Panel`, `TitlebarItem`, `Ipc`, and the `Context` services it
-  calls). It is not the real Desktop host; keep it in step with the board's
-  imports.
-- `createBoardDataPort({ state: "tagged" })` adds deterministic tags to some
-  backlog tasks.
-- `desktop-solid-board.test.tsx` covers the supported side and popup layouts,
-  checking that the board stays inside the viewport, that its columns share one
-  horizontally scrollable row, and that task detail opens as an overlay: a
-  full-panel overlay in the side panel, and a fixed modal over the viewport in
-  the popup. It saves board and task
-  detail screenshots per captured layout under `artifacts/e2e/desktop-solid-board/` for
-  visual review.
-  `solidBoardTagSelectors` (`harness/solid-board-bundle.ts`) names the tag chip
-  and tag filter selectors; assertions on them belong to the tag feature,
-  because the board renders no tag UI yet. It is a real-host suite and runs only
-  in the assigned VM.
 
 ### Installed-panel operator verification
 
@@ -320,7 +284,6 @@ npm run test:jsx:headless
 npm run test:guard:coverage
 npm run test:harness:coverage
 npm run test:logging:coverage
-npm run build:gui
 git status --short
 ```
 
@@ -331,8 +294,8 @@ packages. No terminal application or display server is needed. The vendored host
 bundle records its upstream revision and regeneration command in
 `plugin/test/e2e/fixtures/opencode-host/README.md`.
 
-- The catalog generator must be idempotent: `git status --short` after the build
-  must be clean (`src/log-catalog.generated.ts` unchanged).
+- The catalog generator must be idempotent: `git status --short` after catalog
+  generation must be clean (`src/log-catalog.generated.ts` unchanged).
 - `test:logging:coverage` enforces 100% line, branch, function, and statement
   coverage for `src/plugin-log.ts` and `src/log-catalog.generated.ts`.
 - `npm test` runs the `node:test` suite. `test:jsx:headless` runs every headless

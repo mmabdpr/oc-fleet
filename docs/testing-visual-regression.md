@@ -62,7 +62,7 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `border`, `radius`, `clip`, `scrollX`, `scrollY`, `wrap`, `align`, text
   properties including `textAlign`, button variant/pressed/loading) to CSS and
   supports deterministic states through query parameters:
-  `mode=side|popup|inbox|no-session|error`, `width=<px>` (default 623),
+  `mode=side|popup|no-session|error`, `width=<px>` (default 623),
   `placement=mobile`, `state=loading|error`, the opt-in loop scenarios
   `loop=orchestrator-open|orchestrator-return`, and the seeded regressions
   `layout=broken|stacked`, `detail=inline`, `design=legacy`. Short-window
@@ -81,9 +81,8 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `fixtures/tui-host.tsx` reads `TUI_HOST_STATE`
   (`populated|empty|loading|error|blocked`), the optional `TUI_HOST_ACTION`
   (`glossary` waits for the `oc-fleet.open` keymap command and runs
-  `/fleet glossary` through the real keymap dispatch; `inbox` switches the board
-  to the popup presentation and navigates the host to the home route, modeling
-  the Inbox layout), and the opt-in `TUI_HOST_SCENARIO`
+  `/fleet glossary` through the real keymap dispatch), and the opt-in
+  `TUI_HOST_SCENARIO`
   (`orchestrator-open|orchestrator-return`).
 - `harness/board-data.ts` owns the fixture data: populated, empty, blocked (with a
   reason), a token-variant board covering `XS`/`S`/`M`/`L` sizes and
@@ -95,7 +94,7 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
 
 - GUI: side panel (~623px) populated, empty, loading, error, blocked, and open
   sort dialog; narrow 360px side panel, 500px mobile placement, wide popup dialog
-  (~623px), and narrow Inbox popup (~360px, no session tab), each populated.
+  (~623px), and narrow popup (~360px), each populated.
   Mobile asserts `mobile` placement at 500px and columns in one fixed-width row:
   230px each, same vertical position, left to right, `overflowX: auto` with
   `scrollWidth > clientWidth`, no wrap.
@@ -107,13 +106,14 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   configuration.
 - Task detail: `gui-side-task-detail` (overlay `host-dialog-task` with the board
   mounted: `fleet-columns` and `host-dialog-task-frame` present) and
-  `gui-inbox-task-detail` (board dialog and `fleet-columns` absent,
+  `gui-narrow-popup-task-detail` (board dialog and `fleet-columns` absent,
   `host-dialog-task` present), both with full-size screenshots and baselines.
 - `gui-tokens`: side panel against the token-variant board, comparing the layout
   baseline and the exact design-token baseline.
-- Glossary: `gui-glossary-side`, `gui-glossary-popup`, and `gui-glossary-inbox`
-  open **Fleet actions → Open glossary** in the sidebar, popup, and 360px Inbox
-  layouts. They assert the glossary panel replaces the board region, active terms
+- Glossary: `gui-glossary-side`, `gui-glossary-popup`, and
+  `gui-glossary-narrow-popup` open **Fleet actions → Open glossary** in the
+  sidebar, popup, and 360px narrow popup layouts. They assert the glossary panel
+  replaces the board region, active terms
   and avoid aliases render while the archived term is omitted, the layout analyzer
   reports no violations, and the browser RPC journal contains only the glossary
   query for the open action. `tui-glossary` runs the TUI glossary action, analyzes
@@ -124,10 +124,10 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   loop-parent scenarios asserting the toolbar keeps no loop or orchestrator
   buttons, each asserting no layout violations and canonical labels.
 - TUI: 150x45 populated panel, empty, loading, error, blocked, open sort dialog,
-  orchestrator open and return actions, the TUI help dialog, the 150x45 popup,
-  and the Inbox home-route popup; the narrow 80x50 panel is also covered.
+  orchestrator open and return actions, the TUI help dialog, and the 150x45 popup;
+  the narrow 80x50 panel is also covered.
   Populated frames include the `[ restart loop ]` toolbar control, and the
-  `/fleet restart-loop` footer hint appears in the popup, Inbox, narrow, loading,
+  `/fleet restart-loop` footer hint appears in the popup, narrow, loading,
   and error frames. A real-terminal interaction case clicks `[ restart loop ]`
   and asserts both the rendered running-loop state and the persisted fresh loop
   session.
@@ -153,7 +153,7 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   a vertically scrolling row and a card list that is missing or not an
   `auto`/`scroll` vertical scroller (`column-layout`). The presentation suite
   launches a short host with an opt-in CDP CSS viewport of 1280x330 and opens the
-  fixture in side, popup, and Inbox layouts; the fixture's
+  fixture in the side and popup layouts; the fixture's
   `@media (max-height: 330px)` CSS supplies the definite height chain at that
   height. It asserts the 330px
   viewport, a positive-height row that contains its content at zero vertical
@@ -163,18 +163,20 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   changes, the row stays at `scrollTop` 0, and headers keep position.
 - **Task detail is a host-owned modal overlay,** never inline at the page bottom:
   `host-dialog-task` and `host-dialog-task-frame` exist (board mounted in the side
-  layout; board dialog and columns absent in the Inbox scenario). Host dismissal
+  layout; board dialog and columns absent in the narrow popup task detail
+  scenario). Host dismissal
   tests verify `onDismiss` clears the detail state, removes the overlay, and
   restores the board popup in the narrow layout.
 - **Task detail opens on its description, with one header row.** When the dialog
   opens, the description is visible without scrolling, and the title, Back,
   Refresh, and Close share one row even when the title wraps.
-  `desktop-workflow.test.tsx` asserts both in the sidebar, popup, and Inbox
-  layouts against a task with a long acceptance list and checkpoint log, and
-  separately wheel-scrolls the dialog to its last attachment. Earlier checks read
-  field text and confirmed the overlay existed, but not where anything sat, so
-  they passed while the description opened below the visible dialog area and the
-  header actions wrapped away from the title.
+  `desktop-workflow.test.tsx` asserts both in the sidebar and popup layouts
+  against a task with a long acceptance list and checkpoint log, and separately
+  wheel-scrolls the dialog to its last attachment. The 360px narrow popup task
+  detail and glossary scenarios are covered by `visual-regression.test.tsx`.
+  Earlier checks read field text and confirmed the overlay existed, but not
+  where anything sat, so they passed while the description opened below the
+  visible dialog area and the header actions wrapped away from the title.
 - **Risk and size badges use reviewed semantic tokens.** The semantic host
   risk-tone mapping resolves standard risk to `status-info`
   (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),
@@ -201,9 +203,9 @@ shipped board, row, and columns without a definite containing height. The
 opt-in CDP viewport and the fixture's declarative `@media (max-height: 330px)`
 height chain close both test-fixture gaps without changing shipped layout
 props, default visual fixtures, or wheel dispatch. The opt-in CDP viewport
-branch in `harness/chrome-host.ts` has 100% harness coverage, and the six
-real-browser regressions cover the short-window row and wheel behavior in all
-three layouts. The remaining coverage gap: the plugin
+branch in `harness/chrome-host.ts` has 100% harness coverage, and the four
+short-window regressions cover the row and wheel behavior in the side and
+popup layouts. The remaining coverage gap: the plugin
 suite cannot launch the real OpenCode Desktop host. It loads the actual packaged
 GUI modules in real Chromium through the isolated fixture host, and screenshots
 are browser-fixture renders, not Desktop application captures; direct Desktop

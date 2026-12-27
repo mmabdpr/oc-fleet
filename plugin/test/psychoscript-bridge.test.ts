@@ -80,6 +80,7 @@ test("the query and command method allowlists are populated", () => {
     assert.ok(command.includes("ensure"))
     assert.ok(command.includes("loop_decision"))
     assert.equal(command.includes("glossary"), false)
+    assert.equal(command.includes("log"), false)
 })
 
 test("the query and command method allowlists are disjoint", () => {

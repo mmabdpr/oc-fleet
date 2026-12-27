@@ -200,8 +200,8 @@ the merged product denominator and have no metric coverage threshold:
 
 These modules are test-only fixtures, contract suites, shared helpers and test
 doubles, and the Vitest DOM setup hook. They are not shipped in the plugin
-package (its `files` list publishes `src`, `dist`, `gui`, and
-`boundary-manifest.json`), and they are not part of the product boundary that
+package (its `files` list publishes `src`, `gui`, and `boundary-manifest.json`),
+and they are not part of the product boundary that
 `plugin/scripts/coverage-merge.mjs` declares. Keeping them out of the merged
 denominator makes that product boundary complete and closed: a test-support
 module cannot enter the merged report and be mistaken for product code, and

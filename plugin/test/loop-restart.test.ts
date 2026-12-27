@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { loopRestartToast, type LoopRestartReply, type RestartToastVariant } from "../src/loop-restart.ts"
-import { loopRestartToast as guiLoopRestartToast } from "../src/gui-controller.ts"
 import { createBoardController, createFleetActions } from "../src/tui-controller.ts"
 import type { BoardPorts, EnsureResult, FleetActionPorts, TickResult, PauseResult } from "../src/tui-controller.ts"
 import type { LoopInfo } from "../src/tui-types.ts"
+import { loadPsychoscript, psychoscriptPath, type BoardModelModule } from "./support/psychoscript.ts"
+
+const guiBoardModel = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.js"))
 
 // Boundary kind (R-0003): contract tests for the restart mapping both front ends rely on.
 const cases: ReadonlyArray<readonly [string, LoopRestartReply, RestartToastVariant, string]> = [
@@ -58,10 +60,25 @@ for (const [name, reply, variant, text] of cases) {
     })
 }
 
+// Test kind: state-based unit tests for the active GUI mapper cases.
+for (const [name, reply, variant, text] of cases) {
+    test(`active GUI restart mapper maps ${name}`, () => {
+        // Arrange
+        const input = reply
+
+        // Act
+        const toast = guiBoardModel.loopRestartToast(input)
+
+        // Assert
+        assert.deepEqual(toast, { text, variant })
+    })
+}
+
+// Test kind: collaboration tests for the TUI board restart toast.
 const toastVariant: Record<RestartToastVariant, string> = { default: "info", success: "success", error: "error" }
 
 for (const [name, reply, variant, text] of cases) {
-    test(`TUI board restart shows the same toast as the GUI mapper for ${name}`, async () => {
+    test(`TUI board restart shows the shared restart toast for ${name}`, async () => {
         // Arrange
         const toasts: Array<{ message: string; variant?: string }> = []
         const controller = createBoardController(boardPorts({ reply, toasts }))
@@ -70,7 +87,6 @@ for (const [name, reply, variant, text] of cases) {
         await controller.restartLoop()
 
         // Assert
-        assert.deepEqual(guiLoopRestartToast(reply), { text, variant })
         assert.deepEqual(toasts, [{ message: text, variant: toastVariant[variant] }])
     })
 }
