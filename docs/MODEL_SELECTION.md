@@ -93,13 +93,12 @@ entry. A role with no effort pin has nothing preselected, and its label reads
 be cleared from the Settings view yet: choose a different model or effort, or
 edit `.fleet/config.json` to remove a pin.
 
-Saving goes through the `fleet_set_model_selections` tool, a thin pass-through
-to `set_model_selections`; the view never writes the config file. The read side
-is the `fleet_model_selections` tool, which derives the live loop model on the
+Saving goes through the `set_model_selections` RPC method, which reaches the
+validated engine operation; the view never writes the config file. The read side
+is the `model_selections` RPC method, which derives the live loop model on the
 server so `needs_recovery` is accurate. A rejected selection shows the engine
 reason in the reloaded menu (for example `invalid model selection: ...`), leaves
-the config and fixture state unchanged, and keeps the current effective values
-visible.
+the configuration unchanged, and keeps the current effective values visible.
 
 Recovery and restart run only after the confirmation prompt is accepted;
 cancelling makes no engine call. Success is reported only when the engine reply
