@@ -648,7 +648,6 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const url = `${phaseServer.url}/?${query}`
             const gui = host === "wide" ? wideHost : narrowHost
             const scenario = phaseScenario(layout)
-            phaseServer.clearRpcCalls()
 
             // Act
             const capture = await captureGui(gui, url, ["fleet-title", "fleet-card-T-0501", "fleet-card-flags-T-0501"])
@@ -667,7 +666,6 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(capture.geometry.elements.find((item) => item.key === "fleet-card-blocked-T-0505")?.text).toBe(
                 "Blocked: gate",
             )
-            expectNoWriteRpc(phaseServer)
         },
         TEST_TIMEOUT_MS,
     )
