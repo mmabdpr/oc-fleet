@@ -831,6 +831,63 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     )
 
     it(
+        "opens the Fleet board as a forced popup in a wide session with no shell tab",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "no-shell-tab-popup")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await host.navigate(`${server.url}/?mode=no-shell-tab`)
+                await host.waitForKey("host-command-open")
+                const before = boardPort.snapshot()
+
+                // Act
+                await host.clickKey("host-command-open")
+
+                // Assert
+                await host.waitForKey("host-dialog-board")
+                await host.waitForKey("fleet-title")
+                await host.waitForKey("fleet-switch-view")
+                expect(await host.exists("host-panel")).toBe(false)
+                expect(await host.text("fleet-title")).toBe("Fleet board")
+                expect(await host.text("fleet-switch-view")).toBe("Popup only")
+                expect(await host.attribute("fleet-switch-view", "data-disabled")).toBe("true")
+                expect(await waitForCards(host, "backlog", ["T-0102", "T-0103", "T-0101"])).toEqual([
+                    "T-0102",
+                    "T-0103",
+                    "T-0101",
+                ])
+                expect(await waitForCards(host, "ready", ["T-0202", "T-0203", "T-0201"])).toEqual([
+                    "T-0202",
+                    "T-0203",
+                    "T-0201",
+                ])
+                const after = boardPort.snapshot()
+                expect(after.tasks).toEqual(before.tasks)
+                expect(after.status).toEqual(before.status)
+                expect(after.loop).toEqual(before.loop)
+                expect(after.controls).toEqual(before.controls)
+                await captureStage(
+                    host,
+                    artifacts,
+                    "no-shell-tab-popup",
+                    "Fleet board opened as a forced popup in a wide session with no shell tab",
+                )
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
         "opens the project rules panel and reports the isolated fixture rules list",
         async () => {
             // Arrange

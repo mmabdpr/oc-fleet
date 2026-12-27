@@ -18,14 +18,14 @@ import type {
     Storage,
 } from "@opencode/plugin/tui/context"
 
-export type HostDialog = {
+export interface HostDialog {
     replace(render: () => JSX.Element, onClose?: () => void): void
     setSize(size: "medium" | "large" | "xlarge"): void
     setCentered(centered: boolean): void
     clear(): void
 }
 
-export type HostToast = {
+export interface HostToast {
     show(options: {
         readonly title?: string
         readonly message: string
@@ -36,12 +36,12 @@ export type HostToast = {
     }): void
 }
 
-export type HostThemes = {
+export interface HostThemes {
     readonly current: ResolvedTheme
     mode(): "dark" | "light"
 }
 
-export type HostKeymap = {
+export interface HostKeymap {
     dispatch(id: string, input?: string): void
     readonly mode: {
         current(): string
@@ -49,29 +49,29 @@ export type HostKeymap = {
     }
 }
 
-export type HostShortcuts = {
+export interface HostShortcuts {
     list(id: string): readonly string[]
 }
 
-export type HostKeymapState = {
+export interface HostKeymapState {
     commands(): readonly KeymapCommand[]
     pending(): readonly KeymapPending[]
     active(): readonly KeymapActive[]
 }
 
-export type HostPanelTarget = {
+export interface HostPanelTarget {
     readonly plugin: string
     readonly name: string
     readonly sessionID: string
 }
 
-export type HostPanel = {
+export interface HostPanel {
     release(pluginID: string): void
     open(target: HostPanelTarget, presentation?: PanelPresentation): void
     current(): HostPanelTarget | undefined
 }
 
-export type HostPanelState = {
+export interface HostPanelState {
     current(): HostPanelTarget | undefined
     width(): number
     canSplit(): boolean
@@ -83,7 +83,7 @@ export type HostPanelState = {
     toggleFullscreen(): void
 }
 
-export type HostSessionTabs = {
+export interface HostSessionTabs {
     enabled(): boolean
     tabs(): readonly { readonly sessionID: string; readonly title?: string }[]
     status(sessionID: string): {
@@ -98,7 +98,7 @@ export type HostSessionTabs = {
     close(sessionID: string): void
 }
 
-export type HostLocal = {
+export interface HostLocal {
     readonly model: {
         selection(): { readonly providerID: string; readonly modelID: string; readonly variant?: string } | undefined
         readonly variant: {
@@ -108,7 +108,7 @@ export type HostLocal = {
     }
 }
 
-export type HostServices = {
+export interface HostServices {
     readonly owner: Owner | null
     readonly renderer: CliRenderer
     readonly client: { readonly api: OpenCodeClient }
@@ -133,26 +133,26 @@ export type HostServices = {
     readonly local: HostLocal
 }
 
-export type HostSlotPlacement = {
+export interface HostSlotPlacement {
     readonly kind: "prepend" | "append" | "before" | "after" | "replace"
     readonly target: string
 }
 
 export type HostSlotRender = (input: PanelInput) => JSX.Element
 
-export type HostRegisteredSlot = {
+export interface HostRegisteredSlot {
     readonly placement: HostSlotPlacement
     readonly render: HostSlotRender
 }
 
-export type HostSlotClaim = {
+export interface HostSlotClaim {
     readonly key: string
     readonly plugin: string
     readonly placement: HostSlotPlacement
     readonly render: HostSlotRender
 }
 
-export type HostSlotted = {
+export interface HostSlotted {
     readonly before: readonly HostSlotClaim[]
     readonly prepend: readonly HostSlotClaim[]
     readonly append: readonly HostSlotClaim[]
@@ -160,20 +160,20 @@ export type HostSlotted = {
     readonly replace?: HostSlotClaim
 }
 
-export type HostResolvedSlots = {
+export interface HostResolvedSlots {
     readonly slotted: ReadonlyMap<string, HostSlotted>
     readonly suppressed: readonly unknown[]
     readonly degraded: readonly unknown[]
 }
 
-export type HostPluginContextValue = {
+export interface HostPluginContextValue {
     readonly slots: {
         readonly register: (path: string) => () => void
         readonly resolved: () => HostResolvedSlots
     }
 }
 
-export type HostRegistry = {
+export interface HostRegistry {
     has(kind: string, name: string): boolean
     set(kind: string, name: string, value: unknown): void
     remove(kind: string, name: string): void
@@ -190,7 +190,7 @@ export function createPluginContext(input: {
     registry: HostRegistry
 }): Context
 
-export type ResolvedConfig = {
+export interface ResolvedConfig {
     readonly keybinds: {
         get(command: string): readonly unknown[]
     }

@@ -1170,6 +1170,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             expect(frame).toContain("Prompt file that implements a role.")
             expect(frame).toContain("avoid: project folder, shared root directory")
             expect(frame).not.toContain("legacy term")
+            expect(frame).not.toContain("[ host route:")
             await expectTuiBaseline("tui-glossary", frame, options)
         },
         TEST_TIMEOUT_MS,

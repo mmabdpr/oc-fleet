@@ -45,7 +45,7 @@ import {
     type HostSlotRender,
     type HostThemes,
     type HostToast,
-} from "./opencode-host/host.js"
+} from "opencode-tui-host"
 
 function isHostRegisteredSlot(value: unknown): value is HostRegisteredSlot {
     if (typeof value !== "object" || value === null) return false
@@ -63,8 +63,9 @@ function createMemoryStorage(): Storage {
             const [state, setState] = createStore(options.initial)
             const entry = [
                 state,
-                async (mutation: (draft: Value) => void) => {
+                (mutation: (draft: Value) => void) => {
                     setState(produce(mutation))
+                    return Promise.resolve()
                 },
             ] as const
             stores.set(key, entry)
@@ -111,10 +112,10 @@ function createSessionTabsHost(): HostSessionTabs {
         tabs: () => [],
         status: () => ({}),
         current: () => undefined,
-        open: () => {},
-        select: () => {},
-        move: () => {},
-        close: () => {},
+        open: () => undefined,
+        select: () => undefined,
+        move: () => undefined,
+        close: () => undefined,
     }
 }
 
@@ -124,7 +125,7 @@ function createLocalHost(): HostLocal {
             selection: () => undefined,
             variant: {
                 list: () => [],
-                set: () => {},
+                set: () => undefined,
             },
         },
     }
@@ -149,7 +150,7 @@ function HarnessApp(props: {
     const routeHost = createRouteHost(props.initialSessionID)
     const client = OpenCode.make({
         baseUrl: "http://tui-host.test",
-        fetch: props.fetchImpl,
+        fetch: Object.assign(props.fetchImpl, { preconnect: globalThis.fetch.preconnect }),
     })
     const themesHost: HostThemes = {
         get current() {
@@ -171,17 +172,18 @@ function HarnessApp(props: {
     }>({
         "oc-fleet.tui": { active: true, slots: {} },
     })
-    const [mounted, setMounted] = createStore<Record<string, number>>({})
+    const [mounted, setMounted] = createStore<Record<string, number | undefined>>({})
     const registerSlot = (slotPath: string) => {
         setMounted(slotPath, (count) => (count ?? 0) + 1)
-        return () =>
+        return () => {
             setMounted(
                 produce((counts) => {
                     const count = counts[slotPath]
                     if (count && count > 1) counts[slotPath] = count - 1
-                    else delete counts[slotPath]
+                    else Reflect.deleteProperty(counts, slotPath)
                 }),
             )
+        }
     }
     const slotItems = new WeakMap<HostSlotRender, HostSlotClaim>()
     const claims = createMemo(() =>
@@ -211,7 +213,7 @@ function HarnessApp(props: {
             if (kind !== "slots") return
             setRegistrations(
                 produce((draft) => {
-                    delete draft["oc-fleet.tui"].slots[name]
+                    Reflect.deleteProperty(draft["oc-fleet.tui"].slots, name)
                 }),
             )
         },
@@ -242,7 +244,9 @@ function HarnessApp(props: {
             get data() {
                 return routeHost.data()
             },
-            navigate: (destination) => routeHost.navigate(destination),
+            navigate: (destination) => {
+                routeHost.navigate(destination)
+            },
         },
         keymap,
         shortcuts,
@@ -254,7 +258,7 @@ function HarnessApp(props: {
         dialog,
         toast: toastHost,
         attention: {
-            notify: async () => ({ ok: true, notification: false, sound: false, skipped: "focused" }),
+            notify: () => Promise.resolve({ ok: true, notification: false, sound: false, skipped: "focused" }),
         },
         storage: createMemoryStorage(),
         sessionTabs: createSessionTabsHost(),
@@ -282,7 +286,9 @@ function HarnessApp(props: {
             clearInterval(timer)
             keymap.dispatch("oc-fleet.open", "glossary")
         }, 10)
-        onCleanup(() => clearInterval(timer))
+        onCleanup(() => {
+            clearInterval(timer)
+        })
     }
     const pluginValue: HostPluginContextValue = { slots: { register: registerSlot, resolved } }
     return (
@@ -294,7 +300,7 @@ function HarnessApp(props: {
                             panel={panel}
                             width={props.cols}
                             focused={true}
-                            onFocus={() => {}}
+                            onFocus={() => undefined}
                             onTarget={(node) => node?.focus()}
                         />
                     )}
@@ -334,12 +340,12 @@ async function main() {
 
     const config = resolveConfig({}, { terminalSuspend: true, environment: {} })
     const clipboard = {
-        read: async () => undefined,
-        write: async () => {},
+        read: () => Promise.resolve(undefined),
+        write: () => Promise.resolve(),
     }
     const themeSource = {
-        discover: async () => ({}),
-        subscribeRefresh: () => () => {},
+        discover: () => Promise.resolve({}),
+        subscribeRefresh: () => () => undefined,
     }
     const statePath = process.env.TUI_HOST_STATE_PATH
     const persistSnapshot = (snapshot: WorkflowBoardSnapshot) => {
@@ -367,13 +373,15 @@ async function main() {
         })
     const fetchImpl =
         fixtureState === "loading"
-            ? () => new Promise<Response>(() => {})
+            ? () => new Promise<Response>(() => undefined)
             : fixtureState === "error"
-              ? async () =>
-                    new Response(JSON.stringify({ error: { message: "board unavailable" } }), {
-                        status: 503,
-                        headers: { "content-type": "application/json" },
-                    })
+              ? () =>
+                    Promise.resolve(
+                        new Response(JSON.stringify({ error: { message: "board unavailable" } }), {
+                            status: 503,
+                            headers: { "content-type": "application/json" },
+                        }),
+                    )
               : createBoardFetch(port)
     await render(
         () => (

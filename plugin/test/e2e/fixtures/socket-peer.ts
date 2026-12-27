@@ -1,13 +1,13 @@
 import net from "node:net"
 import { createControlEndpoint, type ControlEndpoint } from "../harness/pty.ts"
 
-export type SocketPeer = {
+export interface SocketPeer {
     send(data: string): void
     nextData(): Promise<string>
     close(): void
 }
 
-export type SocketPeerServer = {
+export interface SocketPeerServer {
     socketPath: string
     accept(): Promise<SocketPeer>
     close(): Promise<void>
@@ -84,7 +84,9 @@ export async function startSocketPeerServer(
         socketPath: endpoint.socketPath,
         accept() {
             return new Promise<SocketPeer>((resolve) => {
-                server.once("connection", (socket) => resolve(createSocketPeer(socket)))
+                server.once("connection", (socket) => {
+                    resolve(createSocketPeer(socket))
+                })
             })
         },
         close() {

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { JSDOM } from "jsdom"
+import { spawnSync } from "node:child_process"
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -635,7 +636,7 @@ describe("PTY supervisor protocol (state-based unit tests)", () => {
     })
 })
 
-type QueryCase = {
+interface QueryCase {
     readonly name: string
     readonly method: string
     readonly params?: Record<string, unknown>
@@ -726,7 +727,7 @@ const queryCases: readonly QueryCase[] = [
     },
 ]
 
-type AdapterControlCase = {
+interface AdapterControlCase {
     readonly method: string
     readonly expected: Record<string, unknown>
 }
@@ -740,7 +741,7 @@ const adapterControlCases: readonly AdapterControlCase[] = [
     { method: "restart_loop", expected: { ok: true, action: "restarted", session: "ses_stub_restart" } },
 ]
 
-type PortCase = {
+interface PortCase {
     readonly name: string
     readonly invoke: (port: BoardDataPort) => unknown
     readonly expected: unknown
@@ -760,7 +761,7 @@ const portCases: readonly PortCase[] = [
     { name: "unknown call", invoke: (port) => port.call("missing"), expected: undefined },
 ]
 
-type StubPortCall = {
+interface StubPortCall {
     readonly method: string
     readonly params?: Record<string, unknown>
 }
@@ -874,7 +875,7 @@ describe("deterministic board data port (state-based unit tests)", () => {
         const port = createBoardDataPort({ long: true })
 
         // Act
-        const tasks = port.call("board_tasks") as Array<{ id: string; status: string }>
+        const tasks = port.call("board_tasks") as { id: string; status: string }[]
 
         // Assert
         expect(tasks.filter((task) => task.status === "done")).toHaveLength(18)
@@ -1034,7 +1035,7 @@ describe("rich task detail fixture (state-based unit tests)", () => {
             checkpoint: string
             touches: string[]
             deps: string[]
-            reviews: Array<{ verdict: string; model_family: string; summary: string }>
+            reviews: { verdict: string; model_family: string; summary: string }[]
         }
 
         // Assert
@@ -1168,14 +1169,14 @@ describe("mutable workflow board fixture (state-based unit tests)", () => {
             name: "list",
             method: "list",
             params: { limit: 2 },
-            select: (result: unknown) => (result as Array<{ id: string }>).length,
+            select: (result: unknown) => (result as { id: string }[]).length,
             expected: 6,
         },
         {
             name: "board_tasks",
             method: "board_tasks",
             params: undefined,
-            select: (result: unknown) => (result as Array<{ id: string }>)[0].id,
+            select: (result: unknown) => (result as { id: string }[])[0].id,
             expected: "T-0101",
         },
         {
@@ -1232,7 +1233,7 @@ describe("mutable workflow board fixture (state-based unit tests)", () => {
             method: "rules",
             params: undefined,
             select: (result: unknown) =>
-                (result as { count: number; rules: Array<{ id: string; title: string }> }).rules.map(
+                (result as { count: number; rules: { id: string; title: string }[] }).rules.map(
                     (rule) => `${rule.id}:${rule.title}`,
                 ),
             expected: ["R-0001:Workflow fixture rule"],
@@ -1401,19 +1402,19 @@ describe("mutable workflow board fixture (state-based unit tests)", () => {
         {
             name: "an unknown task id",
             params: { id: "missing", owner: "worker" },
-            select: (_result: unknown): unknown => "returned",
+            select: (): unknown => "returned",
             expected: undefined,
         },
         {
             name: "a missing task id",
             params: { owner: "worker" },
-            select: (_result: unknown): unknown => "returned",
+            select: (): unknown => "returned",
             expected: undefined,
         },
         {
             name: "omitted parameters",
             params: undefined,
-            select: (_result: unknown): unknown => "returned",
+            select: (): unknown => "returned",
             expected: undefined,
         },
     ])("returns the expected claim result for $name", ({ params, select, expected }) => {
@@ -1555,7 +1556,7 @@ describe("deterministic board fetch adapter (collaboration tests)", () => {
         })
 
         // Assert
-        expect({ status: response.status, body: await response.json() }).toEqual({
+        expect({ status: response.status, body: (await response.json()) as unknown }).toEqual({
             status: 200,
             body: {
                 output: {
@@ -1580,7 +1581,7 @@ describe("deterministic board fetch adapter (collaboration tests)", () => {
             })
 
             // Assert
-            expect({ status: response.status, body: await response.json() }).toEqual({
+            expect({ status: response.status, body: (await response.json()) as unknown }).toEqual({
                 status: 200,
                 body: { output: expected },
             })
@@ -1597,7 +1598,7 @@ describe("deterministic board fetch adapter (collaboration tests)", () => {
         const response = await fetch(new URL("http://tui-host.test/api/rpc/oc-fleet/ensure"))
 
         // Assert
-        expect({ status: response.status, body: await response.json() }).toEqual({
+        expect({ status: response.status, body: (await response.json()) as unknown }).toEqual({
             status: 200,
             body: { output: { initialized: false } },
         })
@@ -1613,7 +1614,7 @@ describe("deterministic board fetch adapter (collaboration tests)", () => {
         const response = await fetch(new Request("http://tui-host.test/api/rpc/oc-fleet/tick"))
 
         // Assert
-        expect({ status: response.status, body: await response.json() }).toEqual({
+        expect({ status: response.status, body: (await response.json()) as unknown }).toEqual({
             status: 200,
             body: { output: { started: true } },
         })
@@ -1650,14 +1651,19 @@ describe("deterministic board fetch adapter (collaboration tests)", () => {
     })
 })
 
-type TempPackageFixture = {
+interface TempPackageFixture {
     root: string
     cleanup: () => void
 }
 
 function createTempPackageFixture(): TempPackageFixture {
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-gui-package-"))
-    return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) }
+    return {
+        root,
+        cleanup: () => {
+            rmSync(root, { recursive: true, force: true })
+        },
+    }
 }
 
 function createRenamedEntryGuiPackage(): TempPackageFixture {
@@ -1701,6 +1707,51 @@ function createRenamedEntryGuiPackage(): TempPackageFixture {
         join(fixture.root, "package.json"),
         JSON.stringify({
             name: "oc-fleet-fixture-gui",
+            version: "0.0.0",
+            exports: { "./gui-experimental": "./gui/plugin.toml" },
+        }),
+    )
+    return fixture
+}
+
+function createContractGuiPackage(contract: string): TempPackageFixture {
+    const fixture = createTempPackageFixture()
+    const guiDir = join(fixture.root, "gui")
+    cpSync(join(process.cwd(), "gui"), guiDir, { recursive: true })
+    rmSync(join(guiDir, "plugin.toml"))
+    writeFileSync(
+        join(guiDir, "contract-entry.js"),
+        [
+            'const plugin = require("@opencode/plugin")',
+            'const base = require("./init.js")',
+            "module.exports = plugin.defineWindow((ctx) => {",
+            `    if (plugin.contract !== ${JSON.stringify(contract)}) throw new Error("unexpected contract " + String(plugin.contract))`,
+            "    base.setup(ctx)",
+            "    ctx.AddCommand({",
+            '        id: "contract-marker",',
+            '        title: "Contract marker",',
+            "        run() {},",
+            "    })",
+            "})",
+            "",
+        ].join("\n"),
+    )
+    writeFileSync(
+        join(guiDir, "plugin.toml"),
+        [
+            'id = "oc-fleet-fixture"',
+            'name = "Fleet Fixture"',
+            'version = "0.0.0"',
+            `contract = ${JSON.stringify(contract)}`,
+            'entry = "contract-entry.js"',
+            'capabilities = ["server-write"]',
+            "",
+        ].join("\n"),
+    )
+    writeFileSync(
+        join(fixture.root, "package.json"),
+        JSON.stringify({
+            name: "oc-fleet-fixture-contract-gui",
             version: "0.0.0",
             exports: { "./gui-experimental": "./gui/plugin.toml" },
         }),
@@ -1780,14 +1831,15 @@ describe("Desktop GUI plugin host server", () => {
 
         // Assert
         expect(status).toBe(200)
-        expect(metadata).toMatchObject({
-            entry: { name: "renamed-entry.js", url: "/plugin/entry.js" },
-            modules: expect.arrayContaining([
-                { name: "renamed-entry.js", url: "/plugin/entry.js" },
-                { name: "base-entry.js", url: "/plugin/base-entry.js" },
-                { name: "bridge.js", url: "/plugin/bridge.js" },
-            ]),
-        })
+        const parsed = metadata as {
+            entry: { name: string; url: string }
+            modules: { name: string; url: string }[]
+        }
+        const moduleUrls = new Map(parsed.modules.map((module) => [module.name, module.url]))
+        expect(parsed.entry).toEqual({ name: "renamed-entry.js", url: "/plugin/entry.js" })
+        expect(moduleUrls.get("renamed-entry.js")).toBe("/plugin/entry.js")
+        expect(moduleUrls.get("base-entry.js")).toBe("/plugin/base-entry.js")
+        expect(moduleUrls.get("bridge.js")).toBe("/plugin/bridge.js")
     })
 
     it("serves a differently named manifest entry through the stable harness URL", async () => {
@@ -2086,6 +2138,63 @@ describe("Desktop GUI plugin host server", () => {
         expect(String(failure)).toContain("has an invalid entry 42")
     })
 
+    it.each([
+        { name: "a missing contract", manifest: 'entry = "init.js"\n' },
+        { name: "a non-string contract", manifest: 'entry = "init.js"\ncontract = 42\n' },
+        { name: "an empty contract", manifest: 'entry = "init.js"\ncontract = ""\n' },
+    ])("fails closed when the GUI manifest has $name", async ({ manifest }) => {
+        // Arrange
+        const fixture = createManifestGuiPackage("oc-fleet-fixture-contract", manifest)
+        let started: PluginHostServer | undefined
+        let failure: unknown
+        try {
+            // Act
+            started = await startPluginHostServer({ packageRoot: fixture.root })
+        } catch (error) {
+            failure = error
+        } finally {
+            if (started) await started.close()
+            fixture.cleanup()
+        }
+
+        // Assert
+        expect(String(failure)).toContain("has an invalid contract")
+    })
+
+    it("serves the fixture host script as JavaScript", async () => {
+        // Arrange
+        const fixtureUrl = `${server.url}/fixture/plugin-host.js`
+
+        // Act
+        const response = await fetch(fixtureUrl)
+
+        // Assert
+        expect(response.status).toBe(200)
+        expect(response.headers.get("content-type")).toBe("text/javascript; charset=utf-8")
+        expect((await response.text()).length).toBeGreaterThan(0)
+    })
+
+    it("reports a fixture host composition failure when the fixture script is missing", async () => {
+        // Arrange
+        const custom = await startPluginHostServer({
+            fixtureDir: join(process.cwd(), "test/e2e/fixtures/missing-fixture-dir"),
+        })
+        let status: number | undefined
+        let body: string
+        try {
+            // Act
+            const response = await fetch(`${custom.url}/fixture/plugin-host.js`)
+            status = response.status
+            body = await response.text()
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(status).toBe(500)
+        expect(body).toContain("fixture host failed:")
+    })
+
     it("serves deterministic board RPC responses", async () => {
         // Arrange
         const rpcUrl = `${server.url}/api/rpc/oc-fleet/call`
@@ -2097,7 +2206,7 @@ describe("Desktop GUI plugin host server", () => {
         })
 
         // Assert
-        const body = (await rpc.json()) as { output: { result: Array<{ id: string }> } }
+        const body = (await rpc.json()) as { output: { result: { id: string }[] } }
         expect(rpc.status).toBe(200)
         expect(body.output.result[0]).toMatchObject({ id: "T-0101", title: "Backlog alpha" })
     })
@@ -2143,6 +2252,22 @@ describe("Desktop GUI plugin host server", () => {
         expect(traversal.status).toBe(404)
     })
 
+    it("routes a successful non-call RPC method through the board port", async () => {
+        // Arrange
+        server.clearRpcCalls()
+
+        // Act
+        const response = await fetch(`${server.url}/api/rpc/oc-fleet/ensure`, {
+            method: "POST",
+            body: "{}",
+        })
+
+        // Assert
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ output: { initialized: true } })
+        expect(server.rpcCalls()).toEqual([{ method: "ensure", inner: "ensure", directory: "" }])
+    })
+
     it("serves a missing plugin module as not found", async () => {
         // Arrange
         const missingUrl = `${server.url}/plugin/missing.js`
@@ -2154,6 +2279,39 @@ describe("Desktop GUI plugin host server", () => {
         expect(missing.status).toBe(404)
     })
 
+    it("rejects a plugin path containing parent-directory segments", async () => {
+        // Arrange
+        const dotdotUrl = `${server.url}/plugin/a..b.js`
+
+        // Act
+        const response = await fetch(dotdotUrl)
+
+        // Assert
+        expect(response.status).toBe(404)
+    })
+
+    it("rejects a non-GET plugin module request", async () => {
+        // Arrange
+        const pluginUrl = `${server.url}/plugin/init.js`
+
+        // Act
+        const response = await fetch(pluginUrl, { method: "POST" })
+
+        // Assert
+        expect(response.status).toBe(404)
+    })
+
+    it("serves an unrecognized POST route as not found", async () => {
+        // Arrange
+        const routeUrl = `${server.url}/unrecognized`
+
+        // Act
+        const response = await fetch(routeUrl, { method: "POST", body: "{}" })
+
+        // Assert
+        expect(response.status).toBe(404)
+    })
+
     it("rejects a malformed RPC body", async () => {
         // Arrange
         const rpcUrl = `${server.url}/api/rpc/oc-fleet/call`
@@ -2163,6 +2321,89 @@ describe("Desktop GUI plugin host server", () => {
 
         // Assert
         expect(invalidJson.status).toBe(400)
+        expect(await invalidJson.text()).toBe("invalid json")
+    })
+
+    it.each([
+        { name: "a null envelope", body: "null" },
+        { name: "an array envelope", body: "[]" },
+        { name: "a string envelope", body: '"payload"' },
+        { name: "a number envelope", body: "42" },
+        { name: "a boolean envelope", body: "true" },
+        { name: "a null input", body: '{"input":null}' },
+        { name: "an array input", body: '{"input":[]}' },
+        { name: "a string input", body: '{"input":"value"}' },
+        { name: "a number input", body: '{"input":42}' },
+        { name: "a non-string method", body: '{"input":{"method":42}}' },
+        { name: "a non-string root", body: '{"input":{"root":42}}' },
+        { name: "a non-string expected_session", body: '{"input":{"expected_session":42}}' },
+        { name: "a non-string parent", body: '{"input":{"parent":42}}' },
+        { name: "an array params map", body: '{"input":{"params":[]}}' },
+        { name: "a null params map", body: '{"input":{"params":null}}' },
+        { name: "a string params map", body: '{"input":{"params":"value"}}' },
+    ])("rejects $name before the board port with an invalid payload", async ({ body }) => {
+        // Arrange
+        const base = createBoardDataPort()
+        let calls = 0
+        const spied: BoardDataPort = {
+            ...base,
+            call(method, params) {
+                calls += 1
+                return base.call(method, params)
+            },
+        }
+        const custom = await startPluginHostServer({ boardPort: spied })
+        let status: number | undefined
+        let text: string | undefined
+        try {
+            // Act
+            const response = await fetch(`${custom.url}/api/rpc/oc-fleet/call`, { method: "POST", body })
+            status = response.status
+            text = await response.text()
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect({ status, text, calls }).toEqual({ status: 400, text: "invalid payload", calls: 0 })
+    })
+
+    it("serves an RPC call with narrowed optional string fields and params", async () => {
+        // Arrange
+        server.clearRpcCalls()
+        const rpcUrl = `${server.url}/api/rpc/oc-fleet/call?location%5Bdirectory%5D=%2Fworkspace-narrowed`
+        const body = JSON.stringify({
+            input: {
+                method: "board_tasks",
+                params: {},
+                root: "/workspace",
+                expected_session: "ses_loop",
+                parent: "T-0101",
+            },
+        })
+
+        // Act
+        const response = await fetch(rpcUrl, { method: "POST", body })
+
+        // Assert
+        expect(response.status).toBe(200)
+        expect(server.rpcCalls()).toEqual([{ method: "call", inner: "board_tasks", directory: "/workspace-narrowed" }])
+    })
+
+    it("serves an RPC call whose input omits optional fields", async () => {
+        // Arrange
+        server.clearRpcCalls()
+        const rpcUrl = `${server.url}/api/rpc/oc-fleet/call`
+
+        // Act
+        const response = await fetch(rpcUrl, {
+            method: "POST",
+            body: JSON.stringify({ input: { method: "board_tasks" } }),
+        })
+
+        // Assert
+        expect(response.status).toBe(200)
+        expect(server.rpcCalls()).toEqual([{ method: "call", inner: "board_tasks", directory: "" }])
     })
 
     it("rejects an unknown RPC method", async () => {
@@ -2253,6 +2494,49 @@ describe("Desktop GUI plugin host server", () => {
     })
 })
 
+describe("rebase reconciliation guard (state-based static guard)", () => {
+    it("keeps retired Inbox and Solid artifacts out of the plugin tree", () => {
+        // Arrange
+        const retiredPaths = [
+            "dist/gui-experimental.cjs",
+            "src/gui.tsx",
+            "src/gui-attachments.ts",
+            "src/gui-board.ts",
+            "src/gui-controller.ts",
+            "src/gui-dialog-body.tsx",
+            "src/gui-ipc.ts",
+            "src/gui-shell.ts",
+            "test/e2e/desktop-solid-board.test.tsx",
+            "test/e2e/fixtures/solid-board-host.html",
+            "test/e2e/fixtures/solid-board-host.tsx",
+            "test/e2e/harness/solid-board-bundle.ts",
+            "test/e2e/solid-board-bundle.test.tsx",
+            "test/e2e/visual/baselines/tui/tui-inbox.svg",
+            "test/e2e/visual/baselines/tui/tui-inbox.txt",
+            "vite.config.ts",
+        ]
+
+        // Act
+        const present = retiredPaths.filter((path) => existsSync(join(process.cwd(), path)))
+
+        // Assert
+        expect(present).toEqual([])
+    })
+
+    it("keeps the legacy Inbox action and home-route marker out of the TUI host", async () => {
+        // Arrange
+        const source = await readFile(join(process.cwd(), "test/e2e/fixtures/tui-host.tsx"), "utf8")
+        const legacyMarkers = ['TUI_HOST_ACTION === "inbox"', "[ host route: home ]"]
+
+        // Act
+        const found = legacyMarkers.filter((marker) => source.includes(marker))
+
+        // Assert
+        expect(found).toEqual([])
+        expect(source).toContain('process.env.TUI_HOST_ACTION === "glossary"')
+    })
+})
+
 describe("tagged board fixture (contract tests)", () => {
     it("serves tagged tasks through the board RPC with tag names", () => {
         // Arrange
@@ -2260,7 +2544,7 @@ describe("tagged board fixture (contract tests)", () => {
 
         // Act
         const output = boardRpcOutput(port, "call", { method: "board_tasks" }) as {
-            result: Array<{ id: string; tags?: string[] }>
+            result: { id: string; tags?: string[] }[]
         }
 
         // Assert
@@ -2278,7 +2562,7 @@ describe("tagged board fixture (contract tests)", () => {
 
         // Act
         const output = boardRpcOutput(port, "call", { method: "board_tasks" }) as {
-            result: Array<{ tags?: string[] }>
+            result: { tags?: string[] }[]
         }
 
         // Assert
@@ -2486,7 +2770,7 @@ describe("Desktop GUI CDP target probing", () => {
     it("reads CDP targets from a successful HTTP response", async () => {
         // Arrange
         const targets: CdpTarget[] = [{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/1" }]
-        const http = async () => ({ ok: true, json: async () => targets })
+        const http = () => Promise.resolve({ ok: true, json: () => Promise.resolve(targets) })
 
         // Act
         const result = await probeCdpTargets(9222, http)
@@ -2497,7 +2781,7 @@ describe("Desktop GUI CDP target probing", () => {
 
     it("returns undefined for a non-ok CDP HTTP response", async () => {
         // Arrange
-        const http = async () => ({ ok: false, json: async () => [] })
+        const http = () => Promise.resolve({ ok: false, json: () => Promise.resolve([]) })
 
         // Act
         const result = await probeCdpTargets(9222, http)
@@ -2534,15 +2818,16 @@ describe("Desktop GUI CDP target probing", () => {
         let calls = 0
         const sleeps: number[] = []
         const options = {
-            probe: async () => {
+            probe: () => {
                 calls += 1
-                if (calls === 1) throw new Error("not listening")
-                return [{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/1" }]
+                if (calls === 1) return Promise.reject(new Error("not listening"))
+                return Promise.resolve([{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/1" }])
             },
             pollIntervalMs: 25,
-            sleep: async (ms: number) => {
+            sleep: (ms: number) => {
                 sleeps.push(ms)
                 now += ms
+                return Promise.resolve()
             },
             now: () => now,
         }
@@ -2561,16 +2846,17 @@ describe("Desktop GUI CDP target probing", () => {
         // Arrange
         let now = 0
         let calls = 0
-        const responses: Array<CdpTarget[] | undefined> = [
+        const responses: (CdpTarget[] | undefined)[] = [
             undefined,
             [{ type: "worker", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/worker/1" }],
             [{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/1" }],
         ]
         const options = {
-            probe: async (): Promise<CdpTarget[] | undefined> => responses[calls++],
+            probe: (): Promise<CdpTarget[] | undefined> => Promise.resolve(responses[calls++]),
             pollIntervalMs: 25,
-            sleep: async (ms: number) => {
+            sleep: (ms: number) => {
                 now += ms
+                return Promise.resolve()
             },
             now: () => now,
         }
@@ -2588,10 +2874,11 @@ describe("Desktop GUI CDP target probing", () => {
         // Arrange
         let now = 0
         const options = {
-            probe: async (): Promise<CdpTarget[] | undefined> => [],
+            probe: (): Promise<CdpTarget[] | undefined> => Promise.resolve([]),
             pollIntervalMs: 25,
-            sleep: async (ms: number) => {
+            sleep: (ms: number) => {
                 now += ms
+                return Promise.resolve()
             },
             now: () => now,
         }
@@ -2610,7 +2897,7 @@ class FakeProcess implements TerminableProcess {
     exitCode: number | null = null
     signalCode: NodeJS.Signals | null = null
     readonly signals: NodeJS.Signals[] = []
-    private listeners: Array<() => void> = []
+    private listeners: (() => void)[] = []
     private readonly onSignal: (signal: NodeJS.Signals, exit: (signal: NodeJS.Signals | null) => void) => void
 
     constructor(onSignal: (signal: NodeJS.Signals, exit: (signal: NodeJS.Signals | null) => void) => void) {
@@ -2629,7 +2916,9 @@ class FakeProcess implements TerminableProcess {
 
     kill(signal: NodeJS.Signals): boolean {
         this.signals.push(signal)
-        this.onSignal(signal, (exitSignal) => this.exit(exitSignal))
+        this.onSignal(signal, (exitSignal) => {
+            this.exit(exitSignal)
+        })
         return true
     }
 
@@ -2683,7 +2972,10 @@ describe("Desktop GUI browser host process termination", () => {
     it("waits for an asynchronous graceful exit on SIGTERM", async () => {
         // Arrange
         const child = new FakeProcess((signal, exit) => {
-            if (signal === "SIGTERM") setTimeout(() => exit("SIGTERM"), 0)
+            if (signal === "SIGTERM")
+                setTimeout(() => {
+                    exit("SIGTERM")
+                }, 0)
         })
 
         // Act
@@ -2696,7 +2988,10 @@ describe("Desktop GUI browser host process termination", () => {
     it("escalates to SIGKILL when SIGTERM does not stop the process", async () => {
         // Arrange
         const child = new FakeProcess((signal, exit) => {
-            if (signal === "SIGKILL") setTimeout(() => exit("SIGKILL"), 0)
+            if (signal === "SIGKILL")
+                setTimeout(() => {
+                    exit("SIGKILL")
+                }, 0)
         })
 
         // Act
@@ -2753,8 +3048,9 @@ describe("Desktop GUI browser host profile removal", () => {
         const remove = () => {
             throw new Error("ENOTEMPTY")
         }
-        const sleep = async (ms: number) => {
+        const sleep = (ms: number) => {
             sleeps.push(ms)
+            return Promise.resolve()
         }
 
         // Act
@@ -2774,11 +3070,13 @@ describe("Desktop GUI browser host cleanup ordering", () => {
             closeSocket: () => {
                 events.push("close-socket")
             },
-            terminate: async () => {
+            terminate: () => {
                 events.push("terminate")
+                return Promise.resolve()
             },
-            removeProfile: async () => {
+            removeProfile: () => {
                 events.push("remove-profile")
+                return Promise.resolve()
             },
         }
 
@@ -2796,11 +3094,13 @@ describe("Desktop GUI browser host cleanup ordering", () => {
             closeSocket: () => {
                 throw new Error("already closed")
             },
-            terminate: async () => {
+            terminate: () => {
                 events.push("terminate")
+                return Promise.resolve()
             },
-            removeProfile: async () => {
+            removeProfile: () => {
                 events.push("remove-profile")
+                return Promise.resolve()
             },
         }
 
@@ -2816,11 +3116,10 @@ describe("Desktop GUI browser host cleanup ordering", () => {
         const events: string[] = []
         const steps: BrowserHostCleanup = {
             closeSocket: () => undefined,
-            terminate: async () => {
-                throw new Error("termination failed")
-            },
-            removeProfile: async () => {
+            terminate: () => Promise.reject(new Error("termination failed")),
+            removeProfile: () => {
                 events.push("remove-profile")
+                return Promise.resolve()
             },
         }
 
@@ -2836,10 +3135,8 @@ describe("Desktop GUI browser host cleanup ordering", () => {
         // Arrange
         const steps: BrowserHostCleanup = {
             closeSocket: () => undefined,
-            terminate: async () => undefined,
-            removeProfile: async () => {
-                throw new Error("removal failed")
-            },
+            terminate: () => Promise.resolve(),
+            removeProfile: () => Promise.reject(new Error("removal failed")),
         }
 
         // Act
@@ -2850,36 +3147,21 @@ describe("Desktop GUI browser host cleanup ordering", () => {
     })
 })
 
-describe("Desktop GUI fixture host contract", () => {
-    it("matches the packaged plugin contract version", async () => {
-        // Arrange
-        const manifest = await readFile(join(process.cwd(), "gui/plugin.toml"), "utf8")
-        const fixture = await readFile(join(process.cwd(), "test/e2e/fixtures/plugin-host.js"), "utf8")
-
-        // Act
-        const manifestContract = /contract = "([^"]+)"/.exec(manifest)?.[1]
-        const fixtureContract = /contract: "([^"]+)"/.exec(fixture)?.[1]
-
-        // Assert
-        expect(manifestContract).toBeDefined()
-        expect(fixtureContract).toBe(manifestContract)
-    })
-})
-
-type FixtureDialogService = {
+interface FixtureDialogService {
     Open(id: string, data?: Record<string, unknown>): void
     PromptAsync(options?: { title?: string; initial?: string; placeholder?: string }): Promise<string | null>
     ConfirmAsync(options?: { title?: string; body?: string; confirmLabel?: string }): Promise<boolean>
     AlertAsync(options?: { title?: string; body?: string }): Promise<void>
 }
 
-type FixtureToastService = {
+interface FixtureToastService {
     Show(options?: { title?: string; body?: string }): void
 }
 
-type FixtureHostWindow = {
+interface FixtureHostWindow {
     fetch: (input: string, init?: RequestInit) => Promise<Response>
     eval: (source: string) => void
+    Function: typeof Function
     document: Document
     Event: typeof Event
     __fleetHost?: {
@@ -2894,28 +3176,68 @@ type FixtureHostWindow = {
     }
 }
 
-type FixtureHost = {
+interface FixtureHost {
     browser: FixtureHostWindow
     close: () => void
 }
 
-async function bootFixtureHost(server: PluginHostServer): Promise<FixtureHost> {
+type FixtureHostBridge = NonNullable<FixtureHostWindow["__fleetHost"]>
+
+function fixtureHost(browser: FixtureHostWindow): FixtureHostBridge {
+    if (!browser.__fleetHost) throw new Error("fixture host is not ready")
+    return browser.__fleetHost
+}
+
+function fixtureElement(browser: FixtureHostWindow, selector: string): Element {
+    const element = browser.document.querySelector(selector)
+    if (element === null) throw new Error(`missing fixture element: ${selector}`)
+    return element
+}
+
+function isButtonElement(element: Element): element is HTMLButtonElement {
+    return element.tagName === "BUTTON"
+}
+
+function fixtureButton(browser: FixtureHostWindow, selector: string): HTMLButtonElement {
+    const element = fixtureElement(browser, selector)
+    if (!isButtonElement(element)) throw new Error(`fixture element is not a button: ${selector}`)
+    return element
+}
+
+async function bootFixtureHost(server: PluginHostServer, page = "/"): Promise<FixtureHost> {
     const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>', {
-        url: `${server.url}/`,
-        runScripts: "outside-only",
+        url: new URL(page, server.url).href,
+        runScripts: "dangerously",
     })
     const browser = dom.window as unknown as FixtureHostWindow
     const nodeFetch = globalThis.fetch
     browser.fetch = (input, init) => nodeFetch(new URL(input, server.url), init)
-    const source = await (await nodeFetch(`${server.url}/fixture/plugin-host.js`)).text()
-    browser.eval(source)
-    const deadline = Date.now() + 5000
-    while (browser.__fleetHost?.ready !== true) {
-        if (browser.__fleetHost?.error) throw new Error(browser.__fleetHost.error)
-        if (Date.now() > deadline) throw new Error("fixture host did not become ready")
-        await new Promise((resolve) => setTimeout(resolve, 10))
+    const forbidStringCompilation = (): never => {
+        throw new Error("runtime string compilation is forbidden")
     }
-    return { browser, close: () => dom.window.close() }
+    Object.defineProperty(dom.window, "eval", { value: forbidStringCompilation, configurable: true })
+    Object.defineProperty(dom.window, "Function", { value: forbidStringCompilation, configurable: true })
+    try {
+        const source = await (await nodeFetch(`${server.url}/fixture/plugin-host.js`)).text()
+        const script = browser.document.createElement("script")
+        script.textContent = source
+        browser.document.body.append(script)
+        const deadline = Date.now() + 5000
+        while (browser.__fleetHost?.ready !== true) {
+            if (browser.__fleetHost?.error) throw new Error(browser.__fleetHost.error)
+            if (Date.now() > deadline) throw new Error("fixture host did not become ready")
+            await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        return {
+            browser,
+            close: () => {
+                dom.window.close()
+            },
+        }
+    } catch (error) {
+        dom.window.close()
+        throw error
+    }
 }
 
 async function waitForFixtureElement(browser: FixtureHostWindow, selector: string): Promise<Element> {
@@ -2987,6 +3309,112 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Assert
         expect(registration).toMatchObject({ panelId: "fleet", dialogId: "board" })
         expect(registration?.commands).toContain("custom-entry-marker")
+    })
+
+    it("boots the manifest contract and entry without runtime string compilation", async () => {
+        // Arrange
+        const packageFixture = createContractGuiPackage("9.99")
+        const custom = await startPluginHostServer({ packageRoot: packageFixture.root })
+        let fixture: FixtureHost | undefined
+        let registration: { commands: string[]; panelId: string; dialogId: string; error: string } | undefined
+        try {
+            // Act
+            fixture = await bootFixtureHost(custom)
+            const host = fixture.browser.__fleetHost
+            if (host) {
+                registration = {
+                    commands: host.commands,
+                    panelId: host.panelId,
+                    dialogId: host.dialogId,
+                    error: host.error,
+                }
+            }
+        } finally {
+            fixture?.close()
+            await custom.close()
+            packageFixture.cleanup()
+        }
+
+        // Assert
+        expect(registration?.error).toBe("")
+        expect(registration).toMatchObject({ panelId: "fleet", dialogId: "board" })
+        expect(registration?.commands).toContain("contract-marker")
+    })
+
+    it.each(["inbox", "sidebar", "unknown-mode"])(
+        "rejects the %s fixture mode without falling back to a default layout",
+        async (mode) => {
+            // Arrange
+            const custom = await startPluginHostServer()
+
+            // Act / Assert
+            try {
+                await expect(bootFixtureHost(custom, `/?mode=${mode}`)).rejects.toThrow(
+                    `unsupported fixture mode: ${mode}`,
+                )
+            } finally {
+                await custom.close()
+            }
+        },
+    )
+
+    it("opens the side panel in the side fixture mode", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server, "/?mode=side")
+        const open = (await waitForFixtureElement(
+            fixture.browser,
+            '[data-key="host-command-open"]',
+        )) as HTMLButtonElement
+        let panelOpen: boolean
+        let dialogOpen: boolean
+        try {
+            // Act
+            open.click()
+            await waitForFixtureElement(fixture.browser, '[data-key="fleet-card-T-0101"]')
+
+            // Observe
+            panelOpen = fixture.browser.document.querySelector('[data-key="host-panel"]') !== null
+            dialogOpen = fixture.browser.document.querySelector('[data-key="host-dialog-board"]') !== null
+        } finally {
+            fixture.close()
+        }
+
+        // Assert
+        expect(panelOpen).toBe(true)
+        expect(dialogOpen).toBe(false)
+    })
+
+    it("forces a popup for a wide session with no shell tab", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server, "/?mode=no-shell-tab")
+        const open = (await waitForFixtureElement(
+            fixture.browser,
+            '[data-key="host-command-open"]',
+        )) as HTMLButtonElement
+        let dialogOpen: boolean
+        let panelOpen: boolean
+        let switchLabel: string | null | undefined
+        let switchDisabled: string | null | undefined
+        try {
+            // Act
+            open.click()
+            await waitForFixtureElement(fixture.browser, '[data-key="fleet-card-T-0101"]')
+
+            // Observe
+            dialogOpen = fixture.browser.document.querySelector('[data-key="host-dialog-board"]') !== null
+            panelOpen = fixture.browser.document.querySelector('[data-key="host-panel"]') !== null
+            const viewSwitch = fixture.browser.document.querySelector('[data-key="fleet-switch-view"]')
+            switchLabel = viewSwitch?.textContent
+            switchDisabled = viewSwitch?.getAttribute("data-disabled")
+        } finally {
+            fixture.close()
+        }
+
+        // Assert
+        expect(dialogOpen).toBe(true)
+        expect(panelOpen).toBe(false)
+        expect(switchLabel).toBe("Popup only")
+        expect(switchDisabled).toBe("true")
     })
 
     it("opens the board panel through the emulated command service", async () => {
@@ -3076,7 +3504,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         let columnsPresent: boolean
         try {
             // Act
-            dismissedId = fixture.browser.__fleetHost!.dismissDialog()
+            dismissedId = fixtureHost(fixture.browser).dismissDialog()
 
             // Observe
             overlayPresent = fixture.browser.document.querySelector('[data-key="host-dialog-task"]') !== null
@@ -3106,13 +3534,13 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         card.click()
         await waitForFixtureElement(fixture.browser, '[data-key="host-dialog-task"]')
         await waitForFixtureElement(fixture.browser, '[data-key="fleet-detail"]')
-        fixture.browser.__fleetHost!.dismissDialog()
+        fixtureHost(fixture.browser).dismissDialog()
         await new Promise((resolve) => setTimeout(resolve, 20))
         let overlayPresent: boolean
         let detailPresent: boolean
         try {
             // Act
-            fixture.browser.__fleetHost!.dialog.Open("task", {
+            fixtureHost(fixture.browser).dialog.Open("task", {
                 sessionId: "ses_main",
                 directory: "/repo",
             })
@@ -3133,7 +3561,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
         try {
-            const dialog = fixture.browser.__fleetHost!.dialog
+            const dialog = fixtureHost(fixture.browser).dialog
             const pending = dialog.PromptAsync({ title: "Prompt title", initial: "initial value" })
             const input = (await waitForFixtureElement(
                 fixture.browser,
@@ -3159,18 +3587,16 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
         try {
-            const dialog = fixture.browser.__fleetHost!.dialog
+            const dialog = fixtureHost(fixture.browser).dialog
             const pending = dialog.PromptAsync({ title: "Prompt title" })
             const input = (await waitForFixtureElement(
                 fixture.browser,
                 '[data-key="host-prompt-input"]',
             )) as HTMLInputElement
-            fixture.browser.__fleetHost!.toast.Show({ title: "Refresh" })
+            fixtureHost(fixture.browser).toast.Show({ title: "Refresh" })
             input.value = "typed value"
             input.dispatchEvent(new fixture.browser.Event("input", { bubbles: true }))
-            const confirm = fixture.browser.document.querySelector(
-                '[data-key="host-prompt-confirm"]',
-            ) as HTMLButtonElement
+            const confirm = fixtureButton(fixture.browser, '[data-key="host-prompt-confirm"]')
 
             // Act
             confirm.click()
@@ -3186,18 +3612,18 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
         try {
-            const dialog = fixture.browser.__fleetHost!.dialog
-            dialog.PromptAsync({ title: "Prompt title" })
+            const dialog = fixtureHost(fixture.browser).dialog
+            void dialog.PromptAsync({ title: "Prompt title" })
             const input = (await waitForFixtureElement(
                 fixture.browser,
                 '[data-key="host-prompt-input"]',
             )) as HTMLInputElement
-            fixture.browser.__fleetHost!.toast.Show({ title: "First refresh" })
+            fixtureHost(fixture.browser).toast.Show({ title: "First refresh" })
             input.value = "typed value"
             input.dispatchEvent(new fixture.browser.Event("input", { bubbles: true }))
 
             // Act
-            fixture.browser.__fleetHost!.toast.Show({ title: "Second refresh" })
+            fixtureHost(fixture.browser).toast.Show({ title: "Second refresh" })
 
             // Assert
             expect(fixture.browser.document.querySelector('[data-key="host-prompt-input"]')).toBe(input)
@@ -3211,14 +3637,12 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
         try {
-            const dialog = fixture.browser.__fleetHost!.dialog
+            const dialog = fixtureHost(fixture.browser).dialog
             const pending = dialog.PromptAsync({ title: "Prompt title" })
             await waitForFixtureElement(fixture.browser, '[data-key="host-prompt-cancel"]')
 
             // Act
-            const cancel = fixture.browser.document.querySelector(
-                '[data-key="host-prompt-cancel"]',
-            ) as HTMLButtonElement
+            const cancel = fixtureButton(fixture.browser, '[data-key="host-prompt-cancel"]')
             cancel.click()
 
             // Assert
@@ -3232,14 +3656,12 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
         try {
-            const dialog = fixture.browser.__fleetHost!.dialog
+            const dialog = fixtureHost(fixture.browser).dialog
             const confirmed = dialog.ConfirmAsync({ title: "Confirm title", body: "Confirm body" })
             await waitForFixtureElement(fixture.browser, '[data-key="host-confirm-confirm"]')
 
             // Act
-            const confirm = fixture.browser.document.querySelector(
-                '[data-key="host-confirm-confirm"]',
-            ) as HTMLButtonElement
+            const confirm = fixtureButton(fixture.browser, '[data-key="host-confirm-confirm"]')
             confirm.click()
 
             // Assert
@@ -3253,14 +3675,12 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
         try {
-            const dialog = fixture.browser.__fleetHost!.dialog
+            const dialog = fixtureHost(fixture.browser).dialog
             const confirmed = dialog.ConfirmAsync({ title: "Confirm title" })
             await waitForFixtureElement(fixture.browser, '[data-key="host-confirm-cancel"]')
 
             // Act
-            const cancel = fixture.browser.document.querySelector(
-                '[data-key="host-confirm-cancel"]',
-            ) as HTMLButtonElement
+            const cancel = fixtureButton(fixture.browser, '[data-key="host-confirm-cancel"]')
             cancel.click()
 
             // Assert
@@ -3274,14 +3694,12 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
         try {
-            const dialog = fixture.browser.__fleetHost!.dialog
+            const dialog = fixtureHost(fixture.browser).dialog
             const pending = dialog.AlertAsync({ title: "Alert title", body: "Alert body" })
             await waitForFixtureElement(fixture.browser, '[data-key="host-alert-confirm"]')
 
             // Act
-            const confirm = fixture.browser.document.querySelector(
-                '[data-key="host-alert-confirm"]',
-            ) as HTMLButtonElement
+            const confirm = fixtureButton(fixture.browser, '[data-key="host-alert-confirm"]')
             confirm.click()
 
             // Assert
@@ -3295,7 +3713,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
         try {
-            const toast = fixture.browser.__fleetHost!.toast
+            const toast = fixtureHost(fixture.browser).toast
 
             // Act
             toast.Show({ title: "Saved", body: "Detail" })
@@ -3314,7 +3732,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
             const command = await waitForFixtureElement(fixture.browser, '[data-key="host-command-open"]')
 
             // Act
-            fixture.browser.__fleetHost!.toast.Show({ title: "Saved" })
+            fixtureHost(fixture.browser).toast.Show({ title: "Saved" })
 
             // Assert
             expect(fixture.browser.document.querySelector('[data-key="host-command-open"]')).toBe(command)
@@ -3339,7 +3757,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
                 '[data-key="fleet-sort-link"]',
             )) as HTMLButtonElement
             const before = toggle.textContent
-            fixture.browser.__fleetHost!.toast.Show({ title: "Saved" })
+            fixtureHost(fixture.browser).toast.Show({ title: "Saved" })
 
             // Act
             toggle.click()
@@ -3350,6 +3768,90 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         } finally {
             fixture.close()
         }
+    })
+})
+
+describe("OpenCode TUI host bundle build script", () => {
+    it("removes its staging directory and throws when the host build fails", async () => {
+        // Arrange
+        const { buildBundle } = await import("./fixtures/opencode-host/build.mjs")
+        let stagingDir = ""
+
+        // Act
+        const building = buildBundle("/workspace", {
+            build: (config) => {
+                stagingDir = dirname(config.entrypoints[0])
+                return Promise.resolve({ success: false, logs: ["synthetic build failure"], outputs: [] })
+            },
+        })
+
+        // Assert
+        await expect(building).rejects.toThrow("host bundle build failed")
+        expect(stagingDir).not.toBe("")
+        expect(existsSync(stagingDir)).toBe(false)
+    })
+
+    it("removes its staging directory and throws when the build returns no JavaScript output", async () => {
+        // Arrange
+        const { buildBundle } = await import("./fixtures/opencode-host/build.mjs")
+        let stagingDir = ""
+
+        // Act
+        const building = buildBundle("/workspace", {
+            build: (config) => {
+                stagingDir = dirname(config.entrypoints[0])
+                return Promise.resolve({ success: true, logs: [], outputs: [] })
+            },
+        })
+
+        // Assert
+        await expect(building).rejects.toThrow("host bundle build produced no JavaScript output")
+        expect(stagingDir).not.toBe("")
+        expect(existsSync(stagingDir)).toBe(false)
+    })
+
+    it("exits nonzero from the build script CLI after reporting the usage error", () => {
+        // Arrange
+        const bunBinary = join(process.cwd(), "node_modules/bun/bin/bun.exe")
+
+        // Act
+        const result = spawnSync(bunBinary, ["test/e2e/fixtures/opencode-host/build.mjs"], {
+            cwd: process.cwd(),
+            env: { ...process.env, OPENCODE_SRC: "" },
+            encoding: "utf8",
+        })
+
+        // Assert
+        expect(result.status).toBe(1)
+        expect(result.stderr).toContain("usage:")
+        expect(result.error).toBeUndefined()
+    }, 20_000)
+})
+
+describe("installed OpenCode TUI host dependency (dependency contract tests)", () => {
+    it("exports the real host providers and resolves slot claims through the installed package", () => {
+        // Arrange
+        const bunBinary = join(process.cwd(), "node_modules/bun/bin/bun.exe")
+        const probe = [
+            'import { Keymap, PanelHost, PluginSlotProvider, Slot, createPluginContext, resolveConfig, resolveSlots } from "opencode-tui-host";',
+            "const render = () => null;",
+            'const claim = { key: "oc-fleet.tui/board", plugin: "oc-fleet.tui", placement: { kind: "append", target: "session.panel" }, render };',
+            'const resolved = resolveSlots({ paths: new Set(["session.panel"]), claims: [claim] });',
+            'console.log(JSON.stringify({ exports: [Keymap, PanelHost, PluginSlotProvider, Slot, createPluginContext, resolveConfig].map((value) => typeof value), append: resolved.slotted.get("session.panel")?.append.map((item) => item.key), suppressed: resolved.suppressed.length, degraded: resolved.degraded.length }));',
+        ].join("\n")
+
+        // Act
+        const result = spawnSync(bunBinary, ["-e", probe], { cwd: process.cwd(), encoding: "utf8" })
+
+        // Assert
+        expect(result.status).toBe(0)
+        expect(result.stderr).toBe("")
+        expect(JSON.parse(result.stdout) as unknown).toEqual({
+            exports: ["object", "function", "function", "function", "function", "function"],
+            append: ["oc-fleet.tui/board"],
+            suppressed: 0,
+            degraded: 0,
+        })
     })
 })
 
@@ -3553,7 +4055,7 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
         // Act
         await host.wheelKey(key, 120)
         const log =
-            await host.evaluate<Array<{ type: string; x: number; y: number; deltaX?: number; deltaY?: number }>>(
+            await host.evaluate<{ type: string; x: number; y: number; deltaX?: number; deltaY?: number }[]>(
                 "__fakeMouseLog",
             )
 
@@ -3591,7 +4093,7 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
 
         // Act
         await host.pressKeyboard(key)
-        const log = await host.evaluate<Array<{ type: string; key: string; vk: number }>>("__fakeKeyLog")
+        const log = await host.evaluate<{ type: string; key: string; vk: number }[]>("__fakeKeyLog")
 
         // Assert
         expect(log.slice(-2)).toEqual([
@@ -3683,10 +4185,10 @@ describe("Desktop GUI browser screenshot failure contract", () => {
 describe("CSS viewport override collaboration (recording CDP send)", () => {
     it("sends one non-mobile device metrics override for a requested viewport", async () => {
         // Arrange
-        const calls: Array<{ method: string; params: Record<string, unknown> }> = []
-        const send = async (method: string, params: Record<string, unknown> = {}) => {
+        const calls: { method: string; params: Record<string, unknown> }[] = []
+        const send = (method: string, params: Record<string, unknown> = {}) => {
             calls.push({ method, params })
-            return {}
+            return Promise.resolve({})
         }
 
         // Act
@@ -3703,10 +4205,10 @@ describe("CSS viewport override collaboration (recording CDP send)", () => {
 
     it("sends no CDP command when no viewport is requested", async () => {
         // Arrange
-        const calls: Array<{ method: string; params: Record<string, unknown> }> = []
-        const send = async (method: string, params: Record<string, unknown> = {}) => {
+        const calls: { method: string; params: Record<string, unknown> }[] = []
+        const send = (method: string, params: Record<string, unknown> = {}) => {
             calls.push({ method, params })
-            return {}
+            return Promise.resolve({})
         }
 
         // Act
@@ -3777,9 +4279,9 @@ describe("Desktop GUI browser adapter failure classes", () => {
                 channel: process.env[UI_ISOLATION_CHANNEL_ENV],
                 run: process.env[UI_ISOLATION_RUN_ENV],
             }
-            delete process.env[UI_ISOLATION_ENV]
-            delete process.env[UI_ISOLATION_CHANNEL_ENV]
-            delete process.env[UI_ISOLATION_RUN_ENV]
+            Reflect.deleteProperty(process.env, UI_ISOLATION_ENV)
+            Reflect.deleteProperty(process.env, UI_ISOLATION_CHANNEL_ENV)
+            Reflect.deleteProperty(process.env, UI_ISOLATION_RUN_ENV)
             let resolved = false
 
             try {
@@ -3802,7 +4304,7 @@ describe("Desktop GUI browser adapter failure classes", () => {
                     [UI_ISOLATION_CHANNEL_ENV, previous.channel],
                     [UI_ISOLATION_RUN_ENV, previous.run],
                 ] as const) {
-                    if (value === undefined) delete process.env[name]
+                    if (value === undefined) Reflect.deleteProperty(process.env, name)
                     else process.env[name] = value
                 }
             }

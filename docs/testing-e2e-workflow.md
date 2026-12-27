@@ -25,7 +25,10 @@ without mocking unowned host APIs.
 - Desktop GUI workflows start a fresh loopback fixture server and workflow port
   per scenario. The fixture query string selects the layout: `?mode=side`
   (default, routed session with a shell tab), `?mode=popup` (narrow, no session
-  tab), and `?mode=no-session`. Workflow tests exercise the side panel and
+  tab), `?mode=no-shell-tab` (wide, no session tab; opening the board uses the
+  forced popup), `?mode=no-session`, and `?mode=error`. Removed or unknown modes
+  fail closed.
+  Workflow tests exercise the side panel, popup, and wide no-shell-tab forced
   popup paths; interaction tests cover no-session.
 - TUI workflows launch the real OpenTUI/Solid host fixture in a new PTY per
   scenario with a temporary `TUI_HOST_STATE_PATH` snapshot, which selects the
@@ -59,6 +62,8 @@ without mocking unowned host APIs.
 - switches side panel and popup with the view control with fixture state unchanged;
 - opens the board popup in the popup/narrow-popup layout and checks the disabled
   `Popup only` control, card order, and unchanged state;
+- opens the board in the wide no-shell-tab layout and checks the forced popup,
+  disabled `Popup only` control, card order, and unchanged state;
 - opens the project rules panel and checks the `R-0001` row and query arguments.
 
 `plugin/test/e2e/tui-workflow.test.tsx` (real PTY, macOS and Linux):
