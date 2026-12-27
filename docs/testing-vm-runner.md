@@ -396,8 +396,10 @@ dialogs; the selected entry is a route proxy, not a URL. Popup cases read the
 selected route before opening and after closing, scope the action and Fleet
 board title to a `role=dialog` ancestor chain (including a self-titled dialog),
 reject an unselected route title inside the dialog, and log
-`popup_route=hidden` when no route title is present in the dialog. Route and
-dialog observations come from Drive `ui.snapshot` and focusability from
+`popup_route=hidden` when no route title is present in the dialog. The narrow
+popup route is read at the wide `Tabs` checkpoints before resizing and after
+restoring the wide layout because the narrow titlebar does not expose a selected
+tab entry. Route and dialog observations come from Drive `ui.snapshot` and focusability from
 `ui.state` (`UiElement.Focusable`); expected constants are never logged. It
 records exact read values for all five current cases:
 

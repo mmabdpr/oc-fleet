@@ -535,6 +535,11 @@ public sealed class InstalledPanelCheckTests
                 }
             }
 
+            if (_width <= 760)
+            {
+                _ = nodes.RemoveAll(node => node.Role == "tab" && node.Parent is null);
+            }
+
             return new UiSnapshot(nodes);
         }
 

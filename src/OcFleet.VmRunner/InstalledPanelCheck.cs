@@ -969,10 +969,10 @@ internal sealed class InstalledPanelCheck(
             node => node.Role == "button" && LabelIs(node, "Popup"),
             "Popup action",
             out _);
+        string narrowRouteBefore = WaitForRoute(drive, tabsLayout, sessionTitle, "narrow-popup route before");
         drive.Resize(NarrowWidth, NarrowHeight);
         waiter.Sleep(TimeSpan.FromSeconds(2));
         Capture(drive, evidenceRoot, "10-narrow.png", NarrowWidth, NarrowHeight, log);
-        string narrowRouteBefore = WaitForRoute(drive, tabsLayout, sessionTitle, "narrow-popup route before");
         RunCommand(drive, log, "Fleet: Toggle panel");
         PopupObservation narrowPopup = WaitForPopupScope(drive, "narrow-popup", "Popup only");
         string narrowViewport = Capture(drive, evidenceRoot, "11-narrow-popup.png", NarrowWidth, NarrowHeight, log);
@@ -985,6 +985,9 @@ internal sealed class InstalledPanelCheck(
             expectedFocusable: false);
         drive.Press("Escape");
         WaitForNodeGone(drive, node => node.Role == "dialog", "popup dialog", out _);
+        waiter.Sleep(TimeSpan.FromSeconds(1));
+        drive.Resize(WideWidth, WideHeight);
+        waiter.Sleep(TimeSpan.FromSeconds(2));
         string narrowRouteAfter = WaitForRoute(drive, tabsLayout, sessionTitle, "narrow-popup route after");
         LogObserved(
             log,
@@ -999,9 +1002,6 @@ internal sealed class InstalledPanelCheck(
             narrowPopupObservation.Focusable,
             narrowPopupObservation.SurfaceSlug,
             narrowViewport);
-        waiter.Sleep(TimeSpan.FromSeconds(1));
-        drive.Resize(WideWidth, WideHeight);
-        waiter.Sleep(TimeSpan.FromSeconds(2));
         ResetToSidePanel(drive, log, tabsLayout, sessionTitle);
         OpenSettings(drive);
         ClickLayout(drive, "Sidebar");
