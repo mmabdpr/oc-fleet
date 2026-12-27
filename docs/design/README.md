@@ -7,11 +7,28 @@ open-source design tool described in the
 its 1× PNG previews are the versioned design artifact that product UI changes
 derive from.
 
-The design uses synthetic workspace, task, rule, and glossary content only. It
-covers the current supported layouts: the Tabs/Sidebar side panel, the popup,
-and the narrow popup. It does not change product UI, tests, runtime, or visual
-baselines. Implementation work waits for design approval, and reverting the
-design artifact has no runtime effect.
+The OpenPencil design sheets use synthetic workspace, task, rule, and glossary
+content only. They cover the current supported layouts: the Tabs/Sidebar side
+panel, the popup, and the narrow popup. They do not change product UI, tests,
+runtime, or visual baselines. Implementation work waits for design approval, and
+reverting the design artifact has no runtime effect.
+
+## Reference mockups
+
+Three mockups supplied by the user are tracked here verbatim as reference-only
+design artifacts:
+
+- `docs/design/fleet-panel-mockup.html` — GUI panel layout reference.
+- `docs/design/fleet-tui-mockup.html` — terminal UI layout reference.
+- `docs/design/fleet-tui-mockup.mjs` — interactive terminal UI reference script.
+
+These files are illustrative inputs to design discussion only. They are not
+runtime code, build inputs, public product documentation, or an approved
+implementation contract, and the OpenPencil sheets in this directory remain the
+versioned design artifact. Never import, execute, or open the mockups as part of
+the product, build, or test suites. Their illustrative board identifiers and
+sample content stay confined to those files and are not project data or
+terminology to copy into product code, tests, or public docs.
 
 ## Files and export frames
 
