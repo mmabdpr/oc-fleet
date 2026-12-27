@@ -315,7 +315,8 @@ bash scripts/oc-fleet-vm.sh exec -- sh -c 'for tool in dbus-run-session git node
 ```
 
 The probe expects `ID=ubuntu`, `VERSION_ID="26.04"`, `arm64`, and all five
-commands on `PATH`. If `dbus-run-session` is missing, install only the
+commands on `PATH`. A wrong distribution or release fails with the expected and
+observed `ID`/`VERSION_ID`. If `dbus-run-session` is missing, install only the
 distribution package that provides it in the selected VM through guarded root
 exec. Keep the local UUID binding in `.fleet/vm-targets.json`; never add a
 target override.
@@ -438,7 +439,7 @@ and screenshots to `artifacts/installed-panel`, which the runner collects into
 `artifacts/ui-vm/<run-id>/artifacts/installed-panel`. Review the screenshots
 and observed lines before accepting the run; a screenshot or input alone is not
 proof. The harness fails closed and writes `failure=` evidence when attestation
-fails, the guest is not Ubuntu arm64, package/version/launcher or tools are
+fails, the guest is not Ubuntu 26.04 arm64, package/version/launcher or tools are
 missing or mismatched, the server or Drive endpoint does not become ready or
 fails its handshake, required UI nodes or observations are missing, scroll or
 task-overlay checks fail, `fleet_init` does not create the board, the installed
@@ -464,7 +465,11 @@ the run; `teardown=owned-service-stopped` is emitted only after every launched
 session is proven stopped. A failed teardown retains only that temporary
 profile for diagnosis and still writes `run.log` with any primary failure and
 `cleanup_error=` lines; a successful teardown removes only that temporary
-profile. The selected VM profile and installed package are left untouched. No
+profile. File operation failures in profile, UI, or evidence work are converted
+to a failed run so cleanup still runs and the primary failure is retained; a
+failed temporary directory removal is recorded as `cleanup_error=remove-temp`.
+If failure evidence itself cannot be written, the run fails without reporting
+success. The selected VM profile and installed package are left untouched. No
 user config, session, or database outside the disposable guest profile is read
 or modified, and layouts are selected through the Desktop Settings UI, never by
 editing config or database files.

@@ -1442,11 +1442,14 @@ public sealed class InstalledPanelCheckTests
         new Dictionary<string, FailureCase>(StringComparer.Ordinal)
         {
             ["wrong-os"] = new(
-                "installed-panel requires the selected Ubuntu guest",
+                "installed-panel requires Ubuntu 26.04 guest, found ID='debian', VERSION_ID='12'",
                 fixture => fixture.OsRelease = ProcessText("ID=debian\nVERSION_ID=\"12\"\n")),
             ["missing-version"] = new(
-                "installed-panel requires the selected Ubuntu guest",
+                "installed-panel requires Ubuntu 26.04 guest, found ID='ubuntu', VERSION_ID=''",
                 fixture => fixture.OsRelease = ProcessText("ID=ubuntu\n")),
+            ["wrong-version"] = new(
+                "installed-panel requires Ubuntu 26.04 guest, found ID='ubuntu', VERSION_ID='24.04'",
+                fixture => fixture.OsRelease = ProcessText("ID=ubuntu\nVERSION_ID=\"24.04\"\n")),
             ["arch-read-failed"] = new(
                 "read guest architecture failed with exit 2: boom",
                 fixture => fixture.Architecture = Exit(2, string.Empty, "boom")),
@@ -2224,6 +2227,111 @@ public sealed class InstalledPanelCheckTests
         Assert.True(File.Exists(Path.Combine(evidence, "run.log")));
     }
 
+    [Fact]
+    public void RunStopsOwnedSessionsAndWritesFailureEvidenceWhenScreenshotCannotBeWritten()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+        _ = Directory.CreateDirectory(evidence);
+        _ = Directory.CreateDirectory(Path.Combine(evidence, "00-plugin-consent.png"));
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith("installed-panel file operation failed: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains("00-plugin-consent.png", error.Message, StringComparison.Ordinal);
+        Assert.True(fixture.Drive.Disposed);
+        Assert.Equal(2, fixture.Handles.Count);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        Assert.Equal([4242, 4243], fixture.SignaledPids.Distinct().OrderBy(pid => pid));
+        Assert.NotNull(fixture.LastTempRoot);
+        Assert.False(Directory.Exists(fixture.LastTempRoot));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains($"failure={error.Message}\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("cleanup_error=", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("screenshot=00-plugin-consent.png", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("verified installed Desktop panel", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(evidence, "app.log")));
+        Assert.True(File.Exists(Path.Combine(evidence, "server.log")));
+        Assert.True(File.Exists(Path.Combine(evidence, "opencode.log")));
+        Assert.Empty(Directory.GetDirectories(fixture.Workspace.Root, "installed-panel-*"));
+    }
+
+    [Fact]
+    public void RunFailsWithoutReportingSuccessWhenRunLogCannotBeWritten()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+        _ = Directory.CreateDirectory(evidence);
+        _ = Directory.CreateDirectory(Path.Combine(evidence, "run.log"));
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith("write failure evidence failed: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains("run.log", error.Message, StringComparison.Ordinal);
+        Assert.True(fixture.Drive.Disposed);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        Assert.NotNull(fixture.LastTempRoot);
+        Assert.False(Directory.Exists(fixture.LastTempRoot));
+        Assert.DoesNotContain("verified installed Desktop panel", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunRetainsPrimaryFailureWhenScreenshotAndRunLogCannotBeWritten()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+        _ = Directory.CreateDirectory(evidence);
+        _ = Directory.CreateDirectory(Path.Combine(evidence, "00-plugin-consent.png"));
+        _ = Directory.CreateDirectory(Path.Combine(evidence, "run.log"));
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith("installed-panel file operation failed: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains("00-plugin-consent.png", error.Message, StringComparison.Ordinal);
+        Assert.Contains("; write failure evidence failed: ", error.Message, StringComparison.Ordinal);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        Assert.NotNull(fixture.LastTempRoot);
+        Assert.False(Directory.Exists(fixture.LastTempRoot));
+        Assert.DoesNotContain("verified installed Desktop panel", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenEvidenceDirectoryCannotBeCreated()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+        File.WriteAllText(evidence, "not a directory");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith("installed-panel file operation failed: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains("; write failure evidence failed: ", error.Message, StringComparison.Ordinal);
+        Assert.Equal("installed-panel", fixture.Guard.Surface);
+        Assert.Empty(fixture.Handles);
+        Assert.Equal(0, fixture.Drive.HandshakeCount);
+        Assert.True(File.Exists(evidence));
+        Assert.Empty(Directory.GetDirectories(fixture.Workspace.Root, "installed-panel-*"));
+    }
+
     [Theory]
     [InlineData("installed-panel is not isolated")]
     [InlineData(null)]
@@ -2657,10 +2765,12 @@ public sealed class InstalledPanelCheckTests
         Assert.Equal("installed engine rejected seeded tasks: {\"error\":\"bad task\"}", error.Message);
         Assert.NotNull(fixture.LastTempRoot);
         Assert.True(Directory.Exists(fixture.LastTempRoot));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
         Assert.Contains(
             "failure=installed engine rejected seeded tasks: {\"error\":\"bad task\"}\n",
-            File.ReadAllText(Path.Combine(evidence, "run.log")),
+            runLog,
             StringComparison.Ordinal);
+        Assert.Contains("cleanup_error=remove-temp: ", runLog, StringComparison.Ordinal);
     }
 
     [Fact]

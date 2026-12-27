@@ -411,6 +411,7 @@ internal sealed class InstalledPanelCheck(
 {
     internal const string Surface = "installed-panel";
     internal const string ExpectedVersion = "2.6.1";
+    private const string ExpectedOsVersion = "26.04";
     private const string LauncherPath = "/usr/bin/opencode";
     private const string CliPath = "/usr/share/opencode/opencode-cli";
     private const string ExpectedArchitecture = "arm64";
@@ -523,10 +524,8 @@ internal sealed class InstalledPanelCheck(
         RequireAttestation();
         GuestProbe probe = ProbeGuest();
         string evidenceRoot = Path.GetFullPath(evidenceDirectory);
-        _ = Directory.CreateDirectory(evidenceRoot);
         string parent = Path.GetDirectoryName(Path.GetFullPath(repoRoot))!;
         string tempRoot = Path.Combine(parent, $"installed-panel-{Guid.NewGuid():N}");
-        _ = Directory.CreateDirectory(tempRoot);
         var log = new List<string>
         {
             $"guest_os={probe.OsId} {probe.OsVersion}",
@@ -541,6 +540,8 @@ internal sealed class InstalledPanelCheck(
         VmRunnerException? failure = null;
         try
         {
+            _ = Directory.CreateDirectory(evidenceRoot);
+            _ = Directory.CreateDirectory(tempRoot);
             profile = CreateProfile(Path.Combine(tempRoot, "profile"));
             InstallPlugin(profile, buildStamp, log);
             log.Add("plugin_install=ok");
@@ -549,6 +550,11 @@ internal sealed class InstalledPanelCheck(
         catch (VmRunnerException exception)
         {
             failure = exception;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            failure = new InstalledPanelException(
+                $"installed-panel file operation failed: {exception.Message}");
         }
 
         var cleanupFailures = new List<string>();
@@ -562,7 +568,7 @@ internal sealed class InstalledPanelCheck(
 
         if (profile is null || teardownSucceeded)
         {
-            DeleteDirectory(tempRoot);
+            DeleteDirectory(tempRoot, cleanupFailures, log);
         }
 
         return FinishRun(evidenceRoot, failure, cleanupFailures, log);
@@ -584,11 +590,25 @@ internal sealed class InstalledPanelCheck(
         if (finalFailure is not null)
         {
             log.Add($"failure={finalFailure.Message}");
+        }
+
+        try
+        {
             WriteEvidence(evidenceRoot, log);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new InstalledPanelException(
+                finalFailure is null
+                    ? $"write failure evidence failed: {error.Message}"
+                    : $"{finalFailure.Message}; write failure evidence failed: {error.Message}");
+        }
+
+        if (finalFailure is not null)
+        {
             throw finalFailure;
         }
 
-        WriteEvidence(evidenceRoot, log);
         output.WriteLine($"installed-panel: verified installed Desktop panel; evidence is in {evidenceRoot}");
         return 0;
     }
@@ -609,7 +629,7 @@ internal sealed class InstalledPanelCheck(
         }
         catch (VmRunnerException error)
         {
-            RecordCleanupFailure(cleanupFailures, log, "dispose-drive", error);
+            RecordCleanupFailure(cleanupFailures, log, "dispose-drive", error.Message);
         }
     }
 
@@ -625,7 +645,7 @@ internal sealed class InstalledPanelCheck(
         }
         catch (VmRunnerException error)
         {
-            RecordCleanupFailure(cleanupFailures, log, "collect-logs", error);
+            RecordCleanupFailure(cleanupFailures, log, "collect-logs", error.Message);
         }
     }
 
@@ -642,7 +662,7 @@ internal sealed class InstalledPanelCheck(
         }
         catch (VmRunnerException error)
         {
-            RecordCleanupFailure(cleanupFailures, log, "teardown", error);
+            RecordCleanupFailure(cleanupFailures, log, "teardown", error.Message);
             return false;
         }
     }
@@ -651,10 +671,10 @@ internal sealed class InstalledPanelCheck(
         List<string> cleanupFailures,
         List<string> log,
         string stage,
-        VmRunnerException error)
+        string message)
     {
-        cleanupFailures.Add($"{stage}: {error.Message}");
-        log.Add($"cleanup_error={stage}: {error.Message}");
+        cleanupFailures.Add($"{stage}: {message}");
+        log.Add($"cleanup_error={stage}: {message}");
     }
 
     private void RequireAttestation()
@@ -673,9 +693,11 @@ internal sealed class InstalledPanelCheck(
             "read guest operating system");
         string osId = Field(os.StdOut, "ID=");
         string osVersion = Field(os.StdOut, "VERSION_ID=");
-        if (osId != "ubuntu" || osVersion.Length == 0)
+        if (osId != "ubuntu" || osVersion != ExpectedOsVersion)
         {
-            throw new InstalledPanelException("installed-panel requires the selected Ubuntu guest");
+            throw new InstalledPanelException(
+                $"installed-panel requires Ubuntu {ExpectedOsVersion} guest, "
+                + $"found ID='{osId}', VERSION_ID='{osVersion}'");
         }
 
         ProcessResult architecture = Require(
@@ -2208,7 +2230,10 @@ internal sealed class InstalledPanelCheck(
         log.Add($"log={name}");
     }
 
-    private static void DeleteDirectory(string path)
+    private static void DeleteDirectory(
+        string path,
+        List<string> cleanupFailures,
+        List<string> log)
     {
         try
         {
@@ -2219,7 +2244,7 @@ internal sealed class InstalledPanelCheck(
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            // Temporary profile cleanup is best effort; evidence is already copied.
+            RecordCleanupFailure(cleanupFailures, log, "remove-temp", error.Message);
         }
     }
 
