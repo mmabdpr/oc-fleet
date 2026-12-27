@@ -101,9 +101,10 @@ internal sealed class BoardMeasure(
                 throw new BoardException($"framework-dependent native host was not produced at {app}");
             }
 
-            StartupMeasurement startup = MeasureStartup(app, root, tempRoot, startupRuns);
-            ScenarioMeasurement idle = MeasureScenario(app, root, tempRoot, 3000, "idle");
-            ScenarioMeasurement active = MeasureScenario(app, root, tempRoot, 1000, "active");
+            ReadyExpectation expectation = ReadyExpectation.DefaultPayloadForRoot(root);
+            StartupMeasurement startup = MeasureStartup(app, root, tempRoot, startupRuns, expectation);
+            ScenarioMeasurement idle = MeasureScenario(app, root, tempRoot, 3000, "idle", expectation);
+            ScenarioMeasurement active = MeasureScenario(app, root, tempRoot, 1000, "active", expectation);
             DirectoryFootprint frameworkFootprint = SummarizeDirectory(frameworkDirectory);
             DirectoryFootprint selfContainedFootprint = SummarizeDirectory(selfContainedDirectory);
             var report = new MeasureReport(
@@ -185,7 +186,12 @@ internal sealed class BoardMeasure(
             label: "publish board app");
     }
 
-    private StartupMeasurement MeasureStartup(string app, string root, string tempRoot, int runs)
+    private StartupMeasurement MeasureStartup(
+        string app,
+        string root,
+        string tempRoot,
+        int runs,
+        ReadyExpectation expectation)
     {
         var samples = new List<double>();
         for (var index = 0; index < runs; index++)
@@ -196,7 +202,7 @@ internal sealed class BoardMeasure(
                 app,
                 ["--root", root, "--ready-file", readyFile, "--exit-after-ms", "1000"],
                 repoRoot);
-            _ = launcher.WaitForReady(handle, readyFile, ReadyExpectation.DefaultPayload);
+            _ = launcher.WaitForReady(handle, readyFile, expectation);
             var elapsed = (launcher.Now - startedAt).TotalMilliseconds;
             BoardAppLauncher.WaitForExit(handle, 20_000, "startup sample");
             samples.Add(Math.Round(elapsed, 1));
@@ -211,7 +217,13 @@ internal sealed class BoardMeasure(
             Math.Round(sorted[^1], 1));
     }
 
-    private ScenarioMeasurement MeasureScenario(string app, string root, string tempRoot, int refreshMs, string name)
+    private ScenarioMeasurement MeasureScenario(
+        string app,
+        string root,
+        string tempRoot,
+        int refreshMs,
+        string name,
+        ReadyExpectation expectation)
     {
         var readyFile = Path.Combine(tempRoot, $"{name}-ready.json");
         DateTimeOffset startedAt = launcher.Now;
@@ -228,7 +240,7 @@ internal sealed class BoardMeasure(
                 refreshMs.ToString(CultureInfo.InvariantCulture),
             ],
             repoRoot);
-        _ = launcher.WaitForReady(handle, readyFile, ReadyExpectation.DefaultPayload);
+        _ = launcher.WaitForReady(handle, readyFile, expectation);
         var readyAtMs = Math.Round((launcher.Now - startedAt).TotalMilliseconds, 1);
         launcher.Sleep(700);
         var samples = new List<ProcessSample>();

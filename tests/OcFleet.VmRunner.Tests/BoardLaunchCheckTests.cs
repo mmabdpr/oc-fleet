@@ -17,15 +17,18 @@ public sealed class BoardLaunchCheckTests
         public StringWriter Output { get; } = new();
         public List<string> Launches { get; } = [];
         public List<string> SeedRoots { get; } = [];
+        public List<(string Stage, string Board, int Columns, int Cards, string? Error)> RefreshObservations { get; } = [];
         public bool SeedRow { get; set; } = true;
         public bool SameScreenshot { get; set; }
         public bool RecreateDatabase { get; set; }
         public bool MutateReadyDuringSleep { get; set; }
         public bool WriteValidReady { get; set; } = true;
+        public string? RefreshBoardOverride { get; set; }
         public DateTimeOffset ReadyAt { get; set; } = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         private FakeProcessHandle? _refreshHandle;
         private string? _refreshReady;
         private string? _refreshRoot;
+        private string? _refreshBoard;
         private int _refreshStage;
 
         public LaunchFixture()
@@ -83,6 +86,7 @@ public sealed class BoardLaunchCheckTests
             var screenshot = screenshotIndex >= 0 ? args[screenshotIndex + 1] : null;
             var rootIndex = args.IndexOf("--root");
             var root = args[rootIndex + 1];
+            var board = BoardFromRoot(root);
             Launches.Add(string.Join(' ', args));
             var detail = args.Contains("--detail");
             var refresh = args.Contains("--refresh-ms");
@@ -102,8 +106,9 @@ public sealed class BoardLaunchCheckTests
                 _refreshHandle = new FakeProcessHandle { Id = 77 };
                 _refreshReady = ready;
                 _refreshRoot = root;
+                _refreshBoard = RefreshBoardOverride ?? board;
                 _refreshStage = 0;
-                File.WriteAllBytes(ready, ReadyJson(10, null, ReadyAt));
+                WriteRefreshReady("initial", 10, null, ReadyAt);
                 return _refreshHandle;
             }
 
@@ -111,11 +116,11 @@ public sealed class BoardLaunchCheckTests
             {
                 if (detail)
                 {
-                    File.WriteAllBytes(ready, ReadyJson(1, null, ReadyAt, detail: true));
+                    File.WriteAllBytes(ready, ReadyJson(board, 1, null, ReadyAt, detail: true));
                 }
                 else
                 {
-                    File.WriteAllBytes(ready, ReadyJson(10, null, ReadyAt));
+                    File.WriteAllBytes(ready, ReadyJson(board, 10, null, ReadyAt));
                 }
             }
 
@@ -146,7 +151,7 @@ public sealed class BoardLaunchCheckTests
             }
 
             _refreshStage = 1;
-            File.WriteAllBytes(_refreshReady, ReadyJson(10, null, ReadyAt.AddSeconds(1)));
+            File.WriteAllBytes(_refreshReady, ReadyJson(_refreshBoard!, 10, null, ReadyAt.AddSeconds(1)));
             return true;
         }
 
@@ -164,9 +169,7 @@ public sealed class BoardLaunchCheckTests
                     count = (long)(command.ExecuteScalar() ?? 0L);
                 }
 
-                File.WriteAllBytes(
-                    _refreshReady!,
-                    ReadyJson(count == 1 ? 9 : 10, null, ReadyAt.AddSeconds(1)));
+                WriteRefreshReady("refreshed", count == 1 ? 9 : 10, null, ReadyAt.AddSeconds(1));
             }
             else
             {
@@ -176,17 +179,24 @@ public sealed class BoardLaunchCheckTests
                     File.WriteAllText(database, "recreated");
                 }
 
-                File.WriteAllBytes(
-                    _refreshReady!,
-                    ReadyJson(9, "board read failed: no fleet board", ReadyAt.AddSeconds(2), errorExpected: true));
+                WriteRefreshReady("missing", 9, "board read failed: no fleet board", ReadyAt.AddSeconds(2));
             }
         }
 
-        private static byte[] ReadyJson(int cards, string? error, DateTimeOffset readyAt, bool detail = false, bool errorExpected = false)
+        private void WriteRefreshReady(string stage, int cards, string? error, DateTimeOffset readyAt)
+        {
+            RefreshObservations.Add((stage, _refreshBoard!, 8, cards, error));
+            File.WriteAllBytes(_refreshReady!, ReadyJson(_refreshBoard!, cards, error, readyAt));
+        }
+
+        private static string BoardFromRoot(string root) =>
+            Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
+
+        private static byte[] ReadyJson(string board, int cards, string? error, DateTimeOffset readyAt, bool detail = false)
         {
             var payload = new Dictionary<string, object?>
             {
-                ["board"] = "oc-fleet-demo",
+                ["board"] = board,
                 ["columns"] = 8,
                 ["cards"] = cards,
                 ["filter"] = detail ? "example-task-05" : null,
@@ -197,7 +207,6 @@ public sealed class BoardLaunchCheckTests
                 ["readyAt"] = readyAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
                 ["screenshot"] = "board.png",
             };
-            _ = errorExpected;
             return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
         }
 
@@ -223,12 +232,42 @@ public sealed class BoardLaunchCheckTests
         // Assert
         Assert.Equal(0, exit);
         Assert.Equal(3, fixture.Launches.Count);
-        Assert.Equal(2, fixture.SeedRoots.Count);
+        Assert.Equal(["oc-fleet-demo", "refresh-root"], fixture.SeedRoots.Select(Path.GetFileName));
+        Assert.Contains($"--root {fixture.SeedRoots[0]}", fixture.Launches[0], StringComparison.Ordinal);
+        Assert.Contains($"--root {fixture.SeedRoots[0]}", fixture.Launches[1], StringComparison.Ordinal);
+        Assert.Contains($"--root {fixture.SeedRoots[1]}", fixture.Launches[2], StringComparison.Ordinal);
+        Assert.Equal(["initial", "refreshed", "missing"], fixture.RefreshObservations.Select(observation => observation.Stage));
+        Assert.Equal([8, 8, 8], fixture.RefreshObservations.Select(observation => observation.Columns));
+        Assert.Equal([10, 9, 9], fixture.RefreshObservations.Select(observation => observation.Cards));
+        Assert.Equal(
+            ["refresh-root", "refresh-root", "refresh-root"],
+            fixture.RefreshObservations.Select(observation => observation.Board));
+        Assert.Null(fixture.RefreshObservations[0].Error);
+        Assert.Null(fixture.RefreshObservations[1].Error);
+        Assert.Contains(
+            "no fleet board",
+            fixture.RefreshObservations[2].Error ?? string.Empty,
+            StringComparison.Ordinal);
         Assert.Equal("board launch check evidence verified", fixture.Output.ToString().Trim());
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-detail.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "ready.json")));
         Assert.Equal("launch-check", fixture.Guard.Surface);
+    }
+
+    // Test kind: collaboration test through the fake native process port for strict board identity.
+    [Fact]
+    public void LaunchCheckRejectsWrongBoardIdentityInRefreshSmoke()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { RefreshBoardOverride = "oc-fleet-demo" };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("unexpected board", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test for idempotent evidence updates.

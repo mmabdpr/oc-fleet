@@ -74,11 +74,25 @@ internal sealed record ReadyExpectation(
     public static ReadyExpectation DetailPayload { get; } =
         new("oc-fleet-demo", 8, 1, "example-task-05", "example-task-05", true, null);
 
-    public static ReadyExpectation Refreshed(int cards) =>
-        new("oc-fleet-demo", 8, cards, null, null, true, null);
+    public static ReadyExpectation DefaultPayloadForRoot(string root)
+    {
+        ArgumentNullException.ThrowIfNull(root);
 
-    public static ReadyExpectation MissingBoard(int cards) =>
-        new("oc-fleet-demo", 8, cards, null, null, true, "no fleet board");
+        return DefaultPayload with { Board = BoardNameForRoot(root) };
+    }
+
+    public static string BoardNameForRoot(string root)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+
+        return Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
+    }
+
+    public static ReadyExpectation Refreshed(string board, int cards) =>
+        new(board, 8, cards, null, null, true, null);
+
+    public static ReadyExpectation MissingBoard(string board, int cards) =>
+        new(board, 8, cards, null, null, true, "no fleet board");
 }
 
 internal static class ReadyPayload

@@ -76,8 +76,10 @@ public sealed class BoardMeasureTests
             var args = request.Arguments.ToList();
             var readyIndex = args.IndexOf("--ready-file");
             var ready = args[readyIndex + 1];
+            var rootIndex = args.IndexOf("--root");
+            var board = Path.GetFileName(Path.TrimEndingDirectorySeparator(args[rootIndex + 1]));
             Clock.UtcNow = Clock.UtcNow.AddMilliseconds(100);
-            File.WriteAllBytes(ready, BoardTestData.ReadyJson());
+            File.WriteAllBytes(ready, BoardTestData.ReadyJson(payload => payload["board"] = board));
             return new FakeProcessHandle { Id = 4242, WaitResult = !TimeoutProcess };
         }
     }

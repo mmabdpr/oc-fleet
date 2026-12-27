@@ -66,7 +66,7 @@ public sealed class BoardSharedTests
         });
 
         // Act
-        ReadyState state = ReadyPayload.Validate(bytes, ReadyExpectation.MissingBoard(9), "missing.json");
+        ReadyState state = ReadyPayload.Validate(bytes, ReadyExpectation.MissingBoard("oc-fleet-demo", 9), "missing.json");
 
         // Assert
         Assert.Equal(9, state.Cards);
@@ -119,14 +119,29 @@ public sealed class BoardSharedTests
 
     // Test kind: state-based unit test.
     [Fact]
+    public void ReadyExpectationDerivesBoardNameFromRootFinalSegment()
+    {
+        // Arrange
+        const string root = "/tmp/workspaces/refresh-root/";
+
+        // Act
+        ReadyExpectation payload = ReadyExpectation.DefaultPayloadForRoot(root);
+
+        // Assert
+        Assert.Equal("refresh-root", payload.Board);
+        Assert.Equal(ReadyExpectation.DefaultPayload with { Board = "refresh-root" }, payload);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
     public void ReadyExpectationRefreshedExposesDocumentedShape()
     {
         // Arrange
         // Act
-        var payload = ReadyExpectation.Refreshed(9);
+        var payload = ReadyExpectation.Refreshed("refresh-root", 9);
 
         // Assert
-        Assert.Equal(9, payload.Cards);
+        Assert.Equal(("refresh-root", 8, 9), (payload.Board, payload.Columns, payload.Cards));
     }
 
     // Test kind: state-based unit test.
@@ -135,9 +150,10 @@ public sealed class BoardSharedTests
     {
         // Arrange
         // Act
-        var payload = ReadyExpectation.MissingBoard(9);
+        var payload = ReadyExpectation.MissingBoard("refresh-root", 9);
 
         // Assert
+        Assert.Equal(("refresh-root", 8, 9), (payload.Board, payload.Columns, payload.Cards));
         Assert.Equal("no fleet board", payload.ErrorContains);
     }
 
@@ -195,7 +211,7 @@ public sealed class BoardSharedTests
         ReadyExpectation expectation = caseName switch
         {
             "missing-detail" or "detail-number" or "filter-wrong" or "filter-number" => ReadyExpectation.DetailPayload,
-            "error-expected-missing" or "error-expected-wrong" => ReadyExpectation.MissingBoard(10),
+            "error-expected-missing" or "error-expected-wrong" => ReadyExpectation.MissingBoard("oc-fleet-demo", 10),
             _ => ReadyExpectation.DefaultPayload,
         };
         var bytes = BoardTestData.ReadyJson(payload => ApplyInvalidReadyPayloadCase(payload, caseName));
