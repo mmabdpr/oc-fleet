@@ -103,6 +103,9 @@ public sealed class FleetConfig
     /// </summary>
     public string MutationGate { get; set; } = "off";
 
+    /// <summary>Active-entry declaration and shipped-entry proof gate settings.</summary>
+    public ActiveEntryConfig ActiveEntry { get; set; } = new();
+
     /// <summary>Public delivery-body gate settings (enabled by default).</summary>
     public DeliveryBodyConfig DeliveryBody { get; set; } = new();
 
@@ -160,6 +163,10 @@ public sealed class FleetConfig
             config.QuotaStatusKeys ??= new QuotaStatusKeys();
             config.ReviewModels ??= new ReviewModels();
             config.AgentModels ??= new AgentModels();
+            config.ActiveEntry ??= new ActiveEntryConfig();
+            config.ActiveEntry.RuntimePatterns ??= [.. ActiveEntryPolicy.DefaultRuntimePatterns];
+            config.ActiveEntry.ShippedPatterns ??= [.. ActiveEntryPolicy.DefaultShippedPatterns];
+            ActiveEntryPolicy.ValidateConfig(config.ActiveEntry);
             config.DeliveryBody ??= new DeliveryBodyConfig();
             config.DeliveryBody.PlaceholderPatterns ??= [];
             config.DeliveryBody.PathPatterns ??= [];

@@ -3609,14 +3609,20 @@ internal sealed class FleetBoardSource : IEngineBoardSource
             new DotnetMutationTestProcess(_processRunner),
             new MutationGateReportLines(Console.Error.WriteLine),
             _clock);
+        var activeEntryGate = new ActiveEntryGate(
+            new FleetBoardActiveEntrySource(board),
+            new GitActiveEntryDiffSource(_git, root, board.ResolveBaseRef),
+            _processRunner);
         var commands = new BoardCommandHandler(
-            new GlossaryAliasBoardWritePort(
-                new VisualEvidenceBoardWritePort(
-                    new MutationBoardWritePort(
-                        new FleetBoardWriteAdapter(board),
-                        mutationGate),
-                    new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))),
-                aliasGate));
+            new ActiveEntryBoardWritePort(
+                new GlossaryAliasBoardWritePort(
+                    new VisualEvidenceBoardWritePort(
+                        new MutationBoardWritePort(
+                            new FleetBoardWriteAdapter(board),
+                            mutationGate),
+                        new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))),
+                    aliasGate),
+                activeEntryGate));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
         var details = new BoardDetailQueryHandler(new FleetBoardDetailReadAdapter(board));
         return new FleetBoardAdapter(
@@ -3624,11 +3630,13 @@ internal sealed class FleetBoardSource : IEngineBoardSource
             queries,
             commands,
             new DeliveryCommandHandler(
-                new GlossaryAliasDeliveryPort(
-                    new VisualEvidenceDeliveryPort(
-                        board,
-                        new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))),
-                    aliasGate)),
+                new ActiveEntryDeliveryPort(
+                    new GlossaryAliasDeliveryPort(
+                        new VisualEvidenceDeliveryPort(
+                            board,
+                            new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))),
+                        aliasGate),
+                    activeEntryGate)),
             deliveryQueries,
             taskCommands,
             details);

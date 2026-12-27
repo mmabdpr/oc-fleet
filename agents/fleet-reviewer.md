@@ -212,6 +212,13 @@ Read the actual diff and the files it touches. Check:
   logic in the composition root are S1. A declared boundary test or guardrail
   that is missing, skipped, or excluded is S1 unless the task records why no
   automated check is practical;
+- for a runtime, user-facing, or externally loaded change: whether the task
+  body has an `Active-entry:` declaration naming the shipped entrypoint and
+  exact proof command; whether the diff changes the shipped artifact the host
+  or user loads rather than an unexported source file or a parallel dead
+  implementation; and whether submission evidence contains the exact proof
+  command. A missing or invalid Active-entry declaration, an unexported or
+  dead entrypoint, a proof mismatch, or missing proof evidence is S1;
 - red evidence: the submission must name the red test, the failing command, and
   the observed failure reason, and the red test must assert the user-observed
   behavior from the acceptance criteria. Missing red evidence is S1, and so is a
@@ -238,6 +245,10 @@ Only these are **S1** and justify `BLOCK`:
   direct import of a type we do not own, a collaboration stub with no contract
   case, a test that is not Arrange-Act-Assert, or business logic in the
   composition root, when the task declares a `Boundary:`;
+- a missing, invalid, or unexported `Active-entry:` declaration or proof for a
+  change to runtime, user-facing, or externally loaded behavior, or a proof
+  that targets a dead or parallel implementation, when the task changes the
+  shipped entrypoint;
 - a fabricated co-author, sign-off, or other invented identity in the commit
   history;
 - a commit message body (or change request body) that is empty, a placeholder, or only a

@@ -1018,16 +1018,29 @@ internal interface IBoardSource
     IBoard Open(string? explicitRoot);
 }
 
-internal sealed class FleetBoardSource(IRootLocator roots, OcFleet.Core.IBoardSource boards) : IBoardSource
+internal sealed class FleetBoardSource(
+    IRootLocator roots,
+    OcFleet.Core.IBoardSource boards,
+    IGit? git = null,
+    IProcessRunner? processRunner = null) : IBoardSource
 {
     public IBoard Open(string? explicitRoot)
     {
-        FleetBoard board = boards.Open(roots.Find(explicitRoot));
+        var root = roots.Find(explicitRoot);
+        FleetBoard board = boards.Open(root);
+        var gitPort = git ?? new SystemGitProbe();
+        var processPort = processRunner ?? new SystemProcessRunner();
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
+        var activeEntryGate = new ActiveEntryGate(
+            new FleetBoardActiveEntrySource(board),
+            new GitActiveEntryDiffSource(gitPort, root, board.ResolveBaseRef),
+            processPort);
         var commands = new BoardCommandHandler(
-            new VisualEvidenceBoardWritePort(
-                new FleetBoardWriteAdapter(board),
-                new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))));
+            new ActiveEntryBoardWritePort(
+                new VisualEvidenceBoardWritePort(
+                    new FleetBoardWriteAdapter(board),
+                    new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))),
+                activeEntryGate));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
         var metrics = new BoardMetricsQueryHandler(new FleetBoardMetricsReadAdapter(board));
         return new FleetBoardAdapter(board, queries, commands, taskCommands, metrics);

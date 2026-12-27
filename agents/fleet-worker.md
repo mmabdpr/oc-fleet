@@ -206,6 +206,16 @@ delegate, push, or ask the user.
   the declaration is missing for a task that adds or changes production code or
   tests around an unowned boundary, stop and report `BLOCKED`; do not invent a
   boundary. A task that touches no boundary needs no declaration.
+- For a runtime, user-facing, or externally loaded change, implement to the
+  task body's `Active-entry:` declaration: test the shipped entrypoint named
+  in `Entry:` rather than an unexported source file or a parallel dead
+  implementation, and run the exact proof command against that shipped
+  entrypoint in the task worktree. Include the exact proof command verbatim in
+  `fleet_submit` evidence; the Active-entry gate runs it again and Finish and
+  Deliver require recorded evidence. If the task changes runtime behavior and
+  lacks a valid `Active-entry:` declaration with a shipped entrypoint and exact
+  proof command, stop and report `BLOCKED` with evidence instead of submitting;
+  `Active-entry: not applicable` is rejected for runtime changes.
 - If this change fixes a bug, record the concrete prevention in your submit
   evidence: rule, linter, test, or gate. The orchestrator records it durably.
 - Add or update tests for the behavior you change. Never weaken an existing test

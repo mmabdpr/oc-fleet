@@ -46,6 +46,28 @@
   "agent_name": "fleet",
   "glossary_alias_check": "warn",
   "mutation_gate": "off",
+  "active_entry": {
+    "enabled": true,
+    "runtime_patterns": [
+      "^plugin/(?!test/|docs/).+\\.[A-Za-z0-9]+$",
+      "^plugin/(package\\.json|tsconfig\\.json)$",
+      "^(src|apps)/(?!.*(?:^|/)(?:test|tests)/).+\\.[A-Za-z0-9]+$",
+      "^(packages|functions|cmd|internal|pkg|lib)/",
+      "^main\\.go$",
+      "^(Cargo\\.toml|build\\.rs)$",
+      "^package\\.json$"
+    ],
+    "shipped_patterns": [
+      "^plugin/gui/",
+      "^dist/",
+      "^build/",
+      "^out/",
+      "^target/(debug|release)/",
+      "^bin/(debug|release)/",
+      "^(src|apps)/[^/]+/bin/(debug|release)/"
+    ],
+    "proof_timeout_seconds": 120
+  },
   "delivery_body": {
     "enabled": true,
     "placeholder_patterns": [],

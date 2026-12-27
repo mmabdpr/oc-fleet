@@ -253,7 +253,10 @@ policy, and the board remains the durable record if it is retired.
    task changes production code or tests around an unowned boundary in an
    external system, add the `Boundary:` declaration described below. When the
    task changes a read path, a write path, or persistence in an external system,
-   add the `CQRS:` declaration as well.
+   add the `CQRS:` declaration as well. When the task changes runtime,
+   user-facing, or externally loaded behavior, add the `Active-entry:`
+   declaration described below naming the shipped entrypoint and exact proof
+   command.
 2. **Claim** it. `fleet_claim_next` tries the ready queue, promotes an
    actionable backlog task when no ready task is claimable, atomically checks
    dependencies, the automatic capacity budget, retry limits, and file-touch
@@ -417,6 +420,35 @@ interface, trait, protocol, or module boundary counts as a port. See
 [`docs/BOUNDARY-PLAYBOOK.md`](docs/BOUNDARY-PLAYBOOK.md) for the four test
 kinds, ports and adapters, contract suites, a sample declaration, and worked
 reviews.
+
+## Active-entry declarations
+
+Work that changes runtime, user-facing, or externally loaded behavior must tie
+its tests and proof to the shipped entrypoint the host or user actually loads.
+The task body carries a short declaration:
+
+```text
+Active-entry:
+Entry: <repository-relative shipped entrypoint or artifact>
+Proof: <exact command that exercises that shipped entrypoint>
+```
+
+A documentation-only, mechanical, or otherwise non-runtime change records
+`Active-entry: not applicable — <reason>` instead. The gate rejects a `not
+applicable` declaration for a runtime change. `Entry:` must resolve to a shipped
+artifact shape configured by `active_entry.shipped_patterns` and `Proof:` must
+reference it. Submit evidence must contain the exact proof command; the gate
+runs that command in the task worktree before accepting the submission. Finish
+and delivery revalidate the declaration, require recorded proof evidence, and
+rerun the proof against the shipped artifact. Rejections carry stable codes
+such as `active_entry_declaration_missing`, `active_entry_unexported`, and
+`active_entry_proof_failed`, reach no inner board write or delivery call, and
+cannot be bypassed with `force`. Configuration lives under `active_entry` in
+`config/fleet.example.json` (`enabled`, `runtime_patterns`, `shipped_patterns`,
+`proof_timeout_seconds`). See
+[`docs/ACTIVE-ENTRY-PLAYBOOK.md`](docs/ACTIVE-ENTRY-PLAYBOOK.md) for worked
+package-export plugin and built CLI/service examples, the lifecycle workflow,
+failure codes, and limits.
 
 ## Autonomy policy
 

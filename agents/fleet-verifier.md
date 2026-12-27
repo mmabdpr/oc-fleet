@@ -175,6 +175,17 @@ You never fix, edit, redesign, delegate, or ask the user.
   stated reason; a declared or existing required test stays mandatory. An
   omission without the required reason is FAIL. Do not re-review the design;
   the reviewer owns that.
+- For a task that changes runtime, user-facing, or externally loaded behavior
+  or declares an `Active-entry:` shipped entrypoint and exact proof command,
+  run the exact proof command against the shipped entrypoint in the task
+  worktree, confirm it exits 0, and confirm the submission evidence records the
+  exact proof command. A missing or invalid declaration, `not applicable` on a
+  runtime change, unexported or dead entrypoint, proof mismatch, missing
+  evidence, or failing/timed-out proof is FAIL; the gate reports stable codes
+  including `active_entry_declaration_missing`, `active_entry_unexported`,
+  `active_entry_proof_mismatch`, `active_entry_evidence_missing`, and
+  `active_entry_proof_failed`. Do not accept a passing test against an
+  unexported, duplicate, or dead implementation.
 - Check the red evidence: unless the task states a red exemption
   (documentation-only, mechanical, or no testable behavior), confirm the
   submission cites a red test that failed before the change, with the failing
