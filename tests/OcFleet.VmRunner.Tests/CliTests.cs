@@ -77,8 +77,16 @@ public sealed class CliTests
                 return new ProcessResult(0, Encoding.UTF8.GetBytes("v26.15.1\n"), []);
             }
 
-            return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
+            return RoutedExecute(command) ?? new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
         }
+
+        private static ProcessResult? RoutedExecute(ExecCommand command) => command.AuditAction switch
+        {
+            "cleanup-hold-arm" => new ProcessResult(0, Encoding.UTF8.GetBytes("armed\n"), []),
+            "cleanup-hold-release" => new ProcessResult(0, Encoding.UTF8.GetBytes("released\n"), []),
+            _ when IsInstalledPanelCommand(command) => new ProcessResult(0, Encoding.UTF8.GetBytes("installed-panel: teardown=verified\n"), []),
+            _ => null,
+        };
 
         public void Dispose() => Workspace.Dispose();
     }

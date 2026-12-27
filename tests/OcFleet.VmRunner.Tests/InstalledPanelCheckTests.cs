@@ -179,6 +179,8 @@ public sealed class InstalledPanelCheckTests
 
         public bool RenameInputStays { get; set; }
 
+        public string? RenamedSessionTitle { get; set; }
+
         public bool EmptySnapshot { get; set; }
 
         public string CaptureFormat { get; set; } = "png";
@@ -246,6 +248,8 @@ public sealed class InstalledPanelCheckTests
         public bool OmitLaunchHandle { get; set; }
 
         public Exception? DriveDisposeError { get; set; }
+
+        public Exception? UnexpectedDriveError { get; set; }
 
         public bool BoardRequested { get; set; }
 
@@ -701,6 +705,11 @@ public sealed class InstalledPanelCheckTests
             if (fixture.HandshakeFails)
             {
                 throw new InstalledPanelException("drive handshake failed");
+            }
+
+            if (fixture.UnexpectedDriveError is not null)
+            {
+                ExceptionDispatchInfo.Capture(fixture.UnexpectedDriveError).Throw();
             }
         }
 
@@ -1235,7 +1244,7 @@ public sealed class InstalledPanelCheckTests
             nodes.Add(Node("tab", "Session", "tab-session", selected: true));
             if (_sessionRenamed)
             {
-                nodes.Add(Node("tab", "Greeting", "tab-route", selected: true));
+                nodes.Add(Node("tab", fixture.RenamedSessionTitle ?? "Greeting", "tab-route", selected: true));
             }
 
             nodes.Add(Node("button", "Settings", "settings"));
@@ -1551,6 +1560,9 @@ public sealed class InstalledPanelCheckTests
         Assert.DoesNotContain(9999, fixture.SignaledPids);
         Assert.NotNull(fixture.LastTempRoot);
         Assert.False(Directory.Exists(fixture.LastTempRoot));
+        Assert.Equal(
+            1,
+            fixture.Output.ToString().Split('\n').Count(line => line.Trim() == "installed-panel: teardown=verified"));
         Assert.Empty(Directory.GetDirectories(fixture.Workspace.Root, "installed-panel-*"));
         var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
         Assert.Contains("guest_os=ubuntu 26.04\n", runLog, StringComparison.Ordinal);
@@ -2275,7 +2287,7 @@ public sealed class InstalledPanelCheckTests
 
         var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
 
-        Assert.StartsWith("write failure evidence failed: ", error.Message, StringComparison.Ordinal);
+        Assert.StartsWith("write run evidence failed: ", error.Message, StringComparison.Ordinal);
         Assert.Contains("run.log", error.Message, StringComparison.Ordinal);
         Assert.True(fixture.Drive.Disposed);
         Assert.All(fixture.Handles, handle =>
@@ -2302,7 +2314,7 @@ public sealed class InstalledPanelCheckTests
 
         Assert.StartsWith("installed-panel file operation failed: ", error.Message, StringComparison.Ordinal);
         Assert.Contains("00-plugin-consent.png", error.Message, StringComparison.Ordinal);
-        Assert.Contains("; write failure evidence failed: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains("; write run evidence failed: ", error.Message, StringComparison.Ordinal);
         Assert.All(fixture.Handles, handle =>
         {
             Assert.Equal(1, handle.KillCount);
@@ -2324,7 +2336,7 @@ public sealed class InstalledPanelCheckTests
         var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
 
         Assert.StartsWith("installed-panel file operation failed: ", error.Message, StringComparison.Ordinal);
-        Assert.Contains("; write failure evidence failed: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains("; write run evidence failed: ", error.Message, StringComparison.Ordinal);
         Assert.Equal("installed-panel", fixture.Guard.Surface);
         Assert.Empty(fixture.Handles);
         Assert.Equal(0, fixture.Drive.HandshakeCount);
@@ -2348,6 +2360,9 @@ public sealed class InstalledPanelCheckTests
         Assert.Equal("installed-panel", fixture.Guard.Surface);
         Assert.Empty(fixture.Process.Requests);
         Assert.False(Directory.Exists(evidence));
+        Assert.Equal(
+            1,
+            fixture.Output.ToString().Split('\n').Count(line => line.Trim() == "installed-panel: teardown=verified"));
     }
 
     [Fact]
@@ -2368,6 +2383,9 @@ public sealed class InstalledPanelCheckTests
         Assert.Equal(0, fixture.Drive.HandshakeCount);
         Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "bash");
         Assert.Empty(Directory.GetDirectories(fixture.Workspace.Root, "installed-panel-*"));
+        Assert.Equal(
+            1,
+            fixture.Output.ToString().Split('\n').Count(line => line.Trim() == "installed-panel: teardown=verified"));
     }
 
     [Fact]
@@ -2526,6 +2544,69 @@ public sealed class InstalledPanelCheckTests
     }
 
     [Fact]
+    public void RunStopsBothOwnedSessionsAndWritesEvidenceWhenDriveReplyIsUnexpected()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture
+        {
+            UnexpectedDriveError = new InvalidOperationException("unexpected drive response body"),
+        };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Equal("installed-panel failed unexpectedly: unexpected drive response body", error.Message);
+        Assert.True(fixture.Drive.Disposed);
+        Assert.Equal(2, fixture.Handles.Count);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        Assert.Equal([4242, 4243], fixture.SignaledPids.Distinct().OrderBy(pid => pid));
+        Assert.NotNull(fixture.LastTempRoot);
+        Assert.False(Directory.Exists(fixture.LastTempRoot));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("failure=installed-panel failed unexpectedly: unexpected drive response body\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.Equal(
+            1,
+            fixture.Output.ToString().Split('\n').Count(line => line.Trim() == "installed-panel: teardown=verified"));
+    }
+
+    [Fact]
+    public void RunTearsDownBothOwnedSessionsWhenDriveDisposalThrowsUnexpectedError()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture
+        {
+            DriveDisposeError = new InvalidOperationException("dispose fault"),
+        };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Equal("cleanup failed: dispose-drive: dispose fault", error.Message);
+        Assert.True(fixture.Drive.Disposed);
+        Assert.Equal(2, fixture.Handles.Count);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("cleanup_error=dispose-drive: dispose fault\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.Equal(
+            1,
+            fixture.Output.ToString().Split('\n').Count(line => line.Trim() == "installed-panel: teardown=verified"));
+    }
+
+    [Fact]
     public void RunFailsWhenDefaultLayoutIsNotTabs()
     {
         // Test kind: state-based unit test.
@@ -2618,6 +2699,22 @@ public sealed class InstalledPanelCheckTests
         Assert.Equal(0, exit);
         var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
         Assert.Contains("session_title=Greeting\n", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsRenameCheckpointWhenSelectedTabDoesNotShowGreeting()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { RenamedSessionTitle = "Hello" };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith("a routed session tab was not observed; visible nodes: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains("tab:Hello", error.Message, StringComparison.Ordinal);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.DoesNotContain("session_title=Hello", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -3611,6 +3708,27 @@ public sealed class InstalledPanelCheckTests
             "OpenCode Drive simulation.handshake returned malformed JSON:",
             error.Message,
             StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for malformed OpenCode Drive response envelopes.
+    [Theory]
+    [InlineData("""[]""", "OpenCode Drive simulation.handshake returned a non-object response")]
+    [InlineData("""42""", "OpenCode Drive simulation.handshake returned a non-object response")]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"error":"boom"}""", "OpenCode Drive simulation.handshake returned an invalid error envelope")]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"error":[]}""", "OpenCode Drive simulation.handshake returned an invalid error envelope")]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":42}}""", "OpenCode Drive simulation.handshake returned an invalid error message")]
+    public void DriveClientReportsMalformedResponseEnvelopes(string response, string expected)
+    {
+        // Arrange
+        using var server = new LoopbackDriveServer(_ => response);
+        using var client = new DriveClient(server.Endpoint);
+
+        // Act
+        var error = Record.Exception(() => client.Handshake());
+
+        // Assert
+        var typed = Assert.IsType<InstalledPanelException>(error);
+        Assert.Equal(expected, typed.Message);
     }
 
     // Test kind: contract test for invalid OpenCode Drive operation results.

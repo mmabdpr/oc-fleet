@@ -404,10 +404,12 @@ session header rename input, replaces it with the deterministic title
 auto-titling and model availability are never required. Default `Tabs` layout,
 missing board guidance naming `fleet_init`, board creation through the
 installed engine's `tool` request for `fleet_init` (no model turn required),
-task seeding through the installed engine and Check again,
-populated columns, task detail overlay dismissal, vertical column and
-horizontal board scroll via card element positions, Settings selection of
-`Sidebar`, and the explicit popup and narrow popup behaviors. Every side case reads the selected session
+task seeding through the installed engine followed by the harness choosing
+`Check again` when it is still shown or waiting for and choosing `Refresh` when
+that button has replaced it, populated columns, task detail overlay dismissal,
+vertical column and horizontal board scroll via card element positions, Settings
+selection of `Sidebar`, and the explicit popup and narrow popup behaviors. Every
+side case reads the selected session
 entry for its layout (selected `tab` for `Tabs`, selected non-tab sidebar entry
 for `Sidebar`) and accepts its action and Fleet board title only outside
 dialogs; the selected entry is a route proxy, not a URL. Popup cases read the
@@ -429,28 +431,51 @@ observed=sidebar layout=Sidebar route_source=selected-sidebar-entry route_before
 observed=sidebar-popup layout=Sidebar route_source=selected-sidebar-entry route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000
 ```
 
-If Drive exposes no selected session entry, no rename input, no dialog ancestor
-for the popup action and title, or an unselected popup route title, the harness
-fails closed with a `failure=` line and visible nodes; there is no label-only
-fallback.
+If Drive exposes no selected session entry, no rename input or confirmation
+showing the selected tab titled `Greeting`, no dialog ancestor for the popup
+action and title, or an unselected popup route title, the harness fails closed
+with a `failure=` line and visible nodes; there is no label-only fallback.
+Malformed Drive replies, including non-object response envelopes or invalid
+error and message shapes, fail as typed installed-panel failures instead of
+escaping through teardown.
 
-It writes `run.log`, `app.log`, `server.log`, `opencode.log` (when present),
-and screenshots to `artifacts/installed-panel`, which the runner collects into
-`artifacts/ui-vm/<run-id>/artifacts/installed-panel`. Review the screenshots
-and observed lines before accepting the run; a screenshot or input alone is not
-proof. The harness fails closed and writes `failure=` evidence when attestation
-fails, the guest is not Ubuntu 26.04 arm64, package/version/launcher or tools are
-missing or mismatched, the server or Drive endpoint does not become ready or
-fails its handshake, required UI nodes or observations are missing, scroll or
-task-overlay checks fail, `fleet_init` does not create the board, the installed
-engine rejects `fleet_init` or seeded tasks, required screenshots are missing or
-invalid, teardown cannot be verified, or required evidence collection fails. Do not
-substitute host UI, another VM, a headless browser, or fixtures for a failed
-installed-panel run.
+Preflight attestation and guest package/OS/architecture/tool probes run before
+the evidence directory or isolated profile is created. A preflight denial fails
+with an error diagnostic and creates no `failure=` record or evidence files; the
+harness still emits the no-launch teardown receipt so the runner can discard its
+owned guest state. Failures after preflight (server or Drive readiness or
+handshake, required UI nodes or observations, scroll or task-overlay checks,
+`fleet_init` not creating the board, installed engine rejecting `fleet_init` or
+seeded tasks, missing or invalid screenshots, malformed Drive replies, or
+required evidence collection) are recorded in `run.log` with `failure=` and
+`cleanup_error=` lines. If failure evidence itself cannot be written, the run
+fails with `write run evidence failed` and still reports no success.
+
+The harness writes `run.log`, `app.log`, `server.log`, `opencode.log` (when
+present), and screenshots to `artifacts/installed-panel`, which the runner
+collects into `artifacts/ui-vm/<run-id>/artifacts/installed-panel`. Review the
+screenshots and observed lines before accepting the run; a screenshot or input
+alone is not proof. Do not substitute host UI, another VM, a headless browser,
+or fixtures for a failed installed-panel run.
 
 If the guest default `/tmp` tmpfs is too small for the isolated plugin build,
 pass `--guest-root /var/tmp/oc-fleet-ui` so the per-run workspace and temporary
 profile live on the larger guest filesystem; this is the same option used above.
+
+Before dispatching the installed-panel suite, the runner arms a durable guest
+cleanup hold file `.oc-fleet-cleanup-hold` in the owned run directory and does
+not dispatch unless arming is confirmed. The runner logs `cleanup_hold=armed`
+and accepts only one exact `installed-panel: teardown=verified` receipt line on
+the guarded suite command result, independent of the command exit code or
+`run.log`. A timed-out, lost, absent, malformed, or conflicting receipt is
+unverified. Verified teardown permits artifact collection, hold release, exact
+guest run directory removal, ownership-record clearing, and normal VM stop
+handling even when the UI verification failed. An unverified receipt keeps the
+guest run directory, hold marker, and ownership record, suppresses automatic VM
+power-off, and records `cleanup=retained_unverified_teardown`; artifacts are
+still collected best-effort and the isolation channel agent is stopped
+independently.
+
 Teardown closes the Drive client, copies the profile logs directly into
 evidence, and stops only the tracked server and Desktop/dbus handles and the
 members of their verified `setsid` sessions. Only a missing file or directory
@@ -485,7 +510,10 @@ bash scripts/oc-fleet-vm.sh exec --as-root -- apt-get remove -y opencode
 ```
 
 Do not remove baseline packages installed by `provision --apply`, and do not
-roll back while another installed-panel run owns the VM.
+roll back while another installed-panel run owns the VM. If an earlier
+installed-panel run retained guest state because its teardown could not be
+verified, resolve that held run as described under stale ownership recovery
+before removing the package.
 
 ### Transient guest exec failures
 
@@ -495,7 +523,8 @@ The runner and driver retry only read-only probes (the guest user and root
 identity checks, the Node.js lookup, artifact path existence probes, and every
 provisioning probe and re-probe) and
 commands explicitly classified as idempotent run-state commands (dependency
-installation, agent stop, and per-run guest cleanup) when they fail with exactly
+installation, agent stop, installed-panel cleanup hold arm and release, and
+per-run guest cleanup) when they fail with exactly
 that exit code and message, up to three attempts in total with a short pause
 between them. If the third attempt fails the same way, the last result is
 reported unchanged. The agent launch is fail-closed: it is retried only after a
@@ -591,9 +620,17 @@ stays behind and the stale run can be resolved with
    using its recorded guest root, and clears it. A suspended, paused, or unknown
    VM cannot be verified and keeps the record.
 5. A running VM is checked by a read-only guest script. It sends no signal and
-   writes nothing. It passes only when the recorded process id is confirmed
-   absent (or now belongs to an unrelated process) and no process in the
-   listing carries the run marker, so an agent with a missing pid record is
+   writes nothing. In that same probe it first checks whether the owned run
+   directory holds `.oc-fleet-cleanup-hold` (or its staging file), such as when
+   an installed-panel teardown receipt was missing or unverified. A held run is
+   reported and kept without stopping any agent, deleting guest state, clearing
+   the ownership record, or powering off the VM; repeated recovery and run start
+   sweeps keep it the same way. To resolve a held run manually, confirm in the
+   guest that no owned Desktop, server, or channel process for the run remains,
+   remove only that hold file through guarded root exec, then run `recover`.
+   Without a hold, the probe passes only when the recorded process id is
+   confirmed absent (or now belongs to an unrelated process) and no process in
+   the listing carries the run marker, so an agent with a missing pid record is
    still found. If no agent is alive, only that run's exact guest paths under
    its recorded guest root are removed. Only a verify exit of 1 that did not
    time out means an agent for that run is still alive; then an idempotent stop

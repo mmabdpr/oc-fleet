@@ -317,15 +317,35 @@ internal sealed class DriveClient : IDriveClient
 
         using (document)
         {
-            if (document.RootElement.TryGetProperty("error", out JsonElement error))
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
             {
-                var message = error.TryGetProperty("message", out JsonElement detail)
-                    ? detail.GetString() ?? "unknown error"
-                    : "unknown error";
+                throw new InstalledPanelException($"OpenCode Drive {method} returned a non-object response");
+            }
+
+            if (root.TryGetProperty("error", out JsonElement error))
+            {
+                if (error.ValueKind != JsonValueKind.Object)
+                {
+                    throw new InstalledPanelException($"OpenCode Drive {method} returned an invalid error envelope");
+                }
+
+                if (!error.TryGetProperty("message", out JsonElement detail))
+                {
+                    throw new InstalledPanelException($"OpenCode Drive {method} failed: unknown error");
+                }
+
+                var message = detail.ValueKind switch
+                {
+                    JsonValueKind.String => detail.ToString(),
+                    JsonValueKind.Null => "unknown error",
+                    _ => throw new InstalledPanelException(
+                        $"OpenCode Drive {method} returned an invalid error message"),
+                };
                 throw new InstalledPanelException($"OpenCode Drive {method} failed: {message}");
             }
 
-            if (!document.RootElement.TryGetProperty("result", out JsonElement result))
+            if (!root.TryGetProperty("result", out JsonElement result))
             {
                 throw new InstalledPanelException($"OpenCode Drive {method} returned no result");
             }
@@ -411,7 +431,9 @@ internal sealed class InstalledPanelCheck(
 {
     internal const string Surface = "installed-panel";
     internal const string ExpectedVersion = "2.6.1";
+    internal const string TeardownReceipt = "installed-panel: teardown=verified";
     private const string ExpectedOsVersion = "26.04";
+    private const string ExpectedSessionTitle = "Greeting";
     private const string LauncherPath = "/usr/bin/opencode";
     private const string CliPath = "/usr/share/opencode/opencode-cli";
     private const string ExpectedArchitecture = "arm64";
@@ -521,8 +543,18 @@ internal sealed class InstalledPanelCheck(
 
     public int Run(string evidenceDirectory, string buildStamp)
     {
-        RequireAttestation();
-        GuestProbe probe = ProbeGuest();
+        GuestProbe probe;
+        try
+        {
+            RequireAttestation();
+            probe = ProbeGuest();
+        }
+        catch
+        {
+            output.WriteLine(TeardownReceipt);
+            throw;
+        }
+
         string evidenceRoot = Path.GetFullPath(evidenceDirectory);
         string parent = Path.GetDirectoryName(Path.GetFullPath(repoRoot))!;
         string tempRoot = Path.Combine(parent, $"installed-panel-{Guid.NewGuid():N}");
@@ -538,40 +570,96 @@ internal sealed class InstalledPanelCheck(
         var launched = new List<LaunchedProcess>();
         IDriveClient? drive = null;
         VmRunnerException? failure = null;
+        var cleanupFailures = new List<string>();
+        var teardownVerified = false;
         try
         {
-            _ = Directory.CreateDirectory(evidenceRoot);
-            _ = Directory.CreateDirectory(tempRoot);
-            profile = CreateProfile(Path.Combine(tempRoot, "profile"));
-            InstallPlugin(profile, buildStamp, log);
-            log.Add("plugin_install=ok");
-            drive = RunUi(profile, evidenceRoot, launched, log);
+            try
+            {
+                _ = Directory.CreateDirectory(evidenceRoot);
+                _ = Directory.CreateDirectory(tempRoot);
+                profile = CreateProfile(Path.Combine(tempRoot, "profile"));
+                InstallPlugin(profile, buildStamp, log);
+                log.Add("plugin_install=ok");
+                Uri endpoint = StartUi(profile, launched, log);
+                drive = CreateDriveClient(endpoint);
+                drive.Handshake();
+                log.Add("drive_handshake=ok");
+                VerifyInstalledPanel(profile, drive, evidenceRoot, log);
+            }
+            catch (VmRunnerException exception)
+            {
+                failure = exception;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                failure = new InstalledPanelException(
+                    $"installed-panel file operation failed: {exception.Message}");
+            }
+            catch (Exception exception)
+            {
+                failure = new InstalledPanelException(
+                    $"installed-panel failed unexpectedly: {exception.Message}");
+            }
         }
-        catch (VmRunnerException exception)
+        finally
         {
-            failure = exception;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            failure = new InstalledPanelException(
-                $"installed-panel file operation failed: {exception.Message}");
+            teardownVerified = CleanupRun(drive, profile, evidenceRoot, launched, cleanupFailures, log);
         }
 
-        var cleanupFailures = new List<string>();
-        DisposeDrive(drive, cleanupFailures, log);
-        var teardownSucceeded = false;
-        if (profile is not null)
+        if (teardownVerified)
         {
-            CopyEvidenceSafely(profile, evidenceRoot, cleanupFailures, log);
-            teardownSucceeded = TeardownSafely(profile, launched, cleanupFailures, log);
-        }
-
-        if (profile is null || teardownSucceeded)
-        {
+            output.WriteLine(TeardownReceipt);
             DeleteDirectory(tempRoot, cleanupFailures, log);
         }
 
         return FinishRun(evidenceRoot, failure, cleanupFailures, log);
+    }
+
+    private bool CleanupRun(
+        IDriveClient? drive,
+        ProfileLayout? profile,
+        string evidenceRoot,
+        List<LaunchedProcess> launched,
+        List<string> cleanupFailures,
+        List<string> log)
+    {
+        var teardownVerified = false;
+        try
+        {
+            DisposeDrive(drive, cleanupFailures, log);
+        }
+        finally
+        {
+            teardownVerified = CopyAndTeardown(profile, evidenceRoot, launched, cleanupFailures, log);
+        }
+
+        return teardownVerified;
+    }
+
+    private bool CopyAndTeardown(
+        ProfileLayout? profile,
+        string evidenceRoot,
+        List<LaunchedProcess> launched,
+        List<string> cleanupFailures,
+        List<string> log)
+    {
+        if (profile is null)
+        {
+            return true;
+        }
+
+        var teardownSucceeded = false;
+        try
+        {
+            CopyEvidenceSafely(profile, evidenceRoot, cleanupFailures, log);
+        }
+        finally
+        {
+            teardownSucceeded = TeardownSafely(profile, launched, cleanupFailures, log);
+        }
+
+        return teardownSucceeded;
     }
 
     private int FinishRun(
@@ -600,8 +688,8 @@ internal sealed class InstalledPanelCheck(
         {
             throw new InstalledPanelException(
                 finalFailure is null
-                    ? $"write failure evidence failed: {error.Message}"
-                    : $"{finalFailure.Message}; write failure evidence failed: {error.Message}");
+                    ? $"write run evidence failed: {error.Message}"
+                    : $"{finalFailure.Message}; write run evidence failed: {error.Message}");
         }
 
         if (finalFailure is not null)
@@ -627,7 +715,7 @@ internal sealed class InstalledPanelCheck(
         {
             drive.Dispose();
         }
-        catch (VmRunnerException error)
+        catch (Exception error)
         {
             RecordCleanupFailure(cleanupFailures, log, "dispose-drive", error.Message);
         }
@@ -643,7 +731,7 @@ internal sealed class InstalledPanelCheck(
         {
             CopyEvidence(profile, evidenceRoot, log);
         }
-        catch (VmRunnerException error)
+        catch (Exception error)
         {
             RecordCleanupFailure(cleanupFailures, log, "collect-logs", error.Message);
         }
@@ -660,7 +748,7 @@ internal sealed class InstalledPanelCheck(
             Teardown(profile, launched, log);
             return true;
         }
-        catch (VmRunnerException error)
+        catch (Exception error)
         {
             RecordCleanupFailure(cleanupFailures, log, "teardown", error.Message);
             return false;
@@ -859,9 +947,8 @@ internal sealed class InstalledPanelCheck(
         }
     }
 
-    private IDriveClient RunUi(
+    private Uri StartUi(
         ProfileLayout profile,
-        string evidenceRoot,
         List<LaunchedProcess> launched,
         List<string> log)
     {
@@ -915,19 +1002,7 @@ internal sealed class InstalledPanelCheck(
             launched);
         Uri endpoint = WaitForDrive(appLog);
         log.Add($"drive_endpoint={endpoint.GetLeftPart(UriPartial.Authority)}");
-        IDriveClient drive = CreateDriveClient(endpoint);
-        try
-        {
-            drive.Handshake();
-            log.Add("drive_handshake=ok");
-            VerifyInstalledPanel(profile, drive, evidenceRoot, log);
-            return drive;
-        }
-        catch
-        {
-            drive.Dispose();
-            throw;
-        }
+        return endpoint;
     }
 
     private static void WriteDriveManifest(ProfileLayout profile)
@@ -1301,9 +1376,7 @@ internal sealed class InstalledPanelCheck(
                 snapshot,
                 candidate => candidate.Role == "tab"
                     && candidate.Selected
-                    && candidate.Label is not null
-                    && candidate.Label.Length > 0
-                    && !LabelIs(candidate, "Session"));
+                    && LabelIs(candidate, ExpectedSessionTitle));
             if (node?.Label is { } label)
             {
                 return label;
