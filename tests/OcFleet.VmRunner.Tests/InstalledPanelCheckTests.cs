@@ -1546,47 +1546,7 @@ public sealed class InstalledPanelCheckTests
         var exit = fixture.CreateCheck().Run(evidence, "abc1234");
 
         Assert.Equal(0, exit);
-        Assert.Equal("installed-panel", fixture.Guard.Surface);
-        Assert.Equal(1, fixture.Drive.HandshakeCount);
-        Assert.True(fixture.Drive.Disposed);
-        Assert.Equal(2, fixture.Handles.Count);
-        Assert.Equal([4242, 4243], fixture.Handles.Select(handle => handle.Id));
-        Assert.All(fixture.Handles, handle =>
-        {
-            Assert.Equal(1, handle.KillCount);
-            Assert.True(handle.Disposed);
-        });
-        Assert.Equal([4242, 4243], fixture.SignaledPids.Distinct().OrderBy(pid => pid));
-        Assert.DoesNotContain(9999, fixture.SignaledPids);
-        Assert.NotNull(fixture.LastTempRoot);
-        Assert.False(Directory.Exists(fixture.LastTempRoot));
-        Assert.Equal(
-            1,
-            fixture.Output.ToString().Split('\n').Count(line => line.Trim() == "installed-panel: teardown=verified"));
-        Assert.Empty(Directory.GetDirectories(fixture.Workspace.Root, "installed-panel-*"));
         var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
-        Assert.Contains("guest_os=ubuntu 26.04\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("guest_arch=arm64\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("opencode_version=2.6.1\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("launcher=/usr/bin/opencode\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("build_stamp=abc1234\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("plugin_install=ok\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("server=http://127.0.0.1:4567\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("drive_endpoint=ws://127.0.0.1:4568\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("drive_handshake=ok\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("session_title=Greeting\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("command=Rename session\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("fleet_init=board-created\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("seeded_tasks=18\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("command=Fleet: Toggle panel\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("command=Fleet: Switch board view\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("log=app.log\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("log=server.log\n", runLog, StringComparison.Ordinal);
-        Assert.Contains("log=opencode.log\n", runLog, StringComparison.Ordinal);
-        Assert.DoesNotContain("failure=", runLog, StringComparison.Ordinal);
         Assert.DoesNotContain("route=session", runLog, StringComparison.Ordinal);
         Assert.DoesNotContain("enabled=", runLog, StringComparison.Ordinal);
         Assert.Contains(
@@ -1609,6 +1569,197 @@ public sealed class InstalledPanelCheckTests
             "observed=sidebar-popup layout=Sidebar route_source=selected-sidebar-entry route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000",
             runLog,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunLaunchesServerAndDesktopInIsolatedProfileWithSharedCredentials()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.Equal("installed-panel", fixture.Guard.Surface);
+        Assert.Equal(1, fixture.Drive.HandshakeCount);
+        var server = fixture.Process.Requests.Single(
+            request => request.FileName == "/bin/sh"
+                && request.Arguments[1].Contains("serve --hostname", StringComparison.Ordinal));
+        Assert.Equal(fixture.ProfileRoot, Path.GetDirectoryName(server.WorkingDirectory));
+        Assert.Equal("/usr/share/opencode/opencode-cli", server.Arguments[3]);
+        Assert.Equal("1", server.Environment!["OPENCODE_DISABLE_MODELS_FETCH"]);
+        Assert.False(string.IsNullOrEmpty(server.Environment["OPENCODE_SERVER_PASSWORD"]));
+        var desktop = fixture.Process.Requests.Single(
+            request => request.FileName == "/bin/sh"
+                && request.Arguments[1].Contains("dbus-run-session", StringComparison.Ordinal));
+        Assert.Equal("/usr/bin/opencode", desktop.Arguments[3]);
+        Assert.Equal("http://127.0.0.1:4567", desktop.Arguments[4]);
+        Assert.Equal(fixture.WorkspacePath, desktop.Arguments[5]);
+        Assert.Equal(fixture.ProfileRoot, desktop.Environment!["RUNE_DIRS_ROOT"]);
+        Assert.Equal("oc-fleet-installed-panel", desktop.Environment["OPENCODE_DRIVE"]);
+        Assert.Equal(server.Environment["OPENCODE_SERVER_PASSWORD"], desktop.Environment["OPENCODE_SERVER_PASSWORD"]);
+    }
+
+    [Fact]
+    public void RunWritesInstalledDriveManifestForCaptureViewport()
+    {
+        // Test kind: contract test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.NotNull(fixture.ManifestContent);
+        using var manifest = JsonDocument.Parse(fixture.ManifestContent);
+        JsonElement manifestRoot = manifest.RootElement;
+        Assert.Equal("ws://127.0.0.1:0", manifestRoot.GetProperty("endpoints").GetProperty("ui").GetString());
+        Assert.Equal(1600, manifestRoot.GetProperty("viewport").GetProperty("cols").GetInt32());
+        Assert.Equal(1000, manifestRoot.GetProperty("viewport").GetProperty("rows").GetInt32());
+        Assert.Equal(1, manifestRoot.GetProperty("display").GetProperty("scale").GetDouble());
+        Assert.Equal("dark", manifestRoot.GetProperty("display").GetProperty("theme").GetString());
+    }
+
+    [Fact]
+    public void RunSeedsTheWorkspaceThroughFleetInitAndEngineCommands()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var init = fixture.Process.Requests.Single(
+            request => request.FileName == "dotnet"
+                && Encoding.UTF8.GetString(request.StandardInput!).Contains("\"name\":\"fleet_init\"", StringComparison.Ordinal));
+        var initInput = Encoding.UTF8.GetString(init.StandardInput!);
+        Assert.Contains("\"method\":\"tool\"", initInput, StringComparison.Ordinal);
+        Assert.Contains("\"name\":\"fleet_init\"", initInput, StringComparison.Ordinal);
+        Assert.Equal(fixture.WorkspacePath, init.WorkingDirectory);
+        var seed = fixture.Process.Requests.Single(
+            request => request.FileName == "dotnet"
+                && Encoding.UTF8.GetString(request.StandardInput!).Contains("add-01", StringComparison.Ordinal));
+        var seedInput = Encoding.UTF8.GetString(seed.StandardInput!);
+        Assert.Contains("add-01", seedInput, StringComparison.Ordinal);
+        Assert.Contains("T-0013", seedInput, StringComparison.Ordinal);
+        Assert.Contains("T-0014", seedInput, StringComparison.Ordinal);
+        Assert.Equal(fixture.WorkspacePath, seed.WorkingDirectory);
+        Assert.Equal(18, seedInput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+    }
+
+    [Fact]
+    public void RunStopsOwnedSessionsAndRemovesOwnedProfileDirectory()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.True(fixture.Drive.Disposed);
+        Assert.Equal(2, fixture.Handles.Count);
+        Assert.Equal([4242, 4243], fixture.Handles.Select(handle => handle.Id));
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        Assert.Equal([4242, 4243], fixture.SignaledPids.Distinct().OrderBy(pid => pid));
+        Assert.DoesNotContain(9999, fixture.SignaledPids);
+        Assert.NotNull(fixture.LastTempRoot);
+        Assert.False(Directory.Exists(fixture.LastTempRoot));
+        Assert.Equal(
+            1,
+            fixture.Output.ToString().Split('\n').Count(line => line.Trim() == "installed-panel: teardown=verified"));
+        Assert.Empty(Directory.GetDirectories(fixture.Workspace.Root, "installed-panel-*"));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("teardown_session=desktop session=4243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown_session=server session=4242 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunSignalsTeardownMembersWithScopedKillHelper()
+    {
+        // Test kind: contract test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var memberSignals = fixture.Process.Requests.Where(
+            request => request.FileName == "/bin/sh"
+                && request.Arguments[1].StartsWith("kill -", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(memberSignals);
+        Assert.All(memberSignals, request =>
+        {
+            Assert.Equal("kill -s \"$1\" \"$2\"", request.Arguments[1]);
+            Assert.Equal("installed-panel", request.Arguments[2]);
+            Assert.True(request.Arguments[3] is "TERM" or "KILL");
+            Assert.True(int.TryParse(request.Arguments[4], out _));
+        });
+    }
+
+    [Fact]
+    public void RunRecordsInstallAndSessionProvenanceInRunLog()
+    {
+        // Test kind: contract test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("guest_os=ubuntu 26.04\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("guest_arch=arm64\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("opencode_version=2.6.1\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("launcher=/usr/bin/opencode\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("build_stamp=abc1234\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("plugin_install=ok\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("server=http://127.0.0.1:4567\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("drive_endpoint=ws://127.0.0.1:4568\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("drive_handshake=ok\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("session_title=Greeting\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("failure=", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunRecordsWorkflowAndLogCollectionInRunLog()
+    {
+        // Test kind: contract test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("command=Rename session\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("fleet_init=board-created\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("seeded_tasks=18\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("command=Fleet: Toggle panel\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("command=Fleet: Switch board view\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("log=app.log\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("log=server.log\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("log=opencode.log\n", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunCopiesScreenshotsAndLogsIntoEvidenceDirectory()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture();
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
         string[] pngs =
         [
             "00-plugin-consent.png",
@@ -1636,57 +1787,6 @@ public sealed class InstalledPanelCheckTests
         Assert.True(File.Exists(Path.Combine(evidence, "app.log")));
         Assert.True(File.Exists(Path.Combine(evidence, "server.log")));
         Assert.True(File.Exists(Path.Combine(evidence, "opencode.log")));
-        Assert.NotNull(fixture.ManifestContent);
-        using var manifest = JsonDocument.Parse(fixture.ManifestContent);
-        JsonElement manifestRoot = manifest.RootElement;
-        Assert.Equal("ws://127.0.0.1:0", manifestRoot.GetProperty("endpoints").GetProperty("ui").GetString());
-        Assert.Equal(1600, manifestRoot.GetProperty("viewport").GetProperty("cols").GetInt32());
-        Assert.Equal(1000, manifestRoot.GetProperty("viewport").GetProperty("rows").GetInt32());
-        Assert.Equal(1, manifestRoot.GetProperty("display").GetProperty("scale").GetDouble());
-        Assert.Equal("dark", manifestRoot.GetProperty("display").GetProperty("theme").GetString());
-        var server = fixture.Process.Requests.Single(
-            request => request.FileName == "/bin/sh"
-                && request.Arguments[1].Contains("serve --hostname", StringComparison.Ordinal));
-        Assert.Equal(fixture.ProfileRoot, Path.GetDirectoryName(server.WorkingDirectory));
-        Assert.Equal("/usr/share/opencode/opencode-cli", server.Arguments[3]);
-        Assert.Equal("1", server.Environment!["OPENCODE_DISABLE_MODELS_FETCH"]);
-        Assert.False(string.IsNullOrEmpty(server.Environment["OPENCODE_SERVER_PASSWORD"]));
-        var desktop = fixture.Process.Requests.Single(
-            request => request.FileName == "/bin/sh"
-                && request.Arguments[1].Contains("dbus-run-session", StringComparison.Ordinal));
-        Assert.Equal("/usr/bin/opencode", desktop.Arguments[3]);
-        Assert.Equal("http://127.0.0.1:4567", desktop.Arguments[4]);
-        Assert.Equal(fixture.WorkspacePath, desktop.Arguments[5]);
-        Assert.Equal(fixture.ProfileRoot, desktop.Environment!["RUNE_DIRS_ROOT"]);
-        Assert.Equal("oc-fleet-installed-panel", desktop.Environment["OPENCODE_DRIVE"]);
-        Assert.Equal(server.Environment["OPENCODE_SERVER_PASSWORD"], desktop.Environment["OPENCODE_SERVER_PASSWORD"]);
-        var init = fixture.Process.Requests.Single(
-            request => request.FileName == "dotnet"
-                && Encoding.UTF8.GetString(request.StandardInput!).Contains("\"name\":\"fleet_init\"", StringComparison.Ordinal));
-        var initInput = Encoding.UTF8.GetString(init.StandardInput!);
-        Assert.Contains("\"method\":\"tool\"", initInput, StringComparison.Ordinal);
-        Assert.Contains("\"name\":\"fleet_init\"", initInput, StringComparison.Ordinal);
-        Assert.Equal(fixture.WorkspacePath, init.WorkingDirectory);
-        var seed = fixture.Process.Requests.Single(
-            request => request.FileName == "dotnet"
-                && Encoding.UTF8.GetString(request.StandardInput!).Contains("add-01", StringComparison.Ordinal));
-        var seedInput = Encoding.UTF8.GetString(seed.StandardInput!);
-        Assert.Contains("add-01", seedInput, StringComparison.Ordinal);
-        Assert.Contains("T-0013", seedInput, StringComparison.Ordinal);
-        Assert.Contains("T-0014", seedInput, StringComparison.Ordinal);
-        Assert.Equal(fixture.WorkspacePath, seed.WorkingDirectory);
-        Assert.Equal(18, seedInput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
-        var memberSignals = fixture.Process.Requests.Where(
-            request => request.FileName == "/bin/sh"
-                && request.Arguments[1].StartsWith("kill -", StringComparison.Ordinal)).ToList();
-        Assert.NotEmpty(memberSignals);
-        Assert.All(memberSignals, request =>
-        {
-            Assert.Equal("kill -s \"$1\" \"$2\"", request.Arguments[1]);
-            Assert.Equal("installed-panel", request.Arguments[2]);
-            Assert.True(request.Arguments[3] is "TERM" or "KILL");
-            Assert.True(int.TryParse(request.Arguments[4], out _));
-        });
     }
 
     [Fact]

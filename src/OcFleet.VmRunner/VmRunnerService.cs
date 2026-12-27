@@ -517,18 +517,18 @@ internal sealed partial class VmRunnerService(
         string expectedOwnerUid = TrustedChannelOwnerUid)
     {
         var channel = ShellQuote.Quote(channelDirectory);
-        var hold = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}");
-        var staging = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}.tmp");
+        var channelExit = CleanupHoldChannelExitCode.ToString(CultureInfo.InvariantCulture);
         return TrustedChannelFunctions(expectedOwnerUid)
-            + $"if ! trusted_channel {channel}; then exit {CleanupHoldChannelExitCode.ToString(CultureInfo.InvariantCulture)}; fi; "
-            + $"if [ -e {hold} ] || [ -L {hold} ]; then "
+            + $"if ! trusted_channel {channel}; then exit {channelExit}; fi; "
+            + "trusted_entries=\"$(ls -A " + channel + " 2>/dev/null)\" || { echo \"cannot inspect the cleanup channel directory entries\" >&2; exit " + channelExit + "; }; "
+            + "case \"\n$trusted_entries\n\" in *\"\n" + CleanupHoldFileName + "\n\"*) "
             + "echo \"an installed-panel cleanup hold marker is present for this run\" >&2; exit "
             + CleanupHoldPresentExitCode.ToString(CultureInfo.InvariantCulture)
-            + "; fi; "
-            + $"if [ -e {staging} ] || [ -L {staging} ]; then "
+            + "; esac; "
+            + "case \"\n$trusted_entries\n\" in *\"\n" + CleanupHoldFileName + ".tmp\n\"*) "
             + "echo \"an installed-panel cleanup hold staging file is present for this run\" >&2; exit "
             + CleanupHoldStagingExitCode.ToString(CultureInfo.InvariantCulture)
-            + "; fi; "
+            + "; esac; "
             + AgentScripts.Verify(pidPath, runId);
     }
 
@@ -1049,6 +1049,10 @@ internal sealed partial class VmRunnerService(
             {
                 logLines.Add("cleanup=stop_skipped_other_active_run");
             }
+            else if (HasUnresolvedRunRecords(runLock, policy.SelectedId, runId))
+            {
+                logLines.Add("cleanup=stop_skipped_pending_cleanup");
+            }
             else
             {
                 logLines.Add("cleanup=stop");
@@ -1064,6 +1068,9 @@ internal sealed partial class VmRunnerService(
             teardownError = exception.Message;
         }
     }
+
+    private static bool HasUnresolvedRunRecords(IRunLock runLock, string vmId, string runId) =>
+        runLock.Inspect(vmId).Any(candidate => !string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
 
     /// <summary>
     /// Runs one power command. When it fails before being dispatched, the state is re-read once: a VM

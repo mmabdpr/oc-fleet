@@ -150,12 +150,16 @@ idempotent.
 Teardown stops only a VM the runner started or resumed itself (a VM that was
 already running is left running, including one found running after a failed
 start or resume command, which is logged as `start_recovered`), and only when
-`--keep` is not set, this run's ownership record was cleared successfully, and
-no other active run record exists for the selected VM; it does so after suite,
-collection, or log failures. If clearing the run's own record fails, the VM is
-not stopped and the run reports teardown failure with
-`cleanup=stop_skipped_uncleared_record`. The start decision and the post-clear
-stop decision are serialized by the per-VM power gate described below.
+`--keep` is not set, this run's ownership record was cleared successfully,
+no other active run record exists, and no cleanup-pending ownership record
+remains for the selected VM; it does so after suite, collection, or log
+failures. If clearing the run's own record fails, the VM is not stopped and the
+run reports teardown failure with `cleanup=stop_skipped_uncleared_record`.
+When another run's ownership record is still present, including a stale or
+cleanup-pending record whose lease has already been released, the VM is not
+stopped and the run logs `cleanup=stop_skipped_pending_cleanup`. The start
+decision and the post-clear stop decision are serialized by the per-VM power
+gate described below.
 
 Reviewed visual baseline updates run only through
 `bash scripts/oc-fleet-vm.sh run --update-baselines --review-note "..."` with a
@@ -194,13 +198,13 @@ classify records read-only: an active record is reported and its agent is never
 signalled, stopped, or cleared, while only a stale record that recovery
 exclusively acquires can be stopped and removed. A run stops the selected VM
 only when it started or resumed that VM itself, its own ownership record was
-cleared, and no other active run record exists. A short-lived per-VM power gate
-serializes only the run start decision (power state read plus start or resume)
-and the teardown stop decision (post-clear active-run check plus stop); it is
-released before guest work, so it does not serialize suites or agents. A
-concurrent run that arrives while another run is deciding to stop waits on the
-gate and re-reads the power state after the stop, instead of starting on a VM
-about to be stopped.
+cleared, and no other active or cleanup-pending run ownership record remains.
+A short-lived per-VM power gate serializes only the run start decision (power
+state read plus start or resume) and the teardown stop decision (post-clear
+active-run and remaining-record checks plus stop); it is released before guest
+work, so it does not serialize suites or agents. A concurrent run that arrives
+while another run is deciding to stop waits on the gate and re-reads the power
+state after the stop, instead of starting on a VM about to be stopped.
 
 Clearing an ownership record treats an already missing path and proven contention
 with another clearer as cleared, while permission and other I/O failures still
@@ -645,10 +649,12 @@ stays behind and the stale run can be resolved with
    deleting guest state, clearing the ownership record, or powering off the VM;
    it never falls back to a marker in the guest workspace or owned run directory.
    Only after the directory is trusted does the probe positively establish that
-   both `.oc-fleet-cleanup-hold` and `.oc-fleet-cleanup-hold.tmp` are absent; a
-   hold marker, staging residue, or unavailable inspection is likewise reported
-   as cleanup-pending and kept the same way, including across repeated recovery
-   and run start sweeps. To resolve such a run manually, confirm in the guest
+   both `.oc-fleet-cleanup-hold` and `.oc-fleet-cleanup-hold.tmp` are absent
+   from a successful directory-entry listing of the channel directory, so a
+   metadata lookup error cannot be mistaken for absence; a hold marker, staging
+   residue, or unavailable directory-entry inspection is likewise reported as
+   cleanup-pending and kept the same way, including across repeated recovery and
+   run start sweeps. To resolve such a run manually, confirm in the guest
    that no owned Desktop, server, or channel process for the run remains, remove
    only the hold or staging files through guarded root exec (or, when the
    trusted directory is missing or untrusted, restore only an empty root-owned,

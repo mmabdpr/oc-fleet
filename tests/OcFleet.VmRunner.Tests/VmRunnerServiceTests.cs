@@ -183,6 +183,39 @@ public sealed class VmRunnerServiceTests
         Assert.DoesNotContain("may still have a live agent", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration read-only guardrail; a failed trusted-channel directory-entry
+    // inspection is cleanup-pending and sends no stop or cleanup command.
+    [Fact]
+    public void CheckReportsUnavailableHoldDirectoryInspectionAsPendingWithoutGuestCommands()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-held", Active: false));
+        fixture.RunLock.GuestRoots["run-held"] = "/var/tmp/oc-fleet-ui";
+        fixture.Driver.ExecuteHandler = command =>
+            command.AuditAction == RecoveryActions.AgentVerify
+                ? new ProcessResult(77, [], [])
+                : new ProcessResult(0, [], []);
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Check(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.Empty(fixture.RunLock.StaleAcquired);
+        ExecCommand verify = Assert.Single(fixture.Driver.Executes);
+        Assert.Equal(RecoveryActions.AgentVerify, verify.AuditAction);
+        Assert.True(verify.AsRoot);
+        Assert.True(verify.ReadOnlyProbe);
+        Assert.Contains("cleanup-pending", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("could not be inspected", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("has no live agent", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("may still have a live agent", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test between exec command and audited driver.
     [Fact]
     public void ExecRunsAuditedGuestCommandAndForwardsStreams()
@@ -2323,6 +2356,45 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("stale_cleanup=pending:run-held", log, StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration guardrail; a cleanup-pending ownership record left by the start
+    // sweep keeps automatic VM power-off disabled for the run that started the VM.
+    [Fact]
+    public void RunDoesNotStopTheVmWhileAnotherCleanupPendingRecordRemains()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.StartCallback = () => fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-held", Active: false));
+        fixture.RunLock.GuestRoots["run-held"] = "/var/tmp/oc-fleet-ui";
+        Func<ExecCommand, ProcessResult> defaults = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.AuditAction == RecoveryActions.AgentVerify
+                && command.Arguments[2].Contains("run-held", StringComparison.Ordinal)
+                ? new ProcessResult(75, [], Encoding.UTF8.GetBytes("a guest cleanup hold is present for this run\n"))
+                : defaults(command);
+        VmRunRequest request = fixture.Request(
+            skipSetup: true,
+            guestRoot: "/var/tmp/oc-fleet-ui") with
+        { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("start", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.True(fixture.RunLock.HasRecord("run-held"));
+        Assert.Contains("run-001", fixture.RunLock.ClearedRunIds);
+        Assert.DoesNotContain("run-held", fixture.RunLock.ClearedRunIds);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, "run-001", "run.log"));
+        Assert.Contains("stale_cleanup=pending:run-held", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop_skipped_pending_cleanup", log, StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration guardrail; a release failure after a verified receipt keeps the
     // run directory and ownership record instead of removing guest state or powering off the VM.
     [Theory]
@@ -2901,6 +2973,35 @@ public sealed class VmRunnerServiceTests
         // Assert
         Assert.Equal(77, result.ExitCode);
         Assert.Contains("cannot inspect", result.Error, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for the read-only recovery verification script reporting an
+    // unavailable directory-entry inspection through a real shell.
+    [Fact]
+    public void VerifyStaleRunScriptReportsDirectoryEntryInspectionFailure()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-inspect-entries";
+        var channelDirectory = CreateTrustedChannelDirectory(workspace, runId);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.RunPidPath(runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { printf '%s\\n' init; }; ls() { if [ \"$1\" = \"-ldn\" ]; then command ls \"$@\"; else return 2; fi; }; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("cannot inspect the cleanup channel directory entries", result.Error, StringComparison.Ordinal);
     }
 
     // Test kind: contract test for the read-only recovery verification script running the agent
