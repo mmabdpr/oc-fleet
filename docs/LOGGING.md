@@ -404,9 +404,7 @@ The active package-export GUI under `gui/` does not send `FleetGui.log` batches
 or emit UI interaction events. The TUI emits closed `ui.action.invoke`,
 `ui.view.open`, and `ui.error` events fire-and-forget without blocking or
 altering its read/control paths. The server keeps the closed `gui_log` and
-`tui_log` ingress handlers described above. The `call` method value `log` is a
-side-effect-free tombstone: it returns `{result: {ok: true}}` without writing a
-log record, calling the engine, or mutating board/session state.
+`tui_log` ingress handlers described above.
 
 Interaction-boundary coverage is pinned by a checked manifest. Every registered
 RPC method (`FleetRpc.methods`) maps to `plugin.rpc.call`, and every registered
