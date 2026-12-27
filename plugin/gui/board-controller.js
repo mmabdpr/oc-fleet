@@ -1691,32 +1691,6 @@ function createBoardController(ports) {
         return `${label}: ${detail}.${next}`
     }
 
-    function settingsLoopRestartToast(reply) {
-        const next = reply.next_step ? ` ${reply.next_step}` : ""
-        switch (reply.action) {
-            case "restarted": {
-                const text = `Loop restarted. New session ${reply.session ?? "unknown"}.`
-                return reply.retirement_failed
-                    ? { text: `${text} The old session could not be retired.${next}`, variant: "default" }
-                    : { text, variant: "success" }
-            }
-            case "already_replaced":
-                return {
-                    text: `Loop already replaced. Live session ${reply.session ?? "unknown"}.`,
-                    variant: "default",
-                }
-            case "busy":
-                return { text: `Another loop operation is running.${next}`, variant: "default" }
-            case "no_session":
-                return { text: `No live loop session.${next}`, variant: "default" }
-            default:
-                return {
-                    text: `Loop restart failed: ${reply.error ?? reply.action ?? "unknown error"}.${next}`,
-                    variant: "error",
-                }
-        }
-    }
-
     async function offerRecovery(root, hint) {
         const apply = await ports.dialogs.confirm({
             title: "Loop recovery needed",
@@ -1808,7 +1782,7 @@ function createBoardController(ports) {
                         ports.notify(settingsFailure("Loop restart failed", reply), "error")
                         continue
                     }
-                    const toast = settingsLoopRestartToast(reply)
+                    const toast = loopRestartToast(reply)
                     ports.notify(toast.text, toast.variant)
                 } catch (error) {
                     ports.notify(`Loop restart failed: ${message(error)}`, "error")

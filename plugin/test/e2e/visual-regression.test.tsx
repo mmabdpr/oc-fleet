@@ -1515,6 +1515,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             expect(frame).toContain("workspace context")
             expect(frame).toContain("c orchestrator")
             expect(frame).not.toContain("c coordinator")
+            expect(frame).toContain("Mouse works everywhere: click a lane, card, action, or")
+            expect(frame).toContain("[ back ].")
         },
         TEST_TIMEOUT_MS,
     )

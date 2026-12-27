@@ -140,10 +140,11 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   captured menus show the per-role effective models and effort levels, the
   compact `· override` marker, the `Model differs` recovery option, and the full
   conflict explanation in the title; the narrow-popup picker captures show the
-  effort choices with no Default entry and the model choices. The narrow-popup
-  Settings captures are VM text/SVG artifacts and add no baseline files beyond
-  the reviewed `gui-settings-popup-narrow` and `tui-settings-popup-narrow`
-  baselines.
+  effort choices with no Default entry and the model choices. Settings menus are
+  captured in every listed layout. Effort and model pickers are captured only in
+  the terminal narrow popup (tui-settings-popup-narrow-effort,
+  tui-settings-popup-narrow-model); these two VM text/SVG captures have no
+  baseline.
   Workflow tests run one-Act scenarios for effective values, model and effort
   dropdowns without a Default entry, invalid-selection rejection with unchanged
   fixture state, saving a model and an effort, recovery success and forced
@@ -155,8 +156,9 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   Before/after evidence was captured in the selected VM for the GUI side, popup,
   and narrow-popup layouts and the terminal panel, popup, and narrow-popup
   views: the before captures show the pre-feature base without the Settings
-  view, and the after captures show the Settings menus and pickers in those
-  layouts with no layout violations.
+  view, and the after captures show the Settings menus in those layouts and the
+  effort and model pickers in the terminal narrow popup, with no layout
+  violations.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 

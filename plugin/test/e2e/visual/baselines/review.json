@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Settings narrow-popup baselines reviewed",
+  "note": "Settings narrow-popup and TUI help baselines reviewed",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -185,7 +185,7 @@
     },
     {
       "path": "screenshots/tui/tui-help.svg",
-      "sha256": "c2741467b382763c694689be4f4469ffe3e5db80e608f62ce42d49632bf10c4e"
+      "sha256": "a9658d487ddca3820b1cc4adf8b32551dd2ac0536b5adbca2a095d981154ec68"
     },
     {
       "path": "screenshots/tui/tui-inbox.svg",
@@ -261,7 +261,7 @@
     },
     {
       "path": "tui/tui-help.txt",
-      "sha256": "d671ef1128e3ecf187c19cb52191549fae395e845a1b6647d7ae764a337883ff"
+      "sha256": "3f12daed010162e81ff48c9fdfd0772c67b8f0e0c7f60d28c696425d6a627e32"
     },
     {
       "path": "tui/tui-inbox.txt",

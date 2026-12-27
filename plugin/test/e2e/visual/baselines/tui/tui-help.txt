@@ -23,23 +23,23 @@
  ││ backlog                         ││ ││ rea   /fleet glossary      project glossary terms and                  │ │
  │└─────────────────────────────────┘│ │└────   aliases to avoid                                                 │ │
  │┌─────────────────────────────────┐│ │┌────   /fleet maintenance   reviews and postmortems                     │ │
- ││ T-0103  Backlog gamma with …    ││ ││ T-0   /fleet settings      model and effort per role (alias:           │ │
- ││ P20 · S · standard · @coord…    ││ ││ P20   models)                                                          │ │
- ││ #42-with-a-very-long-sync-r…    ││ ││ rea   /fleet sync          board sync plan/status/now (                │ │
- ││ owner coordinator-with-a-lo…    ││ │└────   alias: boardsync)                                                │ │
- │└─────────────────────────────────┘│ │┌────   /fleet refresh       refresh the board and status                │ │
- │┌─────────────────────────────────┐│ ││ T-0   /fleet context       workspace context                           │ │
- ││ T-0101  Backlog alpha           ││ ││ P10   /fleet init          initialize Fleet                            │ │
- ││ P10 · S · standard              ││ ││ rea   /fleet close         close this panel                            │ │
- ││ backlog                         ││ │└────                                                                    │ │
- │└─────────────────────────────────┘│ │        View: /fleet view toggles centered popup and side                │ │
- └───────────────────────────────────┘ └─────   panel; /fleet popup or /fleet panel selects one.         ────────┘ └─────────────────────────────────
-                                                Board: ↑↓ task · ←→ lane · enter open · a actions · r
-                                                refresh/check again · / filter · v view · esc close.
+ ││ T-0103  Backlog gamma with …    ││ ││ T-0   /fleet settings      model and effort (alias: models)            │ │
+ ││ P20 · S · standard · @coord…    ││ ││ P20   /fleet sync          board sync plan/status/now                  │ │
+ ││ #42-with-a-very-long-sync-r…    ││ ││ rea   /fleet refresh       refresh the board and status                │ │
+ ││ owner coordinator-with-a-lo…    ││ │└────   /fleet context       workspace context                           │ │
+ │└─────────────────────────────────┘│ │┌────   /fleet init          initialize Fleet                            │ │
+ │┌─────────────────────────────────┐│ ││ T-0   /fleet close         close this panel                            │ │
+ ││ T-0101  Backlog alpha           ││ ││ P10                                                                    │ │
+ ││ P10 · S · standard              ││ ││ rea   View: /fleet view toggles centered popup and side                │ │
+ ││ backlog                         ││ │└────   panel; /fleet popup or /fleet panel selects one.                 │ │
+ │└─────────────────────────────────┘│ │        Board: ↑↓ task · ←→ lane · enter open · a actions · r            │ │
+ └───────────────────────────────────┘ └─────   refresh/check again · / filter · v view · esc close.     ────────┘ └─────────────────────────────────
                                                 Board controls: t tick · p pause/resume · s sort · d
                                                 direction · y link sorts · l loop · c orchestrator.
- ████████████████████████████████████████████   Detail: esc / backspace / b back · ↑↓ scroll · a
+                                                Detail: esc / backspace / b back · ↑↓ scroll · a
                                                 actions · [ ] select attachment · u add · o open · x
- ↑↓ task · ←→ lane · enter open · a actions     remove · wheel scroll.                                   t maintenance · /fleet sync
+ ████████████████████████████████████████████   remove · wheel scroll.
                                                 Escape: close a dialog/prompt first, then go back from
-                                                detail, then close the board.
+ ↑↓ task · ←→ lane · enter open · a actions     detail, then close the board.                            t maintenance · /fleet sync
+                                                Mouse works everywhere: click a lane, card, action, or
+                                                [ back ].
