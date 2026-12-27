@@ -1,0 +1,45 @@
+                                                     [ host panel: fullscreen ]
+
+
+
+
+    ┌──────────────────────────────────────────────────────────────────────┐
+    │                                                                      │
+    │ Fleet board  [ view: popup ]  [ close ]  /repo                       │
+    │                                                                      │
+    │ [ tick ]  [ pause ]  [ restart loop ]                                │
+    │                                                                      │
+    │ WIP 0/3 · ready 3 · review 0 · blocked 0 · done 0                    │
+    │                                                                      │
+    │ [ re                                                                 │
+    │         Fleet settings                                   esc         │
+    │ [ Li    Global override for architect (p/x-model) in                 │
+    │         global/opencode.jsonc is ignored; the fleet                  │
+    │ ┌───    config wins.                                            ───█ │
+    │ │ Ba                                                            cha█ │
+    │ │┌──    Search                                                  ───█ │
+    │ ││ T                                                               █ │
+    │ ││ P┃   fleet: p/a-model                                           █ │
+    │ ││ b    fleet-loop: p/a-model                                      █ │
+    │ │└──    architect: p/b-model · effort high · override           ───▀ │
+    │ │┌──    worker: p/a-model                                       ───  │
+    │ ││ T    reviewer: p/b-model                                          │
+    │ ││ P    verifier: p/c-model                                          │
+    │ ││ #    scout: p/a-model                                             │
+    │ ████    primary: p/b-model · effort medium                           │
+    │         secondary: p/b-model · effort low                            │
+    │ ↑↓ t    fallback: p/c-model · effort low                             │
+    │         Model differs                                                │
+    │         Restart Fleet loop                                           │
+    │ r re                                                                 │
+    │                                                                      │
+    │                                                                      │
+    │ /fleet maintenance · /fleet sync  g/f tags · /fleet restart-loop     │
+    │                                                                      │
+    │                                                                      │
+    │ t tick · p pause/resume · s sort · d direction · y link sorts        │
+    │                                                                      │
+    │                                                                      │
+    │ l loop · c orchestrator  [ close ]                                   │
+    │                                                                      │
+    └──────────────────────────────────────────────────────────────────────┘

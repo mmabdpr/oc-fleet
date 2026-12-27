@@ -1,5 +1,5 @@
 {
-  "scenario": "gui-settings-inbox",
+  "scenario": "gui-settings-popup-narrow",
   "viewportWidth": 600,
   "panelWidth": 360,
   "columns": [

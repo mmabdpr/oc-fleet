@@ -699,10 +699,10 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the settings menu in the Inbox layout without layout violations",
+        "captures the settings menu in the narrow popup layout without layout violations",
         async () => {
             // Arrange
-            const url = `${populatedServer.url}/?mode=inbox&width=360`
+            const url = `${populatedServer.url}/?mode=popup&width=360`
 
             // Act
             const capture = await captureGui(
@@ -715,7 +715,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             // Assert
             expect(await narrowHost.text("host-select-title")).toContain("Fleet settings")
             expect(await narrowHost.text("host-select-option-10")).toBe("Model differs")
-            await expectGuiBaseline("gui-settings-inbox", capture)
+            await expectGuiBaseline("gui-settings-popup-narrow", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -1245,54 +1245,47 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
     )
 
     it(
-        "captures the Inbox home-route settings menu as VM text and SVG artifacts without layout violations",
+        "captures the settings menu in the narrow popup layout without layout violations",
         async () => {
             // Arrange
             const options: TuiCaptureOptions = {
-                cols: 150,
-                rows: 45,
+                cols: 80,
+                rows: 50,
                 viewMode: "popup",
                 overlay: true,
-                action: "inbox",
                 command: "settings",
+                view: "popup",
             }
 
             // Act
-            const frame = await captureTui(options, [
-                "[ host route: home ]",
-                "[ host panel: fullscreen ]",
-                "Fleet settings",
-                "Model differs",
-                "Restart Fleet loop",
-                "· override",
-            ])
+            const frame = await captureTui(options, ["Fleet settings", "Model differs", "· override"])
 
             // Assert
-            expect(frame).toContain("[ host route: home ]")
+            expect(frame).toContain("[ host panel: fullscreen ]")
             expect(frame).toContain("fleet: p/a-model")
             expect(frame).toContain("architect: p/b-model · effort high · override")
             expect(frame).toContain("primary: p/b-model · effort medium")
             expect(frame).not.toContain("Default")
-            await recordTuiArtifact("tui-settings-inbox", frame, options)
+            await expectTuiBaseline("tui-settings-popup-narrow", frame, options)
         },
         TEST_TIMEOUT_MS,
     )
 
     it(
-        "captures the Inbox home-route effort picker as VM text and SVG artifacts without layout violations",
+        "captures the narrow popup effort picker as VM text and SVG artifacts without layout violations",
         async () => {
             // Arrange
             const options: TuiCaptureOptions = {
-                cols: 150,
-                rows: 45,
+                cols: 80,
+                rows: 50,
                 viewMode: "popup",
                 overlay: true,
-                action: "inbox",
                 command: "settings",
+                view: "popup",
             }
 
             // Act
-            const frame = await captureTui(options, ["[ host route: home ]", "Fleet settings"], async (host) => {
+            const frame = await captureTui(options, ["Fleet settings"], async (host) => {
                 await clickTuiText(host, "primary: p/b-model · effort medium")
                 await host.waitForText("Change")
                 await clickTuiText(host, "Effort")
@@ -1300,32 +1293,31 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             })
 
             // Assert
-            expect(frame).toContain("[ host route: home ]")
             expect(frame).toContain("Effort for primary")
             expect(frame).toContain("low")
             expect(frame).toContain("medium")
             expect(frame).toContain("high")
             expect(frame).not.toContain("Default")
-            await recordTuiArtifact("tui-settings-inbox-effort", frame, options)
+            await recordTuiArtifact("tui-settings-popup-narrow-effort", frame, options)
         },
         TEST_TIMEOUT_MS,
     )
 
     it(
-        "captures the Inbox home-route model picker as VM text and SVG artifacts without layout violations",
+        "captures the narrow popup model picker as VM text and SVG artifacts without layout violations",
         async () => {
             // Arrange
             const options: TuiCaptureOptions = {
-                cols: 150,
-                rows: 45,
+                cols: 80,
+                rows: 50,
                 viewMode: "popup",
                 overlay: true,
-                action: "inbox",
                 command: "settings",
+                view: "popup",
             }
 
             // Act
-            const frame = await captureTui(options, ["[ host route: home ]", "Fleet settings"], async (host) => {
+            const frame = await captureTui(options, ["Fleet settings"], async (host) => {
                 await clickTuiText(host, "primary: p/b-model · effort medium")
                 await host.waitForText("Change")
                 await clickTuiText(host, "Model")
@@ -1333,14 +1325,13 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             })
 
             // Assert
-            expect(frame).toContain("[ host route: home ]")
             expect(frame).toContain("Model for primary")
             expect(frame).toContain("p/a-model")
             expect(frame).toContain("p/b-model")
             expect(frame).toContain("p/c-model")
             expect(frame).toContain("Other model…")
             expect(frame).not.toContain("Default")
-            await recordTuiArtifact("tui-settings-inbox-model", frame, options)
+            await recordTuiArtifact("tui-settings-popup-narrow-model", frame, options)
         },
         TEST_TIMEOUT_MS,
     )

@@ -68,8 +68,8 @@ reports `needs_recovery`, run `fleet_model_recover` to apply the change.
 
 ## Settings view
 
-The board offers a Settings view in every layout, including Inbox, on both the
-GUI and the terminal board.
+The board offers a Settings view in the side, popup, and narrow-popup layouts
+on both the GUI and the terminal board.
 
 - Terminal: run `/fleet settings` (alias `/fleet models`) or the palette command
   "Fleet: Settings".

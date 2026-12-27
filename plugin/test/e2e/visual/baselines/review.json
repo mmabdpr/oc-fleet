@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Reviewed Settings view baselines for GUI side, popup, and Inbox and TUI settings panel/popup plus /fleet settings help entry; refreshed Settings GUI/TUI baselines include the Restart loop toolbar action and /fleet restart-loop footer hint while retaining role dropdowns, override markers, conflict details, and recovery coverage.",
+  "note": "Settings narrow-popup baselines reviewed",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -40,8 +40,8 @@
       "sha256": "77a658d5db04166a9e55f0eaa1e631e74a4c61ef0439a3ba6150db45cc4235e1"
     },
     {
-      "path": "gui/gui-settings-inbox.json",
-      "sha256": "0c0386c52fc975e08cf4c5987428a324260487c9cf54499f05c5d93de8fe3d1b"
+      "path": "gui/gui-settings-popup-narrow.json",
+      "sha256": "e13e4e6a5f8b6f2aca2b1ccb6f01a58879ceacb32b5c1defb79bd4b6d4795d34"
     },
     {
       "path": "gui/gui-settings-popup.json",
@@ -120,7 +120,7 @@
       "sha256": "360c733d950dd3f0ea335d2bc63686b6eead077c62ff8219df9fb0d424eb9eef"
     },
     {
-      "path": "screenshots/gui/gui-settings-inbox.png",
+      "path": "screenshots/gui/gui-settings-popup-narrow.png",
       "sha256": "bdfbeba1996a1091a3529360421db77e9c0991ed0a6d4a4acfe9a2faabf64323"
     },
     {
@@ -220,6 +220,10 @@
       "sha256": "7bf7b12ef9f526678091b35ecb7e675fc197623f55af45e3e0de974fa1bf35e4"
     },
     {
+      "path": "screenshots/tui/tui-settings-popup-narrow.svg",
+      "sha256": "39b8ab9a092e16251d92338055826a4c3286bd2060a830f15cdcbc1b5d00a252"
+    },
+    {
       "path": "screenshots/tui/tui-settings-popup.svg",
       "sha256": "659e268583e5bb62f8552855db0e907002b6648d0235c2c42d0d9fc0128669e5"
     },
@@ -290,6 +294,10 @@
     {
       "path": "tui/tui-settings-panel.txt",
       "sha256": "4ac335c4f27de9efeacded00b5ee6f5a97dcd07d0e7b797485c6189a69dfafa3"
+    },
+    {
+      "path": "tui/tui-settings-popup-narrow.txt",
+      "sha256": "11ccccaccd7134c5ca988cba4c0e158b3275415eda4433b65e0cb9b931c39bda"
     },
     {
       "path": "tui/tui-settings-popup.txt",

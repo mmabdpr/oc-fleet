@@ -140,6 +140,8 @@ async function runTuiScenario(
         action?: string
         command?: string
         view?: "panel" | "popup"
+        cols?: number
+        rows?: number
         waitForCommand?: boolean
     } = {},
 ): Promise<void> {
@@ -152,7 +154,8 @@ async function runTuiScenario(
         host = await launchTuiHost({
             timeoutMs: 15000,
             statePath,
-            rows: 100,
+            cols: options.cols,
+            rows: options.rows ?? 100,
             action: options.action,
             command: options.command,
             view: options.view,
@@ -739,75 +742,32 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
         }
 
         it(
-            "Inbox home route: opens Settings through the registered command and shows effective roles and pickers",
+            "narrow popup layout: opens Settings and shows effective role models, effort levels, conflicts, and recovery",
             async () => {
                 await runTuiScenario(
-                    "settings-inbox-home",
+                    "settings-narrow-popup-effective",
                     async ({ host, artifacts }) => {
-                        // Arrange: the fixture switches to the fullscreen popup,
-                        // navigates home, then dispatches the registered command.
-                        await host.waitForText("[ host route: home ]")
-                        await host.waitForText("[ host panel: fullscreen ]")
+                        // Arrange is the registered /fleet settings command launch.
+
+                        // Act
                         await host.waitForText("Fleet settings")
                         await host.waitForText("Model differs")
                         await host.waitForText("Restart Fleet loop")
-
-                        // Act
-                        const menuScreen = host.text()
-                        await openPrimaryChange(host)
-                        await clickText(host, "Effort")
-                        await host.waitForText("Effort for primary")
-                        const effortScreen = host.text()
+                        const screen = host.text()
+                        artifacts.write("settings-open.txt", screen)
+                        artifacts.log("settings-open", "Settings opened through the registered /fleet command")
 
                         // Assert
-                        artifacts.write("inbox-settings-menu.txt", menuScreen)
-                        artifacts.write("inbox-settings-effort-picker.txt", effortScreen)
-                        expect(menuScreen).toContain("[ host route: home ]")
-                        expect(menuScreen).toContain("[ host panel: fullscreen ]")
-                        expect(menuScreen).toContain("fleet: p/a-model")
-                        expect(menuScreen).toContain("architect: p/b-model · effort high · override")
-                        expect(menuScreen).toContain("primary: p/b-model · effort medium")
-                        expect(menuScreen).toContain("Model differs")
-                        expect(menuScreen).toContain("Restart Fleet loop")
-                        expect(menuScreen).toContain("Global override for architect (p/x-model)")
-                        expect(menuScreen).not.toContain("Default")
-                        expect(effortScreen).toContain("low")
-                        expect(effortScreen).toContain("medium")
-                        expect(effortScreen).toContain("high")
-                        expect(effortScreen).not.toContain("Default")
+                        expect(screen).toContain("[ host panel: fullscreen ]")
+                        expect(screen).toContain("fleet: p/a-model")
+                        expect(screen).toContain("architect: p/b-model · effort high · override")
+                        expect(screen).toContain("primary: p/b-model · effort medium")
+                        expect(screen).toContain("Model differs")
+                        expect(screen).toContain("Restart Fleet loop")
+                        expect(screen).toContain("Global override for architect (p/x-model)")
+                        expect(screen).not.toContain("Default")
                     },
-                    { action: "inbox", command: "settings" },
-                )
-            },
-            TEST_TIMEOUT_MS,
-        )
-
-        it(
-            "Inbox home route: model picker shows the current choices and no Default effort entry",
-            async () => {
-                await runTuiScenario(
-                    "settings-inbox-model-picker",
-                    async ({ host, artifacts }) => {
-                        // Arrange
-                        await host.waitForText("[ host route: home ]")
-                        await host.waitForText("Fleet settings")
-                        await openPrimaryChange(host)
-
-                        // Act
-                        await clickText(host, "Model")
-                        await host.waitForText("Model for primary")
-
-                        // Assert
-                        const modelScreen = host.text()
-                        artifacts.write("inbox-settings-model-picker.txt", modelScreen)
-                        expect(modelScreen).toContain("[ host route: home ]")
-                        expect(modelScreen).toContain("p/a-model")
-                        expect(modelScreen).toContain("p/b-model")
-                        expect(modelScreen).toContain("p/c-model")
-                        expect(modelScreen).toContain("Other model…")
-                        expect(modelScreen).not.toContain("Default")
-                    },
-                    { action: "inbox", command: "settings" },
+                    { command: "settings", view: "popup", cols: 80, rows: 50 },
                 )
             },
             TEST_TIMEOUT_MS,

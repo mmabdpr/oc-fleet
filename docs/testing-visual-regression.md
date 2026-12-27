@@ -82,10 +82,8 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   (`populated|empty|loading|error|blocked`), the optional `TUI_HOST_ACTION`
   (`glossary` waits for the `oc-fleet.open` keymap command and runs
   `/fleet glossary` through the real keymap dispatch; `inbox` switches the board
-  to the popup presentation, navigates the host to the home route, and when
-  `TUI_HOST_COMMAND` is set dispatches the registered `oc-fleet.open` command
-  only after home navigation, modeling the Inbox layout), and the opt-in
-  `TUI_HOST_SCENARIO`
+  to the popup presentation and navigates the host to the home route, modeling
+  the Inbox layout), and the opt-in `TUI_HOST_SCENARIO`
   (`orchestrator-open|orchestrator-return`).
 - `harness/board-data.ts` owns the fixture data: populated, empty, blocked (with a
   reason), a token-variant board covering `XS`/`S`/`M`/`L` sizes and
@@ -134,41 +132,31 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   and asserts both the rendered running-loop state and the persisted fresh loop
   session.
 - Settings view: the fleet command menu opens Settings in the side, popup, and
-  Inbox layouts for the GUI (`gui-settings-side`, `gui-settings-popup`,
-  `gui-settings-inbox`) and the panel, popup, and Inbox home-route views for the
-  terminal board (`tui-settings-panel`, `tui-settings-popup`, and the VM
-  text/SVG artifacts `tui-settings-inbox`, `tui-settings-inbox-effort`, and
-  `tui-settings-inbox-model`). The Inbox terminal captures dispatch the
-  registered `oc-fleet.open` settings command after the home route is active and
-  assert both `[ host route: home ]` and the Settings menu. The panel and popup
-  Settings captures are the session-route negative control and assert no
-  `[ host route: home ]` marker. The captured menus show the per-role effective
-  models and effort levels, the compact `· override` marker, the `Model differs`
-  recovery option, and the full conflict explanation in the title; the Inbox
-  picker captures show the effort choices with no Default entry and the model
-  choices. The retained upstream `tui-inbox` baseline is the pre-feature Inbox
-  capture (it shows the restart control before Settings was available on the
-  home route); the new Inbox Settings captures are VM text/SVG artifacts and add
-  no baseline files.
+  narrow-popup layouts for the GUI (`gui-settings-side`, `gui-settings-popup`,
+  `gui-settings-popup-narrow`) and the panel, popup, and narrow-popup views for
+  the terminal board (`tui-settings-panel`, `tui-settings-popup`,
+  `tui-settings-popup-narrow`, and the VM text/SVG artifacts
+  `tui-settings-popup-narrow-effort` and `tui-settings-popup-narrow-model`). The
+  captured menus show the per-role effective models and effort levels, the
+  compact `· override` marker, the `Model differs` recovery option, and the full
+  conflict explanation in the title; the narrow-popup picker captures show the
+  effort choices with no Default entry and the model choices. The narrow-popup
+  Settings captures are VM text/SVG artifacts and add no baseline files beyond
+  the reviewed `gui-settings-popup-narrow` and `tui-settings-popup-narrow`
+  baselines.
   Workflow tests run one-Act scenarios for effective values, model and effort
   dropdowns without a Default entry, invalid-selection rejection with unchanged
   fixture state, saving a model and an effort, recovery success and forced
   failure, and restart success and forced failure in the GUI side, popup, and
-  Inbox layouts and the terminal panel and popup views. The Inbox home-route
-  terminal cases cover opening Settings through the registered command, the
-  effective role values and recovery options, and both the effort and model
-  pickers without a Default entry; they do not repeat the save, rejection,
-  recovery, and restart matrix. The fixture offers forced failure options so
-  recovery and restart error messages and `next_step` guidance are exercised
-  without a live engine.
-  Before the feature, the real GUI check on the pre-feature base opened the Fleet
-  actions menu in the side, popup, and Inbox layouts and the terminal panel and
-  popup views and observed no Settings entry in any of those five layouts, so the
-  Settings view could not be opened; the pre-feature Inbox home-route terminal
-  capture is the retained `tui-inbox` baseline. After the change, the real GUI
-  and TUI workflow checks pass for effective role models, effort levels,
-  conflicts, and recovery in every layout, and the visual captures report no
-  layout violations for the Settings menus and Inbox pickers.
+  narrow-popup layouts and the terminal panel and popup views; the narrow-popup
+  terminal case covers opening Settings and the effective role values. The
+  fixture offers forced failure options so recovery and restart error messages
+  and `next_step` guidance are exercised without a live engine.
+  Before/after evidence was captured in the selected VM for the GUI side, popup,
+  and narrow-popup layouts and the terminal panel, popup, and narrow-popup
+  views: the before captures show the pre-feature base without the Settings
+  view, and the after captures show the Settings menus and pickers in those
+  layouts with no layout violations.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 

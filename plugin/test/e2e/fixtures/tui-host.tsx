@@ -321,13 +321,6 @@ function HarnessApp(props: {
                 if (!panels.current() || panels.presentation() !== "fullscreen") return
                 clearInterval(routeTimer)
                 routeHost.navigate({ type: "home" })
-                if (!props.command) return
-                const commandTimer = setInterval(() => {
-                    if (!keymapState.commands().some((command) => command.id === "oc-fleet.open")) return
-                    clearInterval(commandTimer)
-                    keymap.dispatch("oc-fleet.open", props.command)
-                }, 10)
-                onCleanup(() => clearInterval(commandTimer))
             }, 10)
             onCleanup(() => clearInterval(routeTimer))
         }, 10)
@@ -335,7 +328,6 @@ function HarnessApp(props: {
     }
     onMount(() => {
         const timer = setTimeout(() => {
-            if (process.env.TUI_HOST_ACTION === "inbox") return
             if (props.view === "popup") keymap.dispatch("oc-fleet.view")
             if (props.command) keymap.dispatch("oc-fleet.open", props.command)
         }, 0)

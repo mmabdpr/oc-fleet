@@ -1083,7 +1083,7 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     })
 
     describe("settings across layouts", () => {
-        type LayoutMode = "side" | "popup" | "inbox"
+        type LayoutMode = "side" | "popup" | "narrow-popup"
 
         async function openSettingsFromBoard(): Promise<void> {
             await host.clickKey("fleet-fleet-actions")
@@ -1105,7 +1105,13 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
             const server = await startPluginHostServer({ boardPort })
             let failed = true
             try {
-                await host.navigate(mode === "side" ? `${server.url}/` : `${server.url}/?mode=${mode}`)
+                const url =
+                    mode === "side"
+                        ? `${server.url}/`
+                        : mode === "popup"
+                          ? `${server.url}/?mode=popup`
+                          : `${server.url}/?mode=popup&width=360`
+                await host.navigate(url)
                 await host.waitForKey("host-command-open")
                 await host.clickKey("host-command-open")
                 await host.waitForKey("fleet-title")
@@ -1129,7 +1135,7 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
             await waitForSelectTitle(host, (title) => title === "Effort for primary")
         }
 
-        for (const mode of ["side", "popup", "inbox"] as const) {
+        for (const mode of ["side", "popup", "narrow-popup"] as const) {
             it(
                 `${mode} layout: shows effective role models, effort levels, conflicts, and recovery in Settings`,
                 async () => {
