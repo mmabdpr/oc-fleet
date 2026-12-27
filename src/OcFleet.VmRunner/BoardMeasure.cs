@@ -41,6 +41,12 @@ internal sealed record FixtureInfo(int Tasks, int Columns);
 
 internal sealed record FootprintInfo(DirectoryFootprint FrameworkDependent, DirectoryFootprint SelfContained);
 
+internal enum ProcessCpuSource
+{
+    Ps,
+    ProcStat,
+}
+
 internal sealed class BoardMeasure(
     string repoRoot,
     BoardCommandRunner commands,
@@ -50,6 +56,9 @@ internal sealed class BoardMeasure(
     TextWriter output)
 {
     private const int SampleCount = 15;
+    private const int ConserveMemorySetting = 2;
+    private const string ConserveMemoryEnvironmentVariable = "DOTNET_GCConserveMemory";
+    private const string RuntimeConfigFileName = "BoardPrototype.runtimeconfig.json";
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -65,6 +74,7 @@ internal sealed class BoardMeasure(
             throw new BoardException((guardResult.StandardError ?? "board measurement is not isolated").Trim());
         }
 
+        RejectAmbientConserveMemory(environment);
         var appDirectory = Path.Combine(repoRoot, "apps", "board-prototype");
         var solution = Path.Combine(appDirectory, "BoardPrototype.slnx");
         var appProject = Path.Combine(appDirectory, "BoardPrototype.Avalonia", "BoardPrototype.Avalonia.csproj");
@@ -89,17 +99,20 @@ internal sealed class BoardMeasure(
             ClearDirectory(selfContainedDirectory);
             Publish(appProject, solution, rid, frameworkDirectory, selfContained: false, repoRoot);
             Publish(appProject, solution, rid, selfContainedDirectory, selfContained: true, repoRoot);
+            var app = Path.Combine(frameworkDirectory, "BoardPrototype");
+            if (!File.Exists(app))
+            {
+                throw new BoardException($"framework-dependent native host was not produced at {app}");
+            }
+
+            ValidateRuntimeConfig(Path.Combine(frameworkDirectory, RuntimeConfigFileName));
+            ValidateRuntimeConfig(Path.Combine(selfContainedDirectory, RuntimeConfigFileName));
             commands.Run(
                 ["dotnet", "build", fixtureProject, "-c", "Release", "--nologo"],
                 repoRoot,
                 label: "build board fixture");
             Directory.CreateDirectory(root);
             commands.Run(["dotnet", fixtureDll, "--root", root], repoRoot, label: "seed fixture board");
-            var app = Path.Combine(frameworkDirectory, "BoardPrototype");
-            if (!File.Exists(app))
-            {
-                throw new BoardException($"framework-dependent native host was not produced at {app}");
-            }
 
             ReadyExpectation expectation = ReadyExpectation.DefaultPayloadForRoot(root);
             StartupMeasurement startup = MeasureStartup(app, root, tempRoot, startupRuns, expectation);
@@ -243,12 +256,13 @@ internal sealed class BoardMeasure(
         _ = launcher.WaitForReady(handle, readyFile, expectation);
         var readyAtMs = Math.Round((launcher.Now - startedAt).TotalMilliseconds, 1);
         launcher.Sleep(700);
+        ProcessCpuSource cpuSource = SelectCpuSource(TryProbeProcStat(handle.Id));
         var samples = new List<ProcessSample>();
         DateTimeOffset sampleStart = launcher.Now;
         for (var index = 0; index < SampleCount; index++)
         {
             launcher.Sleep(200);
-            samples.Add(ReadProcessSample(handle.Id));
+            samples.Add(ReadProcessSample(handle.Id, cpuSource));
         }
 
         var elapsedSeconds = Math.Max(0.001, (launcher.Now - sampleStart).TotalSeconds);
@@ -270,16 +284,22 @@ internal sealed class BoardMeasure(
 
     private sealed record ProcessSample(double RssKb, double CpuPercent, double CpuSeconds);
 
-    private ProcessSample ReadProcessSample(int processId)
+    internal static ProcessCpuSource SelectCpuSource(bool procStatAvailable) =>
+        procStatAvailable ? ProcessCpuSource.ProcStat : ProcessCpuSource.Ps;
+
+    private ProcessSample ReadProcessSample(int processId, ProcessCpuSource source)
     {
+        double? procCpuSeconds = source == ProcessCpuSource.ProcStat
+            ? ReadProcCpuSeconds(processId)
+            : null;
         ProcessResult result = commands.Run(
             ["ps", "-o", "rss=,%cpu=,time=", "-p", processId.ToString(CultureInfo.InvariantCulture)],
             repoRoot,
             label: "sample native host");
-        return ParseProcessSample(result.StdOut, ReadProcCpuSeconds(processId));
+        return ParseProcessSample(result.StdOut, procCpuSeconds);
     }
 
-    private double? ReadProcCpuSeconds(int processId)
+    private bool TryProbeProcStat(int processId)
     {
         ProcessResult result;
         try
@@ -287,13 +307,23 @@ internal sealed class BoardMeasure(
             result = commands.Run(
                 ["cat", $"/proc/{processId.ToString(CultureInfo.InvariantCulture)}/stat"],
                 repoRoot,
-                label: "sample process stat");
+                label: "probe process stat");
         }
         catch (BoardException)
         {
-            return null;
+            return false;
         }
 
+        _ = ParseProcStatCpuSeconds(result.StdOut);
+        return true;
+    }
+
+    private double ReadProcCpuSeconds(int processId)
+    {
+        ProcessResult result = commands.Run(
+            ["cat", $"/proc/{processId.ToString(CultureInfo.InvariantCulture)}/stat"],
+            repoRoot,
+            label: "sample process stat");
         return ParseProcStatCpuSeconds(result.StdOut);
     }
 
@@ -308,6 +338,69 @@ internal sealed class BoardMeasure(
         }
 
         return new ProcessSample(rss, cpu, procCpuSeconds ?? ParseCpuSeconds(fields[2]));
+    }
+
+    private static void RejectAmbientConserveMemory(IReadOnlyDictionary<string, string?> environment)
+    {
+        if (environment.Keys.Any(key =>
+                string.Equals(key, ConserveMemoryEnvironmentVariable, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new BoardException(
+                $"ambient {ConserveMemoryEnvironmentVariable} is not allowed; "
+                + "the app ships System.GC.ConserveMemory in its runtime config");
+        }
+    }
+
+    internal static void ValidateRuntimeConfig(string path)
+    {
+        string content;
+        try
+        {
+            content = File.ReadAllText(path);
+        }
+        catch (IOException error)
+        {
+            throw new BoardException($"published runtime config was not produced at {path}: {error.Message}");
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(content);
+        }
+        catch (JsonException error)
+        {
+            throw new BoardException($"published runtime config {path} is not valid JSON: {error.Message}");
+        }
+
+        using (document)
+        {
+            ValidateRuntimeConfigRoot(document.RootElement, path);
+        }
+    }
+
+    private static void ValidateRuntimeConfigRoot(JsonElement root, string path)
+    {
+        var valid = TryGetObject(root, "runtimeOptions", out JsonElement runtimeOptions)
+            && TryGetObject(runtimeOptions, "configProperties", out JsonElement configProperties)
+            && configProperties.TryGetProperty("System.GC.ConserveMemory", out JsonElement conserveMemory)
+            && conserveMemory.ValueKind == JsonValueKind.Number
+            && conserveMemory.TryGetInt32(out var configured)
+            && configured == ConserveMemorySetting;
+        if (!valid)
+        {
+            throw new BoardException(
+                $"published runtime config {path} must set "
+                + $"runtimeOptions.configProperties.System.GC.ConserveMemory to {ConserveMemorySetting}");
+        }
+    }
+
+    private static bool TryGetObject(JsonElement parent, string name, out JsonElement value)
+    {
+        value = default;
+        return parent.ValueKind == JsonValueKind.Object
+            && parent.TryGetProperty(name, out value)
+            && value.ValueKind == JsonValueKind.Object;
     }
 
     internal static double ParseProcStatCpuSeconds(string stat)

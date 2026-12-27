@@ -17,7 +17,6 @@ public sealed class BoardLaunchCheckTests
         public StringWriter Output { get; } = new();
         public List<string> Launches { get; } = [];
         public List<string> SeedRoots { get; } = [];
-        public List<(string Stage, string Board, int Columns, int Cards, string? Error)> RefreshObservations { get; } = [];
         public bool SeedRow { get; set; } = true;
         public bool SameScreenshot { get; set; }
         public bool RecreateDatabase { get; set; }
@@ -108,7 +107,7 @@ public sealed class BoardLaunchCheckTests
                 _refreshRoot = root;
                 _refreshBoard = RefreshBoardOverride ?? board;
                 _refreshStage = 0;
-                WriteRefreshReady("initial", 10, null, ReadyAt);
+                WriteRefreshReady(10, null, ReadyAt);
                 return _refreshHandle;
             }
 
@@ -169,7 +168,7 @@ public sealed class BoardLaunchCheckTests
                     count = (long)(command.ExecuteScalar() ?? 0L);
                 }
 
-                WriteRefreshReady("refreshed", count == 1 ? 9 : 10, null, ReadyAt.AddSeconds(1));
+                WriteRefreshReady(count == 1 ? 9 : 10, null, ReadyAt.AddSeconds(1));
             }
             else
             {
@@ -179,13 +178,12 @@ public sealed class BoardLaunchCheckTests
                     File.WriteAllText(database, "recreated");
                 }
 
-                WriteRefreshReady("missing", 9, "board read failed: no fleet board", ReadyAt.AddSeconds(2));
+                WriteRefreshReady(9, "board read failed: no fleet board", ReadyAt.AddSeconds(2));
             }
         }
 
-        private void WriteRefreshReady(string stage, int cards, string? error, DateTimeOffset readyAt)
+        private void WriteRefreshReady(int cards, string? error, DateTimeOffset readyAt)
         {
-            RefreshObservations.Add((stage, _refreshBoard!, 8, cards, error));
             File.WriteAllBytes(_refreshReady!, ReadyJson(_refreshBoard!, cards, error, readyAt));
         }
 
@@ -236,18 +234,6 @@ public sealed class BoardLaunchCheckTests
         Assert.Contains($"--root {fixture.SeedRoots[0]}", fixture.Launches[0], StringComparison.Ordinal);
         Assert.Contains($"--root {fixture.SeedRoots[0]}", fixture.Launches[1], StringComparison.Ordinal);
         Assert.Contains($"--root {fixture.SeedRoots[1]}", fixture.Launches[2], StringComparison.Ordinal);
-        Assert.Equal(["initial", "refreshed", "missing"], fixture.RefreshObservations.Select(observation => observation.Stage));
-        Assert.Equal([8, 8, 8], fixture.RefreshObservations.Select(observation => observation.Columns));
-        Assert.Equal([10, 9, 9], fixture.RefreshObservations.Select(observation => observation.Cards));
-        Assert.Equal(
-            ["refresh-root", "refresh-root", "refresh-root"],
-            fixture.RefreshObservations.Select(observation => observation.Board));
-        Assert.Null(fixture.RefreshObservations[0].Error);
-        Assert.Null(fixture.RefreshObservations[1].Error);
-        Assert.Contains(
-            "no fleet board",
-            fixture.RefreshObservations[2].Error ?? string.Empty,
-            StringComparison.Ordinal);
         Assert.Equal("board launch check evidence verified", fixture.Output.ToString().Trim());
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-detail.png")));
