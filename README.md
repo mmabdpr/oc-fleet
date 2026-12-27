@@ -863,8 +863,8 @@ this is a small sidecar process, not a zero-memory one.
 ## Tests and quality gates
 
 [`CONTRIBUTING.md`](CONTRIBUTING.md) lists the exact .NET and plugin commands CI
-runs (restore, format, build, tests with coverage, lint, typecheck, GUI build)
-and describes the CI workflows. Real UI, end-to-end, visual, and coverage suites
+runs (restore, format, build, tests with coverage, lint, typecheck) and
+describes the CI workflows. Real UI, end-to-end, visual, and coverage suites
 launch host UI processes, so they run only inside the disposable VM:
 
 ```sh

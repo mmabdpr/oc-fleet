@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Retire legacy Inbox baselines and migrate narrow popup coverage to supported popup layouts",
+  "note": "Reviewed supported sidebar, popup, and narrow popup GUI and TUI baselines",
   "entries": [
     {
       "path": "gui/design-tokens.json",

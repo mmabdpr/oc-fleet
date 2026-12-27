@@ -170,12 +170,13 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
 - **Task detail opens on its description, with one header row.** When the dialog
   opens, the description is visible without scrolling, and the title, Back,
   Refresh, and Close share one row even when the title wraps.
-  `desktop-workflow.test.tsx` asserts both in the sidebar, popup, and narrow
-  popup layouts against a task with a long acceptance list and checkpoint log, and
-  separately wheel-scrolls the dialog to its last attachment. Earlier checks read
-  field text and confirmed the overlay existed, but not where anything sat, so
-  they passed while the description opened below the visible dialog area and the
-  header actions wrapped away from the title.
+  `desktop-workflow.test.tsx` asserts both in the sidebar and popup layouts
+  against a task with a long acceptance list and checkpoint log, and separately
+  wheel-scrolls the dialog to its last attachment. The 360px narrow popup task
+  detail and glossary scenarios are covered by `visual-regression.test.tsx`.
+  Earlier checks read field text and confirmed the overlay existed, but not
+  where anything sat, so they passed while the description opened below the
+  visible dialog area and the header actions wrapped away from the title.
 - **Risk and size badges use reviewed semantic tokens.** The semantic host
   risk-tone mapping resolves standard risk to `status-info`
   (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),

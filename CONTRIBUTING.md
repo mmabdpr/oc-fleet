@@ -317,7 +317,7 @@ intended required checks for merging:
 | Check                  | Workflow            | What it covers                                                         |
 | ---------------------- | ------------------- | ---------------------------------------------------------------------- |
 | `.NET (ubuntu-latest)` | `CI`                | Locked restore, format, analyzer-gated Release build of solutions and examples, tests, 100% coverage, packaging |
-| `Plugin`               | `CI`                | Plugin lint, format, typecheck, tests, 100% coverage, GUI build        |
+| `Plugin`               | `CI`                | Plugin lint, format, typecheck, tests, 100% coverage                   |
 | `Pull request title`   | `CI`                | Conventional Commit title rule                                         |
 | `Analyze (<language>)` | `CodeQL`            | Static analysis for C# and JavaScript/TypeScript                       |
 | `Dependency review`    | `Dependency review` | Blocks new high-severity vulnerable dependencies                       |

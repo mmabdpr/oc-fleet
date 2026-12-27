@@ -20,8 +20,8 @@ case "${1:-}" in
     cat <<'EOF'
 usage: ./install.sh [--verify]
 
-With no options, build the engine and plugin, package a local release, and
-install it into the standard local OpenCode locations.
+With no options, build the engine, package the plugin, package a local release,
+and install it into the standard local OpenCode locations.
 
 --verify  Check that the installed plugin and engine match this checkout and
           that the Psychoscript GUI package is complete, without changing files.
@@ -43,7 +43,7 @@ if [ "$mode" != "verify" ]; then
   fi
 
   if ! command -v npm >/dev/null 2>&1; then
-    echo "install: npm is required to build the OpenCode plugin GUI" >&2
+    echo "install: npm is required to install the OpenCode plugin runtime dependencies" >&2
     exit 1
   fi
 fi
