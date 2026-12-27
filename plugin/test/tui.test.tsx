@@ -1410,6 +1410,65 @@ describe("TUI detail attachment dialogs (collaboration tests)", () => {
             mounted.dispose()
         }
     })
+
+    it("renders attachment metadata, count, and stored path in the full host detail", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [attachmentTask] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("Attachments (1)")
+            expect(text(mounted.container)).toContain("diagram.png")
+            expect(text(mounted.container)).toContain("attachments/T-0200/A-0200")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the empty attachment state in the full host detail", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [makeTask({ id: "T-0201", title: "Plain task" })] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("Attachments (0)")
+            expect(text(mounted.container)).toContain("no attachments")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("dispatches open from the detail attachment mouse control", async () => {
+        // Arrange
+        const { harness, mounted } = await mountAttachmentDetail()
+        harness.engine.on("open_attachment", () => ({}))
+
+        try {
+            // Act
+            clickNthExact(mounted.container, "  [ open ]", 0)
+            await settle()
+
+            // Assert
+            expect(harness.engine.calls.find((call) => call.method === "open_attachment")?.params).toEqual({
+                id: "T-0200",
+                attachment_id: "A-0200",
+            })
+        } finally {
+            mounted.dispose()
+        }
+    })
 })
 
 describe("TUI board interaction wiring", () => {
@@ -4254,19 +4313,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
     })
 })
 
-// Direct TUI attachment boundary and detail component tests.
-const restoredAttachment: AttachmentMetadata = {
-    id: "A-0001",
-    task_id: "T-0001",
-    original_file_name: "diagram.png",
-    display_name: "diagram.png",
-    media_type: "image/png",
-    byte_size: 2048,
-    sha256: "abc123",
-    created_at: "2026-01-02T00:00:00Z",
-    storage_path: "attachments/T-0001/A-0001",
-}
-
+// Direct TUI attachment boundary tests.
 /** Fixture that runs the detached runner and captures its child error listener. */
 function detachedRunnerErrorListener(): ((error: Error) => void) | undefined {
     let listener: ((error: Error) => void) | undefined
@@ -4277,42 +4324,6 @@ function detachedRunnerErrorListener(): ((error: Error) => void) | undefined {
         unref: () => {},
     }))("missing-opener", ["/repo/file.png"])
     return listener
-}
-
-function tuiAttachmentContext() {
-    return {
-        theme: {
-            text: {
-                base: "#ffffff",
-                muted: "#888888",
-                feedback: { info: { base: "#00ffff" }, error: { base: "#ff0000" } },
-            },
-        },
-        renderer: { width: 100, height: 30 },
-    } as never
-}
-
-function mountTuiAttachmentDetail(
-    task: BoardTask & { attachments?: AttachmentMetadata[]; attachment_count?: number },
-    handler?: unknown,
-) {
-    const container = document.createElement("div")
-    document.body.append(container)
-    const dispose = render(
-        () =>
-            createComponent(PluginContextProvider, {
-                value: tuiAttachmentContext(),
-                get children() {
-                    return createComponent(tuiModule.DetailView, {
-                        task,
-                        onOpen: () => {},
-                        onAttachment: handler as never,
-                    })
-                },
-            }),
-        container,
-    )
-    return { container, dispose }
 }
 
 describe("TUI attachment boundary", () => {
@@ -4433,139 +4444,5 @@ describe("TUI attachment boundary", () => {
 
         // Assert
         expect(limit).toBe(boardLimit)
-    })
-})
-
-describe("TUI attachment detail", () => {
-    it("renders metadata, count, and stored path", () => {
-        // Arrange
-        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] })
-
-        try {
-            // Act
-            const rendered = mounted.container.textContent ?? ""
-
-            // Assert
-            expect(rendered).toContain("Attachments (1)")
-            expect(rendered).toContain("diagram.png")
-            expect(rendered).toContain("attachments/T-0001/A-0001")
-        } finally {
-            mounted.dispose()
-        }
-    })
-
-    it("renders the empty attachment state", () => {
-        // Arrange
-        const mounted = mountTuiAttachmentDetail(makeTask())
-
-        try {
-            // Act
-            const rendered = mounted.container.textContent ?? ""
-
-            // Assert
-            expect(rendered).toContain("Attachments (0)")
-            expect(rendered).toContain("no attachments")
-        } finally {
-            mounted.dispose()
-        }
-    })
-
-    it("dispatches open", async () => {
-        // Arrange
-        const handler = vi.fn()
-        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] }, handler)
-
-        try {
-            // Act
-            press(mounted.container, "[ open ]")
-            await settle()
-
-            // Assert
-            expect(handler).toHaveBeenCalledWith("open", restoredAttachment)
-        } finally {
-            mounted.dispose()
-        }
-    })
-
-    it("dispatches remove", async () => {
-        // Arrange
-        const handler = vi.fn()
-        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] }, handler)
-
-        try {
-            // Act
-            press(mounted.container, "[ remove ]")
-            await settle()
-
-            // Assert
-            expect(handler).toHaveBeenCalledWith("remove", restoredAttachment)
-        } finally {
-            mounted.dispose()
-        }
-    })
-
-    it("dispatches add", async () => {
-        // Arrange
-        const handler = vi.fn()
-        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] }, handler)
-
-        try {
-            // Act
-            press(mounted.container, "[ add attachment ]")
-            await settle()
-
-            // Assert
-            expect(handler).toHaveBeenCalledWith("add")
-        } finally {
-            mounted.dispose()
-        }
-    })
-
-    it("tolerates a missing open handler", async () => {
-        // Arrange
-        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] })
-
-        try {
-            // Act
-            press(mounted.container, "[ open ]")
-            await settle()
-
-            // Assert
-            expect(mounted.container.textContent).toContain("[ open ]")
-        } finally {
-            mounted.dispose()
-        }
-    })
-
-    it("tolerates a missing remove handler", async () => {
-        // Arrange
-        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] })
-
-        try {
-            // Act
-            press(mounted.container, "[ remove ]")
-            await settle()
-
-            // Assert
-            expect(mounted.container.textContent).toContain("[ remove ]")
-        } finally {
-            mounted.dispose()
-        }
-    })
-
-    it("tolerates a missing add handler", async () => {
-        // Arrange
-        const mounted = mountTuiAttachmentDetail({ ...makeTask(), attachments: [restoredAttachment] })
-
-        try {
-            // Act
-            press(mounted.container, "[ add attachment ]")
-            await settle()
-
-            // Assert
-            expect(mounted.container.textContent).toContain("[ add attachment ]")
-        } finally {
-            mounted.dispose()
-        }
     })
 })

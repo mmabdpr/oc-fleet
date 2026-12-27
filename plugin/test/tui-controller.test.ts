@@ -14,8 +14,12 @@ import { defaultSortState, type ColumnSorts } from "../src/ui-model.ts"
 import {
     loadPsychoscript,
     psychoscriptPath,
+    type BoardController,
+    type BoardControllerModule,
+    type BoardControllerPorts,
     type BoardModelModule,
     type BoardTask as PsychoscriptBoardTask,
+    type ShellModule,
 } from "./support/psychoscript.ts"
 import type {
     DialogPort,
@@ -57,6 +61,10 @@ import {
 } from "../src/tui-controller.ts"
 
 const activeGuiModel = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.js"))
+const activeGuiShell = loadPsychoscript<ShellModule>(psychoscriptPath("shell.js"))
+const activeGuiController = loadPsychoscript<BoardControllerModule>(psychoscriptPath("board-controller.js"))
+
+type ActiveGuiBoardController = BoardController & { backgroundRefresh(): Promise<ReturnType<BoardController["state"]>> }
 
 function task(overrides: Partial<BoardTask> = {}): BoardTask {
     return {
@@ -352,17 +360,75 @@ function boardPorts(options: BoardOptions = {}) {
     return { ports, rec }
 }
 
-function guiModelHarness(call: (method: string, params?: Record<string, unknown>) => Promise<unknown>) {
-    let tasks: BoardTask[] = []
-    let boardStatus: BoardStatus | null = null
-    return {
-        refresh: async (_silent = false) => {
-            const [taskRows, statusResult] = await Promise.all([call("board_tasks", {}), call("status", {})])
-            tasks = Array.isArray(taskRows) ? (taskRows as BoardTask[]) : []
-            boardStatus = statusResult as BoardStatus
+function activeGuiBoard(
+    call: (method: string, params?: Record<string, unknown>) => Promise<unknown>,
+    options: { loop?: BoardControllerPorts["bridge"]["query"]["loop"] } = {},
+) {
+    const commands: string[] = []
+    const bridge: BoardControllerPorts["bridge"] = {
+        query: {
+            loop(root) {
+                return options.loop ? options.loop(root) : Promise.resolve({ paused: false, ticks: 0 })
+            },
+            async call(_root, method, params) {
+                return { result: await call(method, params) }
+            },
         },
-        state: () => ({ tasks, status: boardStatus, loaded: true }),
+        command: {
+            async ensure() {
+                commands.push("ensure")
+                return { initialized: true }
+            },
+            async tick() {
+                commands.push("tick")
+                return { started: false }
+            },
+            async restartLoop() {
+                commands.push("restart_loop")
+                return { ok: true }
+            },
+            async pause() {
+                commands.push("pause")
+                return {}
+            },
+            async resume() {
+                commands.push("resume")
+                return {}
+            },
+            async call(_root, method, params) {
+                commands.push(method)
+                return { result: await call(method, params) }
+            },
+        },
     }
+    const controller = activeGuiController.createBoardController({
+        shellFactory: activeGuiShell.createShellController,
+        model: activeGuiModel,
+        bridge,
+        dialogs: {
+            prompt: async () => null,
+            select: async () => null,
+            confirm: async () => false,
+            alert: async () => {},
+        },
+        notify: () => {},
+        tabs: { openSession: () => {} },
+        view: {
+            openSide: () => {},
+            openPopup: () => {},
+            closePopup: () => {},
+            panelOpen: () => false,
+        },
+        taskDialog: {
+            open: () => {},
+            close: () => {},
+        },
+        surface: {
+            availability: () => ({ narrow: false, hasShellTab: true }),
+        },
+        onChange: () => {},
+    }) as ActiveGuiBoardController
+    return { controller, commands }
 }
 
 function boardStore(initial: readonly BoardTask[]) {
@@ -443,7 +509,7 @@ function guiBoardSorts(sorts: ColumnSorts): Record<string, { key: string; direct
     return record
 }
 
-function columnParity(tuiTasks: readonly BoardTask[], guiTasks: readonly BoardTask[], sorts: ColumnSorts) {
+function columnParity(tuiTasks: readonly BoardTask[], guiTasks: readonly PsychoscriptBoardTask[], sorts: ColumnSorts) {
     const guiSorts = guiBoardSorts(sorts)
     return activeGuiModel.BOARD_COLUMNS.map((column) => {
         const lane = column.id as LaneId
@@ -523,7 +589,7 @@ function parityTasks(): BoardTask[] {
 
 function assertProjectionParity(
     tuiState: ReturnType<ReturnType<typeof createBoardController>["state"]>,
-    guiState: ReturnType<ReturnType<typeof guiModelHarness>["state"]>,
+    guiState: ReturnType<ActiveGuiBoardController["state"]>,
     sorts: ColumnSorts,
 ) {
     const tui = tuiState.tasks
@@ -534,11 +600,11 @@ function assertProjectionParity(
         assert.equal(counts[column.id], column.gui.length, `column ${column.id} TUI count diverged`)
         assert.equal(
             tuiState.status?.counts[column.id] ?? 0,
-            guiState.status?.counts[column.id] ?? 0,
+            guiState.status?.counts?.[column.id] ?? 0,
             `column ${column.id} status counts diverged`,
         )
         assert.equal(
-            guiState.status?.counts[column.id] ?? 0,
+            guiState.status?.counts?.[column.id] ?? 0,
             column.gui.length,
             `column ${column.id} GUI count diverged`,
         )
@@ -2034,15 +2100,15 @@ test("contract: GUI and TUI project identical columns from the same authoritativ
     const store = boardStore(parityTasks())
     const sorts = defaultSortState().columns
     const tui = createBoardController(boardPorts({ call: store.call, sorts: () => sorts }).ports)
-    const gui = guiModelHarness(store.call)
+    const gui = activeGuiBoard(store.call)
 
     // Act
-    await Promise.all([tui.refresh(), gui.refresh()])
+    await Promise.all([tui.refresh(), gui.controller.refresh("/repo")])
 
     // Assert
     const tuiState = tui.state()
-    const guiState = gui.state()
-    assert.equal(guiState.status?.counts.doing, 3)
+    const guiState = gui.controller.state()
+    assert.equal(guiState.status?.counts?.doing, 3)
     assert.equal(tuiState.status?.counts.doing, 3)
     assertProjectionParity(tuiState, guiState, sorts)
     assert.deepEqual(
@@ -2063,8 +2129,8 @@ test("contract: GUI and TUI project identical columns after status changes and s
     const store = boardStore(parityTasks())
     const sorts = defaultSortState().columns
     const tui = createBoardController(boardPorts({ call: store.call, sorts: () => sorts }).ports)
-    const gui = guiModelHarness(store.call)
-    await Promise.all([tui.refresh(), gui.refresh()])
+    const gui = activeGuiBoard(store.call)
+    await Promise.all([tui.refresh(), gui.controller.refresh("/repo")])
     store.update((tasks) =>
         tasks.map((item) => {
             if (item.id === "T-3001") {
@@ -2079,14 +2145,16 @@ test("contract: GUI and TUI project identical columns after status changes and s
             return item
         }),
     )
+    const commandsBeforeSilentRefresh = [...gui.commands]
 
     // Act
-    await Promise.all([tui.refresh(false, true), gui.refresh(true)])
+    await Promise.all([tui.refresh(false, true), gui.controller.backgroundRefresh()])
 
     // Assert
     const tuiState = tui.state()
-    const guiState = gui.state()
-    assert.equal(guiState.status?.counts.doing, 2)
+    const guiState = gui.controller.state()
+    assert.deepEqual(gui.commands, commandsBeforeSilentRefresh)
+    assert.equal(guiState.status?.counts?.doing, 2)
     assert.equal(tuiState.status?.counts.doing, 2)
     assertProjectionParity(tuiState, guiState, sorts)
     const doing = laneTasksFor(tuiState.tasks, "doing", "", sorts).map((item) => item.id)
