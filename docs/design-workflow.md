@@ -110,7 +110,7 @@ app:
 openpencil info docs/design/workflow-sample.fig
 
 # Print the layer tree (limit depth for a compact view)
-openpencil tree docs/design/workflow-sample.fig -d 2
+openpencil tree docs/design/workflow-sample.fig --depth 2
 
 # List variables/tokens, or print them as CSS custom properties
 openpencil variables docs/design/workflow-sample.fig
@@ -248,10 +248,23 @@ documented behavior; the items below are local observations.
 
 ### Offline smoke check
 
-The sample is synthetic and safe to version. To reproduce it, save this
-HTML/CSS draft as `workflow-sample.html` at the repository root (remove the
-draft after the check; it is input for reproducing the sample, not a committed
-artifact):
+The sample is synthetic and safe to version. To reproduce it without touching
+your working copy, run the check in a fresh scratch directory outside the
+repository and save this HTML/CSS draft as `workflow-sample.html` in that
+directory:
+
+```sh
+scratch="$(mktemp -d)"
+cd "$scratch"
+```
+
+The recipe writes `workflow-sample.fig` and `workflow-sample.png` only in the
+scratch directory. It never overwrites the tracked files under `docs/design/`,
+so running it cannot destroy uncommitted design work or leave the committed
+source and preview out of sync. To update the tracked artifacts, copy the
+verified outputs into `docs/design/` deliberately and commit both together.
+
+The draft is input for reproducing the sample, not a committed artifact:
 
 ```html
 <!doctype html>
@@ -327,24 +340,25 @@ the text to Inter, which is what `openpencil info` reports (`Fonts: Inter`) and
 what the exported PNG renders. Set fonts explicitly in OpenPencil when a design
 needs a specific typeface.
 
-From the repository root, with the network-denial prefix applied to each
+From the scratch directory, with the network-denial prefix applied to each
 `openpencil` command:
 
 - Import the draft:
 
   ```sh
-  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil import workflow-sample.html --no-icon-names -o docs/design/workflow-sample.fig
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil import workflow-sample.html --no-icon-names -o workflow-sample.fig
   ```
 
   Exit 0. The summary reported `pages: 1`, `rootElements: 1`, and wrote
-  `docs/design/workflow-sample.fig` (113,404 bytes). Optional font-metadata
-  provider lookups failed with `ENOTFOUND`/`getaddrinfo` while the network was
-  denied and were harmless.
+  `workflow-sample.fig` in the scratch directory (about 113 KB;
+  113,629–113,630 bytes across runs, with the `.fig` container size varying
+  slightly between runs). Optional font-metadata provider lookups failed with
+  `ENOTFOUND`/`getaddrinfo` while the network was denied and were harmless.
 
 - Lint the freshly imported draft:
 
   ```sh
-  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil lint docs/design/workflow-sample.fig
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil lint workflow-sample.fig
   ```
 
   Exit 1: `Lint issues: 1 errors, 0 warnings, 19 info`. The error was
@@ -355,7 +369,7 @@ From the repository root, with the network-denial prefix applied to each
 - Apply the edit example above with network denied:
 
   ```sh
-  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil eval docs/design/workflow-sample.fig \
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil eval workflow-sample.fig \
     -c 'const screen = figma.currentPage.findOne(n => n.name === "screen"); screen.resize(1072, 620); const label = figma.currentPage.findOne(n => n.name === "button disabled").findOne(n => n.type === "TEXT"); label.fills = [{ type: "SOLID", color: { r: 71 / 255, g: 85 / 255, b: 105 / 255 } }]; return { screen: { width: screen.width, height: screen.height }, label: label.characters, color: label.fills[0].color };' \
     -w --json
   ```
@@ -377,13 +391,13 @@ From the repository root, with the network-denial prefix applied to each
   }
   ```
 
-  followed by `Written to docs/design/workflow-sample.fig`. The normalized
-  color channels are `71/255`, `85/255`, and `105/255`, or `#475569`.
+  followed by `Written to workflow-sample.fig`. The normalized color channels
+  are `71/255`, `85/255`, and `105/255`, or `#475569`.
 
 - Lint the saved source again:
 
   ```sh
-  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil lint docs/design/workflow-sample.fig
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil lint workflow-sample.fig
   ```
 
   Exit 0: `Lint issues: 0 errors, 0 warnings, 19 info`.
@@ -391,19 +405,20 @@ From the repository root, with the network-denial prefix applied to each
 - Inspect the saved source:
 
   ```sh
-  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil info docs/design/workflow-sample.fig
-  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil tree docs/design/workflow-sample.fig -d 2
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil info workflow-sample.fig
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil tree workflow-sample.fig --depth 2
   ```
 
   `info` exited 0 with `1 pages, 44 nodes`, `28 FRAME, 16 TEXT`, and
-  `Fonts: Inter`. `tree` exited 0 and listed the `workflow-sample` page, the
-  `screen` frame, the color-token, button-state, and workflow-check card
-  layers, and the footer.
+  `Fonts: Inter`. `tree --depth 2` exited 0 and listed the `workflow-sample`
+  page, the `screen` frame, and its five direct children: `eyebrow`, `title`,
+  `subtitle`, `row`, and `footer`. Deeper card layers are omitted by the depth
+  limit.
 
 - Reopen the saved file and read the frame dimensions:
 
   ```sh
-  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil eval docs/design/workflow-sample.fig \
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil eval workflow-sample.fig \
     -c 'const screen = figma.currentPage.findOne(n => n.name === "screen"); return { width: screen.width, height: screen.height };' \
     --json
   ```
@@ -420,21 +435,21 @@ From the repository root, with the network-denial prefix applied to each
 - Export and check the preview:
 
   ```sh
-  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil export docs/design/workflow-sample.fig -f png -o docs/design/workflow-sample.png
-  sandbox-exec -p '(version 1)(allow default)(deny network*)' file docs/design/workflow-sample.png
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil export workflow-sample.fig -f png -o workflow-sample.png
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' file workflow-sample.png
   ```
 
   Export exited 0, reported `Target: first page`, and wrote
-  `docs/design/workflow-sample.png` (72.7 KB; 74,461 bytes). `file` exited 0
-  and reported
-  `docs/design/workflow-sample.png: PNG image data, 1072 x 620, 8-bit/color RGBA, non-interlaced`.
+  `workflow-sample.png` in the scratch directory (72.7 KB; 74,461 bytes). `file`
+  exited 0 and reported
+  `workflow-sample.png: PNG image data, 1072 x 620, 8-bit/color RGBA, non-interlaced`.
   The PNG is nonempty and its 1072×620 dimensions match the saved `screen`
   frame.
 
-- Remove the temporary draft:
+- Return to the previous directory and remove the scratch directory:
 
   ```sh
-  rm workflow-sample.html
+  cd - && rm -rf "$scratch"
   ```
 
 ### Desktop app check
