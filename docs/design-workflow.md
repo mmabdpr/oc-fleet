@@ -121,12 +121,15 @@ openpencil lint docs/design/workflow-sample.fig
 ```
 
 For scripted edits, `openpencil eval` runs JavaScript against the document
-using the Figma Plugin API. Pass `--write` to save changes back to the source:
+using the Figma Plugin API. Pass `--write` to save changes back to the source.
+This example resizes the `screen` frame and changes the disabled button label
+from `#64748B` to `#475569` so its contrast against the `#E2E8F0` button
+background passes WCAG AA:
 
 ```sh
 openpencil eval docs/design/workflow-sample.fig \
-  -c 'const screen = figma.currentPage.findOne(n => n.name === "screen"); screen.resize(1072, 620); return { width: screen.width, height: screen.height }' \
-  -w
+  -c 'const screen = figma.currentPage.findOne(n => n.name === "screen"); screen.resize(1072, 620); const label = figma.currentPage.findOne(n => n.name === "button disabled").findOne(n => n.type === "TEXT"); label.fills = [{ type: "SOLID", color: { r: 71 / 255, g: 85 / 255, b: 105 / 255 } }]; return { screen: { width: screen.width, height: screen.height }, label: label.characters, color: label.fills[0].color };' \
+  -w --json
 ```
 
 To start from an HTML/CSS draft, use `openpencil import`. Pass
@@ -186,24 +189,36 @@ contact their services only when used.
 
 Keep design work private and offline:
 
-- Turn off the daily ping and optional update checks in **Settings → Privacy**
-  and **Settings → General**, or start the desktop app with
-  `OPENPENCIL_TELEMETRY=0` or `DO_NOT_TRACK=1`.
+- Turn off the daily ping and optional usage stats in **Settings → Privacy**,
+  or start the desktop app with `OPENPENCIL_TELEMETRY=0` or
+  `DO_NOT_TRACK=1`. In the desktop app these environment variables disable the
+  daily ping and usage stats only; they do not stop update checks.
+- Update checks are a separate opt-out. Upstream documents the setting as
+  **Settings → General**; the 0.19.0 preference is under
+  **Settings → General → Updates → Check for updates on startup** (on by
+  default). **Help → Check for Updates…** still checks when selected manually.
+  When no outbound traffic is permitted, deny network access at the OS or
+  process level as well; do not rely on the telemetry variables or the update
+  preference alone.
 - Decline usage stats sharing when asked.
 - Do not configure cloud storage, collaboration, AI providers, or MCP for the
   repository design workflow; they are optional and unnecessary locally.
 - Prefer locally installed fonts and `--no-icon-names` for imports so previews
-  do not fetch fonts or icon metadata.
+  do not fetch fonts or icon metadata. Without network access, import may log
+  failed optional font-metadata lookups and continue; the sample import below
+  did so with exit 0.
 - CLI commands that take a `.fig` path operate on local files and do not
   require the desktop app or an account. Commands without a file path, and
-  `documents`, `settings`, and `tool`, control a running desktop app through its
-  optional local RPC/MCP integration and are not needed for this workflow.
+  `documents`, `settings`, and `tool`, control a running desktop app through
+  its optional local RPC/MCP integration (`openpencil documents list --json`
+  reported `Could not read MCP discovery file.` with exit 1 when that optional
+  component was absent) and are not needed for this workflow.
 
 On macOS, local commands can be verified with network access denied for the
-process by prefixing `sandbox-exec -p '(version 1)(allow default)(deny network*)'`;
-this does not change system network settings. When importing HTML this way,
-optional font metadata providers may log retry messages and still complete with
-exit 0; using local fonts keeps editing and PNG export fully offline.
+process by prefixing
+`sandbox-exec -p '(version 1)(allow default)(deny network*)'`; this does not
+change system network settings. The CLI smoke check below applies that prefix
+to every `openpencil` command.
 
 ## Verified local setup
 
@@ -228,52 +243,241 @@ documented behavior; the items below are local observations.
 
 ### Offline smoke check
 
+The sample is synthetic and safe to version. To reproduce it, save this
+HTML/CSS draft as `workflow-sample.html` at the repository root (remove the
+draft after the check; it is input for reproducing the sample, not a committed
+artifact):
+
+```html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Design workflow sample</title>
+  <style>
+    body { margin: 0; background: #F8FAFC; font-family: Arial, Helvetica, sans-serif; }
+    .screen { width: 960px; height: 600px; background: #F8FAFC; padding: 56px; }
+    .eyebrow { color: #2563EB; font-size: 13px; line-height: 18px; font-weight: 700; }
+    .title { margin-top: 12px; color: #0F172A; font-size: 42px; line-height: 50px; font-weight: 700; }
+    .subtitle { margin-top: 14px; width: 680px; color: #475569; font-size: 18px; line-height: 28px; }
+    .row { display: flex; margin-top: 40px; }
+    .card { width: 276px; height: 196px; margin-right: 24px; padding: 24px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; }
+    .card-title { color: #0F172A; font-size: 16px; line-height: 22px; font-weight: 700; }
+    .swatch-row { display: flex; margin-top: 20px; }
+    .swatch-group { margin-right: 24px; }
+    .swatch { width: 52px; height: 52px; border-radius: 8px; border: 1px solid #CBD5E1; }
+    .swatch-label { margin-top: 8px; color: #334155; font-size: 12px; line-height: 16px; }
+    .button { display: inline-block; margin-top: 14px; padding: 10px 18px; border-radius: 8px; font-size: 14px; line-height: 20px; font-weight: 700; }
+    .primary { background: #2563EB; color: #FFFFFF; }
+    .secondary { background: #FFFFFF; color: #1E293B; border: 1px solid #CBD5E1; }
+    .disabled { background: #E2E8F0; color: #64748B; }
+    .footer { margin-top: 34px; color: #64748B; font-size: 13px; line-height: 20px; }
+  </style>
+</head>
+<body>
+  <div class="screen">
+    <div class="eyebrow">OPENPENCIL WORKFLOW SAMPLE</div>
+    <div class="title">Design locally. Review first.</div>
+    <div class="subtitle">A synthetic screen that verifies editing, saving, and PNG export without an account or hosted editor.</div>
+    <div class="row">
+      <div class="card">
+        <div class="card-title">Color tokens</div>
+        <div class="swatch-row">
+          <div class="swatch-group">
+            <div class="swatch" style="background: #2563EB;"></div>
+            <div class="swatch-label">Primary</div>
+          </div>
+          <div class="swatch-group">
+            <div class="swatch" style="background: #0F172A;"></div>
+            <div class="swatch-label">Text</div>
+          </div>
+          <div class="swatch-group">
+            <div class="swatch" style="background: #F8FAFC;"></div>
+            <div class="swatch-label">Surface</div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Button states</div>
+        <div class="button primary">Primary action</div>
+        <div class="button secondary">Secondary action</div>
+        <div class="button disabled">Disabled action</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Workflow checks</div>
+        <div class="swatch-label" style="margin-top: 16px; font-size: 14px; line-height: 22px; color: #334155;">1. Edit the source file</div>
+        <div class="swatch-label" style="margin-top: 6px; font-size: 14px; line-height: 22px; color: #334155;">2. Review the rendered preview</div>
+        <div class="swatch-label" style="margin-top: 6px; font-size: 14px; line-height: 22px; color: #334155;">3. Commit both files together</div>
+      </div>
+    </div>
+    <div class="footer">Synthetic sample for a local design workflow. No account, cloud storage, or network connection is required.</div>
+  </div>
+</body>
+</html>
+```
+
 From the repository root, with the network-denial prefix applied to each
 `openpencil` command:
 
-- `openpencil import <draft.html> --no-icon-names -o docs/design/workflow-sample.fig`
-  (exit 0): created `docs/design/workflow-sample.fig` with 1 page and 1 root
-  element. Optional font metadata provider retries logged during import were
-  harmless.
-- `openpencil eval docs/design/workflow-sample.fig -c '<script>' -w` (exit 0):
-  edited and saved the source. The screen frame was resized to 1072×620 and the
-  disabled button label color was adjusted for contrast.
-- `openpencil info docs/design/workflow-sample.fig` (exit 0): reported 1 page,
-  44 nodes, 28 frames, 16 text nodes, and font `Inter`.
-- `openpencil tree docs/design/workflow-sample.fig -d 2` (exit 0): listed the
-  `workflow-sample` page and its `screen` frame with card layers.
-- `openpencil lint docs/design/workflow-sample.fig` (exit 0): reported 0 errors,
-  0 warnings, 19 informational notes.
-- `openpencil export docs/design/workflow-sample.fig -f png -o docs/design/workflow-sample.png`
-  (exit 0): rendered the first page to `docs/design/workflow-sample.png`
-  (72.7 KB).
-- `file docs/design/workflow-sample.png` (exit 0): PNG image data, 1072 x 620,
-  8-bit/color RGBA, non-interlaced.
-- `openpencil node docs/design/workflow-sample.fig --id <screen-id>` (exit 0):
-  the saved `screen` frame is 1072×620, matching the rendered PNG dimensions.
+- Import the draft:
+
+  ```sh
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil import workflow-sample.html --no-icon-names -o docs/design/workflow-sample.fig
+  ```
+
+  Exit 0. The summary reported `pages: 1`, `rootElements: 1`, and wrote
+  `docs/design/workflow-sample.fig` (113,404 bytes). Optional font-metadata
+  provider lookups failed with `ENOTFOUND`/`getaddrinfo` while the network was
+  denied and were harmless.
+
+- Lint the freshly imported draft:
+
+  ```sh
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil lint docs/design/workflow-sample.fig
+  ```
+
+  Exit 1: `Lint issues: 1 errors, 0 warnings, 19 info`. The error was
+  `color-contrast` for
+  `workflow-sample / screen / row / card / button disabled / Disabled action`:
+  `Contrast ratio 3.86:1 is below WCAG AA`.
+
+- Apply the edit example above with network denied:
+
+  ```sh
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil eval docs/design/workflow-sample.fig \
+    -c 'const screen = figma.currentPage.findOne(n => n.name === "screen"); screen.resize(1072, 620); const label = figma.currentPage.findOne(n => n.name === "button disabled").findOne(n => n.type === "TEXT"); label.fills = [{ type: "SOLID", color: { r: 71 / 255, g: 85 / 255, b: 105 / 255 } }]; return { screen: { width: screen.width, height: screen.height }, label: label.characters, color: label.fills[0].color };' \
+    -w --json
+  ```
+
+  Exit 0. JSON output was:
+
+  ```json
+  {
+    "screen": {
+      "width": 1072,
+      "height": 620
+    },
+    "label": "Disabled action",
+    "color": {
+      "r": 0.2784313725490196,
+      "g": 0.3333333333333333,
+      "b": 0.4117647058823529
+    }
+  }
+  ```
+
+  followed by `Written to docs/design/workflow-sample.fig`. The normalized
+  color channels are `71/255`, `85/255`, and `105/255`, or `#475569`.
+
+- Lint the saved source again:
+
+  ```sh
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil lint docs/design/workflow-sample.fig
+  ```
+
+  Exit 0: `Lint issues: 0 errors, 0 warnings, 19 info`.
+
+- Inspect the saved source:
+
+  ```sh
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil info docs/design/workflow-sample.fig
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil tree docs/design/workflow-sample.fig -d 2
+  ```
+
+  `info` exited 0 with `1 pages, 44 nodes`, `28 FRAME, 16 TEXT`, and
+  `Fonts: Inter`. `tree` exited 0 and listed the `workflow-sample` page, the
+  `screen` frame, the color-token, button-state, and workflow-check card
+  layers, and the footer.
+
+- Reopen the saved file and read the frame dimensions:
+
+  ```sh
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil eval docs/design/workflow-sample.fig \
+    -c 'const screen = figma.currentPage.findOne(n => n.name === "screen"); return { width: screen.width, height: screen.height };' \
+    --json
+  ```
+
+  Exit 0, with output:
+
+  ```json
+  {
+    "width": 1072,
+    "height": 620
+  }
+  ```
+
+- Export and check the preview:
+
+  ```sh
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' openpencil export docs/design/workflow-sample.fig -f png -o docs/design/workflow-sample.png
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' file docs/design/workflow-sample.png
+  ```
+
+  Export exited 0, reported `Target: first page`, and wrote
+  `docs/design/workflow-sample.png` (72.7 KB; 74,461 bytes). `file` exited 0
+  and reported
+  `docs/design/workflow-sample.png: PNG image data, 1072 x 620, 8-bit/color RGBA, non-interlaced`.
+  The PNG is nonempty and its 1072×620 dimensions match the saved `screen`
+  frame.
+
+- Remove the temporary draft:
+
+  ```sh
+  rm workflow-sample.html
+  ```
 
 ### Desktop app check
 
-GUI actions are recorded separately because they do not have shell exit codes:
-the installed OpenPencil 0.19.0 desktop app was launched with
-`docs/design/workflow-sample.fig` as its file argument and
-`OPENPENCIL_TELEMETRY=0 DO_NOT_TRACK=1` in its environment. The process stayed
-running as a foreground application with an empty output log, and was closed
-afterward. Live-app control through the CLI was not part of this
-check; while the app was open, `openpencil documents list --json` reported
-`Could not read MCP discovery file.` (exit 1), which is the optional RPC/MCP
-integration rather than a requirement for file-based editing or export.
+GUI actions are recorded separately because they have no shell exit codes. The
+installed OpenPencil 0.19.0 desktop app was launched with
+`docs/design/workflow-sample.fig` as its file argument under the same
+`sandbox-exec` network-denial profile, with `OPENPENCIL_TELEMETRY=0` and
+`DO_NOT_TRACK=1`. The process stayed running with empty output, and `lsof`
+showed no TCP or UDP sockets. Inspecting the app's menus showed a document tab
+with **Save**, **Export Selection**, and **Close Tab** available; **Edit →
+Select All** and **Edit → Duplicate** changed menu state as expected.
+
+The GUI open/save/reopen comparison could not be completed on this host because
+the macOS console session was locked. The observed blocker was:
+
+- `ioreg -n Root -d1 | grep CGSSessionScreenIsLocked` reported
+  `"CGSSessionScreenIsLocked" = Yes`, Window Server listed a display shield, and
+  `loginwindow` remained the frontmost process. The app could not be activated
+  (activating it returned success but its `isActive` state stayed false, and
+  the accessibility frontmost attribute stayed false).
+- Accessibility exposed only the application element rather than a window
+  (`AXWindows` returned the application and window attributes were
+  unsupported), and window capture failed with
+  `could not create image from window`. No screenshot or interactive design
+  window was available.
+- **File → Save** did not write the file: the `.fig` modification time and size
+  stayed unchanged after more than a minute, and the file still reported 44
+  nodes through the CLI. No Save dialog or error window appeared. No exit code
+  exists for these GUI menu actions.
+
+The CLI workflow above (import, edit, lint, save, reopen, export, and `file`
+dimensions) is therefore the verified offline open/save/export evidence for
+this change. Re-run the desktop GUI comparison of the reopened window against
+`docs/design/workflow-sample.png` on an unlocked macOS console.
+
+Live-app control through the CLI was not part of this check. The optional local
+RPC/MCP component was absent: `openpencil documents list --json` exited 1 with
+`Could not read MCP discovery file.`, reflecting that optional integration
+rather than a requirement for file-based editing or export.
 
 ## Limitations and re-verification
 
 - The desktop cask and npm CLI are versioned separately. This guide records the
   verified pair, 0.19.0 for both; after upgrading either one, re-run the smoke
   check and update this guide if commands or behavior change.
-- Offline rendering depends on local fonts. A font that is missing from the
-  machine can trigger a network font lookup during export unless the machine is
-  offline or the font is installed locally.
+- Offline rendering depends on available fonts. The CLI exported the sample's
+  Inter text offline in this check, but a font missing from the machine may
+  trigger a network font lookup or a fallback; install design fonts locally
+  when a preview must match offline.
 - Format support and CLI flags are release-specific. Confirm them with the
   installed `openpencil --help` output and upstream documentation.
+- Interactive desktop open/save/reopen comparison was blocked by the locked
+  macOS session described above; repeat that comparison on an unlocked console.
 - The sample is synthetic and small. It verifies local open/save/edit/export
   behavior; it does not cover every design token, component, or layout needed
   for a product design review.
