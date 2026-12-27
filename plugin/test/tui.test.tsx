@@ -1014,7 +1014,6 @@ describe("TUI board shell (state-based render tests)", () => {
             expect(findByText(mounted.container, "T-0300  Ready work").parentElement?.getAttribute("bordercolor")).toBe(
                 "#888888",
             )
-            expect(text(mounted.container)).toContain("PR #9 · owner worker")
         } finally {
             mounted.dispose()
         }

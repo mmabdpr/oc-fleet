@@ -261,11 +261,13 @@ either:
   verifies the installed Desktop on a separate machine loading this commit in a
   generic Inbox workspace. The operator must record exact evidence: Desktop
   version, operating system, plugin version and commit SHA, and date;
-  confirmation that the workspace is generic and contains no private names; a
-  card showing the `TDD red`, `TDD green`, and `TDD skipped` phase labels while
-  `TDD none` is hidden; before and after images for the Inbox board and for the
-  card detail open and dismiss states; and the result of opening and dismissing
-  the card detail, including that the phase labels remain visible afterward.
+  confirmation that the workspace is generic and contains no private names;
+  separate cards in the red, green, skipped, and none phases, showing the
+  `TDD red`, `TDD green`, and `TDD skipped` labels on their respective cards and
+  no phase label on the none card; before and after images for the Inbox board
+  and for the card detail open and dismiss states; and the result of opening and
+  dismissing the card detail, including that the phase labels remain visible
+  afterward.
   Until that operator evidence is attached, installed-Desktop Inbox verification
   is pending; guarded-VM fixture captures are not a substitute for it.
 
