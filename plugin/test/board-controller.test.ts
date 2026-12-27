@@ -1201,7 +1201,7 @@ test("restartLoop reload ignores a stale board response after the workspace swit
     }
 })
 
-test("restartLoop ignores a repeat press while a restart is in flight and clears loading afterward", async () => {
+test("restartLoop ignores a repeat press while a restart is in flight", async () => {
     // Arrange
     const gate = deferred<void>()
     const harness = await readyHarness({ restartGate: gate.promise })
@@ -1209,15 +1209,33 @@ test("restartLoop ignores a repeat press while a restart is in flight and clears
     const first = harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
     await flush()
 
-    // Act
-    const state = await harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    try {
+        // Act
+        const state = await harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
 
-    // Assert
-    assert.equal(state.restarting, true)
-    assert.equal(harness.calls.restartLoop.length, 1)
-    assert.equal(harness.calls.notify.length, 0)
+        // Assert
+        assert.equal(state.restarting, true)
+        assert.equal(harness.calls.restartLoop.length, 1)
+        assert.equal(harness.calls.notify.length, 0)
+    } finally {
+        gate.resolve()
+        await first
+    }
+})
+
+test("restartLoop completion clears loading and reports the fresh session", async () => {
+    // Arrange
+    const gate = deferred<void>()
+    const harness = await readyHarness({ restartGate: gate.promise })
+    const first = harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    await flush()
+    harness.calls.notify.length = 0
+
+    // Act
     gate.resolve()
     const final = await first
+
+    // Assert
     assert.equal(final.restarting, false)
     assert.deepEqual(harness.calls.notify.at(-1), {
         text: "Loop restarted. New session ses_restart.",

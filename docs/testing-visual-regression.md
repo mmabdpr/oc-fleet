@@ -126,10 +126,11 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
 - TUI: 150x45 populated panel, empty, loading, error, blocked, open sort dialog,
   orchestrator open and return actions, the TUI help dialog, the 150x45 popup,
   and the Inbox home-route popup; the narrow 80x50 panel is also covered.
-  Populated frames include the accent-colored `[ restart loop ]` toolbar control
-  and the `/fleet restart-loop` footer hint. A real-terminal interaction case
-  clicks `[ restart loop ]` and asserts both the rendered running-loop state and
-  the persisted fresh loop session.
+  Populated frames include the `[ restart loop ]` toolbar control, and the
+  `/fleet restart-loop` footer hint appears in the popup, Inbox, narrow, loading,
+  and error frames. A real-terminal interaction case clicks `[ restart loop ]`
+  and asserts both the rendered running-loop state and the persisted fresh loop
+  session.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 
