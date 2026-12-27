@@ -1245,71 +1245,30 @@ internal sealed class InstalledPanelCheck(
     private void RenameSession(IDriveClient drive, List<string> log)
     {
         RunCommand(drive, log, "Rename session");
-        RenameScope scope = WaitForRenameScope(drive);
-        drive.Click(scope.Input);
+        UiNode input = WaitForNode(drive, IsRenameInput, "rename session input", out _);
+        drive.Click(input);
         waiter.Sleep(TimeSpan.FromMilliseconds(300));
         drive.Press("a", ctrl: true);
         drive.Type("Greeting");
         waiter.Sleep(TimeSpan.FromMilliseconds(300));
-        drive.Click(scope.Save);
-        WaitForNodeGone(drive, node => node.Role == "dialog", "rename session dialog", out _);
+        drive.Press("Enter");
+        WaitForNodeGone(drive, IsRenameInput, "rename session input", out _);
         waiter.Sleep(TimeSpan.FromMilliseconds(500));
     }
 
-    private RenameScope WaitForRenameScope(IDriveClient drive)
+    private static bool IsRenameInput(UiNode node)
     {
-        for (var attempt = 0; attempt < WaitAttempts; attempt++)
+        if (node.Role != "textbox")
         {
-            UiSnapshot snapshot = drive.Snapshot();
-            if (FindRenameScope(snapshot) is { } scope)
-            {
-                return scope;
-            }
-
-            waiter.Sleep(TimeSpan.FromMilliseconds(500));
+            return false;
         }
 
-        throw new InstalledPanelException(
-            $"rename session dialog with input and Save was not observed; visible nodes: {Describe(drive.Snapshot())}");
-    }
-
-    private static RenameScope? FindRenameScope(UiSnapshot snapshot)
-    {
-        Dictionary<string, UiNode> byId = IndexNodes(snapshot);
-        foreach (string dialogId in Dialogs(snapshot).Select(dialog => dialog.Id))
+        if (node.Label is not null && node.Label.Contains("rename", StringComparison.OrdinalIgnoreCase))
         {
-            if (!dialogId.Contains("rename", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            UiNode? input = null;
-            UiNode? save = null;
-            foreach (UiNode node in snapshot.Nodes)
-            {
-                if (!IsWithin(node, dialogId, byId))
-                {
-                    continue;
-                }
-
-                if (node.Role == "textbox")
-                {
-                    input = node;
-                }
-
-                if (node.Role == "button" && node.Id.Contains("save", StringComparison.OrdinalIgnoreCase))
-                {
-                    save = node;
-                }
-            }
-
-            if (input is not null && save is not null)
-            {
-                return new RenameScope(input, save);
-            }
+            return true;
         }
 
-        return null;
+        return node.Id.Contains("rename", StringComparison.OrdinalIgnoreCase);
     }
 
     private string ObserveSessionTitle(IDriveClient drive)
@@ -1464,7 +1423,6 @@ internal sealed class InstalledPanelCheck(
         Capture(drive, evidenceRoot, "08-board-horizontal.png", WideWidth, WideHeight, log);
     }
 
-    private sealed record RenameScope(UiNode Input, UiNode Save);
 
     private sealed record PopupScope(UiNode Action, UiNode Title);
 

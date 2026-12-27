@@ -167,15 +167,15 @@ public sealed class InstalledPanelCheckTests
 
         public bool CommandMissing { get; set; }
 
-        public bool RenameDialogMissing { get; set; }
+        public bool RenameCommandIgnored { get; set; }
 
-        public bool RenameWrongDialog { get; set; }
+        public bool RenameWrongInput { get; set; }
 
         public bool RenameInputMissing { get; set; }
 
-        public bool RenameSaveMissing { get; set; }
+        public bool RenameInputByIdOnly { get; set; }
 
-        public bool RenameDialogStays { get; set; }
+        public bool RenameInputStays { get; set; }
 
         public bool EmptySnapshot { get; set; }
 
@@ -664,7 +664,7 @@ public sealed class InstalledPanelCheckTests
         {
             Consent,
             Desktop,
-            RenameDialog,
+            RenameInput,
             SessionReady,
             SettingsTabs,
             SettingsSidebar,
@@ -686,7 +686,6 @@ public sealed class InstalledPanelCheckTests
         private bool _paletteOpen;
         private bool _sessionRenamed;
         private string _query = string.Empty;
-        private string _renameValue = "Session";
         private int _width = 1600;
         private int _height = 1000;
         private int _cardX = 1000;
@@ -744,7 +743,7 @@ public sealed class InstalledPanelCheckTests
         [
             Stage.Consent,
             Stage.Desktop,
-            Stage.RenameDialog,
+            Stage.RenameInput,
             Stage.SessionReady,
             Stage.SettingsTabs,
             Stage.SettingsSidebar,
@@ -814,10 +813,6 @@ public sealed class InstalledPanelCheckTests
             {
                 _query += text;
             }
-            else if (_stage == Stage.RenameDialog)
-            {
-                _renameValue = text;
-            }
         }
 
         public void Press(string key, bool ctrl = false, bool shift = false)
@@ -826,23 +821,40 @@ public sealed class InstalledPanelCheckTests
             {
                 _paletteOpen = true;
                 _query = string.Empty;
+                return;
             }
-            else if (key == "Escape")
+
+            if (key == "Enter" && _stage == Stage.RenameInput)
             {
-                if (_stage == Stage.TaskDetails && !fixture.TaskDetailsStays)
-                {
-                    _stage = Stage.Board;
-                }
-                else if (_stage == Stage.NarrowPopup)
-                {
-                    _stage = Stage.AfterNarrow;
-                }
-                else if (_stage == Stage.SidebarPopup)
-                {
-                    _stage = fixture.WrongRouteAfterPopup == "sidebar-popup"
-                        ? Stage.SidebarPopupClosed
-                        : Stage.SidebarSide;
-                }
+                HandleRenameSave();
+                return;
+            }
+
+            if (key == "Escape")
+            {
+                HandleEscape();
+            }
+        }
+
+        private void HandleEscape()
+        {
+            if (_stage == Stage.TaskDetails && !fixture.TaskDetailsStays)
+            {
+                _stage = Stage.Board;
+                return;
+            }
+
+            if (_stage == Stage.NarrowPopup)
+            {
+                _stage = Stage.AfterNarrow;
+                return;
+            }
+
+            if (_stage == Stage.SidebarPopup)
+            {
+                _stage = fixture.WrongRouteAfterPopup == "sidebar-popup"
+                    ? Stage.SidebarPopupClosed
+                    : Stage.SidebarSide;
             }
         }
 
@@ -915,12 +927,6 @@ public sealed class InstalledPanelCheckTests
                 return true;
             }
 
-            if (node.Label == "Save" && _stage == Stage.RenameDialog)
-            {
-                HandleRenameSave();
-                return true;
-            }
-
             if (node.Label == "Settings")
             {
                 _stage = Stage.SettingsTabs;
@@ -956,7 +962,7 @@ public sealed class InstalledPanelCheckTests
 
         private void HandleRenameSave()
         {
-            if (fixture.RenameDialogStays)
+            if (fixture.RenameInputStays)
             {
                 return;
             }
@@ -1048,10 +1054,9 @@ public sealed class InstalledPanelCheckTests
 
             if (label.Contains("Rename session", StringComparison.Ordinal))
             {
-                if (!fixture.RenameDialogMissing)
+                if (!fixture.RenameCommandIgnored)
                 {
-                    _stage = Stage.RenameDialog;
-                    _renameValue = "Session";
+                    _stage = Stage.RenameInput;
                 }
             }
             else if (label.Contains("Fleet: Toggle panel", StringComparison.Ordinal))
@@ -1092,8 +1097,8 @@ public sealed class InstalledPanelCheckTests
                     }
 
                     break;
-                case Stage.RenameDialog:
-                    AddRenameDialog(nodes);
+                case Stage.RenameInput:
+                    AddRenameInput(nodes);
                     break;
                 case Stage.SessionReady:
                     AddSessionReady(nodes);
@@ -1206,26 +1211,26 @@ public sealed class InstalledPanelCheckTests
             }
         }
 
-        private void AddRenameDialog(List<UiNode> nodes)
+        private void AddRenameInput(List<UiNode> nodes)
         {
-            if (fixture.RenameWrongDialog)
+            if (fixture.RenameInputMissing)
             {
-                nodes.Add(Node("dialog", "Other dialog", "other-dialog"));
                 return;
             }
 
-            const string DialogId = "rename-dialog";
-            nodes.Add(Node("dialog", "Rename session", DialogId));
-            if (!fixture.RenameInputMissing)
+            if (fixture.RenameWrongInput)
             {
-                nodes.Add(Node("textbox", _renameValue, "rename-dialog-input", parent: DialogId));
+                nodes.Add(Node("textbox", "other", "other-input"));
+                return;
             }
 
-            nodes.Add(Node("button", "Cancel", "rename-dialog-cancel", parent: DialogId));
-            if (!fixture.RenameSaveMissing)
+            if (fixture.RenameInputByIdOnly)
             {
-                nodes.Add(Node("button", "Save", "rename-dialog-save", parent: DialogId));
+                nodes.Add(Node("textbox", null, "rename-input"));
+                return;
             }
+
+            nodes.Add(Node("textbox", "rename", string.Empty));
         }
 
         private void AddSessionReady(List<UiNode> nodes)
@@ -2475,7 +2480,7 @@ public sealed class InstalledPanelCheckTests
     }
 
     [Fact]
-    public void RunRenamesSessionThroughCommandDialogBeforeObservingRoute()
+    public void RunRenamesSessionThroughInlineHeaderInputBeforeObservingRoute()
     {
         // Test kind: collaboration test.
         using var fixture = new PanelFixture();
@@ -2484,8 +2489,6 @@ public sealed class InstalledPanelCheckTests
         var exit = fixture.CreateCheck().Run(evidence, "abc1234");
 
         Assert.Equal(0, exit);
-        Assert.Contains("rename-dialog-input", fixture.Drive.ClickedNodeIds);
-        Assert.Contains("rename-dialog-save", fixture.Drive.ClickedNodeIds);
         var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
         Assert.Contains("command=Rename session\n", runLog, StringComparison.Ordinal);
         Assert.Contains("session_title=Greeting\n", runLog, StringComparison.Ordinal);
@@ -2493,33 +2496,47 @@ public sealed class InstalledPanelCheckTests
     }
 
     [Fact]
-    public void RunFailsWhenRenameDialogIsMissing()
+    public void RunRenamesSessionWhenInlineInputMatchesById()
     {
         // Test kind: collaboration test.
-        using var fixture = new PanelFixture { RenameDialogMissing = true };
+        using var fixture = new PanelFixture { RenameInputByIdOnly = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("session_title=Greeting\n", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenRenameCommandOpensNoInput()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { RenameCommandIgnored = true };
         var evidence = fixture.Workspace.PathFor("evidence");
 
         var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
 
-        Assert.StartsWith("rename session dialog with input and Save was not observed; visible nodes: ", error.Message, StringComparison.Ordinal);
+        Assert.StartsWith("UI node 'rename session input' was not observed; visible nodes: ", error.Message, StringComparison.Ordinal);
         Assert.Contains("tab:Session", error.Message, StringComparison.Ordinal);
         var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
-        Assert.Contains("failure=rename session dialog with input and Save was not observed; visible nodes: ", runLog, StringComparison.Ordinal);
+        Assert.Contains("failure=UI node 'rename session input' was not observed; visible nodes: ", runLog, StringComparison.Ordinal);
         Assert.DoesNotContain("observed=tabs ", runLog, StringComparison.Ordinal);
         Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void RunFailsWhenRenameDialogIsNotTheRenameSurface()
+    public void RunFailsWhenRenameInputHasAnotherIdentity()
     {
         // Test kind: collaboration test.
-        using var fixture = new PanelFixture { RenameWrongDialog = true };
+        using var fixture = new PanelFixture { RenameWrongInput = true };
         var evidence = fixture.Workspace.PathFor("evidence");
 
         var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
 
-        Assert.StartsWith("rename session dialog with input and Save was not observed; visible nodes: ", error.Message, StringComparison.Ordinal);
-        Assert.Contains("dialog:Other dialog", error.Message, StringComparison.Ordinal);
+        Assert.StartsWith("UI node 'rename session input' was not observed; visible nodes: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains("textbox:other (other-input)", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2531,34 +2548,21 @@ public sealed class InstalledPanelCheckTests
 
         var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
 
-        Assert.StartsWith("rename session dialog with input and Save was not observed; visible nodes: ", error.Message, StringComparison.Ordinal);
-        Assert.Contains("dialog:Rename session", error.Message, StringComparison.Ordinal);
+        Assert.StartsWith("UI node 'rename session input' was not observed; visible nodes: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains("(no visible nodes)", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void RunFailsWhenRenameSaveIsMissing()
+    public void RunFailsWhenRenameInputStaysOpen()
     {
         // Test kind: collaboration test.
-        using var fixture = new PanelFixture { RenameSaveMissing = true };
+        using var fixture = new PanelFixture { RenameInputStays = true };
         var evidence = fixture.Workspace.PathFor("evidence");
 
         var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
 
-        Assert.StartsWith("rename session dialog with input and Save was not observed; visible nodes: ", error.Message, StringComparison.Ordinal);
-        Assert.Contains("textbox:Session", error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RunFailsWhenRenameDialogStaysOpen()
-    {
-        // Test kind: collaboration test.
-        using var fixture = new PanelFixture { RenameDialogStays = true };
-        var evidence = fixture.Workspace.PathFor("evidence");
-
-        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
-
-        Assert.StartsWith("UI node 'rename session dialog' remained visible; visible nodes: ", error.Message, StringComparison.Ordinal);
-        Assert.Contains("dialog:Rename session", error.Message, StringComparison.Ordinal);
+        Assert.StartsWith("UI node 'rename session input' remained visible; visible nodes: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains("textbox:rename", error.Message, StringComparison.Ordinal);
         var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
         Assert.DoesNotContain("observed=tabs ", runLog, StringComparison.Ordinal);
     }

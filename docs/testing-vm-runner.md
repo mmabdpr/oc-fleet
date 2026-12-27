@@ -397,8 +397,9 @@ directory and drives the built-in OpenCode Drive loopback WebSocket interface
 The handshake must report role `ui`, server `opencode-rune` version 2.6.1, the
 required UI capabilities, and the image surface. In the generic workspace it
 verifies plugin consent, opens a composer prompt to create a routed session,
-then uses the Desktop command palette `Rename session` dialog to save the
-deterministic title `Greeting` before observing the selected session tab; model
+then uses the Desktop command palette `Rename session` command to open the
+session header rename input, replaces it with the deterministic title
+`Greeting`, confirms with Enter, and observes the selected session tab; model
 auto-titling and model availability are never required. Default `Tabs` layout,
 missing board guidance naming `fleet_init`, board creation through the
 `fleet_init` tool, task seeding through the installed engine and refresh,

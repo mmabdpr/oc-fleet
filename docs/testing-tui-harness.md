@@ -199,10 +199,11 @@ server, the required UI capabilities, and the image surface. In a disposable
 generic git workspace it verifies:
 
 1. Plugin consent (`Enable`) clears, and a composer prompt opens a session; the
-   harness then uses the Desktop command palette `Rename session` dialog to
-   save the deterministic title `Greeting` and observes the selected session
+   harness then uses the Desktop command palette `Rename session` command to
+   open the session header rename input, replaces it with the deterministic
+   title `Greeting`, confirms with Enter, and observes the selected session
    tab before any panel check. Model auto-titling and model availability are
-   not required, and a missing rename dialog, input, or Save button fails
+   not required, and a missing rename input or unconfirmed rename fails
    closed.
 2. The default Desktop layout is observed as `Tabs` in Settings.
 3. A project with no fleet board shows the missing-board guidance naming
