@@ -448,7 +448,7 @@ export function createFleetCallRouter<
     }
 }
 
-function queryRpcHandlers(
+export function queryRpcHandlers(
     handlers: Pick<FleetServerRpcHandlers, "ping" | "loop">,
 ): Pick<FleetServerRpcHandlers, "ping" | "loop"> {
     return {
@@ -457,18 +457,14 @@ function queryRpcHandlers(
     }
 }
 
-function commandRpcHandlers(
+export function commandRpcHandlers(
     handlers: Pick<
         FleetServerRpcHandlers,
-        "ensure" | "call" | "gui_log" | "tui_log" | "tick" | "pause" | "resume" | "restart_loop"
+        "ensure" | "gui_log" | "tui_log" | "tick" | "pause" | "resume" | "restart_loop"
     >,
-): Pick<
-    FleetServerRpcHandlers,
-    "ensure" | "call" | "gui_log" | "tui_log" | "tick" | "pause" | "resume" | "restart_loop"
-> {
+): Pick<FleetServerRpcHandlers, "ensure" | "gui_log" | "tui_log" | "tick" | "pause" | "resume" | "restart_loop"> {
     return {
         ensure: handlers.ensure,
-        call: handlers.call,
         gui_log: handlers.gui_log,
         tui_log: handlers.tui_log,
         tick: handlers.tick,
@@ -478,13 +474,16 @@ function commandRpcHandlers(
     }
 }
 
-function rpcHandlers(handlers: FleetServerRpcHandlers): FleetServerRpcHandlers {
+export function rpcHandlers(handlers: FleetServerRpcHandlers): FleetServerRpcHandlers {
     const queries = queryRpcHandlers(handlers)
     const commands = commandRpcHandlers(handlers)
     return {
         ping: queries.ping,
         ensure: commands.ensure,
-        call: commands.call,
+        // The call bridge is a neutral router over the inner query and
+        // command maps plus the opaque engine compatibility lane; it is wired
+        // directly, never owned by the command builder.
+        call: handlers.call,
         gui_log: commands.gui_log,
         tui_log: commands.tui_log,
         tick: commands.tick,

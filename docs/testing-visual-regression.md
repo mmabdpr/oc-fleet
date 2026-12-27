@@ -150,11 +150,15 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   capture (it shows the restart control before Settings was available on the
   home route); the new Inbox Settings captures are VM text/SVG artifacts and add
   no baseline files.
-  Workflow tests run one-Act scenarios in each layout and view, including the
-  Inbox home route, for effective values, model and effort dropdowns without a
-  Default entry, invalid-selection rejection with unchanged fixture state,
-  saving a model and an effort, recovery success and forced failure, and restart
-  success and forced failure. The fixture offers forced failure options so
+  Workflow tests run one-Act scenarios for effective values, model and effort
+  dropdowns without a Default entry, invalid-selection rejection with unchanged
+  fixture state, saving a model and an effort, recovery success and forced
+  failure, and restart success and forced failure in the GUI side, popup, and
+  Inbox layouts and the terminal panel and popup views. The Inbox home-route
+  terminal cases cover opening Settings through the registered command, the
+  effective role values and recovery options, and both the effort and model
+  pickers without a Default entry; they do not repeat the save, rejection,
+  recovery, and restart matrix. The fixture offers forced failure options so
   recovery and restart error messages and `next_step` guidance are exercised
   without a live engine.
   Before the feature, the real GUI check on the pre-feature base opened the Fleet
