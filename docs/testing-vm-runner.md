@@ -402,7 +402,8 @@ session header rename input, replaces it with the deterministic title
 `Greeting`, confirms with Enter, and observes the selected session tab; model
 auto-titling and model availability are never required. Default `Tabs` layout,
 missing board guidance naming `fleet_init`, board creation through the
-`fleet_init` tool, task seeding through the installed engine and refresh,
+installed engine's `tool` request for `fleet_init` (no model turn required),
+task seeding through the installed engine and Check again,
 populated columns, task detail overlay dismissal, vertical column and
 horizontal board scroll via card element positions, Settings selection of
 `Sidebar`, and the explicit popup and narrow popup behaviors. Every side case reads the selected session
@@ -427,10 +428,10 @@ observed=sidebar layout=Sidebar route_source=selected-sidebar-entry route_before
 observed=sidebar-popup layout=Sidebar route_source=selected-sidebar-entry route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000
 ```
 
-If Drive exposes no selected session entry, no rename dialog input and Save
-button, no dialog ancestor for the popup action and title, or an unselected
-popup route title, the harness fails closed with a `failure=` line and visible
-nodes; there is no label-only fallback.
+If Drive exposes no selected session entry, no rename input, no dialog ancestor
+for the popup action and title, or an unselected popup route title, the harness
+fails closed with a `failure=` line and visible nodes; there is no label-only
+fallback.
 
 It writes `run.log`, `app.log`, `server.log`, `opencode.log` (when present),
 and screenshots to `artifacts/installed-panel`, which the runner collects into
@@ -441,8 +442,8 @@ fails, the guest is not Ubuntu arm64, package/version/launcher or tools are
 missing or mismatched, the server or Drive endpoint does not become ready or
 fails its handshake, required UI nodes or observations are missing, scroll or
 task-overlay checks fail, `fleet_init` does not create the board, the installed
-engine rejects seeded tasks, required screenshots are missing or invalid,
-teardown cannot be verified, or required evidence collection fails. Do not
+engine rejects `fleet_init` or seeded tasks, required screenshots are missing or
+invalid, teardown cannot be verified, or required evidence collection fails. Do not
 substitute host UI, another VM, a headless browser, or fixtures for a failed
 installed-panel run.
 

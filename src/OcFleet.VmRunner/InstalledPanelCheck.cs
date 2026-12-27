@@ -421,7 +421,6 @@ internal sealed class InstalledPanelCheck(
     private const int NarrowHeight = 900;
     private const int WaitAttempts = 60;
     private const int StartupAttempts = 120;
-    private const int FileAttempts = 60;
     private const int TeardownAttempts = 20;
     private const int TeardownTermAttempts = 10;
     private const string PanelRootEnvironment = "OC_FLEET_PANEL_ROOT";
@@ -1318,29 +1317,25 @@ internal sealed class InstalledPanelCheck(
         string evidenceRoot,
         List<string> log)
     {
-        UiNode editor = WaitForNode(
-            drive,
-            node => node.Role == "textbox"
-                && (LabelIs(node, "prompt") || node.Id.Contains("prompt", StringComparison.Ordinal)),
-            "session composer",
-            out _);
-        drive.Click(editor);
-        waiter.Sleep(TimeSpan.FromMilliseconds(300));
-        drive.Type("Call the fleet_init tool to initialize the Fleet board in this workspace.");
-        waiter.Sleep(TimeSpan.FromMilliseconds(300));
-        UiNode send = WaitForNode(
-            drive,
-            node => node.Role == "button" && LabelIs(node, "Send"),
-            "session send button",
-            out _);
-        drive.Click(send);
-        var board = Path.Combine(profile.Workspace, ".fleet", "board.sqlite3");
-        for (var attempt = 0; attempt < FileAttempts && !File.Exists(board); attempt++)
+        var engine = Path.Combine(profile.DataHome, "oc-fleet", "engine", "oc-fleet-engine.dll");
+        const string Request =
+            "{\"id\":\"init-1\",\"method\":\"tool\",\"params\":{\"name\":\"fleet_init\",\"input\":{}}}\n";
+        ProcessResult result = Require(
+            process.Run(new ProcessRequest(
+                "dotnet",
+                [engine, "--root", profile.Workspace],
+                profile.Workspace,
+                ProcessTimeouts.CommandMilliseconds,
+                profile.Environment(),
+                new UTF8Encoding(false).GetBytes(Request))),
+            "initialize installed-panel Fleet board");
+        Capture(drive, evidenceRoot, "04-fleet-init.png", WideWidth, WideHeight, log);
+        if (result.StdOut.Contains("\"error\"", StringComparison.Ordinal))
         {
-            waiter.Sleep(TimeSpan.FromSeconds(1));
+            throw new InstalledPanelException($"installed engine rejected fleet_init: {result.StdOut.Trim()}");
         }
 
-        Capture(drive, evidenceRoot, "04-fleet-init.png", WideWidth, WideHeight, log);
+        var board = Path.Combine(profile.Workspace, ".fleet", "board.sqlite3");
         if (!File.Exists(board))
         {
             throw new InstalledPanelException("fleet_init did not initialize the Fleet board");

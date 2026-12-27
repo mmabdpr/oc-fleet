@@ -99,13 +99,15 @@ public sealed class InstalledPanelCheckTests
 
         public ProcessResult Seed { get; set; } = ProcessText("ok\n");
 
+        public ProcessResult Init { get; set; } = ProcessText("ok\n");
+
         public bool PromptByLabel { get; set; }
 
         public bool MissingComposer { get; set; }
 
         public bool MissingSend { get; set; }
 
-        public bool CreateBoardOnSleep { get; set; } = true;
+        public bool CreateBoardOnInit { get; set; } = true;
 
         public bool NoCheckAgainAfterInit { get; set; }
 
@@ -246,8 +248,6 @@ public sealed class InstalledPanelCheckTests
         public Exception? DriveDisposeError { get; set; }
 
         public bool BoardRequested { get; set; }
-
-        public bool BoardCreated { get; private set; }
 
         public string? LastTempRoot { get; private set; }
 
@@ -425,7 +425,6 @@ public sealed class InstalledPanelCheckTests
 
             WriteDelayedLogs();
             RemoveProfileIfRequested();
-            CreateBoardIfRequested();
         }
 
         private void WriteDelayedLogs()
@@ -452,17 +451,6 @@ public sealed class InstalledPanelCheckTests
             }
         }
 
-        private void CreateBoardIfRequested()
-        {
-            if (BoardRequested && !BoardCreated && CreateBoardOnSleep && WorkspacePath is not null)
-            {
-                var board = Path.Combine(WorkspacePath, ".fleet", "board.sqlite3");
-                Directory.CreateDirectory(Path.GetDirectoryName(board)!);
-                File.WriteAllText(board, string.Empty);
-                BoardCreated = true;
-            }
-        }
-
         private ProcessResult HandleRun(ProcessRequest request) => request.FileName switch
         {
             "cat" => OsRelease,
@@ -471,11 +459,32 @@ public sealed class InstalledPanelCheckTests
             "chmod" => Chmod,
             "git" => HandleGit(request),
             "bash" => request.Arguments.Count > 1 && request.Arguments[1] == "--verify" ? Verify : Install,
-            "dotnet" => Seed,
+            "dotnet" => HandleEngine(request),
             "ps" => HandleProcessListing(request),
             "/bin/sh" => HandleShell(request),
             _ => Success(),
         };
+
+        private ProcessResult HandleEngine(ProcessRequest request)
+        {
+            string input = request.StandardInput is null
+                ? string.Empty
+                : Encoding.UTF8.GetString(request.StandardInput);
+            if (!input.Contains("\"name\":\"fleet_init\"", StringComparison.Ordinal))
+            {
+                return Seed;
+            }
+
+            BoardRequested = true;
+            if (CreateBoardOnInit && WorkspacePath is not null)
+            {
+                string board = Path.Combine(WorkspacePath, ".fleet", "board.sqlite3");
+                Directory.CreateDirectory(Path.GetDirectoryName(board)!);
+                File.WriteAllText(board, string.Empty);
+            }
+
+            return Init;
+        }
 
         private ProcessResult HandleGit(ProcessRequest request)
         {
@@ -953,10 +962,6 @@ public sealed class InstalledPanelCheckTests
             if (_stage == Stage.Desktop)
             {
                 _stage = Stage.SessionReady;
-            }
-            else if (_stage == Stage.MissingBoard)
-            {
-                fixture.BoardRequested = true;
             }
         }
 
@@ -1651,7 +1656,16 @@ public sealed class InstalledPanelCheckTests
         Assert.Equal(fixture.ProfileRoot, desktop.Environment!["RUNE_DIRS_ROOT"]);
         Assert.Equal("oc-fleet-installed-panel", desktop.Environment["OPENCODE_DRIVE"]);
         Assert.Equal(server.Environment["OPENCODE_SERVER_PASSWORD"], desktop.Environment["OPENCODE_SERVER_PASSWORD"]);
-        var seed = fixture.Process.Requests.Single(request => request.FileName == "dotnet");
+        var init = fixture.Process.Requests.Single(
+            request => request.FileName == "dotnet"
+                && Encoding.UTF8.GetString(request.StandardInput!).Contains("\"name\":\"fleet_init\"", StringComparison.Ordinal));
+        var initInput = Encoding.UTF8.GetString(init.StandardInput!);
+        Assert.Contains("\"method\":\"tool\"", initInput, StringComparison.Ordinal);
+        Assert.Contains("\"name\":\"fleet_init\"", initInput, StringComparison.Ordinal);
+        Assert.Equal(fixture.WorkspacePath, init.WorkingDirectory);
+        var seed = fixture.Process.Requests.Single(
+            request => request.FileName == "dotnet"
+                && Encoding.UTF8.GetString(request.StandardInput!).Contains("add-01", StringComparison.Ordinal));
         var seedInput = Encoding.UTF8.GetString(seed.StandardInput!);
         Assert.Contains("add-01", seedInput, StringComparison.Ordinal);
         Assert.Contains("T-0013", seedInput, StringComparison.Ordinal);
@@ -2596,7 +2610,7 @@ public sealed class InstalledPanelCheckTests
     public void RunFailsWhenFleetInitDoesNotCreateBoard()
     {
         // Test kind: collaboration test.
-        using var fixture = new PanelFixture { CreateBoardOnSleep = false };
+        using var fixture = new PanelFixture { CreateBoardOnInit = false };
         var evidence = fixture.Workspace.PathFor("evidence");
 
         var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
@@ -2604,6 +2618,23 @@ public sealed class InstalledPanelCheckTests
         Assert.Equal("fleet_init did not initialize the Fleet board", error.Message);
         Assert.True(File.Exists(Path.Combine(evidence, "04-fleet-init.png")));
         Assert.Contains("failure=fleet_init did not initialize the Fleet board\n", File.ReadAllText(Path.Combine(evidence, "run.log")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenEngineRejectsFleetInit()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { Init = ProcessText("{\"error\":\"bad init\"}\n") };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.Equal("installed engine rejected fleet_init: {\"error\":\"bad init\"}", error.Message);
+        Assert.True(File.Exists(Path.Combine(evidence, "04-fleet-init.png")));
+        Assert.Contains(
+            "failure=installed engine rejected fleet_init: {\"error\":\"bad init\"}\n",
+            File.ReadAllText(Path.Combine(evidence, "run.log")),
+            StringComparison.Ordinal);
     }
 
     [Fact]

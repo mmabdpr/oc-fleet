@@ -207,10 +207,12 @@ generic git workspace it verifies:
    closed.
 2. The default Desktop layout is observed as `Tabs` in Settings.
 3. A project with no fleet board shows the missing-board guidance naming
-   `fleet_init` and offers Check again; submitting the `fleet_init` prompt
-   creates `.fleet/board.sqlite3` in the generic workspace.
-4. Task seeding through the installed engine and refreshing loads the columns and
-   cards; task detail opens as an overlay and Escape dismisses it; the backlog
+   `fleet_init` and offers Check again; the harness invokes the installed
+   engine's `tool` request for `fleet_init` directly (no model turn required),
+   verifies `.fleet/board.sqlite3` is created in the generic workspace, and
+   chooses Check again to load the board.
+4. Task seeding through the installed engine and Check again loads the columns
+   and cards; task detail opens as an overlay and Escape dismisses it; the backlog
    column scrolls vertically and the board scrolls horizontally, proven by
    observed card element positions from `ui.state`.
 5. Current Desktop 2.6.1 layouts and explicit view actions are observed from
@@ -250,9 +252,9 @@ teardown result. The harness fails closed and writes `failure=` evidence when
 attestation fails, the guest proof is wrong, the server or Drive endpoint does
 not become ready or fails its handshake, required UI nodes or snapshots are
 missing, scroll or task overlay checks fail, `fleet_init` does not create the
-board, the installed engine rejects seeded tasks, required screenshots are
-missing or invalid, the rename dialog or selected route cannot be observed, or
-teardown or evidence collection cannot be completed.
+board, the installed engine rejects `fleet_init` or seeded tasks, required
+screenshots are missing or invalid, the rename input or selected route cannot be
+observed, or teardown or evidence collection cannot be completed.
 
 ## Coverage boundaries
 
