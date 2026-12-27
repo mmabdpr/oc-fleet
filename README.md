@@ -156,10 +156,10 @@ You can also ask the `fleet` agent directly, for example:
 Use the fleet to add a health endpoint with acceptance criteria, then start it.
 ```
 
-The board opens in a session's side panel by default. In layouts that route a
-session without a shell tab, such as **Inbox**, the plugin opens the board in a
-centered pop-up instead. OpenCode keys the side region by shell tab and drops
-side-region writes for those sessions (upstream issue
+The board opens in a session's side panel by default. In a narrow layout or
+when a session has no shell tab, the plugin opens the board in a centered
+pop-up instead. OpenCode keys the side region by shell tab and drops side-region
+writes for those sessions (upstream issue
 [anomalyco/opencode#67681](https://github.com/anomalyco/opencode/issues/67681);
 fix PR [#67716](https://github.com/anomalyco/opencode/pull/67716)). The pop-up
 fallback works without changing the Interface layout or editing

@@ -42,7 +42,7 @@ Writes go only through these commands:
 
 ## Viewing the glossary
 
-The board GUI (popup, side panel, and Inbox layouts) opens a read-only glossary
+The board GUI (popup and side panel) opens a read-only glossary
 from **Fleet actions → Open glossary**. It lists the active terms, ordered by
 name, each with its definition and the aliases to avoid. In the terminal UI,
 run `/fleet glossary` for the same list. Both views load the terms through the

@@ -39,7 +39,7 @@
         alert: null,
         toast: null,
         narrow: mode === "popup",
-        tabs: mode === "popup" || mode === "inbox" ? [] : [{ sessionId: "ses_main" }],
+        tabs: mode === "popup" ? [] : [{ sessionId: "ses_main" }],
         routedSession: mode === "no-session" ? null : { id: "ses_main", directory: routedDirectory },
         routedChanged: null,
     }

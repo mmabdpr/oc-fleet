@@ -1,5 +1,5 @@
 {
-  "scenario": "gui-inbox-task-detail",
+  "scenario": "gui-narrow-popup-task-detail",
   "viewportWidth": 600,
   "panelWidth": 552,
   "columns": [],

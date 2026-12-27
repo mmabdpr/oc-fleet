@@ -268,7 +268,7 @@ describe(
             }
         })
 
-        for (const mode of ["side", "popup", "inbox"] as const) {
+        for (const mode of ["side", "popup"] as const) {
             it(`does not scroll the board row vertically in the ${mode} layout`, async () => {
                 // Arrange
                 await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}`)

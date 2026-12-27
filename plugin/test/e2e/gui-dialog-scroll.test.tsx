@@ -41,7 +41,7 @@ async function openPanel(host: DesktopGuiHost, url: string): Promise<void> {
     await host.waitForKey("fleet-card-T-0101")
 }
 
-async function openBoardPopup(host: DesktopGuiHost, url: string, mode: "side" | "popup" | "inbox"): Promise<void> {
+async function openBoardPopup(host: DesktopGuiHost, url: string, mode: "side" | "popup"): Promise<void> {
     await openPanel(host, url)
     if (mode === "side") {
         await host.clickKey("fleet-switch-view")
@@ -222,7 +222,7 @@ describe(
             if (longTextServer) await longTextServer.close()
         })
 
-        for (const mode of ["side", "popup", "inbox"] as const) {
+        for (const mode of ["side", "popup"] as const) {
             it(`reaches the end of a long task detail by wheel in the ${mode} layout`, async () => {
                 // Arrange
                 await openPanel(host, `${longDetailServer.url}/?mode=${mode}`)
@@ -300,7 +300,7 @@ describe(
         }
 
         for (const page of TEXT_PAGES) {
-            for (const mode of ["side", "popup", "inbox"] as const) {
+            for (const mode of ["side", "popup"] as const) {
                 const probe = pageProbe("fleet-text-body", page.lastKey, "fleet-text-close")
 
                 it(`reaches the end of the ${page.name} page by wheel in the ${mode} layout`, async () => {
@@ -411,7 +411,7 @@ describe(
   }
 })()`
 
-        for (const mode of ["side", "popup", "inbox"] as const) {
+        for (const mode of ["side", "popup"] as const) {
             it(`scrolls the board popup by wheel in the ${mode} layout`, async () => {
                 // Arrange
                 await openBoardPopup(tinyHost, `${longColumnServer.url}/?mode=${mode}&dialogFrame=fixed`, mode)
