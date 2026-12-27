@@ -20,8 +20,8 @@ case "${1:-}" in
     cat <<'EOF'
 usage: ./install.sh [--verify]
 
-With no options, build the engine and plugin, package a local release, and
-install it into the standard local OpenCode locations.
+With no options, build the engine, package the plugin, package a local release,
+and install it into the standard local OpenCode locations.
 
 --verify  Check that the installed plugin and engine match this checkout and
           that the Psychoscript GUI package is complete, without changing files.
@@ -43,7 +43,7 @@ if [ "$mode" != "verify" ]; then
   fi
 
   if ! command -v npm >/dev/null 2>&1; then
-    echo "install: npm is required to build the OpenCode plugin GUI" >&2
+    echo "install: npm is required to install the OpenCode plugin runtime dependencies" >&2
     exit 1
   fi
 fi
@@ -188,6 +188,19 @@ verify_gui_package() {
     const { createRequire } = require("node:module")
     const root = process.argv[1]
     const gui = path.join(root, "gui")
+    const allowedTopLevel = new Set([
+      "package.json",
+      "package-lock.json",
+      "boundary-manifest.json",
+      "src",
+      "gui",
+      "node_modules",
+    ])
+    for (const name of fs.readdirSync(root)) {
+      if (!allowedTopLevel.has(name)) {
+        throw new Error(`plugin package at ${root} contains unexpected top-level entry ${name}`)
+      }
+    }
     const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
     const expected = path.join(gui, "plugin.toml")
     if (!manifest.exports || manifest.exports["./gui-experimental"] !== "./gui/plugin.toml") {
@@ -290,7 +303,7 @@ verify_installed_plugin() {
 compare_installed_plugin() {
   local stamped_manifest="$1"
   local relative
-  for relative in package.json package-lock.json boundary-manifest.json src dist gui; do
+  for relative in package.json package-lock.json boundary-manifest.json src gui; do
     local source="$repo/plugin/$relative"
     if [ "$relative" = "package.json" ]; then
       source="$stamped_manifest"
@@ -358,9 +371,6 @@ remove_stale_install_dirs
 echo "publishing the oc-fleet engine…"
 dotnet publish "$repo/src/OcFleet.Engine/OcFleet.Engine.csproj" -c Release -o "$repo/artifacts/engine" --nologo -warnaserror
 
-echo "building the OpenCode plugin…"
-(cd "$repo/plugin" && npm ci --no-audit --no-fund && npm run build:gui)
-
 echo "packaging local release oc-fleet-${version}…"
 rm -rf "$release_dir"
 mkdir -p "$release_dir/plugin" "$release_dir/engine" "$release_dir/agents"
@@ -375,7 +385,6 @@ fi
 cp "$repo/plugin/package-lock.json" "$release_dir/plugin/"
 stamp_package_json "$repo/plugin/package.json" "$release_dir/plugin/package.json"
 cp -R "$repo/plugin/src" "$release_dir/plugin/src"
-cp -R "$repo/plugin/dist" "$release_dir/plugin/dist"
 cp -R "$repo/plugin/gui" "$release_dir/plugin/gui"
 cp "$repo/plugin/boundary-manifest.json" "$release_dir/plugin/"
 verify_gui_package "$release_dir/plugin"

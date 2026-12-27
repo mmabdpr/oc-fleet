@@ -108,7 +108,7 @@ public sealed partial class AgentPromptTests
 
         // Assert
         Assert.Contains(
-            "before and after screenshots from the selected VM in every affected layout (sidebar, popup, Inbox)",
+            "before and after screenshots from the selected VM in every affected layout (sidebar, popup, narrow popup)",
             prompt,
             StringComparison.Ordinal);
         Assert.Contains("visual_evidence_missing", prompt, StringComparison.Ordinal);
@@ -1499,7 +1499,7 @@ public sealed partial class AgentPromptTests
                     Path.Combine(repository, "plugin", file));
             }
 
-            foreach (var directory in new[] { "src", "dist", "gui" })
+            foreach (var directory in new[] { "src", "gui" })
             {
                 CopyDirectory(
                     Path.Combine(source, "plugin", directory),

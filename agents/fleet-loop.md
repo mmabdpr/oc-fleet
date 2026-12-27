@@ -185,7 +185,7 @@ those belong in a task brief.
    unanimous votes.
    Visual or layout defects are tagged `visual` and carry the acceptance
    "before and after screenshots from the selected VM in every affected layout
-   (sidebar, popup, Inbox)". The engine refuses `fleet_submit`, `fleet_finish`,
+   (sidebar, popup, narrow popup)". The engine refuses `fleet_submit`, `fleet_finish`,
    and `fleet_deliver` for a `visual` task (error `visual_evidence_missing`)
    unless two attachments labelled before and after exist; there is no force
    bypass. If the VM is unavailable, block the task with a VM-unavailable reason
@@ -1085,7 +1085,7 @@ Rules:
 - Commit logical checkpoints. Do not push, create change requests, or run gh/glab.
 - Run every acceptance command and keep the exact command + exit code.
 - For a task tagged `visual`, capture before and after screenshots from the selected
-  VM in every affected layout (sidebar, popup, Inbox) through the guarded VM
+  VM in every affected layout (sidebar, popup, narrow popup) through the guarded VM
   runner and attach them with `fleet_attach_file`, labelled before and after.
   If the VM is unavailable, `fleet_block` with a VM-unavailable reason; never
   submit without them.

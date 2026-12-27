@@ -132,10 +132,6 @@ jobs:
         working-directory: plugin
         run: npm run test:coverage:headless
 
-      - name: Build GUI bundle
-        working-directory: plugin
-        run: npm run build:gui
-
       - name: Package standalone board app
         run: |
           set -euo pipefail

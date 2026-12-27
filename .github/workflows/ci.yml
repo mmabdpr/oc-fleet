@@ -258,14 +258,11 @@ jobs:
       - name: Enforce 100% headless coverage
         run: npm run test:coverage:headless
 
-      - name: Build GUI bundle
-        run: npm run build:gui
-
-      - name: Verify the build did not modify tracked files
+      - name: Verify tracked files remain unchanged
         working-directory: .
         run: |
           if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-            echo "::error::Tracked files changed during install, test, or GUI build"
+            echo "::error::Tracked files changed during install or test"
             git status --porcelain --untracked-files=no
             git diff --stat
             exit 1

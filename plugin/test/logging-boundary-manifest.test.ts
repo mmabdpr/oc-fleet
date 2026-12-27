@@ -38,8 +38,6 @@ const UI_ACTION_EVENT_MANIFEST: Readonly<Record<string, string>> = {
     cancel: "ui.action.invoke",
     checkpoint: "ui.action.invoke",
     claim: "ui.action.invoke",
-    clear_filter: "ui.action.invoke",
-    column_tag_filter: "ui.action.invoke",
     close: "ui.action.invoke",
     close_board: "ui.action.invoke",
     close_detail: "ui.action.invoke",
@@ -50,7 +48,6 @@ const UI_ACTION_EVENT_MANIFEST: Readonly<Record<string, string>> = {
     dep: "ui.action.invoke",
     filter: "ui.action.invoke",
     finish: "ui.action.invoke",
-    glossary: "ui.action.invoke",
     fleet_actions: "ui.action.invoke",
     handoff: "ui.action.invoke",
     handle_argument: "ui.action.invoke",
@@ -80,14 +77,10 @@ const UI_ACTION_EVENT_MANIFEST: Readonly<Record<string, string>> = {
     select_view: "ui.action.invoke",
     show: "ui.action.invoke",
     sort: "ui.action.invoke",
-    sort_direction: "ui.action.invoke",
     submit: "ui.action.invoke",
     sync: "ui.action.invoke",
-    switch_view: "ui.action.invoke",
     task_actions: "ui.action.invoke",
-    tag_filter: "ui.action.invoke",
     tick: "ui.action.invoke",
-    toggle_sync: "ui.action.invoke",
     toggle_view: "ui.action.invoke",
     unblock: "ui.action.invoke",
     verify: "ui.action.invoke",
@@ -183,7 +176,7 @@ const PLUGIN_ROOT = fileURLToPath(new URL("../", import.meta.url))
 test("the boundary-event manifest covers every registered RPC method and UI action", () => {
     // Arrange
     const rpcMethods = Object.keys(FleetRpc.methods)
-    const uiSources = ["src/gui.tsx", "src/tui.tsx"].map((path) => readFileSync(`${PLUGIN_ROOT}${path}`, "utf8"))
+    const uiSources = ["src/tui.tsx"].map((path) => readFileSync(`${PLUGIN_ROOT}${path}`, "utf8"))
     const registeredUiActions = [
         ...commandsForSurface("gui").map((command) => command.id),
         ...commandsForSurface("tui").map((command) => command.id),

@@ -2182,16 +2182,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const traceRpc = <T>(method: string, handler: (input: unknown) => T | Promise<T>) => {
         return async (input: unknown): Promise<T> => {
-            // The legacy log tombstone is side-effect free: it emits no RPC
-            // record and does not read or mutate the project root.
-            if (
-                method === "call" &&
-                typeof input === "object" &&
-                input !== null &&
-                (input as { method?: unknown }).method === "log"
-            ) {
-                return await handler(input)
-            }
             const logRoot = logRootFor(input)
             const started = deps.clock.now()
             try {
@@ -2271,9 +2261,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 const { method, params } = input as { method: string; params?: JsonObject }
                 if (method === "log_ingest" || method === "gui_log" || method === "tui_log") {
                     throw methodNotCallable(method)
-                }
-                if (method === "log") {
-                    return { result: { ok: true } }
                 }
                 const projectRoot = rpcRoot(input)
                 let result: unknown

@@ -126,29 +126,28 @@ public void HandlerAddDelegatesToWritePort()
 ```
 
 ```ts
-// plugin/test/gui-ipc.test.ts (excerpt)
-test("callServer posts the input to the sidecar RPC and unwraps output", async () => {
-    const { http, calls } = fakeHttp(() => Response.json({ output: { ok: true, root: "/repo" } }))
-    const result = await callServer(
-        context(() => endpoint()),
-        "/repo",
-        "call",
-        {
-            method: "fleet_status",
-            params: { ready: true },
-        },
-        http,
-    )
+// plugin/test/board-controller.test.ts (excerpt)
+test("refresh reads workspace initialization and the board through query ports", async () => {
+    // Arrange
+    const harness = createBoardHarness()
 
-    assert.deepEqual(result, { ok: true, root: "/repo" })
-    assert.equal(calls.length, 1)
-    // ... assertions on the recorded URL, method, headers, and JSON body
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.phase, "ready")
+    assert.equal(state.loaded, true)
+    assert.deepEqual(harness.calls.ensure, ["/repo"])
+    assert.deepEqual(
+        harness.calls.query.map((call) => call.method),
+        ["board_tasks", "status"],
+    )
 })
 ```
 
-The setup and the `fakeHttp` collaborator are Arrange, the single `callServer`
-call is Act, and the assertions on the returned value and the recorded request
-are Assert.
+The recorded query, command, and state ports from `createBoardHarness()` are
+Arrange, the single `controller.refresh("/repo")` call is Act, and the
+assertions on the returned projection and the recorded queries are Assert.
 
 A collaboration test does not prove that the supplier behaves as assumed. A
 stub is a claim about a contract result; an expectation is a claim about a

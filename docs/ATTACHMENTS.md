@@ -129,14 +129,15 @@ size, and stored relative path. An empty task states that it has no
 attachments. The block is part of the existing detail view; no global
 keybinding or command changes.
 
-- **Add:** the GUI opens a local file picker, reads the selected bytes, and
-  sends them through the board API. The TUI prompts for a local path, absolute
-  or relative, reads the file, and sends the same base64 content. Cancelling
-  either picker does nothing.
-- **Open or reveal:** the GUI reveals the stored file in the system file browser
-  when the desktop host is available and shows the absolute path otherwise. The
-  TUI opens the stored file with the platform's default application. Neither
-  path downloads or uploads attachment bytes.
+- **Add:** the GUI asks for an attachment file name, media type, and
+  base64-encoded content, then sends them through the board API. The TUI prompts
+  for a local path, absolute or relative, reads the file, and sends the same
+  base64 content. Cancelling either prompt does nothing.
+- **Open:** the GUI queries the board for the attachment and shows an alert
+  with its media type, byte size, SHA-256, stored relative path, and encoded
+  content length; it does not open or reveal the file in the operating system.
+  The TUI opens the stored file with the platform's default application.
+  Neither path downloads or uploads attachment bytes.
 - **Remove:** both clients ask for confirmation before deleting the record and
   stored bytes. Cancelling keeps the attachment.
 

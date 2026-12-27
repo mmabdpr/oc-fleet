@@ -63,7 +63,6 @@ npm run lint
 npm run format:check
 npm run typecheck
 npm test
-npm run build:gui
 ```
 
 Real UI, end-to-end, visual, and coverage suites launch a browser or terminal
@@ -76,8 +75,9 @@ bash scripts/oc-fleet-vm.sh run --suite coverage
 See [`docs/TESTING.md`](docs/TESTING.md) for the driver setup and evidence
 locations.
 
-CI also verifies that the build leaves tracked files unchanged. If a build
-generates `plugin/dist/gui-experimental.cjs`, commit the regenerated file.
+CI also verifies that installation and tests leave tracked files unchanged.
+The plugin GUI is zero-build CommonJS under `plugin/gui/`; there is no generated
+bundle to commit.
 
 ## Commit and pull request conventions
 
@@ -317,7 +317,7 @@ intended required checks for merging:
 | Check                  | Workflow            | What it covers                                                         |
 | ---------------------- | ------------------- | ---------------------------------------------------------------------- |
 | `.NET (ubuntu-latest)` | `CI`                | Locked restore, format, analyzer-gated Release build of solutions and examples, tests, 100% coverage, packaging |
-| `Plugin`               | `CI`                | Plugin lint, format, typecheck, tests, 100% coverage, GUI build        |
+| `Plugin`               | `CI`                | Plugin lint, format, typecheck, tests, 100% coverage                   |
 | `Pull request title`   | `CI`                | Conventional Commit title rule                                         |
 | `Analyze (<language>)` | `CodeQL`            | Static analysis for C# and JavaScript/TypeScript                       |
 | `Dependency review`    | `Dependency review` | Blocks new high-severity vulnerable dependencies                       |

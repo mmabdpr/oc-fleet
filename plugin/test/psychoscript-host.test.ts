@@ -372,8 +372,8 @@ test("the plugin registers one panel, one dialog, and palette commands for every
     )
 })
 
-test("the palette command toggles the Fleet panel in the Inbox layout with no routed session", () => {
-    // Arrange: the fixture starts with no routed session, as in the Inbox layout.
+test("the palette command toggles the Fleet panel when no session is routed", () => {
+    // Arrange: the fixture starts with no routed session.
     const { fixture, task, command } = startPlugin()
 
     // Act
@@ -453,8 +453,8 @@ test("the generic workspace command opens the side panel and loads the board thr
     )
 })
 
-test("an Inbox routed session without a shell tab falls back to the layout-independent popup", async () => {
-    // Arrange: routed session exists but the Inbox layout has no session tab.
+test("a routed session without a shell tab falls back to the layout-independent popup", async () => {
+    // Arrange: routed session exists but the layout has no session tab.
     const { fixture, task, command } = startPlugin(createPsychoscriptHostFixture({ routed, narrow: false, tabs: [] }))
 
     // Act
@@ -1196,7 +1196,7 @@ test("the Open glossary action renders terms in the popup dialog layout through 
     )
 })
 
-test("the Open glossary action renders terms in the Inbox mobile layout through query ports only", async () => {
+test("the Open glossary action renders terms in the narrow mobile layout through query ports only", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         rpc: glossaryRpc(),
@@ -1712,35 +1712,6 @@ test("the packaged GUI popup Restart loop button sends restart_loop and toasts t
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         routed,
-        tabs: [],
-        rpc: rpcWith({
-            loop: { paused: false, running: true, ticks: 3, session: "ses_loop" },
-            restart_loop: { ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" },
-        }),
-    })
-    const { task, dialog, command } = startPlugin(fixture)
-    await runCommand(command("open"), task)
-    fixture.rpcCalls.length = 0
-
-    // Act
-    await activateDialogButton(dialog, task, "fleet-restart-loop", { sessionId: "ses_main", directory: "/repo" })
-
-    // Assert
-    assert.deepEqual(
-        fixture.rpcCalls.filter((call) => call.method === "restart_loop").map((call) => call.input),
-        [{ root: "/repo", expected_session: "ses_loop", parent: "ses_main" }],
-    )
-    assert.deepEqual(fixture.toastCalls.at(-1), {
-        title: "Loop restarted. New session ses_new.",
-        variant: "success",
-    })
-})
-
-test("the packaged GUI Inbox popup Restart loop button sends restart_loop and toasts the fresh session", async () => {
-    // Arrange
-    const fixture = createPsychoscriptHostFixture({
-        routed,
-        narrow: false,
         tabs: [],
         rpc: rpcWith({
             loop: { paused: false, running: true, ticks: 3, session: "ses_loop" },

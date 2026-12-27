@@ -241,7 +241,7 @@ delegate, push, or ask the user.
   The linked issue reference is the only permitted board-sync metadata in
   product history.
 - For a task tagged `visual`, capture before and after screenshots from the selected
-  VM in every affected layout (sidebar, popup, Inbox) through the guarded VM
+  VM in every affected layout (sidebar, popup, narrow popup) through the guarded VM
   runner and attach them with `fleet_attach_file`, labelled before and after.
   If the VM is unavailable, `fleet_block` with a VM-unavailable reason; never
   submit without them.

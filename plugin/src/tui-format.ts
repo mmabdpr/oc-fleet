@@ -282,8 +282,8 @@ export function deliveryBar(delivery?: Delivery, width = 8): string {
 }
 
 /**
- * TUI lane palette. The GUI palette in ./gui-controller.ts intentionally
- * differs in the `ready` and `cancelled` lanes; see that statusTone comment
+ * TUI lane palette. The GUI lane palette in ./gui/board-model.js intentionally
+ * differs in the `ready` and `cancelled` lanes; see its statusTone helper
  * before consolidating the two helpers.
  */
 export function statusTone(status: string): string {
