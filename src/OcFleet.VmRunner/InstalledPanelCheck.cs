@@ -1840,7 +1840,12 @@ internal sealed class InstalledPanelCheck(
     private static string Describe(UiSnapshot snapshot) =>
         snapshot.Nodes.Count == 0
             ? "(no visible nodes)"
-            : string.Join("; ", snapshot.Nodes.Take(40).Select(node => $"{node.Role}:{node.Label ?? node.Id}"));
+            : string.Join(
+                "; ",
+                snapshot.Nodes.Take(200).Select(
+                    node => node.Label is null
+                        ? $"{node.Role}:{node.Id}"
+                        : $"{node.Role}:{node.Label} ({node.Id})"));
 
     private static bool LabelIs(UiNode node, string label) =>
         node.Label is not null && string.Equals(node.Label, label, StringComparison.Ordinal);
