@@ -389,16 +389,29 @@ board guidance naming `fleet_init`, board creation through the `fleet_init`
 tool, task seeding through the installed engine and refresh, populated columns,
 task detail overlay dismissal, vertical column and horizontal board scroll via
 card element positions, Settings selection of `Sidebar`, and the explicit popup
-and narrow popup behaviors. It records exact observed route and view-action
-state for all five current cases:
+and narrow popup behaviors. Every side case reads the selected session
+entry for its layout (selected `tab` for `Tabs`, selected non-tab sidebar entry
+for `Sidebar`) and accepts its action and Fleet board title only outside
+dialogs; the selected entry is a route proxy, not a URL. Popup cases read the
+selected route before opening and after closing, scope the action and Fleet
+board title to a `role=dialog` ancestor chain (including a self-titled dialog),
+reject an unselected route title inside the dialog, and log
+`popup_route=hidden` when no route title is present in the dialog. Route and
+dialog observations come from Drive `ui.snapshot` and focusability from
+`ui.state` (`UiElement.Focusable`); expected constants are never logged. It
+records exact read values for all five current cases:
 
 ```text
-observed=tabs layout=Tabs route=session view=side action=Popup enabled=true surface=fleet-board viewport=1600x1000
-observed=tabs-popup layout=Tabs route=session view=popup action=Side panel enabled=true surface=fleet-board viewport=1600x1000
-observed=narrow-popup layout=Tabs route=session view=popup action=Popup only enabled=false surface=fleet-board viewport=760x900
-observed=sidebar layout=Sidebar route=session view=side action=Popup enabled=true surface=fleet-board viewport=1600x1000
-observed=sidebar-popup layout=Sidebar route=session view=popup action=Side panel enabled=true surface=fleet-board viewport=1600x1000
+observed=tabs layout=Tabs route_source=selected-tab route_before=Greeting popup_route=hidden route_after=Greeting view=side action=Popup focusable=true surface=fleet-board viewport=1600x1000
+observed=tabs-popup layout=Tabs route_source=selected-tab route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000
+observed=narrow-popup layout=Tabs route_source=selected-tab route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Popup only focusable=false surface=fleet-board viewport=760x900
+observed=sidebar layout=Sidebar route_source=selected-sidebar-entry route_before=Greeting popup_route=hidden route_after=Greeting view=side action=Popup focusable=true surface=fleet-board viewport=1600x1000
+observed=sidebar-popup layout=Sidebar route_source=selected-sidebar-entry route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000
 ```
+
+If Drive exposes no selected session entry, no dialog ancestor for the popup
+action and title, or an unselected popup route title, the harness fails closed
+with a `failure=` line and visible nodes; there is no label-only fallback.
 
 It writes `run.log`, `app.log`, `server.log`, `opencode.log` (when present),
 and screenshots to `artifacts/installed-panel`, which the runner collects into

@@ -913,7 +913,7 @@ internal sealed class InstalledPanelCheck(
 
         Capture(drive, evidenceRoot, "12-settings.png", WideWidth, WideHeight, log);
         ClickButton(drive, "Back to app");
-        WaitForNode(drive, node => LabelIs(node, sessionTitle), "session route " + sessionTitle, out _);
+        _ = WaitForRoute(drive, tabsLayout, sessionTitle, "tabs route");
         RunCommand(drive, log, "Fleet: Toggle panel");
         WaitForNode(drive, node => LabelIs(node, FleetBoardTitle), "Fleet board title", out _);
         WaitForNode(drive, node => LabelIs(node, "No Fleet board in this workspace"), "missing board heading", out _);
@@ -934,50 +934,75 @@ internal sealed class InstalledPanelCheck(
         WaitForNode(drive, node => LabelContains(node, BacklogCardTitle), "seeded backlog card", out _);
         WaitForNode(drive, node => LabelContains(node, ReadyCardTitle), "seeded ready card", out _);
         string wideViewport = Capture(drive, evidenceRoot, "05-columns.png", WideWidth, WideHeight, log);
-        ObserveView(drive, "tabs", tabsLayout, sessionTitle, "side", "Popup", true, wideViewport, log);
+        ObserveSide(drive, "tabs", tabsLayout, sessionTitle, "Popup", expectedFocusable: true, wideViewport, log);
         CaptureTaskDetail(drive, evidenceRoot, log);
         ScrollBoard(drive, evidenceRoot, log);
+        string tabsRouteBefore = WaitForRoute(drive, tabsLayout, sessionTitle, "tabs-popup route before");
         RunCommand(drive, log, "Fleet: Switch board view");
-        WaitForNode(
-            drive,
-            node => node.Role == "button" && LabelIs(node, "Side panel"),
-            "Side panel action",
-            out _);
+        PopupObservation tabsPopup = WaitForPopupScope(drive, "tabs-popup", "Side panel");
         string popupViewport = Capture(drive, evidenceRoot, "09-popup.png", WideWidth, WideHeight, log);
-        ObserveView(drive, "tabs-popup", tabsLayout, sessionTitle, "popup", "Side panel", true, popupViewport, log, requireRoute: false);
-        ClickButton(drive, "Side panel");
+        PanelObservation tabsPopupObservation = ObservePopup(
+            drive,
+            tabsPopup,
+            "tabs-popup",
+            sessionTitle,
+            "Side panel",
+            expectedFocusable: true);
+        drive.Click(tabsPopupObservation.Action);
+        WaitForNodeGone(drive, node => node.Role == "dialog", "popup dialog", out _);
+        string tabsRouteAfter = WaitForRoute(drive, tabsLayout, sessionTitle, "tabs-popup route after");
+        LogObserved(
+            log,
+            "tabs-popup",
+            tabsLayout,
+            RouteSource(tabsLayout),
+            tabsRouteBefore,
+            tabsPopupObservation.PopupRoute,
+            tabsRouteAfter,
+            tabsPopupObservation.View,
+            tabsPopupObservation.Action.Label!,
+            tabsPopupObservation.Focusable,
+            tabsPopupObservation.SurfaceSlug,
+            popupViewport);
         WaitForNode(
             drive,
             node => node.Role == "button" && LabelIs(node, "Popup"),
             "Popup action",
             out _);
-        WaitForNode(drive, node => LabelIs(node, sessionTitle), "tabs route before narrow popup", out _);
         drive.Resize(NarrowWidth, NarrowHeight);
         waiter.Sleep(TimeSpan.FromSeconds(2));
         Capture(drive, evidenceRoot, "10-narrow.png", NarrowWidth, NarrowHeight, log);
+        string narrowRouteBefore = WaitForRoute(drive, tabsLayout, sessionTitle, "narrow-popup route before");
         RunCommand(drive, log, "Fleet: Toggle panel");
-        WaitForNode(
-            drive,
-            node => node.Role == "button" && LabelIs(node, "Popup only"),
-            "Popup only action",
-            out _);
+        PopupObservation narrowPopup = WaitForPopupScope(drive, "narrow-popup", "Popup only");
         string narrowViewport = Capture(drive, evidenceRoot, "11-narrow-popup.png", NarrowWidth, NarrowHeight, log);
-        ObserveView(
+        PanelObservation narrowPopupObservation = ObservePopup(
             drive,
+            narrowPopup,
+            "narrow-popup",
+            sessionTitle,
+            "Popup only",
+            expectedFocusable: false);
+        drive.Press("Escape");
+        WaitForNodeGone(drive, node => node.Role == "dialog", "popup dialog", out _);
+        string narrowRouteAfter = WaitForRoute(drive, tabsLayout, sessionTitle, "narrow-popup route after");
+        LogObserved(
+            log,
             "narrow-popup",
             tabsLayout,
-            sessionTitle,
-            "popup",
-            "Popup only",
-            false,
-            narrowViewport,
-            log,
-            requireRoute: false);
-        drive.Press("Escape");
+            RouteSource(tabsLayout),
+            narrowRouteBefore,
+            narrowPopupObservation.PopupRoute,
+            narrowRouteAfter,
+            narrowPopupObservation.View,
+            narrowPopupObservation.Action.Label!,
+            narrowPopupObservation.Focusable,
+            narrowPopupObservation.SurfaceSlug,
+            narrowViewport);
         waiter.Sleep(TimeSpan.FromSeconds(1));
         drive.Resize(WideWidth, WideHeight);
         waiter.Sleep(TimeSpan.FromSeconds(2));
-        ResetToSidePanel(drive, log, sessionTitle);
+        ResetToSidePanel(drive, log, tabsLayout, sessionTitle);
         OpenSettings(drive);
         ClickLayout(drive, "Sidebar");
         string sidebarLayout = ReadSelectedLayout(drive);
@@ -989,34 +1014,44 @@ internal sealed class InstalledPanelCheck(
         Capture(drive, evidenceRoot, "13-layout-sidebar.png", WideWidth, WideHeight, log);
         ClickButton(drive, "Back to app");
         waiter.Sleep(TimeSpan.FromSeconds(2));
-        SelectSidebarSession(drive, sessionTitle, evidenceRoot, log);
+        SelectSidebarSession(drive, sidebarLayout, sessionTitle, evidenceRoot, log);
         RunCommand(drive, log, "Fleet: Toggle panel");
         WaitForNode(drive, node => LabelIs(node, FleetBoardTitle), "Sidebar Fleet board title", out _);
         string sidebarViewport = Capture(drive, evidenceRoot, "14-sidebar-panel.png", WideWidth, WideHeight, log);
-        ObserveView(drive, "sidebar", sidebarLayout, sessionTitle, "side", "Popup", true, sidebarViewport, log);
+        ObserveSide(drive, "sidebar", sidebarLayout, sessionTitle, "Popup", expectedFocusable: true, sidebarViewport, log);
+        string sidebarRouteBefore = WaitForRoute(drive, sidebarLayout, sessionTitle, "sidebar-popup route before");
         RunCommand(drive, log, "Fleet: Switch board view");
-        WaitForNode(
-            drive,
-            node => node.Role == "button" && LabelIs(node, "Side panel"),
-            "Sidebar Side panel action",
-            out _);
+        PopupObservation sidebarPopup = WaitForPopupScope(drive, "sidebar-popup", "Side panel");
         string sidebarPopupViewport = Capture(drive, evidenceRoot, "16-sidebar-popup.png", WideWidth, WideHeight, log);
-        ObserveView(
+        PanelObservation sidebarPopupObservation = ObservePopup(
             drive,
+            sidebarPopup,
+            "sidebar-popup",
+            sessionTitle,
+            "Side panel",
+            expectedFocusable: true);
+        drive.Press("Escape");
+        WaitForNodeGone(drive, node => node.Role == "dialog", "popup dialog", out _);
+        string sidebarRouteAfter = WaitForRoute(drive, sidebarLayout, sessionTitle, "sidebar-popup route after");
+        LogObserved(
+            log,
             "sidebar-popup",
             sidebarLayout,
-            sessionTitle,
-            "popup",
-            "Side panel",
-            true,
-            sidebarPopupViewport,
-            log,
-            requireRoute: false);
+            RouteSource(sidebarLayout),
+            sidebarRouteBefore,
+            sidebarPopupObservation.PopupRoute,
+            sidebarRouteAfter,
+            sidebarPopupObservation.View,
+            sidebarPopupObservation.Action.Label!,
+            sidebarPopupObservation.Focusable,
+            sidebarPopupObservation.SurfaceSlug,
+            sidebarPopupViewport);
     }
 
     private void ResetToSidePanel(
         IDriveClient drive,
         List<string> log,
+        string layout,
         string sessionTitle)
     {
         RunCommand(drive, log, "Fleet: Switch board view");
@@ -1025,7 +1060,7 @@ internal sealed class InstalledPanelCheck(
             node => node.Role == "button" && LabelIs(node, "Popup"),
             "tabs side action after narrow popup",
             out _);
-        WaitForNode(drive, node => LabelIs(node, sessionTitle), "tabs route after narrow popup", out _);
+        _ = WaitForRoute(drive, layout, sessionTitle, "tabs route after narrow popup");
         waiter.Sleep(TimeSpan.FromSeconds(5));
     }
 
@@ -1131,6 +1166,7 @@ internal sealed class InstalledPanelCheck(
 
     private void SelectSidebarSession(
         IDriveClient drive,
+        string layout,
         string sessionTitle,
         string evidenceRoot,
         List<string> log)
@@ -1142,11 +1178,7 @@ internal sealed class InstalledPanelCheck(
             out _);
         drive.Click(session);
         waiter.Sleep(TimeSpan.FromSeconds(1));
-        WaitForNode(
-            drive,
-            node => LabelIs(node, sessionTitle) && node.Selected,
-            $"selected sidebar session '{sessionTitle}'",
-            out _);
+        _ = WaitForRoute(drive, layout, sessionTitle, $"selected sidebar session '{sessionTitle}'");
         Capture(drive, evidenceRoot, "14-sidebar-session.png", WideWidth, WideHeight, log);
     }
 
@@ -1261,48 +1293,327 @@ internal sealed class InstalledPanelCheck(
         Capture(drive, evidenceRoot, "08-board-horizontal.png", WideWidth, WideHeight, log);
     }
 
-    private void ObserveView(
+    private sealed record PopupScope(UiNode Action, UiNode Title);
+
+    private sealed record PopupObservation(UiSnapshot Snapshot, PopupScope Scope);
+
+    private sealed record PanelObservation(
+        UiNode Action,
+        string SurfaceSlug,
+        string PopupRoute,
+        string View,
+        bool Focusable);
+
+    private string WaitForRoute(
+        IDriveClient drive,
+        string layout,
+        string sessionTitle,
+        string description)
+    {
+        UiSnapshot snapshot = drive.Snapshot();
+        for (var attempt = 0; attempt < WaitAttempts; attempt++)
+        {
+            if (FindRoute(snapshot, layout, sessionTitle) is not null)
+            {
+                return ReadRoute(snapshot, layout, sessionTitle, description);
+            }
+
+            waiter.Sleep(TimeSpan.FromMilliseconds(500));
+            snapshot = drive.Snapshot();
+        }
+
+        return ReadRoute(snapshot, layout, sessionTitle, description);
+    }
+
+    private static UiNode? FindRoute(UiSnapshot snapshot, string layout, string sessionTitle)
+    {
+        bool tabs = string.Equals(layout, "Tabs", StringComparison.Ordinal);
+        return FindNode(
+            snapshot,
+            node => node.Selected
+                && LabelIs(node, sessionTitle)
+                && (tabs ? node.Role == "tab" : node.Role != "tab"));
+    }
+
+    private static string ReadRoute(
+        UiSnapshot snapshot,
+        string layout,
+        string sessionTitle,
+        string description)
+    {
+        UiNode? route = FindRoute(snapshot, layout, sessionTitle);
+        if (route?.Label is not { } label)
+        {
+            string source = string.Equals(layout, "Tabs", StringComparison.Ordinal)
+                ? "selected tab"
+                : "selected sidebar entry";
+            throw new InstalledPanelException(
+                $"{source} route '{sessionTitle}' was not observed for {description}; visible nodes: {Describe(snapshot)}");
+        }
+
+        return label;
+    }
+
+    private static string RouteSource(string layout) =>
+        string.Equals(layout, "Tabs", StringComparison.Ordinal) ? "selected-tab" : "selected-sidebar-entry";
+
+    private void ObserveSide(
         IDriveClient drive,
         string caseName,
         string layout,
         string sessionTitle,
-        string view,
         string actionLabel,
-        bool expectedEnabled,
+        bool expectedFocusable,
         string viewport,
-        List<string> log,
-        bool requireRoute = true)
+        List<string> log)
     {
         UiSnapshot snapshot = drive.Snapshot();
+        string routeSource = RouteSource(layout);
+        string routeBefore = ReadRoute(snapshot, layout, sessionTitle, $"{caseName} route before");
+        UiNode action = FindSideAction(snapshot, actionLabel, caseName);
+        UiNode title = FindSideTitle(snapshot, caseName);
+        string popupRoute = ReadPopupRoute(snapshot, sessionTitle, caseName);
+        UiElement element = WaitForStateElement(drive, action.Id, $"action '{actionLabel}'");
+        RequireFocusable(element, actionLabel, expectedFocusable);
+        string routeAfter = ReadRoute(drive.Snapshot(), layout, sessionTitle, $"{caseName} route after");
+        LogObserved(
+            log,
+            caseName,
+            layout,
+            routeSource,
+            routeBefore,
+            popupRoute,
+            routeAfter,
+            "side",
+            action.Label!,
+            element.Focusable,
+            SurfaceName(title),
+            viewport);
+    }
+
+    private PopupObservation WaitForPopupScope(
+        IDriveClient drive,
+        string caseName,
+        string actionLabel)
+    {
+        for (var attempt = 0; attempt < WaitAttempts; attempt++)
+        {
+            UiSnapshot snapshot = drive.Snapshot();
+            if (FindPopupScope(snapshot, actionLabel) is { } scope)
+            {
+                return new PopupObservation(snapshot, scope);
+            }
+
+            waiter.Sleep(TimeSpan.FromMilliseconds(500));
+        }
+
+        UiSnapshot final = drive.Snapshot();
+        throw new InstalledPanelException(
+            $"popup dialog with action '{actionLabel}' and Fleet board title was not observed for {caseName}; "
+            + $"visible nodes: {Describe(final)}");
+    }
+
+    private PanelObservation ObservePopup(
+        IDriveClient drive,
+        PopupObservation popup,
+        string caseName,
+        string sessionTitle,
+        string actionLabel,
+        bool expectedFocusable)
+    {
+        string popupRoute = ReadPopupRoute(popup.Snapshot, sessionTitle, caseName);
+        UiElement element = WaitForStateElement(drive, popup.Scope.Action.Id, $"action '{actionLabel}'");
+        RequireFocusable(element, actionLabel, expectedFocusable);
+        return new PanelObservation(
+            popup.Scope.Action,
+            SurfaceName(popup.Scope.Title),
+            popupRoute,
+            "popup",
+            element.Focusable);
+    }
+
+    private static UiNode FindSideAction(UiSnapshot snapshot, string actionLabel, string caseName)
+    {
+        UiNode[] dialogs = Dialogs(snapshot);
+        Dictionary<string, UiNode> byId = IndexNodes(snapshot);
         UiNode? action = FindNode(
             snapshot,
-            node => node.Role == "button" && LabelIs(node, actionLabel));
+            node => node.Role == "button"
+                && LabelIs(node, actionLabel)
+                && !InsideAnyDialog(node, dialogs, byId));
         if (action is null)
         {
-            throw new InstalledPanelException($"observed action '{actionLabel}' was missing for {caseName}");
+            throw new InstalledPanelException(
+                $"side action '{actionLabel}' outside dialogs was not observed for {caseName}; visible nodes: {Describe(snapshot)}");
         }
 
-        UiElement element = WaitForStateElement(drive, action.Id, $"action '{actionLabel}'");
-        if (element.Focusable != expectedEnabled)
+        return action;
+    }
+
+    private static UiNode FindSideTitle(UiSnapshot snapshot, string caseName)
+    {
+        UiNode[] dialogs = Dialogs(snapshot);
+        Dictionary<string, UiNode> byId = IndexNodes(snapshot);
+        UiNode? title = FindNode(
+            snapshot,
+            node => LabelIs(node, FleetBoardTitle) && !InsideAnyDialog(node, dialogs, byId));
+        if (title is null)
         {
             throw new InstalledPanelException(
-                $"observed action '{actionLabel}' enabled={element.Focusable.ToString().ToLowerInvariant()}; "
-                + $"expected {expectedEnabled.ToString().ToLowerInvariant()}");
+                $"Fleet board surface outside dialogs was missing for {caseName}; visible nodes: {Describe(snapshot)}");
         }
 
-        if (FindNode(snapshot, node => LabelIs(node, FleetBoardTitle)) is null)
+        return title;
+    }
+
+    private static PopupScope? FindPopupScope(UiSnapshot snapshot, string actionLabel)
+    {
+        UiNode[] dialogs = Dialogs(snapshot);
+        Dictionary<string, UiNode> byId = IndexNodes(snapshot);
+        foreach (UiNode dialog in dialogs)
         {
-            throw new InstalledPanelException($"Fleet board surface was missing for {caseName}");
+            UiNode? action = null;
+            UiNode? title = null;
+            foreach (UiNode node in snapshot.Nodes)
+            {
+                if (!IsWithin(node, dialog.Id, byId))
+                {
+                    continue;
+                }
+
+                if (node.Role == "button" && LabelIs(node, actionLabel))
+                {
+                    action = node;
+                }
+
+                if (LabelIs(node, FleetBoardTitle))
+                {
+                    title = node;
+                }
+            }
+
+            if (action is not null && title is not null)
+            {
+                return new PopupScope(action, title);
+            }
         }
 
-        if (requireRoute && FindNode(snapshot, node => LabelIs(node, sessionTitle)) is null)
+        return null;
+    }
+
+    private static string ReadPopupRoute(UiSnapshot snapshot, string sessionTitle, string caseName)
+    {
+        UiNode[] dialogs = Dialogs(snapshot);
+        Dictionary<string, UiNode> byId = IndexNodes(snapshot);
+        UiNode? route = null;
+        foreach (UiNode node in snapshot.Nodes)
         {
-            throw new InstalledPanelException($"session route '{sessionTitle}' was missing for {caseName}");
+            if (!LabelIs(node, sessionTitle) || !InsideAnyDialog(node, dialogs, byId))
+            {
+                continue;
+            }
+
+            if (!node.Selected)
+            {
+                throw new InstalledPanelException(
+                    $"popup route '{sessionTitle}' was observed unselected for {caseName}; visible nodes: {Describe(snapshot)}");
+            }
+
+            route = node;
         }
 
+        return route?.Label ?? "hidden";
+    }
+
+    private static UiNode[] Dialogs(UiSnapshot snapshot) =>
+        snapshot.Nodes.Where(node => node.Role == "dialog").ToArray();
+
+    private static Dictionary<string, UiNode> IndexNodes(UiSnapshot snapshot)
+    {
+        var byId = new Dictionary<string, UiNode>(StringComparer.Ordinal);
+        foreach (UiNode node in snapshot.Nodes)
+        {
+            _ = byId.TryAdd(node.Id, node);
+        }
+
+        return byId;
+    }
+
+    private static bool InsideAnyDialog(
+        UiNode node,
+        IReadOnlyList<UiNode> dialogs,
+        IReadOnlyDictionary<string, UiNode> byId) =>
+        dialogs.Any(dialog => IsWithin(node, dialog.Id, byId));
+
+    private static bool IsWithin(
+        UiNode node,
+        string rootId,
+        IReadOnlyDictionary<string, UiNode> byId)
+    {
+        if (string.Equals(node.Id, rootId, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var visited = new HashSet<string>(StringComparer.Ordinal) { node.Id };
+        UiNode current = node;
+        while (current.Parent is { } parentId)
+        {
+            if (!visited.Add(parentId))
+            {
+                return false;
+            }
+
+            if (string.Equals(parentId, rootId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (!byId.TryGetValue(parentId, out UiNode? parent))
+            {
+                return false;
+            }
+
+            current = parent;
+        }
+
+        return false;
+    }
+
+    private static string SurfaceName(UiNode title) =>
+        title.Label!.Replace(' ', '-').ToLowerInvariant();
+
+    private static void RequireFocusable(
+        UiElement element,
+        string actionLabel,
+        bool expectedFocusable)
+    {
+        if (element.Focusable != expectedFocusable)
+        {
+            throw new InstalledPanelException(
+                $"observed action '{actionLabel}' focusable={element.Focusable.ToString().ToLowerInvariant()}; "
+                + $"expected {expectedFocusable.ToString().ToLowerInvariant()}");
+        }
+    }
+
+    private static void LogObserved(
+        List<string> log,
+        string caseName,
+        string layout,
+        string routeSource,
+        string routeBefore,
+        string popupRoute,
+        string routeAfter,
+        string view,
+        string action,
+        bool focusable,
+        string surface,
+        string viewport)
+    {
         log.Add(
-            $"observed={caseName} layout={layout} route=session view={view} action={actionLabel} "
-            + $"enabled={expectedEnabled.ToString().ToLowerInvariant()} surface=fleet-board viewport={viewport}");
+            $"observed={caseName} layout={layout} route_source={routeSource} route_before={routeBefore} "
+            + $"popup_route={popupRoute} route_after={routeAfter} view={view} action={action} "
+            + $"focusable={focusable.ToString().ToLowerInvariant()} surface={surface} viewport={viewport}");
     }
 
     private UiNode WaitForNode(

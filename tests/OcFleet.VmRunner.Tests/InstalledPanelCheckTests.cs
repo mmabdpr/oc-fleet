@@ -94,6 +94,32 @@ public sealed class InstalledPanelCheckTests
 
         public bool MissingRoute { get; set; }
 
+        public bool WrongSelectedTab { get; set; }
+
+        public bool UnselectedSidebarEntry { get; set; }
+
+        public string? WrongRouteAfterPopup { get; set; }
+
+        public bool PopupTitleUnselected { get; set; }
+
+        public bool PopupTitleSelected { get; set; }
+
+        public bool PopupMissingDialog { get; set; }
+
+        public bool PopupActionOnlyInDialog { get; set; }
+
+        public bool PopupTitleOnlyInDialog { get; set; }
+
+        public bool PopupActionOrphanParent { get; set; }
+
+        public bool PopupParentCycle { get; set; }
+
+        public bool BackgroundDuplicateFirst { get; set; }
+
+        public bool SideActionInsideDialog { get; set; }
+
+        public bool SideTitleInsideDialog { get; set; }
+
         public bool CommandMissing { get; set; }
 
         public bool EmptySnapshot { get; set; }
@@ -393,6 +419,7 @@ public sealed class InstalledPanelCheckTests
             SidebarSelected,
             SidebarSide,
             SidebarPopup,
+            SidebarPopupClosed,
         }
 
         private Stage _stage = Stage.Consent;
@@ -406,6 +433,8 @@ public sealed class InstalledPanelCheckTests
         public int HandshakeCount { get; private set; }
 
         public bool Disposed { get; private set; }
+
+        public List<string> ClickedNodeIds { get; } = [];
 
         public void Handshake()
         {
@@ -438,6 +467,12 @@ public sealed class InstalledPanelCheckTests
             if (_stage is Stage.Board or Stage.TaskDetails)
             {
                 elements.Add(new UiElement("fleet-card-T-0003", 20, _cardX, _cardY, 200, 80, true, false, true, false));
+            }
+
+            if (fixture.BackgroundDuplicateFirst
+                && _stage is Stage.Popup or Stage.NarrowPopup or Stage.SidebarPopup)
+            {
+                elements.Add(new UiElement("background-action", 11, 10, 10, 40, 20, false, false, true, false));
             }
 
             return new UiState(elements);
@@ -530,11 +565,18 @@ public sealed class InstalledPanelCheckTests
                 {
                     _stage = Stage.AfterNarrow;
                 }
+                else if (_stage == Stage.SidebarPopup)
+                {
+                    _stage = fixture.WrongRouteAfterPopup == "sidebar-popup"
+                        ? Stage.SidebarPopupClosed
+                        : Stage.SidebarSide;
+                }
             }
         }
 
         public void Click(UiNode node)
         {
+            ClickedNodeIds.Add(node.Id);
             if (_paletteOpen)
             {
                 _paletteOpen = false;
@@ -693,8 +735,9 @@ public sealed class InstalledPanelCheckTests
             string id,
             bool selected = false,
             bool focused = false,
-            bool focusable = true) =>
-            new(id, null, role, label, 0, focused, selected, focusable);
+            bool focusable = true,
+            string? parent = null) =>
+            new(id, parent, role, label, 0, focused, selected, focusable);
 
         private void ExecuteCommand(string? label)
         {
@@ -761,10 +804,10 @@ public sealed class InstalledPanelCheckTests
             switch (_stage)
             {
                 case Stage.Board:
-                    AddBoard(nodes, fixture.MissingSurface, fixture.MissingActionLabel, fixture.MissingRoute);
+                    AddBoard(nodes);
                     break;
                 case Stage.TaskDetails:
-                    AddBoard(nodes, surfaceMissing: false, actionMissing: null, routeMissing: false);
+                    AddBoard(nodes);
                     if (!fixture.MissingTaskDetails)
                     {
                         nodes.Add(Node("dialog", "Task details", "task-details"));
@@ -772,17 +815,26 @@ public sealed class InstalledPanelCheckTests
 
                     break;
                 case Stage.Popup:
-                    AddPopup(nodes, "Side panel", fixture.MissingActionLabel);
+                    AddPopup(nodes, "Side panel", selfTitled: false);
                     break;
                 case Stage.Side:
                     AddSide(nodes);
                     break;
                 case Stage.NarrowPopup:
-                    AddPopup(nodes, "Popup only", fixture.MissingActionLabel);
+                    AddPopup(nodes, "Popup only", selfTitled: false);
                     break;
                 case Stage.AfterNarrow:
                     nodes.Add(Node("button", "Popup only", "popup-only", focusable: false));
-                    nodes.Add(Node("tab", "Greeting", "tab-route", selected: true));
+                    if (fixture.WrongRouteAfterPopup == "narrow-popup")
+                    {
+                        nodes.Add(Node("tab", "Other", "tab-other", selected: true));
+                        nodes.Add(Node("tab", "Greeting", "tab-route"));
+                    }
+                    else
+                    {
+                        nodes.Add(Node("tab", "Greeting", "tab-route", selected: true));
+                    }
+
                     break;
             }
         }
@@ -804,10 +856,25 @@ public sealed class InstalledPanelCheckTests
                 case Stage.SidebarSide:
                     nodes.Add(Node("text", "Fleet board", "fleet-title"));
                     nodes.Add(Node("button", "Popup", "fleet-switch-view"));
-                    nodes.Add(Node("option", "Greeting", "sidebar-session", selected: true));
+                    if (fixture.UnselectedSidebarEntry)
+                    {
+                        nodes.Add(Node("tab", "Greeting", "tab-route", selected: true));
+                        nodes.Add(Node("option", "Greeting", "sidebar-session"));
+                    }
+                    else
+                    {
+                        nodes.Add(Node("option", "Greeting", "sidebar-session", selected: true));
+                    }
+
                     break;
                 case Stage.SidebarPopup:
-                    AddPopup(nodes, "Side panel", fixture.MissingActionLabel);
+                    AddPopup(nodes, "Side panel", selfTitled: true);
+                    break;
+                case Stage.SidebarPopupClosed:
+                    nodes.Add(Node("text", "Fleet board", "fleet-title"));
+                    nodes.Add(Node("button", "Popup", "fleet-switch-view"));
+                    nodes.Add(Node("tab", "Greeting", "tab-route", selected: true));
+                    nodes.Add(Node("option", "Greeting", "sidebar-session"));
                     break;
             }
         }
@@ -885,26 +952,47 @@ public sealed class InstalledPanelCheckTests
             nodes.Add(Node("tab", "Greeting", "tab-route", selected: true));
         }
 
-        private static void AddBoard(
-            List<UiNode> nodes,
-            bool surfaceMissing,
-            string? actionMissing,
-            bool routeMissing)
+        private void AddBoard(List<UiNode> nodes)
         {
             nodes.Add(Node("text", null, "card-empty"));
-            if (!surfaceMissing)
+            if (!fixture.MissingSurface)
             {
-                nodes.Add(Node("text", "Fleet board", "fleet-title"));
+                if (fixture.SideTitleInsideDialog)
+                {
+                    nodes.Add(Node("dialog", null, "side-title-dialog"));
+                    nodes.Add(Node("text", "Fleet board", "fleet-title", parent: "side-title-dialog"));
+                }
+                else
+                {
+                    nodes.Add(Node("text", "Fleet board", "fleet-title"));
+                }
             }
 
-            if (actionMissing != "Popup")
+            if (fixture.MissingActionLabel != "Popup")
             {
-                nodes.Add(Node("button", "Popup", "fleet-switch-view"));
+                if (fixture.SideActionInsideDialog)
+                {
+                    nodes.Add(Node("dialog", null, "side-action-dialog"));
+                    nodes.Add(Node("button", "Popup", "fleet-switch-view", parent: "side-action-dialog"));
+                }
+                else
+                {
+                    nodes.Add(Node("button", "Popup", "fleet-switch-view"));
+                }
             }
 
-            if (!routeMissing)
+            if (!fixture.MissingRoute)
             {
-                nodes.Add(Node("tab", "Greeting", "tab-route", selected: true));
+                if (fixture.WrongSelectedTab)
+                {
+                    nodes.Add(Node("option", "Greeting", "sidebar-like-route", selected: true));
+                    nodes.Add(Node("tab", "Greeting", "tab-route"));
+                    nodes.Add(Node("tab", "Other", "tab-other", selected: true));
+                }
+                else
+                {
+                    nodes.Add(Node("tab", "Greeting", "tab-route", selected: true));
+                }
             }
 
             nodes.Add(Node("text", "Backlog", "column-backlog"));
@@ -916,21 +1004,103 @@ public sealed class InstalledPanelCheckTests
             nodes.Add(Node("button", null, "fleet-card-T-0003"));
         }
 
-        private static void AddPopup(List<UiNode> nodes, string actionLabel, string? actionMissing)
+        private void AddPopup(List<UiNode> nodes, string actionLabel, bool selfTitled)
         {
-            nodes.Add(Node("dialog", "Fleet board", "fleet-dialog"));
-            if (actionMissing != actionLabel)
+            if (fixture.BackgroundDuplicateFirst)
             {
-                nodes.Add(Node("button", actionLabel, "fleet-switch-view"));
+                AddBackgroundPopupDuplicates(nodes, actionLabel);
+            }
+
+            if (fixture.PopupMissingDialog)
+            {
+                AddOutsidePopupNodes(nodes, actionLabel);
+                return;
+            }
+
+            if (fixture.PopupActionOnlyInDialog)
+            {
+                nodes.Add(Node("text", "Fleet board", "outside-title"));
+            }
+            else if (fixture.PopupTitleOnlyInDialog)
+            {
+                nodes.Add(Node("button", actionLabel, "outside-action"));
+            }
+
+            AddPopupDialog(nodes, actionLabel, selfTitled);
+        }
+
+        private static void AddBackgroundPopupDuplicates(List<UiNode> nodes, string actionLabel)
+        {
+            nodes.Add(Node("text", "Fleet board", "background-title"));
+            nodes.Add(Node("button", actionLabel, "background-action"));
+            nodes.Add(Node("tab", "Greeting", "background-route", selected: true));
+        }
+
+        private static void AddOutsidePopupNodes(List<UiNode> nodes, string actionLabel)
+        {
+            nodes.Add(Node("text", "Fleet board", "outside-title"));
+            nodes.Add(Node("button", actionLabel, "outside-action"));
+        }
+
+        private void AddPopupDialog(List<UiNode> nodes, string actionLabel, bool selfTitled)
+        {
+            const string DialogId = "fleet-dialog";
+            const string BodyId = "fleet-dialog-body";
+            string? dialogLabel = selfTitled ? "Fleet board" : null;
+            nodes.Add(Node("dialog", dialogLabel, DialogId));
+            nodes.Add(Node("generic", null, BodyId, parent: DialogId));
+            if (fixture.PopupParentCycle)
+            {
+                nodes.Add(Node("generic", null, "cycle-a", parent: "cycle-b"));
+                nodes.Add(Node("generic", null, "cycle-b", parent: "cycle-a"));
+            }
+
+            if (!selfTitled && !fixture.PopupActionOnlyInDialog)
+            {
+                nodes.Add(Node("text", "Fleet board", "fleet-dialog-title", parent: BodyId));
+            }
+
+            nodes.Add(Node("button", "Dismiss", "popup-dismiss", parent: BodyId));
+            if (!fixture.PopupTitleOnlyInDialog)
+            {
+                nodes.Add(Node("button", actionLabel, "fleet-switch-view", parent: PopupActionParent()));
+            }
+
+            if (fixture.PopupTitleUnselected)
+            {
+                nodes.Add(Node("text", "Greeting", "popup-route", parent: BodyId));
+            }
+
+            if (fixture.PopupTitleSelected)
+            {
+                nodes.Add(Node("tab", "Greeting", "popup-route", selected: true, parent: BodyId));
             }
         }
 
-        private static void AddSide(List<UiNode> nodes)
+        private string? PopupActionParent()
+        {
+            if (fixture.PopupActionOrphanParent)
+            {
+                return "missing-parent";
+            }
+
+            return fixture.PopupParentCycle ? "cycle-a" : "fleet-dialog-body";
+        }
+
+        private void AddSide(List<UiNode> nodes)
         {
             nodes.Add(Node("text", "Fleet board", "fleet-title"));
             nodes.Add(Node("button", "Popup", "fleet-switch-view"));
             nodes.Add(Node("button", "Settings", "settings"));
-            nodes.Add(Node("tab", "Greeting", "tab-route", selected: true));
+            if (fixture.WrongRouteAfterPopup == "tabs-popup")
+            {
+                nodes.Add(Node("tab", "Other", "tab-other", selected: true));
+                nodes.Add(Node("tab", "Greeting", "tab-route"));
+            }
+            else
+            {
+                nodes.Add(Node("tab", "Greeting", "tab-route", selected: true));
+            }
         }
     }
 
@@ -1129,24 +1299,26 @@ public sealed class InstalledPanelCheckTests
         Assert.Contains("log=server.log\n", runLog, StringComparison.Ordinal);
         Assert.Contains("log=opencode.log\n", runLog, StringComparison.Ordinal);
         Assert.DoesNotContain("failure=", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("route=session", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("enabled=", runLog, StringComparison.Ordinal);
         Assert.Contains(
-            "observed=tabs layout=Tabs route=session view=side action=Popup enabled=true surface=fleet-board viewport=1600x1000",
+            "observed=tabs layout=Tabs route_source=selected-tab route_before=Greeting popup_route=hidden route_after=Greeting view=side action=Popup focusable=true surface=fleet-board viewport=1600x1000",
             runLog,
             StringComparison.Ordinal);
         Assert.Contains(
-            "observed=tabs-popup layout=Tabs route=session view=popup action=Side panel enabled=true surface=fleet-board viewport=1600x1000",
+            "observed=tabs-popup layout=Tabs route_source=selected-tab route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000",
             runLog,
             StringComparison.Ordinal);
         Assert.Contains(
-            "observed=narrow-popup layout=Tabs route=session view=popup action=Popup only enabled=false surface=fleet-board viewport=760x900",
+            "observed=narrow-popup layout=Tabs route_source=selected-tab route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Popup only focusable=false surface=fleet-board viewport=760x900",
             runLog,
             StringComparison.Ordinal);
         Assert.Contains(
-            "observed=sidebar layout=Sidebar route=session view=side action=Popup enabled=true surface=fleet-board viewport=1600x1000",
+            "observed=sidebar layout=Sidebar route_source=selected-sidebar-entry route_before=Greeting popup_route=hidden route_after=Greeting view=side action=Popup focusable=true surface=fleet-board viewport=1600x1000",
             runLog,
             StringComparison.Ordinal);
         Assert.Contains(
-            "observed=sidebar-popup layout=Sidebar route=session view=popup action=Side panel enabled=true surface=fleet-board viewport=1600x1000",
+            "observed=sidebar-popup layout=Sidebar route_source=selected-sidebar-entry route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000",
             runLog,
             StringComparison.Ordinal);
         string[] pngs =
@@ -1633,10 +1805,10 @@ public sealed class InstalledPanelCheckTests
         new()
         {
             "missing-action",
-            "disabled-action",
+            "unfocusable-wide-action",
             "missing-surface",
             "missing-route",
-            "narrow-enabled",
+            "unfocusable-narrow-action",
         };
 
     [Theory]
@@ -1646,27 +1818,29 @@ public sealed class InstalledPanelCheckTests
         // Test kind: state-based unit test.
         using var fixture = new PanelFixture();
         var expected = string.Empty;
+        var observedCase = "tabs";
         switch (scenario)
         {
             case "missing-action":
                 fixture.MissingActionLabel = "Popup";
-                expected = "observed action 'Popup' was missing for tabs";
+                expected = "side action 'Popup' outside dialogs was not observed for tabs; visible nodes: ";
                 break;
-            case "disabled-action":
+            case "unfocusable-wide-action":
                 fixture.ActionDisabled = true;
-                expected = "observed action 'Popup' enabled=false; expected true";
+                expected = "observed action 'Popup' focusable=false; expected true";
                 break;
             case "missing-surface":
                 fixture.MissingSurface = true;
-                expected = "Fleet board surface was missing for tabs";
+                expected = "Fleet board surface outside dialogs was missing for tabs; visible nodes: ";
                 break;
             case "missing-route":
                 fixture.MissingRoute = true;
-                expected = "session route 'Greeting' was missing for tabs";
+                expected = "selected tab route 'Greeting' was not observed for tabs route before; visible nodes: ";
                 break;
-            case "narrow-enabled":
+            case "unfocusable-narrow-action":
                 fixture.NarrowPopupEnabled = true;
-                expected = "observed action 'Popup only' enabled=true; expected false";
+                expected = "observed action 'Popup only' focusable=true; expected false";
+                observedCase = "narrow-popup";
                 break;
             default:
                 throw new InvalidOperationException($"unknown scenario '{scenario}'");
@@ -1675,9 +1849,223 @@ public sealed class InstalledPanelCheckTests
         var evidence = fixture.Workspace.PathFor("evidence");
         var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
 
-        Assert.Equal(expected, error.Message);
+        Assert.StartsWith(expected, error.Message, StringComparison.Ordinal);
         var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
-        Assert.Contains($"failure={expected}\n", runLog, StringComparison.Ordinal);
+        Assert.Contains($"failure={expected}", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain($"observed={observedCase} ", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenSelectedTabRouteIsNotSelectedGreeting()
+    {
+        // Test kind: state-based unit test.
+        using var fixture = new PanelFixture { WrongSelectedTab = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith(
+            "selected tab route 'Greeting' was not observed for tabs route before; visible nodes: ",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.Contains("option:Greeting", error.Message, StringComparison.Ordinal);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains($"failure={error.Message}\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("observed=tabs ", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenSidebarEntryIsNotObservedSelected()
+    {
+        // Test kind: state-based unit test.
+        using var fixture = new PanelFixture { UnselectedSidebarEntry = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith(
+            "selected sidebar entry route 'Greeting' was not observed for sidebar route before; visible nodes: ",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.Contains("tab:Greeting", error.Message, StringComparison.Ordinal);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains($"failure={error.Message}\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("observed=sidebar ", runLog, StringComparison.Ordinal);
+    }
+
+    public static TheoryData<string> WrongRouteAfterPopupCases() =>
+        new()
+        {
+            "tabs-popup",
+            "narrow-popup",
+            "sidebar-popup",
+        };
+
+    [Theory]
+    [MemberData(nameof(WrongRouteAfterPopupCases))]
+    public void RunFailsWhenRouteIsNotSelectedAfterClosingPopup(string scenario)
+    {
+        // Test kind: state-based unit test.
+        using var fixture = new PanelFixture { WrongRouteAfterPopup = scenario };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        var expected = scenario == "sidebar-popup"
+            ? $"selected sidebar entry route 'Greeting' was not observed for {scenario} route after; visible nodes: "
+            : $"selected tab route 'Greeting' was not observed for {scenario} route after; visible nodes: ";
+        Assert.StartsWith(expected, error.Message, StringComparison.Ordinal);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains($"failure={error.Message}\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain($"observed={scenario} ", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenPopupRouteTitleExistsUnselected()
+    {
+        // Test kind: state-based unit test.
+        using var fixture = new PanelFixture { PopupTitleUnselected = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith(
+            "popup route 'Greeting' was observed unselected for tabs-popup; visible nodes: ",
+            error.Message,
+            StringComparison.Ordinal);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains($"failure={error.Message}\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("observed=tabs-popup ", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunLogsSelectedPopupRouteWhenTitleIsSelectedInsideDialog()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { PopupTitleSelected = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains(
+            "observed=tabs-popup layout=Tabs route_source=selected-tab route_before=Greeting popup_route=Greeting route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000",
+            runLog,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "observed=narrow-popup layout=Tabs route_source=selected-tab route_before=Greeting popup_route=Greeting route_after=Greeting view=popup action=Popup only focusable=false surface=fleet-board viewport=760x900",
+            runLog,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "observed=sidebar-popup layout=Sidebar route_source=selected-sidebar-entry route_before=Greeting popup_route=Greeting route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000",
+            runLog,
+            StringComparison.Ordinal);
+    }
+
+    public static TheoryData<string> PopupScopeFailureCases() =>
+        new()
+        {
+            "no-dialog",
+            "action-only-behind-dialog",
+            "title-only-behind-dialog",
+            "orphan-action-parent",
+            "parent-cycle",
+        };
+
+    [Theory]
+    [MemberData(nameof(PopupScopeFailureCases))]
+    public void RunFailsWhenPopupDialogScopeIsNotObserved(string scenario)
+    {
+        // Test kind: state-based unit test.
+        using var fixture = new PanelFixture();
+        switch (scenario)
+        {
+            case "no-dialog":
+                fixture.PopupMissingDialog = true;
+                break;
+            case "action-only-behind-dialog":
+                fixture.PopupActionOnlyInDialog = true;
+                break;
+            case "title-only-behind-dialog":
+                fixture.PopupTitleOnlyInDialog = true;
+                break;
+            case "orphan-action-parent":
+                fixture.PopupActionOrphanParent = true;
+                break;
+            case "parent-cycle":
+                fixture.PopupParentCycle = true;
+                break;
+            default:
+                throw new InvalidOperationException($"unknown scenario '{scenario}'");
+        }
+
+        var evidence = fixture.Workspace.PathFor("evidence");
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith(
+            "popup dialog with action 'Side panel' and Fleet board title was not observed for tabs-popup; visible nodes: ",
+            error.Message,
+            StringComparison.Ordinal);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains($"failure={error.Message}\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("observed=tabs-popup ", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunScopesPopupActionToDialogWhenBackgroundDuplicateIsListedFirst()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { BackgroundDuplicateFirst = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains(
+            "observed=tabs-popup layout=Tabs route_source=selected-tab route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000",
+            runLog,
+            StringComparison.Ordinal);
+        Assert.Contains("fleet-switch-view", fixture.Drive.ClickedNodeIds);
+        Assert.DoesNotContain("background-action", fixture.Drive.ClickedNodeIds);
+    }
+
+    public static TheoryData<string> SideScopeFailureCases() =>
+        new()
+        {
+            "action-inside-dialog",
+            "title-inside-dialog",
+        };
+
+    [Theory]
+    [MemberData(nameof(SideScopeFailureCases))]
+    public void RunRejectsSideActionAndTitleInsideDialogs(string scenario)
+    {
+        // Test kind: state-based unit test.
+        using var fixture = new PanelFixture();
+        var expected = string.Empty;
+        switch (scenario)
+        {
+            case "action-inside-dialog":
+                fixture.SideActionInsideDialog = true;
+                expected = "side action 'Popup' outside dialogs was not observed for tabs; visible nodes: ";
+                break;
+            case "title-inside-dialog":
+                fixture.SideTitleInsideDialog = true;
+                expected = "Fleet board surface outside dialogs was missing for tabs; visible nodes: ";
+                break;
+            default:
+                throw new InvalidOperationException($"unknown scenario '{scenario}'");
+        }
+
+        var evidence = fixture.Workspace.PathFor("evidence");
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith(expected, error.Message, StringComparison.Ordinal);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains($"failure={expected}", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("observed=tabs ", runLog, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1827,9 +2215,9 @@ public sealed class InstalledPanelCheckTests
         Assert.Contains("ws://127.0.0.1:<port>", error.Message, StringComparison.Ordinal);
     }
 
-    // Test kind: contract test for the OpenCode Drive handshake request and repeat guard.
+    // Test kind: contract test for the OpenCode Drive handshake request shape.
     [Fact]
-    public void DriveClientHandshakeSendsRequiredCapabilitiesAndRejectsRepeat()
+    public void DriveClientHandshakeSendsRequiredCapabilities()
     {
         // Arrange
         using var server = new LoopbackDriveServer(request => HandshakeResponse(request));
@@ -1837,12 +2225,12 @@ public sealed class InstalledPanelCheckTests
 
         // Act
         client.Handshake();
-        var error = Assert.Throws<InstalledPanelException>(() => client.Handshake());
 
         // Assert
-        Assert.Equal("OpenCode Drive handshake was already completed", error.Message);
         using var request = JsonDocument.Parse(Assert.Single(server.Requests));
         var root = request.RootElement;
+        Assert.Equal("2.0", root.GetProperty("jsonrpc").GetString());
+        Assert.Equal(1, root.GetProperty("id").GetInt32());
         Assert.Equal("simulation.handshake", root.GetProperty("method").GetString());
         var parameters = root.GetProperty("params");
         Assert.Equal("oc-fleet-vm-runner", parameters.GetProperty("client").GetProperty("name").GetString());
@@ -1853,6 +2241,23 @@ public sealed class InstalledPanelCheckTests
             ExpectedDriveCapabilities,
             parameters.GetProperty("requiredCapabilities").EnumerateArray().Select(value => value.GetString()!));
         Assert.Empty(parameters.GetProperty("optionalCapabilities").EnumerateArray());
+    }
+
+    // Test kind: contract test for the OpenCode Drive repeat handshake guard.
+    [Fact]
+    public void DriveClientRejectsRepeatHandshake()
+    {
+        // Arrange
+        using var server = new LoopbackDriveServer(request => HandshakeResponse(request));
+        using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
+
+        // Act
+        var error = Assert.Throws<InstalledPanelException>(() => client.Handshake());
+
+        // Assert
+        Assert.Equal("OpenCode Drive handshake was already completed", error.Message);
+        Assert.Single(server.Requests);
     }
 
     // Test kind: contract test for invalid OpenCode Drive handshake responses.
@@ -1880,9 +2285,9 @@ public sealed class InstalledPanelCheckTests
         Assert.Contains(expectedMessage, error.Message, StringComparison.Ordinal);
     }
 
-    // Test kind: contract test for OpenCode Drive read operations and result mapping.
+    // Test kind: contract test for OpenCode Drive ui.state result mapping.
     [Fact]
-    public void DriveClientMapsReadOperationsAndFragmentFrames()
+    public void DriveClientMapsState()
     {
         // Arrange
         using var server = new LoopbackDriveServer(
@@ -1897,35 +2302,56 @@ public sealed class InstalledPanelCheckTests
                         request,
                         JsonNode.Parse(
                             """{"elements":[{"id":"button-1","num":7,"x":10,"y":20,"width":30,"height":40,"focusable":true,"focused":false,"clickable":true,"editor":false}]}""")!),
-                    "ui.snapshot" => JsonRpcResponse(
-                        request,
-                        JsonNode.Parse(
-                            """{"format":"opencode-ui-snapshot-v1","nodes":[{"id":"n1","parent":"root","role":"button","label":"Side panel","element":7,"focused":true,"selected":true,"expanded":false},{"id":"n2","role":"generic","element":8}]}""")!),
-                    "ui.matches" => JsonRpcResponse(request, JsonValue.Create(true)!),
-                    "ui.captureImage" => JsonRpcResponse(
-                        request,
-                        JsonSerializer.SerializeToNode(
-                            new { format = "png", width = 1600, height = 1000, scale = 1.0, data = Convert.ToBase64String([1, 2, 3]) })!),
                     _ => throw new InvalidOperationException($"unexpected method {method}"),
                 };
-            },
-            response => [response[..(response.Length / 2)], response[(response.Length / 2)..]]);
+            });
         using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
 
         // Act
-        client.Handshake();
         UiState state = client.State();
-        UiSnapshot snapshot = client.Snapshot();
-        var matches = client.Matches("Side panel");
-        CapturedImage image = client.Capture();
 
         // Assert
         UiElement element = Assert.Single(state.Elements);
+        Assert.Equal("button-1", element.Id);
         Assert.Equal((7, 10d, 20d, 30d, 40d), (element.Num, element.X, element.Y, element.Width, element.Height));
         Assert.True(element.Focusable);
         Assert.False(element.Focused);
         Assert.True(element.Clickable);
         Assert.False(element.Editor);
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Equal("ui.state", Method(server.Requests[1]));
+        Assert.False(HasParams(server.Requests[1]));
+    }
+
+    // Test kind: contract test for OpenCode Drive ui.snapshot result mapping across fragmented frames.
+    [Fact]
+    public void DriveClientMapsSnapshotAcrossFragmentedFrames()
+    {
+        // Arrange
+        using var server = new LoopbackDriveServer(
+            request =>
+            {
+                using var document = JsonDocument.Parse(request);
+                var method = document.RootElement.GetProperty("method").GetString();
+                return method switch
+                {
+                    "simulation.handshake" => HandshakeResponse(request),
+                    "ui.snapshot" => JsonRpcResponse(
+                        request,
+                        JsonNode.Parse(
+                            """{"format":"opencode-ui-snapshot-v1","nodes":[{"id":"n1","parent":"root","role":"button","label":"Side panel","element":7,"focused":true,"selected":true,"expanded":false},{"id":"n2","role":"generic","element":8}]}""")!),
+                    _ => throw new InvalidOperationException($"unexpected method {method}"),
+                };
+            },
+            response => [response[..(response.Length / 2)], response[(response.Length / 2)..]]);
+        using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
+
+        // Act
+        UiSnapshot snapshot = client.Snapshot();
+
+        // Assert
         Assert.Equal(2, snapshot.Nodes.Count);
         Assert.Equal("n1", snapshot.Nodes[0].Id);
         Assert.Equal("root", snapshot.Nodes[0].Parent);
@@ -1940,56 +2366,174 @@ public sealed class InstalledPanelCheckTests
         Assert.False(snapshot.Nodes[1].Focused);
         Assert.False(snapshot.Nodes[1].Selected);
         Assert.False(snapshot.Nodes[1].Expanded);
-        Assert.True(matches);
-        Assert.Equal(("png", 1600, 1000, 1d), (image.Format, image.Width, image.Height, image.Scale));
-        Assert.Equal([1, 2, 3], image.Data);
-        Assert.Equal(5, server.Requests.Count);
-        using var captureRequest = JsonDocument.Parse(server.Requests[4]);
-        Assert.Equal("ui.captureImage", captureRequest.RootElement.GetProperty("method").GetString());
-        Assert.False(captureRequest.RootElement.TryGetProperty("params", out _));
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Equal("ui.snapshot", Method(server.Requests[1]));
+        Assert.False(HasParams(server.Requests[1]));
     }
 
-    // Test kind: contract test for OpenCode Drive input, click, scroll and resize commands.
+    // Test kind: contract test for OpenCode Drive ui.matches result mapping.
     [Fact]
-    public void DriveClientSendsInputClickScrollAndResizeCommands()
+    public void DriveClientMapsMatches()
     {
         // Arrange
-        using var server = new LoopbackDriveServer(request => request.Contains("\"method\":\"simulation.handshake\"", StringComparison.Ordinal)
-            ? HandshakeResponse(request)
-            : JsonRpcResponse(request, new JsonObject()));
+        using var server = new LoopbackDriveServer(
+            request =>
+            {
+                using var document = JsonDocument.Parse(request);
+                var method = document.RootElement.GetProperty("method").GetString();
+                return method switch
+                {
+                    "simulation.handshake" => HandshakeResponse(request),
+                    "ui.matches" => JsonRpcResponse(request, JsonValue.Create(true)!),
+                    _ => throw new InvalidOperationException($"unexpected method {method}"),
+                };
+            });
         using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
 
         // Act
-        client.Handshake();
-        client.Type("hello");
-        client.Press("p", ctrl: true, shift: true);
-        client.Click(new UiNode("node-7", "parent", "button", "Side panel", 7, true, true, false));
-        client.Scroll(100, 200, "down");
-        client.Resize(760, 900);
+        var matches = client.Matches("Side panel");
 
         // Assert
-        Assert.Equal(6, server.Requests.Count);
+        Assert.True(matches);
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Equal("ui.matches", Method(server.Requests[1]));
+        Assert.Equal("Side panel", Params(server.Requests[1]).GetProperty("text").GetString());
+    }
+
+    // Test kind: contract test for OpenCode Drive ui.captureImage result mapping.
+    [Fact]
+    public void DriveClientMapsCapture()
+    {
+        // Arrange
+        using var server = new LoopbackDriveServer(
+            request =>
+            {
+                using var document = JsonDocument.Parse(request);
+                var method = document.RootElement.GetProperty("method").GetString();
+                return method switch
+                {
+                    "simulation.handshake" => HandshakeResponse(request),
+                    "ui.captureImage" => JsonRpcResponse(
+                        request,
+                        JsonSerializer.SerializeToNode(
+                            new { format = "png", width = 1600, height = 1000, scale = 1.0, data = Convert.ToBase64String([1, 2, 3]) })!),
+                    _ => throw new InvalidOperationException($"unexpected method {method}"),
+                };
+            });
+        using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
+
+        // Act
+        CapturedImage image = client.Capture();
+
+        // Assert
+        Assert.Equal(("png", 1600, 1000, 1d), (image.Format, image.Width, image.Height, image.Scale));
+        Assert.Equal([1, 2, 3], image.Data);
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Equal("ui.captureImage", Method(server.Requests[1]));
+        Assert.False(HasParams(server.Requests[1]));
+    }
+
+    // Test kind: contract test for OpenCode Drive ui.type command shape.
+    [Fact]
+    public void DriveClientSendsTypeCommand()
+    {
+        // Arrange
+        using var server = EchoServer();
+        using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
+
+        // Act
+        client.Type("hello");
+
+        // Assert
+        Assert.Equal(2, server.Requests.Count);
         Assert.Equal("ui.type", Method(server.Requests[1]));
         Assert.Equal("hello", Params(server.Requests[1]).GetProperty("text").GetString());
-        Assert.Equal("ui.press", Method(server.Requests[2]));
-        var press = Params(server.Requests[2]);
+    }
+
+    // Test kind: contract test for OpenCode Drive ui.press command shape.
+    [Fact]
+    public void DriveClientSendsPressCommand()
+    {
+        // Arrange
+        using var server = EchoServer();
+        using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
+
+        // Act
+        client.Press("p", ctrl: true, shift: true);
+
+        // Assert
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Equal("ui.press", Method(server.Requests[1]));
+        var press = Params(server.Requests[1]);
         Assert.Equal("p", press.GetProperty("key").GetString());
         Assert.True(press.GetProperty("modifiers").GetProperty("ctrl").GetBoolean());
         Assert.True(press.GetProperty("modifiers").GetProperty("shift").GetBoolean());
-        Assert.Equal("ui.click", Method(server.Requests[3]));
-        var click = Params(server.Requests[3]);
+    }
+
+    // Test kind: contract test for OpenCode Drive ui.click command shape.
+    [Fact]
+    public void DriveClientSendsClickCommand()
+    {
+        // Arrange
+        using var server = EchoServer();
+        using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
+
+        // Act
+        client.Click(new UiNode("node-7", "parent", "button", "Side panel", 7, true, true, false));
+
+        // Assert
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Equal("ui.click", Method(server.Requests[1]));
+        var click = Params(server.Requests[1]);
         Assert.Equal(7, click.GetProperty("target").GetInt32());
         Assert.Equal(0, click.GetProperty("x").GetDouble());
         Assert.Equal(0, click.GetProperty("y").GetDouble());
         Assert.Equal("node-7", click.GetProperty("semantic").GetProperty("id").GetString());
-        Assert.Equal("ui.mouse", Method(server.Requests[4]));
-        var scroll = Params(server.Requests[4]);
+    }
+
+    // Test kind: contract test for OpenCode Drive ui.mouse scroll command shape.
+    [Fact]
+    public void DriveClientSendsScrollCommand()
+    {
+        // Arrange
+        using var server = EchoServer();
+        using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
+
+        // Act
+        client.Scroll(100, 200, "down");
+
+        // Assert
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Equal("ui.mouse", Method(server.Requests[1]));
+        var scroll = Params(server.Requests[1]);
         Assert.Equal("scroll", scroll.GetProperty("action").GetString());
         Assert.Equal(100, scroll.GetProperty("x").GetInt32());
         Assert.Equal(200, scroll.GetProperty("y").GetInt32());
         Assert.Equal("down", scroll.GetProperty("direction").GetString());
-        Assert.Equal("ui.resize", Method(server.Requests[5]));
-        var resize = Params(server.Requests[5]);
+    }
+
+    // Test kind: contract test for OpenCode Drive ui.resize command shape.
+    [Fact]
+    public void DriveClientSendsResizeCommand()
+    {
+        // Arrange
+        using var server = EchoServer();
+        using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
+
+        // Act
+        client.Resize(760, 900);
+
+        // Assert
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Equal("ui.resize", Method(server.Requests[1]));
+        var resize = Params(server.Requests[1]);
         Assert.Equal(760, resize.GetProperty("cols").GetInt32());
         Assert.Equal(900, resize.GetProperty("rows").GetInt32());
     }
@@ -2145,6 +2689,17 @@ public sealed class InstalledPanelCheckTests
     {
         using var document = JsonDocument.Parse(request);
         return document.RootElement.GetProperty("method").GetString()!;
+    }
+
+    private static LoopbackDriveServer EchoServer() =>
+        new(request => request.Contains("\"method\":\"simulation.handshake\"", StringComparison.Ordinal)
+            ? HandshakeResponse(request)
+            : JsonRpcResponse(request, new JsonObject()));
+
+    private static bool HasParams(string request)
+    {
+        using var document = JsonDocument.Parse(request);
+        return document.RootElement.TryGetProperty("params", out _);
     }
 
     private static JsonElement Params(string request)

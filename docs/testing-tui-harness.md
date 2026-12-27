@@ -208,13 +208,22 @@ generic git workspace it verifies:
    cards; task detail opens as an overlay and Escape dismisses it; the backlog
    column scrolls vertically and the board scrolls horizontally, proven by
    observed card element positions from `ui.state`.
-5. Current Desktop 2.6.1 layouts and explicit view actions are observed with
-   route and view-action state: `Tabs` wide side panel (`Popup`),
-   `Tabs` explicit popup (`Side panel`), narrow `Tabs` popup (`Popup only`,
-   asserted disabled), `Sidebar` side panel (`Popup`), and `Sidebar` explicit
-   popup (`Side panel`). Each case records an `observed=` line with layout,
-   session route, view (`side` or `popup`), action label, enabled state,
-   `fleet-board` surface, and viewport (`1600x1000` or `760x900`).
+5. Current Desktop 2.6.1 layouts and explicit view actions are observed from
+   Drive snapshots and state: `Tabs` wide side panel (`Popup`), `Tabs` explicit
+   popup (`Side panel`), narrow `Tabs` popup (`Popup only`, observed
+   unfocusable), `Sidebar` side panel (`Popup`), and `Sidebar` explicit popup
+   (`Side panel`). Each case requires the selected session entry for its layout
+   as a route proxy (`route_source=selected-tab` or
+   `selected-sidebar-entry`, not a URL), reads `route_before` and `route_after`,
+   logs `popup_route=hidden` when no selected route title exists inside the
+   dialog, takes side actions and titles only outside dialogs, and scopes popup
+   action and title to dialog ancestry. Each case records an `observed=` line
+   with layout, route source, before/after route, popup route, view (`side` or
+   `popup`), action label, observed focusability (`focusable`, read from
+   `UiElement.Focusable`), `fleet-board` surface, and viewport (`1600x1000` or
+   `760x900`). Missing selection, unselected route or popup title, or missing
+   dialog ancestry fails closed with visible nodes instead of a label-only
+   fallback.
 6. Screenshots cover consent, desktop, missing board, `fleet_init`, columns, task
    detail, scrolled column, horizontal scroll, popup, narrow, narrow popup,
    Settings, Sidebar layout, selected sidebar session, sidebar panel, and sidebar
