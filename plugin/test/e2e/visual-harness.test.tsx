@@ -1266,11 +1266,17 @@ describe("TUI layout analyzer", () => {
         expect(violations).toEqual([])
     })
 
-    it("accepts detail footer hints and skips scrollbar rows", () => {
+    it("accepts detail footer hints and skips scrollbar rows and right-edge scrollbar glyphs", () => {
         // Arrange
         const lines = cleanPanelFrame().split("\n")
         lines[7] = " esc / backspace / b back · ↑↓ scroll"
-        lines.splice(6, 0, ` ${"█".repeat(30)}`)
+        const meta = [...lines[4]]
+        meta[78] = "▌"
+        lines[4] = meta.join("")
+        const card = [...lines[3]]
+        card[78] = "█"
+        lines[3] = card.join("")
+        lines.splice(6, 0, ` ${"█".repeat(19)}▌`, "                                  ▀")
         const frame = lines.join("\n")
 
         // Act

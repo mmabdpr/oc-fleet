@@ -451,7 +451,7 @@ function parseTuiLanes(line: string, cols: number): TuiLane[] {
 }
 
 function isScrollbarRow(line: string): boolean {
-    return /^\s*█+\s*$/.test(line)
+    return /^\s*[█▌▐▀▄]+\s*$/.test(line)
 }
 
 function isCardTitleRow(slice: string): boolean {
@@ -528,11 +528,13 @@ function analyzePanelFrame(
     const anchor = lanes[0].start
     let cardRows = 0
     const gutterRows: number[] = []
+    const scrollbarColumn = cols - 2
     for (let row = laneHeaderRow + 1; row < boardEnd; row += 1) {
         const line = lines[row]
         if (line.trim().length === 0 || isScrollbarRow(line)) continue
+        const verticalScrollbar = scrollbarColumn >= 0 && "█▀▄▌▐".includes(line[scrollbarColumn])
         for (let column = 0; column < cols; column += 1) {
-            if (line[column] === " ") continue
+            if (line[column] === " " || (verticalScrollbar && column === scrollbarColumn)) continue
             const offset = (((column - anchor) % LANE_STRIDE) + LANE_STRIDE) % LANE_STRIDE
             if (offset === LANE_STRIDE - 1) {
                 push("card-spill", `row-${row}`, "content spills outside the whole-lane bounds")
@@ -543,7 +545,8 @@ function analyzePanelFrame(
                 break
             }
         }
-        const gutterIndex = line.indexOf(SELECTION_GUTTER)
+        const rawGutter = line.indexOf(SELECTION_GUTTER)
+        const gutterIndex = verticalScrollbar && rawGutter === scrollbarColumn ? -1 : rawGutter
         if (gutterIndex !== -1) {
             const gutterOffset = (((gutterIndex - anchor) % LANE_STRIDE) + LANE_STRIDE) % LANE_STRIDE
             if (gutterOffset !== TUI_LANE_PADDING) {
