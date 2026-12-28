@@ -11,25 +11,25 @@
      │                                                                                                                                          │
      │ [ refresh ] [ actions ] [ filter ] [ t                                                                                                   │
      │                                           Fleet settings                                   esc                                           │
-     │ ┌───────────────────────────────────┐     Global override for architect (p/x-model) in            ──────────────┐ ┌───────────────────── │
-     │ │ Backlog     Desc ↓ Last changed 3 │     global/opencode.jsonc is ignored; the fleet             ast changed 0 │ │ Review      Desc ↓ L │
-     │ │┌─────────────────────────────────┐│     config wins.                                                          │ │ —                    │
-     │ ││ T-0102  Backlog beta            ││                                                                           │ │                      │
-     │ ││ P30 · S · standard              ││     Search                                                                │ │                      │
-     │ ││ backlog                         ││                                                                           │ │                      │
-     │ │└─────────────────────────────────┘│ ┃   fleet: p/a-model                                                      │ │                      │
-     │ │┌─────────────────────────────────┐│     fleet-loop: p/a-model                                                 │ │                      │
-     │ ││ T-0103  Backlog gamma with …    ││     architect: p/b-model · effort high · override                         │ │                      │
-     │ ││ P20 · S · standard · @coord…    ││     worker: p/a-model                                                     │ │                      │
-     │ ││ #42-with-a-very-long-sync-r…    ││     reviewer: p/b-model                                                   │ │                      │
-     │ ││ owner coordinator-with-a-lo…    ││     verifier: p/c-model                                                   │ │                      │
-     │ │└─────────────────────────────────┘│     scout: p/a-model                                                      │ │                      │
-     │ │┌─────────────────────────────────┐│     primary: p/b-model · effort medium                                    │ │                      │
-     │ ││ T-0101  Backlog alpha           ││     secondary: p/b-model · effort low                                     │ │                      │
-     │ ││ P10 · S · standard              ││     fallback: p/c-model · effort low                                      │ │                      │
-     │ ││ backlog                         ││     Model differs                                                         │ │                      │
-     │ │└─────────────────────────────────┘│     Restart Fleet loop                                                    │ │                      │
-     │ └───────────────────────────────────┘                                                             ──────────────┘ └───────────────────── │
+     │  Backlog       Desc ↓ Last changed 3      Global override for architect (p/x-model) in            Last changed 0   Review        Desc ↓  │
+     │  ▌ ◌ T-0102  Backlog beta                 global/opencode.jsonc is ignored; the fleet                              —                     │
+     │    P30 · S · standard                     config wins.                                                                                   │
+     │    backlog                                                                                                                               │
+     │                                           Search                                                                                         │
+     │    ◌ T-0103  Backlog gamma with an                                                                                                       │
+     │              intentionally long…      ┃   fleet: p/a-model                                                                               │
+     │    P20 · S · standard · @coordinato…      fleet-loop: p/a-model                                                                          │
+     │    #42-with-a-very-long-sync-refere…      architect: p/b-model · effort high · override                                                  │
+     │    owner coordinator-with-a-long-na…      worker: p/a-model                                                                              │
+     │                                           reviewer: p/b-model                                                                            │
+     │    ◌ T-0101  Backlog alpha                verifier: p/c-model                                                                            │
+     │    P10 · S · standard                     scout: p/a-model                                                                               │
+     │    backlog                                primary: p/b-model · effort medium                                                             │
+     │                                           secondary: p/b-model · effort low                                                              │
+     │                                           fallback: p/c-model · effort low                                                               │
+     │                                           Model differs                                                                                  │
+     │                                           Restart Fleet loop                                                                             │
+     │                                                                                                                                          │
      │                                                                                                                                          │
      │                                                                                                                                          │
      │ █████████████████████████████████████████████████████████████                                                                            │

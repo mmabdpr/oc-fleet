@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Flat borderless TUI with gutter glyph cards and AA host tokens; SVGs are monochrome so contrast is state tested",
+  "note": "Review redesigned board and settings view captures across current layouts",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -38,6 +38,18 @@
     {
       "path": "gui/gui-popup.json",
       "sha256": "f9ce847954bc570e5e35834e633704ee99958b1d7457cad00b0c6ebc536b0114"
+    },
+    {
+      "path": "gui/gui-settings-popup-narrow.json",
+      "sha256": "53aea5592388ee20cbe0a731fd5c957e13714dee07bda004eff33e24beaea835"
+    },
+    {
+      "path": "gui/gui-settings-popup.json",
+      "sha256": "3a08ca0fac388aa3bef97e58388551e6206d88fe69c2471b58dac9cf8acce658"
+    },
+    {
+      "path": "gui/gui-settings-side.json",
+      "sha256": "88791c70ccd50720c6f199458d14bdaad6d61f5103a176932763a7645c8595c2"
     },
     {
       "path": "gui/gui-side-blocked.json",
@@ -108,6 +120,18 @@
       "sha256": "bedd1f53c7cf1cbe51a25ea1745df523a0cf000c90b5c5978bce5e94edcd6a0c"
     },
     {
+      "path": "screenshots/gui/gui-settings-popup-narrow.png",
+      "sha256": "0fa5fbdf47a704ec1221b37f0ec81f5ac7c56bd00c0175f700bb5f7d656c2444"
+    },
+    {
+      "path": "screenshots/gui/gui-settings-popup.png",
+      "sha256": "aac474134fbeb2ac20a3695b6b180f52033936bfcaae1c15f201a9135a0adf54"
+    },
+    {
+      "path": "screenshots/gui/gui-settings-side.png",
+      "sha256": "93e84c99586ae9479778bd82b46f97f47fd7f875c7556c306d1795e7f266b470"
+    },
+    {
       "path": "screenshots/gui/gui-side-blocked.png",
       "sha256": "bb9077dbe12ac2cb00d03ca7686495620f5728da2e231d64ac8191efd03c6f02"
     },
@@ -133,7 +157,7 @@
     },
     {
       "path": "screenshots/gui/gui-side-task-detail.png",
-      "sha256": "af72f5680c206a16d181180e3cafc318599ff876640613e3becd42d8183953ba"
+      "sha256": "a4ed8d29cc31e3ccdd3f254ebc054c893db3c7c79dbdd84ce2d69a623ae67e90"
     },
     {
       "path": "screenshots/gui/gui-sort-dialog.png",
@@ -161,7 +185,7 @@
     },
     {
       "path": "screenshots/tui/tui-help.svg",
-      "sha256": "455c0f5c539495f8a28d4eb7cee71ec217002aec5b525b364955a0b413b04cc6"
+      "sha256": "255764e82dc2863e5f363dae55eba6f57c3676c3e73136bffd47dc7d730ccda0"
     },
     {
       "path": "screenshots/tui/tui-loading.svg",
@@ -186,6 +210,18 @@
     {
       "path": "screenshots/tui/tui-popup.svg",
       "sha256": "029d0791f2229ecd8b17e868b4b705184b76bc51126c75fa153eee877fe997ae"
+    },
+    {
+      "path": "screenshots/tui/tui-settings-panel.svg",
+      "sha256": "f133f0e5e02ba2de02dad1502e22d48a0e9f1b4b3373f7e29edd25bd057f67d5"
+    },
+    {
+      "path": "screenshots/tui/tui-settings-popup-narrow.svg",
+      "sha256": "ac05a72e75c5ba46dacb85e93fa3704711e39544aaf29c25ddb63a187dfd6672"
+    },
+    {
+      "path": "screenshots/tui/tui-settings-popup.svg",
+      "sha256": "ec0b4952bace668d16e073549753759a9b68ee85c6b91c227dcb363c6f77ea22"
     },
     {
       "path": "screenshots/tui/tui-sort-dialog.svg",
@@ -221,7 +257,7 @@
     },
     {
       "path": "tui/tui-help.txt",
-      "sha256": "11ae27cff42bae0528bb1887563e0c618e2d552acfc04724263e01dfe2e14096"
+      "sha256": "51c9fb99792ede7e739e410dd38a65094792eb705ed749c957053b28dfe12625"
     },
     {
       "path": "tui/tui-loading.txt",
@@ -246,6 +282,18 @@
     {
       "path": "tui/tui-popup.txt",
       "sha256": "7c8dc5caa661a1a42a10b655a934b53a6ae0be5b6d7e9c3c89e160f550d7d387"
+    },
+    {
+      "path": "tui/tui-settings-panel.txt",
+      "sha256": "dcbcf1c875a9a650a809ad3ac043d30a66ceca7c478402b6c3310b62c843a459"
+    },
+    {
+      "path": "tui/tui-settings-popup-narrow.txt",
+      "sha256": "4bcaacebd788095b3dafc4bcbc73214c983cb41b77fb279638e540e35a74cc6c"
+    },
+    {
+      "path": "tui/tui-settings-popup.txt",
+      "sha256": "fb9f54d0f4fa526760e4ac42a8437799fa0d9cfee40c4a25af643f35d24b2cc6"
     },
     {
       "path": "tui/tui-sort-dialog.txt",

@@ -15,17 +15,17 @@
     │         Fleet settings                                   esc         │
     │ [ Li    Global override for architect (p/x-model) in                 │
     │         global/opencode.jsonc is ignored; the fleet                  │
-    │ ┌───    config wins.                                            ───█ │
-    │ │ Ba                                                            cha█ │
-    │ │┌──    Search                                                  ───█ │
-    │ ││ T                                                               █ │
-    │ ││ P┃   fleet: p/a-model                                           █ │
-    │ ││ b    fleet-loop: p/a-model                                      █ │
-    │ │└──    architect: p/b-model · effort high · override           ───▀ │
-    │ │┌──    worker: p/a-model                                       ───  │
-    │ ││ T    reviewer: p/b-model                                          │
-    │ ││ P    verifier: p/c-model                                          │
-    │ ││ #    scout: p/a-model                                             │
+    │  Bac    config wins.                                             ch█ │
+    │  ▌ ◌                                                               █ │
+    │    P    Search                                                     █ │
+    │    b                                                               █ │
+    │     ┃   fleet: p/a-model                                           █ │
+    │    ◌    fleet-loop: p/a-model                                      █ │
+    │         architect: p/b-model · effort high · override              █ │
+    │    P    worker: p/a-model                                          █ │
+    │    #    reviewer: p/b-model                                          │
+    │    o    verifier: p/c-model                                          │
+    │         scout: p/a-model                                             │
     │ ████    primary: p/b-model · effort medium                           │
     │         secondary: p/b-model · effort low                            │
     │ ↑↓ t    fallback: p/c-model · effort low                             │
