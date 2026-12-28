@@ -353,6 +353,7 @@ const PANEL_DESIGN_TOKENS = Object.freeze({
         pad: 16,
         compactPad: 12,
     }),
+    columnsMinHeight: 192,
     targets: Object.freeze({
         desktop: 40,
         touch: 44,
@@ -1148,6 +1149,18 @@ function detailReviewSummary(task) {
     return `${approvals} · ${task.verified ? "verified" : "verification required"}`
 }
 
+function detailCiSummary(task) {
+    const delivery = task && task.delivery
+    if (!delivery) return "—"
+    return `${delivery.checks_passing || 0}/${delivery.checks_total || 0} ${delivery.checks_state || "?"}`
+}
+
+function detailMergeSummary(task) {
+    const delivery = task && task.delivery
+    if (!delivery) return "—"
+    return delivery.merged ? "Merged" : delivery.mergeable || delivery.merge_state || "—"
+}
+
 function detailModel(detail, tasks) {
     const task = detail.task
     const sections = task ? detailSections(task, tasks) : []
@@ -1162,6 +1175,8 @@ function detailModel(detail, tasks) {
             : "",
         chips: task ? detailChips(task) : [],
         reviewSummary: task ? detailReviewSummary(task) : "",
+        ciSummary: task ? detailCiSummary(task) : "—",
+        mergeSummary: task ? detailMergeSummary(task) : "—",
         riskColor: task ? riskColor(visibleText(task.risk)) : "text-base",
         riskTone: task ? riskTone(visibleText(task.risk)) : "text-base",
         statusColor: task ? statusTone(task.status) : "text-base",
@@ -1293,6 +1308,7 @@ function boardModel(state, signalVersion) {
         }
     })
     const placement = state.placement || "side"
+    const touchTargets = Boolean(state.touchTargets) || placement === "mobile"
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
     const compact = placement === "mobile" || placement === "popup" || (width > 0 && width < COMPACT_MAX_WIDTH)
     const layout = boardLayout(state, placement)
@@ -1312,8 +1328,9 @@ function boardModel(state, signalVersion) {
           : "No Fleet loop"
     const filterCountText = state.loaded ? `${matchCount} ${matchCount === 1 ? "match" : "matches"}` : error ? "—" : "…"
     return {
-        version: `${state.version}:${signalVersion}${layoutSuffix}`,
+        version: `${state.version}:${signalVersion}${layoutSuffix}${touchTargets ? ":touch" : ""}`,
         placement,
+        touchTargets,
         compact,
         layout,
         scrollCue: layout.visibleColumns < columns.length,

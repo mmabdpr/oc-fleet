@@ -120,6 +120,31 @@ function within(inner: VisualRect, outer: VisualRect, tolerance: number): boolea
     )
 }
 
+function clips(overflow: string | undefined): boolean {
+    return overflow === "hidden" || overflow === "auto" || overflow === "scroll"
+}
+
+function visibleRect(elements: Map<string, VisualElement>, element: VisualElement): VisualRect {
+    let rect = element.rect
+    let key = element.parentKey
+    while (key) {
+        const parent = elements.get(key)
+        if (!parent) break
+        if (clips(parent.overflowX)) {
+            const left = Math.max(rect.x, parent.rect.x)
+            const rightEdge = Math.min(right(rect), right(parent.rect))
+            rect = { ...rect, x: left, width: Math.max(0, rightEdge - left) }
+        }
+        if (clips(parent.overflowY)) {
+            const top = Math.max(rect.y, parent.rect.y)
+            const bottomEdge = Math.min(bottom(rect), bottom(parent.rect))
+            rect = { ...rect, y: top, height: Math.max(0, bottomEdge - top) }
+        }
+        key = parent.parentKey
+    }
+    return rect
+}
+
 function overlaps(a: VisualRect, b: VisualRect, tolerance: number): boolean {
     const width = Math.min(right(a), right(b)) - Math.max(a.x, b.x)
     const height = Math.min(bottom(a), bottom(b)) - Math.max(a.y, b.y)
@@ -372,7 +397,7 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
             for (let second = first + 1; second < leaves.length; second += 1) {
                 const a = leaves[first]
                 const b = leaves[second]
-                if (!overlaps(a.rect, b.rect, tolerance)) continue
+                if (!overlaps(visibleRect(elements, a), visibleRect(elements, b), tolerance)) continue
                 const aInsideB = ancestorKeys(elements, a).includes(b.key)
                 const bInsideA = ancestorKeys(elements, b).includes(a.key)
                 if (aInsideB || bInsideA) continue

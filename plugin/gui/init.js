@@ -436,6 +436,7 @@ module.exports = plugin.defineWindow((ctx) => {
         /** @type {TaskPort} */ (asUnknown(task)),
         boardModelModule.PANEL_DESIGN_TOKENS,
     )
+    let touchTargets = false
     const bridge = createRpcBridge({
         transport: host.transport,
         timers: {
@@ -534,7 +535,7 @@ module.exports = plugin.defineWindow((ctx) => {
      * @param {number | undefined} width
      * @returns {unknown}
      */
-    function boardModelFor(session, placement, width) {
+    function boardModelFor(session, placement, width, useTouchTargets = touchTargets) {
         const state = controller.state()
         return boardModelModule.boardModel(
             {
@@ -543,6 +544,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 sessionId: session.id,
                 placement,
                 width,
+                touchTargets: useTouchTargets,
             },
             host.signal.version(),
         )
@@ -555,9 +557,9 @@ module.exports = plugin.defineWindow((ctx) => {
      * @param {number | undefined} width
      * @returns {unknown}
      */
-    function render(view, props, placement, width) {
+    function render(view, props, placement, width, useTouchTargets = touchTargets) {
         const session = sessionFrom(props)
-        return host.renderBoard(view, boardModelFor(session, placement, width), handlersFor(session))
+        return host.renderBoard(view, boardModelFor(session, placement, width, useTouchTargets), handlersFor(session))
     }
 
     function startBackgroundRefresh() {
@@ -581,7 +583,7 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (view, props) => {
             const data = props.data || {}
             startBackgroundRefresh()
-            return render(view, data, "popup", undefined)
+            return render(view, data, "popup", undefined, touchTargets)
         },
     })
 
@@ -597,7 +599,11 @@ module.exports = plugin.defineWindow((ctx) => {
             const data = props.data || {}
             startBackgroundRefresh()
             const session = sessionFrom(data)
-            return host.renderTaskDetail(view, boardModelFor(session, "popup", undefined), handlersFor(session))
+            return host.renderTaskDetail(
+                view,
+                boardModelFor(session, "popup", undefined, touchTargets),
+                handlersFor(session),
+            )
         },
     })
 
@@ -607,7 +613,11 @@ module.exports = plugin.defineWindow((ctx) => {
         size: "x-large",
         onDismiss: () => host.textDialog.dismiss(),
         render: (view, props) =>
-            host.renderTextDialog(view, props.data || {}, { close: () => host.textDialog.close() }),
+            host.renderTextDialog(
+                view,
+                { ...(props.data || {}), touchTargets },
+                { close: () => host.textDialog.close() },
+            ),
     })
 
     host.addCommand({
@@ -704,7 +714,8 @@ module.exports = plugin.defineWindow((ctx) => {
         mobile: { title: "Fleet", order: 40, kind: "drawer", icon: "window-analytics" },
         render: (view, props) => {
             host.panelShown()
-            return render(view, props, props.placement, props.width)
+            touchTargets = props.placement === "mobile"
+            return render(view, props, props.placement, props.width, touchTargets)
         },
         onFocus: (props) => {
             startBackgroundRefresh()

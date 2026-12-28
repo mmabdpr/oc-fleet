@@ -517,6 +517,64 @@ test("a mobile panel render uses compact spacing", () => {
     assert.equal(node?.props.pad, 12)
 })
 
+test("a mobile panel render passes touch targets into the board memo and controls", () => {
+    // Arrange
+    const { panel } = startPlugin()
+    const viewFixture = createFakeView()
+    const mobileProps: PsychoscriptPanelProps = { ...props, placement: "mobile" }
+
+    // Act
+    const node = panel.render(viewFixture.view, mobileProps)
+
+    // Assert
+    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:623:touch" }])
+    for (const key of ["fleet-run", "fleet-sort-link", "fleet-sort-ready"]) {
+        assert.equal(findUiNode(node, key)?.props.minH, 44, key)
+    }
+})
+
+test("a mobile panel render passes touch targets to the board popup dialog", () => {
+    // Arrange
+    const { panel, dialog } = startPlugin()
+    panel.render(createFakeView().view, { ...props, placement: "mobile" })
+    const viewFixture = createFakeView()
+
+    // Act
+    const node = dialog.render(viewFixture.view, { data: {} })
+
+    // Assert
+    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:touch" }])
+    assert.equal(findUiNode(node, "fleet-run")?.props.minH, 44)
+    assert.equal(findUiNode(node, "fleet-sort-link")?.props.minH, 44)
+})
+
+test("a mobile panel render passes touch targets to the text dialog", () => {
+    // Arrange
+    const { panel, textDialog } = startPlugin()
+    panel.render(createFakeView().view, { ...props, placement: "mobile" })
+    const viewFixture = createFakeView()
+
+    // Act
+    const node = textDialog.render(viewFixture.view, { data: { title: "Context", body: "one\ntwo" } })
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-text-close")?.props.minH, 44)
+})
+
+test("a desktop panel render clears touch targets for dialogs", () => {
+    // Arrange
+    const { panel, textDialog } = startPlugin()
+    panel.render(createFakeView().view, { ...props, placement: "mobile" })
+    panel.render(createFakeView().view, props)
+    const viewFixture = createFakeView()
+
+    // Act
+    const node = textDialog.render(viewFixture.view, { data: { title: "Context", body: "one\ntwo" } })
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-text-close")?.props.minH, 40)
+})
+
 test("a panel render passes its supported width into responsive column geometry", () => {
     // Arrange
     const { panel } = startPlugin()
@@ -2363,6 +2421,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
     const model: BoardModel = {
         version: "1:1",
         placement: "side",
+        touchTargets: false,
         compact: false,
         layout: { columnWidth: 272, gap: 12, width: 0 },
         directory: "/repo",

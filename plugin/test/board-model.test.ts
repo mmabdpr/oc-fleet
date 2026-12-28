@@ -751,6 +751,7 @@ test("design tokens: exposes reviewed OKLCH roles, type scale, spacing, radius, 
                 radiusScale: number[]
                 border: { hairline: number }
                 column: Record<string, number>
+                columnsMinHeight: number
                 targets: { desktop: number; touch: number }
                 elevation: { card: number; overlay: number }
                 interaction: Record<string, Record<string, string | number>>
@@ -772,6 +773,7 @@ test("design tokens: exposes reviewed OKLCH roles, type scale, spacing, radius, 
         radiusScale: tokens.radiusScale,
         hairline: tokens.border.hairline,
         column: tokens.column,
+        columnsMinHeight: tokens.columnsMinHeight,
         targets: tokens.targets,
         elevation: tokens.elevation,
         states: Object.keys(tokens.interaction),
@@ -830,6 +832,7 @@ test("design tokens: exposes reviewed OKLCH roles, type scale, spacing, radius, 
     assert.deepEqual(contract.radiusScale, [4, 8, 12])
     assert.equal(contract.hairline, 1)
     assert.deepEqual(contract.column, { minWidth: 272, gap: 12, pad: 16, compactPad: 12 })
+    assert.equal(contract.columnsMinHeight, 192)
     assert.deepEqual(contract.targets, { desktop: 40, touch: 44 })
     assert.deepEqual(contract.elevation, { card: 1, overlay: 2 })
     assert.deepEqual(contract.states, ["default", "hover", "focus", "active", "disabled", "loading", "empty", "error"])
@@ -2050,6 +2053,112 @@ unitCases(
 )
 
 unitCases(
+    "detailModel delivery stages",
+    (input: { detail: BoardState["detail"]; tasks: BoardTask[] }) => {
+        const projected = model.detailModel(input.detail, input.tasks)
+        return {
+            ciSummary: projected?.ciSummary,
+            mergeSummary: projected?.mergeSummary,
+        }
+    },
+    [
+        {
+            name: "projects CI passing counts and merge state from delivery",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", {
+                        delivery: {
+                            checks_state: "passing",
+                            checks_passing: 2,
+                            checks_total: 3,
+                            merged: true,
+                        } as unknown as BoardTask["delivery"],
+                    }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: { ciSummary: "2/3 passing", mergeSummary: "Merged" },
+        },
+        {
+            name: "projects mergeable fallback when delivery is not merged",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", {
+                        delivery: {
+                            checks_state: "failing",
+                            checks_passing: 1,
+                            checks_total: 2,
+                            mergeable: "CLEAN",
+                        } as unknown as BoardTask["delivery"],
+                    }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: { ciSummary: "1/2 failing", mergeSummary: "CLEAN" },
+        },
+        {
+            name: "handles an incomplete delivery payload and merge-state fallback",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", {
+                        delivery: { merge_state: "BLOCKED" } as unknown as BoardTask["delivery"],
+                    }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: { ciSummary: "0/0 ?", mergeSummary: "BLOCKED" },
+        },
+        {
+            name: "uses an em dash merge fallback for an empty delivery payload",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", { delivery: {} as unknown as BoardTask["delivery"] }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: { ciSummary: "0/0 ?", mergeSummary: "—" },
+        },
+        {
+            name: "uses em dash placeholders only without delivery",
+            input: {
+                detail: { id: "T-0001", task: task("T-0001"), history: [], loading: false, error: "" },
+                tasks: [],
+            },
+            expected: { ciSummary: "—", mergeSummary: "—" },
+        },
+    ],
+)
+
+test("boardModel records touch targets in the memo version when requested", () => {
+    // Arrange
+    const state = widthState({ placement: "popup", touchTargets: true })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3:touch")
+    assert.equal(projected.touchTargets, true)
+    assert.equal(projected.placement, "popup")
+})
+
+unitCases(
     "preferredView",
     (input: { mode: string; surface: { narrow: boolean; hasShellTab: boolean } }) =>
         model.preferredView(input.mode, input.surface),
@@ -2228,7 +2337,8 @@ test("boardModel projects a loaded mobile board with filters, detail, rules, and
     const projected = project(state, 5)
 
     // Assert
-    assert.equal(projected.version, "2:5")
+    assert.equal(projected.version, "2:5:touch")
+    assert.equal(projected.touchTargets, true)
     assert.equal(projected.compact, true)
     assert.equal(projected.placement, "mobile")
     assert.equal(projected.canAct, true)
@@ -2675,7 +2785,8 @@ test("boardModel fits two whole compact columns for mobile placement with a pane
     const projected = boardLayoutModel(state, 3)
 
     // Assert
-    assert.equal(projected.version, "2:3:623")
+    assert.equal(projected.version, "2:3:623:touch")
+    assert.equal(projected.touchTargets, true)
     assert.equal(projected.compact, true)
     assert.deepEqual(projected.layout, { columnWidth: 293, gap: 12, width: 623, visibleColumns: 2 })
 })

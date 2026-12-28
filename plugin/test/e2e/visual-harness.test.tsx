@@ -842,6 +842,44 @@ describe("GUI layout analyzer", () => {
         expect(violations.some((violation) => violation.key === "fleet-label-a+fleet-refresh-b")).toBe(false)
     })
 
+    it("ignores clipped leaves outside a scrolling ancestor while still reporting visible overlaps", () => {
+        // Arrange
+        const elements = [
+            element("host-panel", "div", box(0, 0, 300, 200), "missing-root"),
+            element("fleet-columns", "row", box(0, 0, 300, 120), "host-panel", {
+                overflowX: "auto",
+                overflowY: "hidden",
+            }),
+            element("fleet-column-backlog", "col", box(0, 0, 100, 120), "fleet-columns", {
+                overflowX: "hidden",
+                overflowY: "hidden",
+            }),
+            element("fleet-card-T-0101", "col", box(5, 50, 90, 200), "fleet-column-backlog"),
+            element("fleet-card-id-T-0101", "text", box(10, 60, 60, 18), "fleet-card-T-0101", { text: "T-0101" }),
+            element("fleet-clipped-footer-sync", "text", box(10, 150, 80, 18), "fleet-card-T-0101", {
+                text: "Sync",
+            }),
+            element("fleet-clipped-horizontal", "text", box(250, 10, 40, 18), "fleet-columns", { text: "Off" }),
+            element("fleet-orphan-clipped", "text", box(10, 10, 40, 18), "missing-parent", { text: "Orphan" }),
+            element("fleet-footer", "row", box(0, 140, 300, 40), "host-panel"),
+            element("fleet-footer-sync", "text", box(10, 150, 80, 18), "fleet-footer", { text: "Link" }),
+            element("fleet-footer-overlap", "text", box(20, 150, 80, 18), "fleet-footer", { text: "Overlap" }),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "overlap",
+            key: "fleet-footer-sync+fleet-footer-overlap",
+            message: "controls or text overlap",
+        })
+        expect(violations.some((violation) => violation.key.includes("fleet-card-id-T-0101"))).toBe(false)
+        expect(violations.some((violation) => violation.key.includes("fleet-clipped-footer-sync"))).toBe(false)
+        expect(violations.some((violation) => violation.key.includes("fleet-clipped-horizontal"))).toBe(false)
+    })
+
     it("ignores children whose container element is absent and reports headers outside columns", () => {
         // Arrange
         const elements = [

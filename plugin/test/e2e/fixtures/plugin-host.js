@@ -580,7 +580,7 @@ function bootFixtureHost(factoryTable, manifest) {
             style.lineHeight = "18px"
             style.fontWeight = "600"
             style.padding = "8px 4px"
-            style.minHeight = "40px"
+            style.minHeight = typeof p.minH === "number" ? `${p.minH}px` : "40px"
             style.border = `1px solid ${TOKEN_COLORS["border-control"]}`
             style.borderRadius = "8px"
             style.background =

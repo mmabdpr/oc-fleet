@@ -287,6 +287,7 @@ export type BoardState = {
     sessionId: string
     placement: "side" | "mobile" | "popup"
     width?: number
+    touchTargets?: boolean
     busy?: boolean
     notice?: string
     error?: string
@@ -319,6 +320,7 @@ export type BoardColumnModel = {
 export type BoardModel = {
     version: string
     placement: "side" | "mobile" | "popup"
+    touchTargets: boolean
     compact: boolean
     layout: { columnWidth: number; gap: number; width: number }
     directory: string
@@ -361,6 +363,8 @@ export type BoardModel = {
         statusLine: string
         fullStatusLine?: string
         reviewSummary: string
+        ciSummary: string
+        mergeSummary: string
         riskColor: string
         statusColor: string
         metaGroups?: Array<{
@@ -455,6 +459,7 @@ export type PanelDesignTokens = {
     radiusScale: readonly number[]
     border: { hairline: number }
     column: { minWidth: number; gap: number; pad: number; compactPad: number }
+    columnsMinHeight: number
     targets: { desktop: number; touch: number }
     elevation: { card: number; overlay: number }
     interaction: Record<string, PanelInteractionState>
@@ -680,7 +685,7 @@ export type PanelView = {
     renderTextDialog(
         ui: FakeUi,
         view: FakeView,
-        data: { title?: string; body?: string },
+        data: { title?: string; body?: string; touchTargets?: boolean },
         handlers: { close: () => void },
     ): FakeUiNode | null
 }

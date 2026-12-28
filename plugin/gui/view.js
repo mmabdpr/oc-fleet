@@ -24,6 +24,16 @@ function createView(tokens) {
     const RADIUS = tokens.radius
     const TARGETS = tokens.targets
 
+    function uiFor(ui, touchTargets) {
+        const minH = touchTargets ? TARGETS.touch : TARGETS.desktop
+        return {
+            col: (...args) => ui.col(...args),
+            row: (...args) => ui.row(...args),
+            text: (...args) => ui.text(...args),
+            button: (props, ...rest) => ui.button({ ...props, minH }, ...rest),
+        }
+    }
+
     function layoutOf(model) {
         return model.layout || DEFAULT_LAYOUT
     }
@@ -150,9 +160,8 @@ function createView(tokens) {
 
     function actionRows(ui, view, model, handlers) {
         const disabled = !model.canAct
-        const target = model.placement === "mobile" ? TARGETS.touch : TARGETS.desktop
         const action = (key, label, variant, isDisabled, loading, onPress) =>
-            btn(ui, view, key, label, variant, isDisabled, loading, onPress, { minH: target })
+            btn(ui, view, key, label, variant, isDisabled, loading, onPress)
         const actions = [
             action("fleet-refresh", "Refresh", "ghost", false, model.refreshing, handlers.refresh),
             action("fleet-switch-view", model.viewLabel, "ghost", model.viewForced, false, handlers.switchView),
@@ -443,7 +452,7 @@ function createView(tokens) {
                 w: "full",
                 h: "full",
                 minW: 0,
-                minH: 0,
+                minH: tokens.columnsMinHeight,
                 shrink: true,
                 gap: layout.gap,
                 align: "start",
@@ -885,9 +894,9 @@ function createView(tokens) {
         const statusChip = detail.chips.find((chip) => chip.id === "status")
         const stages = [
             { id: "work", label: "Work", value: statusChip ? statusChip.value : "—" },
-            { id: "ci", label: "CI", value: "—" },
+            { id: "ci", label: "CI", value: detail.ciSummary },
             { id: "review", label: "Review", value: detail.reviewSummary || "—" },
-            { id: "merge", label: "Merge", value: "—" },
+            { id: "merge", label: "Merge", value: detail.mergeSummary },
         ]
         children.push(
             ui.row(
@@ -911,7 +920,7 @@ function createView(tokens) {
                         `fleet-detail-tab-${label.toLowerCase()}`,
                         label,
                         TYPE.body,
-                        index === 0 ? "accent" : "text-weak",
+                        index === 0 ? "text-base" : "text-weak",
                         {
                             weight: index === 0 ? 600 : 400,
                         },
@@ -920,9 +929,6 @@ function createView(tokens) {
             ),
         )
         if (detail.chips.length > 0) children.push(chipsRow(ui, detail.chips))
-        if (detail.reviewSummary) {
-            children.push(blockTxt(ui, "fleet-detail-review-summary", detail.reviewSummary, TYPE.meta, "text-weak"))
-        }
         const sections = new Map(detail.sections.map((section) => [section.key, section]))
         const groups = new Map(detail.metaGroups.map((group) => [`@${group.id}`, group]))
         for (const key of DETAIL_ORDER) {
@@ -1049,6 +1055,7 @@ function createView(tokens) {
     }
 
     function renderBoard(ui, view, model, handlers) {
+        ui = uiFor(ui, Boolean(model.touchTargets))
         return view.Memo("fleet-panel", model.version, () => {
             const children = [headerRow(ui, model), actionRows(ui, view, model, handlers)]
             const diagnostics = diagnosticsRow(ui, model)
@@ -1064,7 +1071,7 @@ function createView(tokens) {
                             key: "fleet-lanes",
                             w: "full",
                             minW: 0,
-                            shrink: true,
+                            shrink: false,
                             gap: SPACE.sm,
                             align: "center",
                             wrap: false,
@@ -1125,6 +1132,7 @@ function createView(tokens) {
 
     function renderTaskDetail(ui, view, model, handlers) {
         if (!model.detail) return null
+        ui = uiFor(ui, Boolean(model.touchTargets))
         return view.Memo("fleet-task-detail", model.version, () => detailNode(ui, view, model.detail, handlers))
     }
 
@@ -1132,6 +1140,7 @@ function createView(tokens) {
     // a plugin-owned page because host alerts cannot scroll their body. The title
     // and Close action stay pinned above the one scrolling body.
     function renderTextDialog(ui, view, data, handlers) {
+        ui = uiFor(ui, Boolean(data.touchTargets))
         const title = typeof data.title === "string" ? data.title : ""
         const lines = (typeof data.body === "string" ? data.body : "").split("\n")
         const pinned = [

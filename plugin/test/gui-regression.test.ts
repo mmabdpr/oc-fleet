@@ -53,6 +53,7 @@ type MockupDesignTokens = {
     radius: Record<string, number>
     border: { hairline: number }
     column: { minWidth: number; gap: number; pad: number; compactPad: number }
+    columnsMinHeight: number
 }
 type RegressionModelModule = BoardModelModule & {
     boardModel(state: BoardState, signalVersion: number): RegressionModel
@@ -194,6 +195,7 @@ test("mockup: board design tokens carry reviewed OKLCH roles, type scale, spacin
         radiusScale: tokens.radiusScale,
         hairline: tokens.border.hairline,
         column: tokens.column,
+        columnsMinHeight: tokens.columnsMinHeight,
         targets: tokens.targets,
         elevation: tokens.elevation,
         states: Object.keys(tokens.interaction),
@@ -260,6 +262,7 @@ test("mockup: board design tokens carry reviewed OKLCH roles, type scale, spacin
     assert.deepEqual(contract.radiusScale, [4, 8, 12])
     assert.equal(contract.hairline, 1)
     assert.deepEqual(contract.column, { minWidth: 272, gap: 12, pad: 16, compactPad: 12 })
+    assert.equal(contract.columnsMinHeight, 192)
     assert.deepEqual(contract.targets, { desktop: 40, touch: 44 })
     assert.deepEqual(contract.elevation, { card: 1, overlay: 2 })
     assert.deepEqual(contract.states, ["default", "hover", "focus", "active", "disabled", "loading", "empty", "error"])
@@ -313,7 +316,7 @@ test("mockup: board view applies reviewed type hierarchy, spacing, targets, and 
     assert.equal(lanes?.props.scrollX, true)
     assert.equal(lanes?.props.clip, true)
     assert.equal(lanes?.props.minW, 0)
-    assert.equal(lanes?.props.shrink, true)
+    assert.equal(lanes?.props.shrink, false)
     assert.equal(lanes?.props.gap, 8)
     assert.deepEqual(
         lanes?.children?.map((child) => child.props.key),
@@ -377,7 +380,7 @@ test("mockup: board view applies reviewed line heights and active detail tab hie
     assert.equal(findUiNode(detail, "fleet-detail-meta-label-0")?.props.lineHeight, 18)
     const overview = findUiNode(detail, "fleet-detail-tab-overview")
     assert.equal(overview?.text, "Overview")
-    assert.equal(overview?.props.color, "accent")
+    assert.equal(overview?.props.color, "text-base")
     assert.equal(overview?.props.weight, 600)
     for (const label of ["reviews", "activity", "files"]) {
         const tab = findUiNode(detail, `fleet-detail-tab-${label}`)
@@ -385,6 +388,114 @@ test("mockup: board view applies reviewed line heights and active detail tab hie
         assert.equal(tab?.props.weight, 400)
         assert.equal(tab?.props.lineHeight, 20)
     }
+})
+
+test("mockup: detail stages project delivery CI and Merge and omit the duplicate review summary", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const uiFixture = createFakeView()
+    const deliveryTask: BoardTask = {
+        ...richTask,
+        delivery: {
+            checks_state: "passing",
+            checks_passing: 2,
+            checks_total: 3,
+            merged: true,
+        },
+    }
+    const state = boardState({ detail: { id: "T-0001", task: deliveryTask, history: [], loading: false, error: "" } })
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = boardView().renderTaskDetail(ui, uiFixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-ci")?.text, "2/3 passing")
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-merge")?.text, "Merged")
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-review")?.text, "0/0 approvals")
+    assert.equal(findUiNode(detail, "fleet-detail-review-summary"), undefined)
+})
+
+test("mockup: detail stages use em dash only without delivery", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const uiFixture = createFakeView()
+    const state = boardState({ detail: { id: "T-0001", task: richTask, history: [], loading: false, error: "" } })
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = boardView().renderTaskDetail(ui, uiFixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-ci")?.text, "—")
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-merge")?.text, "—")
+})
+
+function collectButtons(node: UiNodeLike | null | undefined): UiNodeLike[] {
+    if (!node) return []
+    const own = node.type === "button" ? [node] : []
+    return [...own, ...(node.children ?? []).flatMap((child) => collectButtons(child))]
+}
+
+test("mockup: mobile placement renders every board button at 44px", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = { ...boardState(), placement: "mobile" as const, width: 623 }
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    const buttons = collectButtons(node)
+    assert.ok(buttons.length > 0)
+    for (const button of buttons) assert.equal(button.props.minH, 44, String(button.props.key))
+})
+
+test("mockup: desktop placement renders every board button at 40px", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = { ...boardState(), placement: "side" as const, width: 623 }
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    const buttons = collectButtons(node)
+    assert.ok(buttons.length > 0)
+    for (const button of buttons) assert.equal(button.props.minH, 40, String(button.props.key))
+})
+
+test("mockup: mobile placement renders detail and text dialog buttons at 44px", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = {
+        ...boardState({
+            detail: { id: "T-0001", task: richTask, history: [], loading: false, error: "" },
+        }),
+        placement: "mobile" as const,
+        width: 623,
+    }
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = boardView().renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
+    const text = boardView().renderTextDialog(
+        ui,
+        fixture.view,
+        { title: "Context", body: "line", touchTargets: true },
+        { close: () => {} },
+    )
+
+    // Assert
+    const buttons = [...collectButtons(detail), ...collectButtons(text)]
+    assert.ok(buttons.some((button) => button.props.key === "fleet-detail-close"))
+    assert.ok(buttons.some((button) => button.props.key === "fleet-text-close"))
+    for (const button of buttons) assert.equal(button.props.minH, 44, String(button.props.key))
 })
 
 test("AAA collaboration: host adapter renders default board controls and single-row lane strip", () => {
@@ -415,7 +526,7 @@ test("AAA collaboration: host adapter renders default board controls and single-
             shrink: lanes?.props.shrink,
             gap: lanes?.props.gap,
         },
-        { wrap: false, scrollX: true, clip: true, minW: 0, shrink: true, gap: 8 },
+        { wrap: false, scrollX: true, clip: true, minW: 0, shrink: false, gap: 8 },
     )
 })
 
@@ -599,7 +710,7 @@ test("regression: board row scrolls horizontally only and each column list scrol
     assert.equal(columns?.props.scrollX, true)
     assert.equal(columns?.props.scrollY, undefined)
     assert.equal(columns?.props.h, "full")
-    assert.equal(columns?.props.minH, 0)
+    assert.equal(columns?.props.minH, 192)
     for (const id of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]) {
         const column = findUiNode(node, `fleet-column-${id}`)
         assert.equal(column?.props.h, "full")

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Reviewed lane strip, line-heights, interactions",
+  "note": "Reviewed short-height 192px columns, 44px mobile targets, active tab contrast, delivery CI/Merge stages, and removed duplicate review summary",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -25,7 +25,7 @@
     },
     {
       "path": "gui/gui-narrow-popup-task-detail.json",
-      "sha256": "b0d7915b8a202fa72b6323203aadc2b7b138203349e1fa934b5707d8f03436ad"
+      "sha256": "b9455e4136eb6ea82002d0014e42758e36dda63d786f5129094babb9553faab1"
     },
     {
       "path": "gui/gui-narrow-popup.json",
@@ -65,7 +65,7 @@
     },
     {
       "path": "gui/gui-side-task-detail.json",
-      "sha256": "7365bf2680bcfa41b09b9216dff5ad6939bfc5a77b1d8759b6ab45e09f8d967c"
+      "sha256": "cb78c7a92418fa87fa045a8fe38afcc2ae0bbc8f51b4a3c6294a80635f8bcbcd"
     },
     {
       "path": "gui/gui-sort-dialog.json",
@@ -89,11 +89,11 @@
     },
     {
       "path": "screenshots/gui/gui-mobile.png",
-      "sha256": "a80c03e99d7017ef0ef8ec338c648cd501eb52e30cbc7b6dc7cb0daaf7f4f1b7"
+      "sha256": "52976af118cb715ebc97399fc41a2d4c5f45253196638fbaacd62f45052ab5de"
     },
     {
       "path": "screenshots/gui/gui-narrow-popup-task-detail.png",
-      "sha256": "4183b33d57fa4c3cab38401ef278fcf465fd472bfaac4f3e26354d512cd9b74c"
+      "sha256": "f944932f9c9fdb559f9602512a1558b5689ad71f73328c82e43d094968ead203"
     },
     {
       "path": "screenshots/gui/gui-narrow-popup.png",
@@ -113,15 +113,15 @@
     },
     {
       "path": "screenshots/gui/gui-side-empty.png",
-      "sha256": "bea59861757ba5f056f758b80b670cab96d46ae644fb8a2314cd98fd21e19d94"
+      "sha256": "0b06079da1fae77928f48f3ec4abeda7c9d3e0b059e1473d6d607127389cc75e"
     },
     {
       "path": "screenshots/gui/gui-side-error.png",
-      "sha256": "3d6725a2c81f5a069b35fb910ec824021be335fb3e72a31218360322963d2484"
+      "sha256": "81b89583e0a21858d12d88e5176a37ea3818a6f17dc7ffe7872f2c87f95d1e9f"
     },
     {
       "path": "screenshots/gui/gui-side-loading.png",
-      "sha256": "93a334d48e8a514b8963b5850f24f9df4778677fe79234de8b05ab1921a73b3e"
+      "sha256": "34e66d97a1b149dd741a3c38276570ab17028b165cdb12493a33011692a44a95"
     },
     {
       "path": "screenshots/gui/gui-side-missing.png",
@@ -133,7 +133,7 @@
     },
     {
       "path": "screenshots/gui/gui-side-task-detail.png",
-      "sha256": "24fefe4182f683a4d5ab8f841c3a9a77d0ecc9b3468f45b6b025fc468c688a8f"
+      "sha256": "09e5baa38a31142d648f8601ef8aa3f22454173cdc58de66352f827773adf1a7"
     },
     {
       "path": "screenshots/gui/gui-sort-dialog.png",

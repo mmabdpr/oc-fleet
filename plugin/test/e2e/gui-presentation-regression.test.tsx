@@ -55,6 +55,9 @@ type ColumnProbe = {
     } | null
     geometry: ShortWindowGeometry
     layout: VisualGeometry
+    controls: Array<{ key: string; present: boolean; display: string; height: number }>
+    lists: Array<{ key: string; display: string; overflowY: string; clientHeight: number; scrollHeight: number }>
+    panel: { overflowY: string; clientHeight: number; scrollHeight: number; scrollTop: number }
 }
 
 type ShortWindowGeometry = {
@@ -200,7 +203,20 @@ const COLUMN_LAYOUT_PROBE = `(() => {
       bottom: cueRect.bottom
     } : null,
     geometry,
-    layout: ${GUI_GEOMETRY_EXPRESSION}
+    layout: ${GUI_GEOMETRY_EXPRESSION},
+    controls: ["fleet-lanes", "fleet-diagnostics", "fleet-footer", "fleet-sort-controls", "fleet-directory", "fleet-counts"].map((key) => {
+      const el = document.querySelector('[data-key="' + key + '"]')
+      const rect = el ? el.getBoundingClientRect() : null
+      return { key, present: Boolean(el), display: el ? getComputedStyle(el).display : "", height: rect ? rect.height : 0 }
+    }),
+    lists: ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"].map((id) => {
+      const el = document.querySelector('[data-key="fleet-column-cards-' + id + '"]')
+      return el ? { key: id, display: getComputedStyle(el).display, overflowY: getComputedStyle(el).overflowY, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight } : { key: id, display: "", overflowY: "", clientHeight: 0, scrollHeight: 0 }
+    }),
+    panel: (() => {
+      const el = document.querySelector('[data-key="fleet-panel"]')
+      return el ? { overflowY: getComputedStyle(el).overflowY, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight, scrollTop: el.scrollTop } : { overflowY: "", clientHeight: 0, scrollHeight: 0, scrollTop: 0 }
+    })()
   }
 })()`
 
@@ -227,6 +243,50 @@ const LANE_STRIP_PROBE = `(() => {
 
 // Short enough that three stacked backlog cards cannot fit under the header.
 const SHORT_VIEWPORT_HEIGHT = 330
+
+async function interactionProbe(
+    host: DesktopGuiHost,
+    key: string,
+): Promise<{
+    backgroundColor: string
+    borderTopColor: string
+    color: string
+    outlineStyle: string
+    outlineWidth: string
+    outlineColor: string
+}> {
+    return host.evaluate<{
+        backgroundColor: string
+        borderTopColor: string
+        color: string
+        outlineStyle: string
+        outlineWidth: string
+        outlineColor: string
+    }>(`(() => {
+      const el = document.querySelector('[data-key="${key}"]')
+      if (!el) throw new Error("missing ${key}")
+      const style = getComputedStyle(el)
+      return {
+        backgroundColor: style.backgroundColor,
+        borderTopColor: style.borderTopColor,
+        color: style.color,
+        outlineStyle: style.outlineStyle,
+        outlineWidth: style.outlineWidth,
+        outlineColor: style.outlineColor,
+      }
+    })()`)
+}
+
+async function scrollColumnsIntoView(host: DesktopGuiHost): Promise<void> {
+    await host.evaluate<boolean>(
+        `(() => {
+      const columns = document.querySelector('[data-key="fleet-columns"]')
+      if (!columns) throw new Error("missing fleet-columns")
+      columns.scrollIntoView({ block: "nearest", inline: "nearest" })
+      return true
+    })()`,
+    )
+}
 
 async function openPanel(host: DesktopGuiHost, url: string): Promise<void> {
     await host.navigate(url)
@@ -289,6 +349,44 @@ function createLongDoneColumnPort(): BoardDataPort {
     }
 }
 
+function createDeliveryTaskPort(): BoardDataPort {
+    const base = createBoardDataPort()
+    return {
+        ...base,
+        call(method, params) {
+            const result = base.call(method, params)
+            if (method !== "show" || params?.id !== "T-0102") return result
+            if (typeof result !== "object" || result === null) return result
+            return {
+                ...(result as Record<string, unknown>),
+                delivery: {
+                    checks_state: "passing",
+                    checks_passing: 2,
+                    checks_total: 3,
+                    checks_pending: 0,
+                    checks_failing: 1,
+                    review_state: "approved",
+                    merged: true,
+                    base_branch: "dev",
+                },
+            }
+        },
+    }
+}
+
+function createLongContextPort(): BoardDataPort {
+    const base = createBoardDataPort()
+    return {
+        ...base,
+        call(method, params) {
+            if (method === "context") {
+                return { text: Array.from({ length: 30 }, (_, index) => `Context line ${index}`).join("\n") }
+            }
+            return base.call(method, params)
+        },
+    }
+}
+
 describe(
     "OpenCode Desktop Fleet GUI presentation regressions",
     () => {
@@ -296,6 +394,8 @@ describe(
         let richDetailServer: PluginHostServer
         let blockedServer: PluginHostServer
         let longColumnServer: PluginHostServer
+        let deliveryServer: PluginHostServer
+        let longContextServer: PluginHostServer
         let host: DesktopGuiHost
         let shortHost: DesktopGuiHost
 
@@ -304,6 +404,8 @@ describe(
             richDetailServer = await startPluginHostServer({ boardPort: createRichDetailPort() })
             blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
             longColumnServer = await startPluginHostServer({ boardPort: createLongDoneColumnPort() })
+            deliveryServer = await startPluginHostServer({ boardPort: createDeliveryTaskPort() })
+            longContextServer = await startPluginHostServer({ boardPort: createLongContextPort() })
             host = await launchChromeGuiHost({ timeoutMs: timeouts.launchTimeoutMs })
             shortHost = await launchChromeGuiHost({
                 timeoutMs: timeouts.launchTimeoutMs,
@@ -319,6 +421,8 @@ describe(
             if (richDetailServer) await richDetailServer.close()
             if (blockedServer) await blockedServer.close()
             if (longColumnServer) await longColumnServer.close()
+            if (deliveryServer) await deliveryServer.close()
+            if (longContextServer) await longContextServer.close()
         })
 
         it("keeps every board column side by side in a horizontally scrollable row", async () => {
@@ -592,62 +696,190 @@ describe(
             expect(probe.bodyGap).toBe("16px")
         })
 
-        it("applies reviewed default, active, hover, and focus interaction states in the browser", async () => {
+        it("applies the reviewed default interaction state in the browser", async () => {
             // Arrange
             await openPanel(host, `${populatedServer.url}/?mode=side`)
-            const stateProbe = (key: string) =>
-                host.evaluate<{
-                    backgroundColor: string
-                    borderTopColor: string
-                    color: string
-                    outlineStyle: string
-                    outlineWidth: string
-                    outlineColor: string
-                }>(`(() => {
-                  const el = document.querySelector('[data-key="${key}"]')
-                  if (!el) throw new Error("missing ${key}")
-                  const style = getComputedStyle(el)
-                  return {
-                    backgroundColor: style.backgroundColor,
-                    borderTopColor: style.borderTopColor,
-                    color: style.color,
-                    outlineStyle: style.outlineStyle,
-                    outlineWidth: style.outlineWidth,
-                    outlineColor: style.outlineColor,
-                  }
-                })()`)
 
             // Act
-            const initial = await stateProbe("fleet-pause")
-            await host.pressKey("fleet-pause")
-            const active = await stateProbe("fleet-pause")
-            await host.releaseKey("fleet-pause")
-            await expect.poll(async () => (await stateProbe("fleet-pause")).backgroundColor).toBe("rgb(33, 41, 53)")
-            const hover = await stateProbe("fleet-pause")
-            await host.pressKeyboard("Home")
-            await host.focusKey("fleet-card-T-0101")
-            const focus = await stateProbe("fleet-card-T-0101")
+            const style = await interactionProbe(host, "fleet-pause")
 
             // Assert
-            expect(initial).toMatchObject({
+            expect(style).toMatchObject({
                 backgroundColor: "rgb(25, 32, 42)",
                 borderTopColor: "rgb(112, 130, 152)",
                 color: "rgb(234, 239, 245)",
                 outlineStyle: "none",
             })
-            expect(active.backgroundColor).toBe("rgb(26, 46, 76)")
-            expect(active.borderTopColor).toBe("rgb(0, 97, 216)")
+        })
+
+        it("applies the reviewed active interaction state while pressed", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+            await host.pressKey("fleet-pause")
+            try {
+                // Act
+                const style = await interactionProbe(host, "fleet-pause")
+
+                // Assert
+                expect(style.backgroundColor).toBe("rgb(26, 46, 76)")
+                expect(style.borderTopColor).toBe("rgb(0, 97, 216)")
+            } finally {
+                await host.releaseKey("fleet-pause")
+            }
+        })
+
+        it("applies the reviewed hover interaction state after release", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+            await host.pressKey("fleet-pause")
+
+            // Act
+            await host.releaseKey("fleet-pause")
+
+            // Assert
+            await expect
+                .poll(async () => (await interactionProbe(host, "fleet-pause")).backgroundColor)
+                .toBe("rgb(33, 41, 53)")
+            const hover = await interactionProbe(host, "fleet-pause")
             expect(hover.backgroundColor).toBe("rgb(33, 41, 53)")
             expect(hover.borderTopColor).toBe("rgb(112, 130, 152)")
+        })
+
+        it("applies the reviewed focus interaction state on keyboard focus", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+            await host.pressKeyboard("Home")
+
+            // Act
+            await host.focusKey("fleet-card-T-0101")
+
+            // Assert
+            const focus = await interactionProbe(host, "fleet-card-T-0101")
             expect(focus.outlineStyle).toBe("solid")
             expect(focus.outlineWidth).toBe("2px")
             expect(focus.outlineColor).toBe("rgb(106, 191, 255)")
         })
 
+        it("renders the active detail tab in text-base 600 with text-weak 400 inactive tabs", async () => {
+            // Arrange
+            await openPanel(host, `${richDetailServer.url}/?mode=side`)
+            await host.clickKey("fleet-card-T-0102")
+            await host.waitForKey("fleet-detail-title", 4000)
+
+            // Act
+            const probe = await host.evaluate<{
+                overview: { color: string; weight: string }
+                reviews: { color: string; weight: string }
+            }>(`(() => {
+              const style = (key) => {
+                const el = document.querySelector('[data-key="' + key + '"]')
+                if (!el) throw new Error("missing " + key)
+                const computed = getComputedStyle(el)
+                return { color: computed.color, weight: computed.fontWeight }
+              }
+              return { overview: style("fleet-detail-tab-overview"), reviews: style("fleet-detail-tab-reviews") }
+            })()`)
+
+            // Assert
+            expect(probe.overview).toEqual({ color: "rgb(234, 239, 245)", weight: "600" })
+            expect(probe.reviews).toEqual({ color: "rgb(181, 191, 203)", weight: "400" })
+        })
+
+        it("renders delivery CI and Merge stages and omits the duplicate review summary in the task dialog", async () => {
+            // Arrange
+            await openPanel(host, `${deliveryServer.url}/?mode=side`)
+            await host.clickKey("fleet-card-T-0102")
+            await host.waitForKey("fleet-detail-title", 4000)
+            await host.waitForKey("fleet-detail-status", 4000)
+            await host.waitForKey("fleet-detail-stage-value-ci", 4000)
+
+            // Act
+            const probe = await host.evaluate<{
+                ci: string
+                merge: string
+                reviewSummaryCount: number
+            }>(`(() => {
+              const text = (key) => (document.querySelector('[data-key="' + key + '"]')?.textContent || "").trim()
+              return {
+                ci: text("fleet-detail-stage-value-ci"),
+                merge: text("fleet-detail-stage-value-merge"),
+                reviewSummaryCount: document.querySelectorAll('[data-key="fleet-detail-review-summary"]').length,
+              }
+            })()`)
+
+            // Assert
+            expect(probe.ci).toBe("2/3 passing")
+            expect(probe.merge).toBe("Merged")
+            expect(probe.reviewSummaryCount).toBe(0)
+        })
+
+        it("renders every mobile board button at least 44px tall", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side&placement=mobile`)
+
+            // Act
+            const buttons = await host.evaluate<Array<{ key: string; height: number }>>(
+                `Array.from(document.querySelectorAll('[data-key="fleet-panel"] button')).map((el) => ({ key: el.dataset.key || "", height: el.getBoundingClientRect().height }))`,
+            )
+
+            // Assert
+            expect(buttons.some((button) => button.key === "fleet-run")).toBe(true)
+            for (const button of buttons) expect(button.height, button.key).toBeGreaterThanOrEqual(44)
+        })
+
+        it("renders every mobile detail dialog button at least 44px tall", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side&placement=mobile`)
+            await host.clickKey("fleet-card-T-0101")
+            await host.waitForKey("fleet-detail-title", 4000)
+
+            // Act
+            const buttons = await host.evaluate<Array<{ key: string; height: number }>>(
+                `Array.from(document.querySelectorAll('[data-key="fleet-detail"] button')).map((el) => ({ key: el.dataset.key || "", height: el.getBoundingClientRect().height }))`,
+            )
+
+            // Assert
+            expect(buttons.some((button) => button.key === "fleet-detail-close")).toBe(true)
+            for (const button of buttons) expect(button.height, button.key).toBeGreaterThanOrEqual(44)
+        })
+
+        it("renders the mobile text dialog close button at least 44px tall", async () => {
+            // Arrange
+            await openPanel(host, `${longContextServer.url}/?mode=side&placement=mobile`)
+            await host.clickKey("host-command-context")
+            await host.waitForKey("fleet-text-close", 4000)
+
+            // Act
+            const buttons = await host.evaluate<Array<{ key: string; height: number }>>(
+                `Array.from(document.querySelectorAll('[data-key="fleet-text"] button')).map((el) => ({ key: el.dataset.key || "", height: el.getBoundingClientRect().height }))`,
+            )
+
+            // Assert
+            expect(buttons.some((button) => button.key === "fleet-text-close")).toBe(true)
+            for (const button of buttons) expect(button.height, button.key).toBeGreaterThanOrEqual(44)
+        })
+
+        it("renders desktop board buttons at 40px tall", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+
+            // Act
+            const buttons = await host.evaluate<Array<{ key: string; height: number }>>(
+                `Array.from(document.querySelectorAll('[data-key="fleet-panel"] button')).map((el) => ({ key: el.dataset.key || "", height: el.getBoundingClientRect().height }))`,
+            )
+
+            // Assert
+            expect(buttons.some((button) => button.key === "fleet-run")).toBe(true)
+            expect(buttons.some((button) => button.key === "fleet-sort-link")).toBe(true)
+            for (const button of buttons) expect(button.height, button.key).toBeGreaterThanOrEqual(40)
+            expect(buttons.find((button) => button.key === "fleet-run")?.height).toBe(40)
+        })
+
         for (const mode of ["side", "popup"] as const) {
-            it(`does not scroll the board row vertically in the ${mode} layout`, async () => {
+            it(`keeps columns usable and reviewed controls visible in the ${mode} layout at short height`, async () => {
                 // Arrange
                 await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}`)
+                await scrollColumnsIntoView(shortHost)
 
                 // Act
                 const probe = await shortHost.evaluate<ColumnProbe | null>(COLUMN_LAYOUT_PROBE)
@@ -658,6 +890,8 @@ describe(
                 const diagnostic = JSON.stringify(probe.geometry)
                 expect(probe.windowInnerHeight, diagnostic).toBe(SHORT_VIEWPORT_HEIGHT)
                 expect(probe.documentScrollHeight, diagnostic).toBeLessThanOrEqual(probe.windowInnerHeight)
+                expect(probe.panel.overflowY, diagnostic).toBe("auto")
+                expect(probe.panel.scrollHeight, diagnostic).toBeGreaterThan(probe.panel.clientHeight)
                 expect(probe.overflowY, diagnostic).toBe("hidden")
                 expect(probe.clientHeight, diagnostic).toBeGreaterThan(0)
                 expect(probe.scrollHeight, diagnostic).toBeLessThanOrEqual(probe.clientHeight)
@@ -678,6 +912,20 @@ describe(
                 const lefts = probe.columns.map((column) => column.x)
                 expect(lefts, diagnostic).toEqual([...lefts].sort((a, b) => a - b))
                 expect(new Set(lefts).size, diagnostic).toBe(lefts.length)
+                for (const control of probe.controls) {
+                    expect(control.present, control.key).toBe(true)
+                    expect(control.display, control.key).not.toBe("none")
+                    expect(control.height, control.key).toBeGreaterThan(0)
+                }
+                expect(probe.lists).toHaveLength(7)
+                for (const list of probe.lists) {
+                    expect(list.display, list.key).not.toBe("none")
+                    expect(list.overflowY, list.key).toBe("auto")
+                    expect(list.clientHeight, list.key).toBeGreaterThan(0)
+                }
+                expect(probe.lists.find((list) => list.key === "done")?.scrollHeight ?? 0).toBeGreaterThan(
+                    probe.lists.find((list) => list.key === "done")?.clientHeight ?? 0,
+                )
                 const lanes = initialLaneBounds(probe)
                 expect(lanes.partial, diagnostic).toEqual([])
                 expect(lanes.visible, diagnostic).toHaveLength(mode === "side" ? 2 : 1)

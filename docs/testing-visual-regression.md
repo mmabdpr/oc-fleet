@@ -231,25 +231,33 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   `gui/view.js` has no `require` and no ESLint allowance. State-based tests
   check the token values and column math; contract tests check header loop
   state, the one-row lane strip including Archived, footer sync, detail
-  Work/CI/Review/Merge stages, Overview/Reviews/Activity/Files tabs with
-  Overview accent/600 and inactive weak/400, title-first cards, one grouped
-  diagnostics row, preserved controls, canonical "Fleet loop" copy, and the
-  absence of banned aliases. Collaboration tests through the owned view and
+  Work/CI/Review/Merge stages with "—" only when no delivery exists,
+  Overview/Reviews/Activity/Files tabs with Overview text-base/600 and
+  inactive text-weak/400, title-first cards, one grouped diagnostics row,
+  preserved controls, canonical "Fleet loop" copy, and the absence of banned
+  aliases. Collaboration tests through the owned view and
   host ports render default, disabled, loading, empty, and error states and
   observe their output. Real-browser tests in
   `gui-presentation-regression.test.tsx` assert the computed typography and
-  exact line heights, spacing, 40 px control targets, card surface, toolbar
-  hierarchy, one-row lane strip, detail hierarchy, and
-  default/hover/focus/active states after opening the packaged GUI in the
+  exact line heights, spacing, 40 px desktop and 44 px mobile control targets,
+  192 px minimum column height at short panel heights, card surface, toolbar
+  hierarchy, one-row lane strip, detail hierarchy, delivery stage values, and
+  default/active/hover/focus states after opening the packaged GUI in the
   isolated browser fixture. The browser fixture maps the exact reviewed type
   scale for line height and resolves the reviewed OKLCH roles to sRGB for
-  computed-style probes and baselines. Host text nodes map to the closest
-  `@opencode/ui` semantic token; product code does not hardcode raw hex
-  fallbacks. Scope limits for this presentation-only slice: detail stages and
-  tabs are documented static labels with no tab switching, and Archived is a
+  computed-style probes and baselines. The fixture also defines the reviewed
+  hover, active, and focus-visible CSS colors for computed-style probes; those
+  fixture rules prove focusability and reviewed state wiring, not real OpenCode
+  host styling, which is verified through the installed-panel harness. Host
+  text nodes map to the closest `@opencode/ui` semantic token; product code
+  does not hardcode raw hex fallbacks. Mobile placement applies 44 px targets to
+  every board, detail, and text-dialog button; a dialog opened before the mobile
+  panel render keeps 40 px targets. Scope limits for this presentation-only
+  slice: detail stages project task/delivery data with "—" only without
+  delivery, tabs are static labels with no tab switching, and Archived is a
   lane-strip entry only with no archived board column or lane switching. The
-  engine-owned loop restart copy remains on the engine module for the
-  follow-up copy task; the GUI view uses canonical "Fleet loop" copy.
+  engine-owned loop restart copy remains on the engine module outside this GUI
+  slice; the GUI view uses canonical "Fleet loop" copy.
 
 ### Reference mockups and reviewed design artifacts
 
@@ -298,8 +306,8 @@ The reviewed board token adoption was also developed red-first: contract and
 state tests were updated to reviewed spacing, type, weights, radii, targets,
 OKLCH roles, semantic risk variables with no raw fallback, lane strip, footer,
 and detail stages/tabs before implementation, failed against the old view and
-model, and passed after the pure design-token module, model projection, view,
-and fixture token mapping landed. The selected VM `--suite e2e` and
+model, and passed after the single board-model token source, model projection,
+view, and fixture token mapping landed. The selected VM `--suite e2e` and
 `--suite visual` runs passed, and GUI baselines were regenerated only through
 the reviewed update workflow with the note recorded in `review.json`.
 

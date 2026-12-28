@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import test from "node:test"
 import { defineContractSuite, type ContractCase, type ContractImplementation } from "./contract-suite.ts"
 import {
     BoardUiHandlerFailureError,
@@ -34,7 +35,7 @@ type RenderedBoard = {
 type BoardUiSubject = {
     render(model: BoardModel, handlers: BoardViewHandlers): RenderedBoard
     renderDetail(model: BoardModel, handlers: BoardViewHandlers): RenderedBoard
-    rpcCalls(): number
+    rpcCalls?: () => number
 }
 
 const modelModule = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.js"))
@@ -70,7 +71,6 @@ const implementations: readonly ContractImplementation<BoardUiSubject>[] = [
                     )
                     return { node, memos: fixture.memos }
                 },
-                rpcCalls: () => 0,
             }
         },
     },
@@ -1206,10 +1206,14 @@ const cases: ContractCase<BoardUiSubject>[] = [
                 ].map((key) => findUiNode(rendered.node, key)?.text),
                 ["ready", "P2", "M", "risky"],
             )
+            assert.equal(findUiNode(rendered.node, "fleet-detail-review-summary"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-stage-value-work")?.text, "ready")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-stage-value-ci")?.text, "2/3 passing")
             assert.equal(
-                findUiNode(rendered.node, "fleet-detail-review-summary")?.text,
+                findUiNode(rendered.node, "fleet-detail-stage-value-review")?.text,
                 "1/2 approvals · verification required",
             )
+            assert.equal(findUiNode(rendered.node, "fleet-detail-stage-value-merge")?.text, "Merged")
             const pair = (index: number) => [
                 findUiNode(rendered.node, `fleet-detail-meta-label-${index}`)?.text,
                 findUiNode(rendered.node, `fleet-detail-meta-value-${index}`)?.text,
@@ -1275,7 +1279,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-detail-stage-review")?.text, "Review")
             assert.equal(findUiNode(rendered.node, "fleet-detail-stage-merge")?.text, "Merge")
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-overview")?.text, "Overview")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-tab-overview")?.props.color, "accent")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-tab-overview")?.props.color, "text-base")
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-overview")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-reviews")?.text, "Reviews")
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-reviews")?.props.color, "text-weak")
@@ -1308,6 +1312,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const columns = findUiNode(rendered.node, "fleet-columns")
             assert.equal(columns?.props.wrap, undefined)
             assert.equal(columns?.props.minW, 0)
+            assert.equal(columns?.props.minH, 192)
             assert.equal(columns?.props.shrink, true)
             assert.equal(columns?.props.clip, true)
             assert.equal(columns?.props.scrollX, true)
@@ -1850,7 +1855,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(lanes?.props.scrollX, true)
             assert.equal(lanes?.props.clip, true)
             assert.equal(lanes?.props.minW, 0)
-            assert.equal(lanes?.props.shrink, true)
+            assert.equal(lanes?.props.shrink, false)
             assert.equal(lanes?.props.gap, 8)
             assert.deepEqual(
                 lanes?.children?.map((child) => child.props.key),
@@ -2253,10 +2258,62 @@ cases.push({
     },
 })
 
-cases.push({
-    name: "rendering and pressing controls sends no RPC call",
-    run(_t, subject) {
+cases.push(
+    {
+        name: "renders em dash stage placeholders when the task has no delivery",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = modelFor({
+                detail: { id: "T-0002", task: quietTask, history: [], loading: false, error: "" },
+            })
+
+            // Act
+            const rendered = subject.renderDetail(model, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-detail-stage-value-ci")?.text, "—")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-stage-value-merge")?.text, "—")
+        },
+    },
+    {
+        name: "renders every board button at the 44px touch target in a mobile model",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = modelFor({ placement: "mobile", touchTargets: true })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            const buttons = buttonNodes(rendered.node)
+            assert.ok(buttons.length > 0)
+            for (const button of buttons) assert.equal(button.props.minH, 44, String(button.props.key))
+        },
+    },
+    {
+        name: "renders every board button at the 40px desktop target in a desktop model",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(boardModel, handlers)
+
+            // Assert
+            const buttons = buttonNodes(rendered.node)
+            assert.ok(buttons.length > 0)
+            for (const button of buttons) assert.equal(button.props.minH, 40, String(button.props.key))
+        },
+    },
+)
+
+export function defineBoardUiContracts(): void {
+    defineContractSuite("psychoscript board view adapter", implementations, cases)
+    test("psychoscript board view adapter contract [host adapter @opencode/ui boundary]: rendering and pressing controls sends no RPC call", (t) => {
         // Arrange
+        const subject = implementations[1].create(t)
         const recorder = createRecorder()
         const rendered = subject.render(boardModel, recorder.handlers)
         const onPress = findUiNode(rendered.node, "fleet-card-T-0001")?.props.onPress as (...args: unknown[]) => void
@@ -2266,10 +2323,8 @@ cases.push({
 
         // Assert
         assert.equal(recorder.calls.length, 1)
-        assert.equal(subject.rpcCalls(), 0)
-    },
-})
-
-export function defineBoardUiContracts(): void {
-    defineContractSuite("psychoscript board view adapter", implementations, cases)
+        const rpcCalls = subject.rpcCalls
+        assert.equal(typeof rpcCalls, "function")
+        assert.equal(rpcCalls?.(), 0)
+    })
 }
