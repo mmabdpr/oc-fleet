@@ -61,8 +61,15 @@ The design covers the three current supported layouts and no others:
   Ready, In progress, Review, Blocked, Done, Cancelled, Archived); the selected
   task; and footer key hints. Columns never wrap or stack.
 - **Centered popup**: the same board inside a centered bordered surface with the
-  host backdrop and dimmed scrim. The popup omits the side-panel-only mouse
-  hint suffix and wraps footer hints across two rows when needed.
+  host backdrop and dimmed scrim. Popup size is clamped with `popupDimension`
+  (minimum 40 × 14, horizontal margin 8, vertical margin 6): at the illustrated
+  110 × 38 host it is 102 × 32, centered with 4-column and 3-row margins, and
+  content width is `outer width − 4 = 98` cells. The popup omits the
+  side-panel-only mouse hint suffix. Footer hints wrap in full without
+  truncation: all hints and `[ close ]` fit in three complete rows at 98 cells,
+  and in two complete rows when the popup reaches 140 × 39 from a 150 × 45 host
+  (136-cell content). The popup sheet's task-detail and help tiles show the same
+  clamp: 88 × 32 inside a 96 × 38 host and 80 × 30 inside an 88 × 36 host.
 - **Narrow panel** at 50 × 28 cells: compact header, status summary, action row,
   one visible lane with a sideways-scroll cue for the remaining columns, and
   condensed footer hints.
@@ -90,16 +97,18 @@ Every layout sheet also covers these dialog, menu, and overlay routes:
   controls stay visible on the board.
 - **Fleet actions** group plus task actions (show detail through rules for
   task), project rules, the add-rule form, maintenance, board sync settings,
-  the read-only project glossary, loop restart confirmation, and Fleet loop
-  status.
+  the read-only project glossary (a `glossary` read query with no mutation),
+  loop restart confirmation, and Fleet loop status.
 
-Keyboard, mouse, focus, and read-only notes are rendered on the sheets and the
-components sheet: board keys (`↑↓`, `←→`, `enter`, `a`, `r`, `t`, `p`, `s`, `d`,
-`y`, `l`, `c`, `/`, `g`, `f`, `?`, `v`, `esc`), detail keys (`esc`/`backspace`/`b`,
-`↑↓`, `a`, `[ ]`, `u`, `o`, `x`, wheel scroll), escape layering, 2 px
-`focus-ring` focus outlines, selected-row `accent-soft` plus a `status-info`
-marker, click/wheel parity, and the rule that opening status, help, glossary, or
-diagnostics is read-only and sends no request.
+Keyboard, mouse, focus, read-only, and read-query notes are rendered on the
+sheets and the components sheet: board keys (`↑↓`, `←→`, `enter`, `a`, `r`, `t`,
+`p`, `s`, `d`, `y`, `l`, `c`, `/`, `g`, `f`, `?`, `v`, `esc`), detail keys
+(`esc`/`backspace`/`b`, `↑↓`, `a`, `[ ]`, `u`, `o`, `x`, wheel scroll), escape
+layering, 2 px `focus-ring` focus outlines, selected-row `accent-soft` plus a
+`status-info` marker, click/wheel parity, and the request boundary: opening the
+Project glossary issues a `glossary` read query with no mutation, while status,
+help, diagnostics, and hover use already-loaded or static data and send no
+request.
 
 ### TUI theme roles, typography, and accessibility
 
@@ -134,8 +143,16 @@ Accessibility and contrast notes shown in the artifact:
   is 17.9:1, `light-text-weak` is 6.9:1, `light-text-inverse` on
   `light-accent` is 6.7:1, and `light-focus-ring` on `light-surface-panel` is
   6.7:1.
-- Non-text controls, borders, and focus indicators meet 3:1; every status, risk,
-  size, severity, and rule severity badge pairs color with a text label.
+- Control boundaries and focus indicators that meet 3:1 do so with measured
+  ratios: dark `border-control` on `surface-panel` is 3.52:1 and on
+  `surface-raised` is 3.16:1; light `light-border-control` on
+  `light-surface-panel` is 4.10:1; dark `focus-ring` on `surface-raised` is
+  7.64:1; light `light-focus-ring` on `light-surface-panel` is 6.70:1. Subtle
+  borders are decorative, not control boundaries: dark `border-subtle` is about
+  1.54:1 on `surface-panel` (about 1.64:1 on `surface-canvas`) and light
+  `light-border-subtle` is about 1.36:1 on `light-surface-panel` (about 1.25:1
+  on `light-surface-canvas`). Every status, risk, size, severity, and rule
+  severity badge pairs color with a text label.
 - `accent` is a fill paired with `text-inverse`; dark text never uses `accent`
   directly, and dark links/keys use `status-info`.
 - The 9 component sets on the components sheet (terminal button, status badge,
@@ -220,7 +237,7 @@ openpencil find docs/design/fleet-tui.fig --name fleet-tui-panel --type FRAME --
 Observed results from the committed source:
 
 - `--version` (exit 0): `0.19.0`.
-- `info` (exit 0): `1 pages, 3374 nodes` — `1053 FRAME`, `2272 TEXT`,
+- `info` (exit 0): `1 pages, 3361 nodes` — `1046 FRAME`, `2266 TEXT`,
   `9 COMPONENT_SET`, `40 COMPONENT`; fonts `Inter, JetBrainsMono Nerd Font Mono`.
 - `tree --depth 1` (exit 0): page `Fleet TUI` containing the four top-level
   frames `fleet-tui-panel`, `fleet-tui-popup`, `fleet-tui-narrow`, and
@@ -228,7 +245,7 @@ Observed results from the committed source:
   `section-head`, stage panels, state tiles, and notes columns.
 - `variables` (exit 0): a `Theme` collection with 51 color roles; the
   `grep -c "value:"` check prints `51` (26 dark and 25 light).
-- `lint` (exit 0): `Lint issues: 0 errors, 0 warnings, 1566 info`. The
+- `lint` (exit 0): `Lint issues: 0 errors, 0 warnings, 1462 info`. The
   informational notices are layout-style hints, not contrast or target-size
   errors.
 - `find` (exit 0): returns the frame node id as JSON; resolve ids at run time
@@ -236,11 +253,11 @@ Observed results from the committed source:
 
 A read-only `openpencil eval docs/design/fleet-tui.fig --stdin --json` check
 asserts the page name, four frame sizes, 51 variables (26 dark, 25 light),
-9 component sets, 40 component variants, all required state/dialog/label strings,
-and scans the 2272 text nodes for banned aliases and private metadata. Observed
-output: `missingRequired: []`, `missingLabels: []`, `aliasHits: []`, and no
-local paths, branch names, session or model identifiers, or internal process
-metadata.
+9 component sets, 40 component variants, the clamped popup geometry and complete
+footer hints, all required state/dialog/label strings, and scans the 2266 text
+nodes for banned aliases and private metadata. Observed output:
+`missingRequired: []`, `missingLabels: []`, `aliasHits: []`, and no local paths,
+branch names, session or model identifiers, or internal process metadata.
 
 Local font note: the TUI sheets use `JetBrainsMono Nerd Font Mono` (a locally
 installed, metric-compatible JetBrains Mono build) for terminal rows and
@@ -256,6 +273,7 @@ Run this from the repository root. It writes only to a temporary scratch
 directory and compares each fresh render against the committed preview:
 
 ```sh
+set -eu
 scratch="$(mktemp -d)"
 for frame in fleet-tui-panel fleet-tui-popup fleet-tui-narrow fleet-tui-components; do
   node_id="$(openpencil find docs/design/fleet-tui.fig --name "$frame" --type FRAME --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).nodes[0].id))')"
@@ -274,7 +292,9 @@ confirming each committed preview is byte-identical to a fresh render of the
 committed source with no font-substitution warnings.
 
 Before previews exist or after a source edit makes them stale, the same check
-fails before any committed preview is updated: a missing preview makes `cmp`
+fails with a non-zero status before any committed preview is updated and before
+the scratch path is printed: `set -eu` aborts the loop at the failing command
+and propagates its failure from the snippet. A missing preview makes `cmp`
 exit 2 with `No such file or directory`, and a stale preview makes `cmp` exit 1
 with a differing byte offset. Only export into the committed preview paths after
 reviewing the fresh render and confirming the dimensions and diff.
