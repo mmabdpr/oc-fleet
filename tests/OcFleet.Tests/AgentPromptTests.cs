@@ -1480,7 +1480,7 @@ public sealed partial class AgentPromptTests
             int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture));
     }
 
-    private static string CreateInstallCheckout(string missingAgent)
+    private static string CreateInstallCheckout(string missingAgent, string missingSkill = "")
     {
         var source = RepositoryRoot();
         var repository = Path.Combine(
@@ -1491,6 +1491,7 @@ public sealed partial class AgentPromptTests
         {
             Directory.CreateDirectory(Path.Combine(repository, "agents"));
             Directory.CreateDirectory(Path.Combine(repository, "plugin"));
+            Directory.CreateDirectory(Path.Combine(repository, "skills"));
             File.Copy(Path.Combine(source, "install.sh"), Path.Combine(repository, "install.sh"));
             foreach (var file in new[] { "package.json", "package-lock.json", "boundary-manifest.json" })
             {
@@ -1515,6 +1516,17 @@ public sealed partial class AgentPromptTests
                 }
 
                 File.Copy(prompt, Path.Combine(repository, "agents", name));
+            }
+
+            foreach (var skillDirectory in Directory.GetDirectories(Path.Combine(source, "skills")))
+            {
+                var name = Path.GetFileName(skillDirectory);
+                if (string.Equals(name, missingSkill, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                CopyDirectory(skillDirectory, Path.Combine(repository, "skills", name));
             }
 
             completed = true;
@@ -1593,6 +1605,77 @@ public sealed partial class AgentPromptTests
         Assert.Contains("not_initialized", text, StringComparison.Ordinal);
         Assert.Contains("STATUS: DONE", text, StringComparison.Ordinal);
         Assert.Contains("STATUS: BLOCKED", text, StringComparison.Ordinal);
+    }
+
+    // Contract kind: every agent brief publishes the Active-entry verification duty.
+    [Theory]
+    [InlineData("agents/fleet-architect.md")]
+    [InlineData("agents/fleet-worker.md")]
+    [InlineData("agents/fleet-reviewer.md")]
+    [InlineData("agents/fleet-verifier.md")]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void AgentBriefsRequireActiveEntryShippedEntrypointAndExactProofCommand(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Active-entry", prompt, StringComparison.Ordinal);
+        Assert.Contains("shipped entrypoint", prompt, StringComparison.Ordinal);
+        Assert.Contains("exact proof command", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the playbook is the public workflow contract for Active-entry proofs.
+    [Fact]
+    public void PlaybookDocumentsActiveEntryWorkflowAndWorkedExamples()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs/ACTIVE-ENTRY-PLAYBOOK.md");
+
+        // Act
+        var playbook = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Active-entry:", playbook, StringComparison.Ordinal);
+        Assert.Contains("Entry:", playbook, StringComparison.Ordinal);
+        Assert.Contains("Proof:", playbook, StringComparison.Ordinal);
+        Assert.Contains("package-export plugin", playbook, StringComparison.Ordinal);
+        Assert.Contains("built CLI/service", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_declaration_missing", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_unexported", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_proof_failed", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_proof_unapproved", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_artifact_missing", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_worktree_mismatch", playbook, StringComparison.Ordinal);
+        Assert.Contains("approved_proofs", playbook, StringComparison.Ordinal);
+        Assert.Contains("package_manifests", playbook, StringComparison.Ordinal);
+        Assert.Contains("board-ui-contract", playbook, StringComparison.Ordinal);
+        Assert.Contains("psychoscript-package", playbook, StringComparison.Ordinal);
+        Assert.Contains("not applicable", playbook, StringComparison.Ordinal);
+        Assert.DoesNotContain("gui.test.mjs", playbook, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"T-\d{4}|fleet/|/Users/|\.fleet|coordinator", playbook);
+    }
+
+    // Contract kind: public contribution surfaces point to the Active-entry playbook.
+    [Theory]
+    [InlineData("README.md")]
+    [InlineData("CONTRIBUTING.md")]
+    [InlineData(".github/pull_request_template.md")]
+    public void PublicContributionGuidanceMentionsActiveEntryPlaybook(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var guidance = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Active-entry", guidance, StringComparison.Ordinal);
+        Assert.Contains("docs/ACTIVE-ENTRY-PLAYBOOK.md", guidance, StringComparison.Ordinal);
     }
 
     private static List<string> GlossaryAliases(string glossary)
@@ -1760,6 +1843,18 @@ public sealed partial class AgentPromptTests
             }
         }
 
+        var installedSkills = Path.Combine(directory, ".config", "opencode", "skills");
+        if (Directory.Exists(installedSkills))
+        {
+            foreach (var entry in Directory.EnumerateFiles(installedSkills, "*", SearchOption.AllDirectories))
+            {
+                if (new FileInfo(entry).LinkTarget is not null)
+                {
+                    File.Delete(entry);
+                }
+            }
+        }
+
         Directory.Delete(directory, recursive: true);
     }
 
@@ -1791,7 +1886,25 @@ public sealed partial class AgentPromptTests
 
         public string BashEnv { get; }
 
-        public ProcessResult RunInstall(string repositoryRoot, string? buildStamp = null)
+        public ProcessResult RunInstall(string repositoryRoot, string? buildStamp = null) =>
+            RunScript(repositoryRoot, "install.sh", [], buildStamp);
+
+        public ProcessResult RunVerify(string repositoryRoot) =>
+            RunScript(repositoryRoot, "install.sh", ["--verify"], buildStamp: null);
+
+        public ProcessResult RunHelp(string repositoryRoot) =>
+            RunScript(repositoryRoot, "install.sh", ["--help"], buildStamp: null);
+
+        public ProcessResult RunUninstall(string repositoryRoot) =>
+            RunScript(repositoryRoot, "uninstall.sh", [], buildStamp: null);
+
+        public void Dispose() => DeleteTree(Home);
+
+        private ProcessResult RunScript(
+            string repositoryRoot,
+            string script,
+            string[] args,
+            string? buildStamp)
         {
             var environment = new Dictionary<string, string?>
             {
@@ -1808,10 +1921,10 @@ public sealed partial class AgentPromptTests
                 environment["OC_FLEET_BUILD_STAMP"] = buildStamp;
             }
 
-            return ProcessRunner.Run("/bin/bash", ["install.sh"], repositoryRoot, 60_000, environment);
+            var arguments = new List<string> { script };
+            arguments.AddRange(args);
+            return ProcessRunner.Run("/bin/bash", arguments, repositoryRoot, 60_000, environment);
         }
-
-        public void Dispose() => DeleteTree(Home);
 
         private void WriteFakeTools(bool failPluginCopy, bool failPluginSwap)
         {

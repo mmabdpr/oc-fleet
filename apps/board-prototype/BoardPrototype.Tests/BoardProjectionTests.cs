@@ -40,13 +40,13 @@ public sealed class BoardProjectionTests
             "Doing 1/2 · load 3/8 (auto) · Ready 2 · Review 1 · Blocked 1 · Done 2 (1 unmerged)",
             snapshot.Summary);
         Assert.Equal(
-            ["doing", "ready", "review", "blocked", "backlog", "done"],
+            ["doing", "ready", "review", "blocked", "backlog", "done", "cancelled", "archived"],
             snapshot.Columns.Select(column => column.Key));
         Assert.Equal(
-            ["DOING", "READY", "REVIEW", "BLOCKED", "BACKLOG", "DONE"],
+            ["DOING", "READY", "REVIEW", "BLOCKED", "BACKLOG", "DONE", "CANCELLED", "ARCHIVED"],
             snapshot.Columns.Select(column => column.Label));
         Assert.Equal(
-            [1, 2, 1, 1, 1, 2],
+            [1, 2, 1, 1, 1, 2, 1, 0],
             snapshot.Columns.Select(column => column.Cards.Count));
 
         BoardCardSnapshot doing = Assert.Single(snapshot.Columns[0].Cards);
@@ -80,7 +80,42 @@ public sealed class BoardProjectionTests
         IReadOnlyList<BoardCardSnapshot> done = snapshot.Columns[5].Cards;
         Assert.True(done[0].Unmerged);
         Assert.False(done[1].Unmerged);
-        Assert.DoesNotContain(snapshot.Columns.SelectMany(column => column.Cards), card => card.Id == "sample-task-09");
+        BoardCardSnapshot cancelled = Assert.Single(snapshot.Columns[6].Cards);
+        Assert.Equal("sample-task-09", cancelled.Id);
+        Assert.Empty(snapshot.Columns[7].Cards);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ArchivedTasksRouteToTheArchivedLaneBeforeTheirStoredStatus()
+    {
+        // Arrange
+        BoardStatus status = Status();
+        FleetTask[] tasks =
+        [
+            Card("sample-task-01", TaskStatus.Cancelled, priority: 10),
+            Card("sample-task-02", TaskStatus.Cancelled, priority: 20, archivedAt: "2026-01-01T13:00:00Z"),
+            Card("sample-task-03", TaskStatus.Done, priority: 30, integratedAt: "2026-01-01T11:00:00Z"),
+            Card("sample-task-04", TaskStatus.Done, priority: 40, integratedAt: "2026-01-01T11:30:00Z", archivedAt: "2026-01-01T13:30:00Z"),
+        ];
+
+        // Act
+        BoardSnapshot snapshot = BoardProjection.Create(status, tasks);
+
+        // Assert
+        Assert.Equal(
+            ["doing", "ready", "review", "blocked", "backlog", "done", "cancelled", "archived"],
+            snapshot.Columns.Select(column => column.Key));
+        Assert.Equal([0, 0, 0, 0, 0, 1, 1, 2], snapshot.Columns.Select(column => column.Cards.Count));
+        Assert.Equal(["sample-task-03"], snapshot.Columns[5].Cards.Select(card => card.Id));
+        Assert.Equal(["sample-task-01"], snapshot.Columns[6].Cards.Select(card => card.Id));
+        Assert.Equal(
+            ["sample-task-02", "sample-task-04"],
+            snapshot.Columns[7].Cards.Select(card => card.Id));
+        Assert.All(snapshot.Columns[7].Cards, card => Assert.False(card.Unmerged));
+        Assert.Equal(
+            4,
+            snapshot.Columns.SelectMany(column => column.Cards).Select(card => card.Id).Distinct().Count());
     }
 
     // Test kind: state-based unit/microtest.
@@ -133,7 +168,7 @@ public sealed class BoardProjectionTests
         BoardSnapshot snapshot = BoardProjection.Create(status, []);
 
         // Assert
-        Assert.Equal(6, snapshot.Columns.Count);
+        Assert.Equal(8, snapshot.Columns.Count);
         Assert.All(snapshot.Columns, column => Assert.Empty(column.Cards));
         Assert.Equal(
             "Doing 0/2 · load 0/8 (auto) · Ready 0 · Review 0 · Blocked 0 · Done 0 (0 unmerged)",
@@ -388,7 +423,8 @@ public sealed class BoardProjectionTests
         int approvals = 0,
         int reviewCount = 1,
         string? owner = null,
-        IReadOnlyList<string>? touches = null) =>
+        IReadOnlyList<string>? touches = null,
+        string? archivedAt = null) =>
         MinimalTask() with
         {
             Id = id,
@@ -403,6 +439,7 @@ public sealed class BoardProjectionTests
             BlockedReason = blockedReason,
             LeaseExpired = leaseExpired,
             IntegratedAt = integratedAt,
+            ArchivedAt = archivedAt,
             Owner = owner,
             Touches = touches ?? [],
             CreatedAt = "2026-01-01T08:00:00Z",

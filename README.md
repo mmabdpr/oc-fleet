@@ -75,6 +75,8 @@ that release into the standard local OpenCode locations:
 - engine: `$HOME/.local/share/oc-fleet/engine`
 - agents: `$HOME/.local/share/oc-fleet/agents`, linked into the OpenCode config
   `agents/` directory
+- skills: `$HOME/.local/share/oc-fleet/skills`, linked into the OpenCode config
+  `skills/` directory as `skills/fleet-*/SKILL.md`
 - release archive: `$HOME/.local/share/oc-fleet/releases/oc-fleet-<version>.tar.gz`
 
 It never edits `opencode.jsonc`, changes your default agent, or touches any
@@ -102,6 +104,24 @@ orchestrator-only: they keep the board moving, dispatch work, review, and
 integrate, and delegate every investigation, fix, test, and root-cause analysis
 to workers and scouts. See
 [Installed agents](docs/INSTALL.md#installed-agents-and-design-routing).
+
+It also installs the fleet skills `fleet-testing`, `fleet-cqrs`, and
+`fleet-ui-design` under `$HOME/.local/share/oc-fleet/skills` and links them
+into global discovery as `skills/fleet-*/SKILL.md`, where `$config_dir` is the
+OpenCode config directory (see
+[Standard locations](docs/INSTALL.md#standard-locations)). All seven fleet
+prompts add the `skill` permission for `fleet-*` resources: worker and reviewer
+retain `skill *` access with `*browser*` and `computer-use*` denies, while
+architect, verifier, and scout allow only `fleet-*` skills. OpenCode registers
+skill sources from lowest to highest precedence: built-in skills,
+`.claude/skills`, `.agents/skills`, global config skills (`$config_dir/skills`),
+project `.opencode/skills`, and explicit `skills` entries in `opencode.json(c)`;
+a later source wins. Run `./install.sh`, verify with `./install.sh --verify`,
+then reload OpenCode (`/reload`) or restart the OpenCode service. Rollback
+reinstalls a previous release or runs `./uninstall.sh`; uninstall removes
+managed `fleet*.md` agent links and `skills/fleet-*/SKILL.md` skill links while
+preserving user skills, custom links, and configuration. See
+[`docs/SKILLS.md`](docs/SKILLS.md).
 
 ### Model configuration
 
@@ -253,7 +273,10 @@ policy, and the board remains the durable record if it is retired.
    task changes production code or tests around an unowned boundary in an
    external system, add the `Boundary:` declaration described below. When the
    task changes a read path, a write path, or persistence in an external system,
-   add the `CQRS:` declaration as well.
+   add the `CQRS:` declaration as well. When the task changes runtime,
+   user-facing, or externally loaded behavior, add the `Active-entry:`
+   declaration described below naming the shipped entrypoint and exact proof
+   command.
 2. **Claim** it. `fleet_claim_next` tries the ready queue, promotes an
    actionable backlog task when no ready task is claimable, atomically checks
    dependencies, the automatic capacity budget, retry limits, and file-touch
@@ -417,6 +440,35 @@ interface, trait, protocol, or module boundary counts as a port. See
 [`docs/BOUNDARY-PLAYBOOK.md`](docs/BOUNDARY-PLAYBOOK.md) for the four test
 kinds, ports and adapters, contract suites, a sample declaration, and worked
 reviews.
+
+## Active-entry declarations
+
+Work that changes runtime, user-facing, or externally loaded behavior must tie
+its tests and proof to the shipped entrypoint the host or user actually loads.
+The task body carries a short declaration:
+
+```text
+Active-entry:
+Entry: <repository-relative shipped entrypoint or artifact>
+Proof: <exact command that exercises that shipped entrypoint>
+```
+
+A documentation-only, mechanical, or otherwise non-runtime change records
+`Active-entry: not applicable — <reason>` instead. The gate rejects a `not
+applicable` declaration for a runtime change. `Entry:` must resolve to a shipped
+artifact shape configured by `active_entry.shipped_patterns` and `Proof:` must
+reference it. Submit evidence must contain the exact proof command; the gate
+runs that command in the task worktree before accepting the submission. Finish
+and delivery revalidate the declaration, require recorded proof evidence, and
+rerun the proof against the shipped artifact. Rejections carry stable codes
+such as `active_entry_declaration_missing`, `active_entry_unexported`, and
+`active_entry_proof_failed`, reach no inner board write or delivery call, and
+cannot be bypassed with `force`. Configuration lives under `active_entry` in
+`config/fleet.example.json` (`enabled`, `runtime_patterns`, `shipped_patterns`,
+`proof_timeout_seconds`). See
+[`docs/ACTIVE-ENTRY-PLAYBOOK.md`](docs/ACTIVE-ENTRY-PLAYBOOK.md) for worked
+package-export plugin and built CLI/service examples, the lifecycle workflow,
+failure codes, and limits.
 
 ## Autonomy policy
 
@@ -795,6 +847,7 @@ loop state are preserved unless the archive includes them. To restore:
 
 ```
 agents/                 fleet, fleet-loop, fleet-architect, fleet-worker, fleet-reviewer, fleet-verifier, fleet-scout
+skills/                 fleet-testing, fleet-cqrs, fleet-ui-design SKILL.md skills
 plugin/                 OpenCode server/TUI/GUI plugin (TypeScript/TSX)
 src/OcFleet.Core/       EF Core board, task lifecycle, integration, quota, renderer
 src/OcFleet.Engine/     stdio engine process used by the plugin

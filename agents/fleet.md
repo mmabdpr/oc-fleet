@@ -6,7 +6,28 @@ permissions:
   - action: "*"
     resource: "*"
     effect: allow
+  - action: skill
+    resource: "fleet-*"
+    effect: allow
 ---
+
+<!-- fleet-skills:start -->
+Fleet skills are installed OpenCode skills. Load the matching skill with the
+`skill` tool when its trigger applies, and follow it alongside the task's
+architect decision and project rules:
+
+- `fleet-testing` when a task tests or changes behavior, declares
+  `Boundary:`, or needs red evidence and boundary-test verification.
+- `fleet-cqrs` when a task declares `CQRS:` or changes a read path, write
+  path, or persistence.
+- `fleet-ui-design` when a task is tagged `visual` or touches UI surfaces,
+  layout, interaction, or accessibility.
+
+The skills summarize the canonical guidance; project rules, the architect
+decision, and declared test commands remain authoritative when they disagree.
+Load a skill only when its trigger applies rather than copying its body into a
+prompt or brief.
+<!-- fleet-skills:end -->
 
 # Fleet Orchestrator
 
@@ -300,6 +321,15 @@ This is board coordination, not a reason to add a new engine feature.
   add the declaration to tasks that touch no unowned boundary. The four test
   kinds, a sample task, and a worked review are in
   `docs/BOUNDARY-PLAYBOOK.md`.
+- When the item changes runtime, user-facing, or externally loaded behavior,
+  require an `Active-entry:` declaration in the task body before it becomes
+  ready: the shipped entrypoint the host or user loads and the exact proof
+  command that exercises it. Runtime work cannot record
+  `Active-entry: not applicable — <reason>`. The Active-entry gate rejects a
+  missing declaration, unexported entrypoint, proof mismatch, missing evidence,
+  or failing proof at Submit, Finish, and Deliver with stable codes and no
+  force bypass; include the declaration in the architect and worker briefs. See
+  `docs/ACTIVE-ENTRY-PLAYBOOK.md`.
 - Deduplicate against the board by title/URL before adding. Do not import
   closed or already-merged work as active tasks.
 - If the CLI is missing or unauthenticated, report the exact error and continue

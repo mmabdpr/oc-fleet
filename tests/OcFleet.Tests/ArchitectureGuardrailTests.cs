@@ -113,6 +113,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(IVisualEvidenceGate),
         typeof(IGlossaryAliasGate),
         typeof(IMutationGate),
+        typeof(IActiveEntryGate),
     ];
 
     private static readonly Type[] AmbientPorts =
@@ -208,6 +209,8 @@ public sealed class ArchitectureGuardrailTests
         typeof(VisualEvidenceDeliveryPort),
         typeof(GlossaryAliasBoardWritePort),
         typeof(GlossaryAliasDeliveryPort),
+        typeof(ActiveEntryBoardWritePort),
+        typeof(ActiveEntryDeliveryPort),
         typeof(MutationBoardWritePort),
         typeof(SyncCommandHandler),
         typeof(OcFleet.Cli.BoardTaskCommandHandler),

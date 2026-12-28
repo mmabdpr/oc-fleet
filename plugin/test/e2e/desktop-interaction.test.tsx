@@ -181,8 +181,8 @@ describe(
             expect(await host.attribute("host-panel", "data-delays")).toBe("5")
             const backlogBox = await host.rect("fleet-column-backlog")
             const readyBox = await host.rect("fleet-column-ready")
-            expect(Math.round(backlogBox.width)).toBe(230)
-            expect(Math.round(readyBox.width)).toBe(230)
+            expect(Math.round(backlogBox.width)).toBe(289)
+            expect(Math.round(readyBox.width)).toBe(289)
             expect(Math.abs(backlogBox.y - readyBox.y)).toBeLessThan(2)
             expect(readyBox.x).toBeGreaterThan(backlogBox.x)
         })
@@ -277,15 +277,15 @@ describe(
             expect(await host.exists("host-panel")).toBe(false)
             expect(await host.attribute("host-dialog-board", "data-delays")).toBe("5")
             expect(await host.cardOrder("backlog")).toEqual(["T-0102", "T-0103", "T-0101"])
-            expect(await host.attribute("fleet-column-backlog", "data-w")).toBe("230")
-            expect(await host.attribute("fleet-panel", "data-pad")).toBe("8")
+            expect(await host.attribute("fleet-column-backlog", "data-w")).toBe("full")
+            expect(await host.attribute("fleet-panel", "data-pad")).toBe("12")
             const backlogBox = await host.rect("fleet-column-backlog")
             const readyBox = await host.rect("fleet-column-ready")
             expect(Math.abs(backlogBox.y - readyBox.y)).toBeLessThan(2)
             expect(readyBox.x).toBeGreaterThan(backlogBox.x)
         })
 
-        it("keeps fixed-width horizontal columns in the side panel at a narrow supported width", async () => {
+        it("keeps whole horizontal columns in the side panel at a narrow supported width", async () => {
             // Arrange
             await host.navigate(`${server.url}/?width=360`)
             await host.waitForKey("host-command-open")
@@ -296,8 +296,8 @@ describe(
             // Assert
             await host.waitForKey("fleet-card-T-0101")
             expect(await host.attribute("host-panel", "data-width")).toBe("360")
-            expect(await host.attribute("fleet-column-backlog", "data-w")).toBe("230")
-            expect(await host.attribute("fleet-panel", "data-pad")).toBe("8")
+            expect(await host.attribute("fleet-column-backlog", "data-w")).toBe("336")
+            expect(await host.attribute("fleet-panel", "data-pad")).toBe("12")
             const backlogBox = await host.rect("fleet-column-backlog")
             const readyBox = await host.rect("fleet-column-ready")
             expect(Math.abs(backlogBox.y - readyBox.y)).toBeLessThan(2)
@@ -486,7 +486,7 @@ describe(
             await host.waitForKey("host-dialog-board")
             expect(await host.exists("host-panel")).toBe(false)
             expect(await host.text("host-toast")).toBe("Fleet board opens as a popup.")
-            expect(await host.attribute("fleet-column-backlog", "data-w")).toBe("230")
+            expect(await host.attribute("fleet-column-backlog", "data-w")).toBe("full")
         })
 
         it("returns from the popup to the side panel from the toolbar", async () => {

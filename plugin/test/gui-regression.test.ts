@@ -29,15 +29,35 @@ const modelModule = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-m
 const viewModule = loadPsychoscript<BoardViewModule>(psychoscriptPath("view.js"))
 const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
 
-type LayoutMode = { columnWidth: number; gap: number; width: number }
+type LayoutMode = { columnWidth: number | string; gap: number; width: number; visibleColumns: number }
 type RegressionModel = {
     layout: LayoutMode
     version: string
     detail: { riskColor: string; statusColor?: string } | null
 }
+type MockupDesignTokens = {
+    palette: {
+        dark: Record<string, string>
+        light: Record<string, string>
+    }
+    typography: {
+        body: { size: number; lineHeight: number }
+        header: { size: number; weight: number }
+        detailTitle: { size: number; weight: number }
+        columnTitle: { size: number; weight: number }
+        cardTitle: { size: number; weight: number }
+        meta: { size: number }
+        sectionTitle: { size: number; weight: number }
+    }
+    spacing: Record<string, number>
+    radius: Record<string, number>
+    border: { hairline: number }
+    column: { minWidth: number; gap: number; pad: number; compactPad: number }
+}
 type RegressionModelModule = BoardModelModule & {
     boardModel(state: BoardState, signalVersion: number): RegressionModel
     riskColor(risk?: string): string
+    PANEL_DESIGN_TOKENS: MockupDesignTokens
     detailModel(
         detail: BoardState["detail"],
         tasks: BoardTask[],
@@ -83,28 +103,180 @@ function boardState(overrides: Partial<BoardState> = {}): BoardState {
     }
 }
 
-test("regression: board model keeps fixed-width columns for a horizontal column row", () => {
+test("regression: board model fits two whole columns at the 623px side width", () => {
     // Arrange
     const state = boardState()
-    const inputs: Array<{ width?: number; placement: "side" | "mobile" | "popup"; expectedWidth: number }> = [
-        { width: 623, placement: "side", expectedWidth: 623 },
-        { width: 360, placement: "side", expectedWidth: 360 },
-        { width: undefined, placement: "side", expectedWidth: 0 },
-        { width: 500, placement: "mobile", expectedWidth: 500 },
-        { width: 623, placement: "popup", expectedWidth: 623 },
-    ]
 
     // Act
-    const layouts = inputs.map(
-        ({ width, placement }) => regressionModel.boardModel({ ...state, width, placement }, 3).layout,
-    )
+    const projected = regressionModel.boardModel({ ...state, width: 623, placement: "side" }, 3)
 
     // Assert
-    for (let index = 0; index < inputs.length; index += 1) {
-        assert.equal(layouts[index].columnWidth, 230)
-        assert.equal(layouts[index].gap, 8)
-        assert.equal(layouts[index].width, inputs[index].expectedWidth)
+    assert.deepEqual(projected.layout, { columnWidth: 289, gap: 12, width: 623, visibleColumns: 2 })
+})
+
+test("regression: board model fits one whole column at the 360px side width", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: 360, placement: "side" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: 336, gap: 12, width: 360, visibleColumns: 1 })
+})
+
+test("regression: board model uses one full-width column when the side width is absent", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: undefined, placement: "side" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
+})
+
+test("regression: board model fits one whole column at the 500px mobile width", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: 500, placement: "mobile" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: 476, gap: 12, width: 500, visibleColumns: 1 })
+})
+
+test("regression: board model uses one full-width column when the popup width is absent", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: undefined, placement: "popup" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
+})
+
+test("mockup: board design tokens carry the dark and light palette, type scale, spacing, and radius", () => {
+    // Arrange
+    const tokens = regressionModel.PANEL_DESIGN_TOKENS
+
+    // Act
+    const contract = {
+        dark: {
+            bg: tokens.palette.dark.bg,
+            panel: tokens.palette.dark.panel,
+            raise: tokens.palette.dark.raise,
+            text: tokens.palette.dark.text,
+            textMuted: tokens.palette.dark.textMuted,
+            textWeak: tokens.palette.dark.textWeak,
+            run: tokens.palette.dark.run,
+            review: tokens.palette.dark.review,
+            danger: tokens.palette.dark.danger,
+            success: tokens.palette.dark.success,
+        },
+        light: {
+            bg: tokens.palette.light.bg,
+            panel: tokens.palette.light.panel,
+            raise: tokens.palette.light.raise,
+            text: tokens.palette.light.text,
+            textMuted: tokens.palette.light.textMuted,
+            textWeak: tokens.palette.light.textWeak,
+            run: tokens.palette.light.run,
+            review: tokens.palette.light.review,
+            danger: tokens.palette.light.danger,
+            success: tokens.palette.light.success,
+        },
+        body: tokens.typography.body,
+        header: tokens.typography.header,
+        detailTitle: tokens.typography.detailTitle,
+        cardTitle: tokens.typography.cardTitle,
+        meta: tokens.typography.meta,
+        spacing: tokens.spacing,
+        radius: tokens.radius,
+        hairline: tokens.border.hairline,
+        column: tokens.column,
     }
+
+    // Assert
+    assert.deepEqual(contract, {
+        dark: {
+            bg: "#0c0c0c",
+            panel: "#161616",
+            raise: "#1d1d1d",
+            text: "#ececec",
+            textMuted: "#a3a3a3",
+            textWeak: "#737373",
+            run: "#d6a04c",
+            review: "#829ff2",
+            danger: "#e4716c",
+            success: "#69b582",
+        },
+        light: {
+            bg: "#e9e9e9",
+            panel: "#fcfcfc",
+            raise: "#f3f3f3",
+            text: "#191919",
+            textMuted: "#575757",
+            textWeak: "#808080",
+            run: "#9a6a12",
+            review: "#3b5fc4",
+            danger: "#b8433f",
+            success: "#2f7d4a",
+        },
+        body: { size: 13, lineHeight: 1.45 },
+        header: { size: 14, weight: 600 },
+        detailTitle: { size: 17, weight: 600 },
+        cardTitle: { size: 13, weight: 500 },
+        meta: { size: 12 },
+        spacing: { xs: 6, sm: 8, md: 10, lg: 12, xl: 16 },
+        radius: { card: 8, control: 6, chip: 3 },
+        hairline: 1,
+        column: { minWidth: 272, gap: 12, pad: 16, compactPad: 12 },
+    })
+})
+
+test("mockup: board view applies the mockup type hierarchy, spacing, and card surface", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const status = {
+        paused: false,
+        counts: { ready: 1, doing: 1, review: 0, blocked: 0, done: 0 },
+        wip: { load: 0, max_load: 2, mode: "auto" },
+        needs_tick: true,
+        plugin_version: "0.1.0",
+        engine_version: "0.1.0",
+        engine_protocol: 1,
+    }
+    const model = regressionModel.boardModel({ ...boardState({ status }), width: 623, placement: "side" }, 3)
+
+    // Act
+    const node = viewModule.renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-title")?.props.size, 14)
+    assert.equal(findUiNode(node, "fleet-title")?.props.weight, 600)
+    assert.equal(findUiNode(node, "fleet-directory")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-counts")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-actions")?.props.gap, 3)
+    assert.equal(findUiNode(node, "fleet-diagnostics")?.props.gap, 8)
+    assert.equal(findUiNode(node, "fleet-load")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-tick-line")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-column-header-ready")?.props.gap, 6)
+    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.gap, 6)
+    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.pad, 6)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.gap, 6)
+    const card = findUiNode(node, "fleet-card-T-0001")
+    assert.equal(card?.props.gap, 6)
+    assert.equal(card?.props.pad, 10)
+    assert.equal(card?.props.border, "border-weak")
+    assert.equal(card?.props.radius, 8)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.size, 13)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.weight, 500)
+    assert.equal(findUiNode(node, "fleet-card-id-T-0001")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-card-top-T-0001")?.props.gap, 8)
 })
 
 test("regression: board model restores the four semantic risk tones", () => {
@@ -116,10 +288,10 @@ test("regression: board model restores the four semantic risk tones", () => {
 
     // Assert
     assert.deepEqual(colors, [
-        "var(--text-danger, #e06c75)",
-        "var(--text-link, #4da3ff)",
-        "var(--text-success, #98c379)",
-        "var(--text-weak, #888)",
+        "var(--text-danger, #e4716c)",
+        "var(--text-link, #829ff2)",
+        "var(--text-success, #69b582)",
+        "var(--text-weak, #737373)",
     ])
 })
 
@@ -132,8 +304,8 @@ test("regression: task detail model exposes semantic risk and status colors", ()
 
     // Assert
     assert.ok(projected)
-    assert.equal(projected.riskColor, "var(--text-link, #4da3ff)")
-    assert.equal(projected.statusColor, "#61afef")
+    assert.equal(projected.riskColor, "var(--text-link, #829ff2)")
+    assert.equal(projected.statusColor, "status-info")
 })
 
 test("regression: board view renders side-by-side columns in a horizontal scroller", () => {
@@ -151,12 +323,12 @@ test("regression: board view renders side-by-side columns in a horizontal scroll
     assert.ok(columns)
     assert.equal(columns.props.scrollX, true)
     assert.notEqual(columns.props.wrap, true)
-    assert.equal(columns.props.gap, 8)
+    assert.equal(columns.props.gap, 12)
     for (const id of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]) {
         const column = findUiNode(node, `fleet-column-${id}`)
         assert.ok(column, `missing column ${id}`)
-        assert.equal(column.props.w, 230)
-        assert.equal(column.props.minW, 230)
+        assert.equal(column.props.w, 289)
+        assert.equal(column.props.minW, 289)
         assert.equal(column.props.shrink, false)
     }
 })
@@ -190,7 +362,7 @@ test("regression: board row scrolls horizontally only and each column list scrol
     }
 })
 
-test("regression: board view falls back to fixed columns when layout geometry is absent", () => {
+test("regression: board view falls back to one full-width column when layout geometry is absent", () => {
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
@@ -201,8 +373,15 @@ test("regression: board view falls back to fixed columns when layout geometry is
     const node = viewModule.renderBoard(ui, fixture.view, layoutless, {} as BoardViewHandlers)
 
     // Assert
-    assert.equal(findUiNode(node, "fleet-columns")?.props.gap, 8)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
+    assert.equal(findUiNode(node, "fleet-columns")?.props.gap, 12)
+    for (const id of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]) {
+        const column = findUiNode(node, `fleet-column-${id}`)
+        assert.equal(column?.props.w, "full")
+        assert.equal(column?.props.minW, 0)
+        assert.equal(column?.props.shrink, false)
+    }
+    assert.equal(findUiNode(node, "fleet-scroll-cue")?.text, "Scroll sideways for more columns")
+    assert.equal(findUiNode(findUiNode(node, "fleet-columns"), "fleet-scroll-cue"), undefined)
 })
 
 test("regression: board rendering keeps task detail out of the board region", () => {

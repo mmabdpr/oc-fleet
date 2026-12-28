@@ -46,13 +46,23 @@ internal sealed partial class VmRunnerService(
     TextWriter output,
     TextWriter error,
     int readyAttempts = 300,
-    int channelAttempts = 60)
+    int channelAttempts = 60,
+    string installedPanelBuildStamp = "")
 {
     private const int ErrorTailCharacters = 600;
     private const string InstallDependenciesLabel = "install dependencies";
     private const int MaxLaunchAttempts = 3;
     private const int MaxRootProbeAttempts = 3;
     private const int MaxPathProbeAttempts = 3;
+    internal const string CleanupHoldFileName = ".oc-fleet-cleanup-hold";
+    internal const string HoldArmAction = "cleanup-hold-arm";
+    internal const string HoldReleaseAction = "cleanup-hold-release";
+    internal const string CleanupHoldArmed = "armed";
+    internal const string CleanupHoldReleased = "released";
+    internal const string TrustedChannelOwnerUid = "0";
+    private const int CleanupHoldPresentExitCode = 75;
+    private const int CleanupHoldStagingExitCode = 76;
+    private const int CleanupHoldChannelExitCode = 77;
 
     private static readonly string[] TransientLaunchMessages =
     [
@@ -94,6 +104,11 @@ internal sealed partial class VmRunnerService(
         "artifacts/board-prototype",
     ];
 
+    private static readonly string[] InstalledPanelArtifacts =
+    [
+        "artifacts/installed-panel",
+    ];
+
     public int Check(string root)
     {
         VmPolicy policy = policyGuard.Require(root);
@@ -124,12 +139,18 @@ internal sealed partial class VmRunnerService(
 
             GuestPaths paths = PathsFor(candidate);
             ProcessResult result = driver.Execute(new ExecCommand(
-                ["sh", "-c", AgentScripts.Verify(paths.PidPath, candidate.RunId)],
+                ["sh", "-c", VerifyStaleRunScript(paths.PidPath, candidate.RunId, AgentScripts.ChannelDirectory(candidate.RunId))],
                 "/",
                 AsRoot: true,
                 TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
                 AuditAction: RecoveryActions.AgentVerify,
                 ReadOnlyProbe: true));
+            if (TryDescribeCleanupPending(result, candidate.RunId, out var pending))
+            {
+                output.WriteLine($"ui-vm: stale run {candidate.RunId} is cleanup-pending: {pending}.");
+                continue;
+            }
+
             output.WriteLine(result.Succeeded
                 ? $"ui-vm: stale run {candidate.RunId} has no live agent; run recover to remove its guest state and clear the record when its recorded guest root is valid."
                 : $"ui-vm: stale run {candidate.RunId} may still have a live agent; run recover to verify and stop it.");
@@ -264,13 +285,15 @@ internal sealed partial class VmRunnerService(
                     runId,
                     lease,
                     error,
-                    out var runningVerdict);
+                    out var runningVerdict,
+                    out var runningClearRecord);
                 if (early is not null)
                 {
                     return early.Value;
                 }
 
                 verdict = runningVerdict;
+                clearRecord = runningClearRecord;
                 break;
             default:
                 return KeepRecord(error, $"the VM power state is {state}, so the guest for run {runId} cannot be verified");
@@ -304,9 +327,11 @@ internal sealed partial class VmRunnerService(
         string runId,
         IRunLease lease,
         TextWriter error,
-        out string verdict)
+        out string verdict,
+        out bool clearRecord)
     {
         verdict = string.Empty;
+        clearRecord = true;
         var guestRoot = RecordedGuestRoot(lease);
         if (guestRoot is null)
         {
@@ -316,12 +341,19 @@ internal sealed partial class VmRunnerService(
         }
 
         ProcessResult verify = driver.Execute(new ExecCommand(
-            ["sh", "-c", AgentScripts.Verify(paths.PidPath, runId)],
+            ["sh", "-c", VerifyStaleRunScript(paths.PidPath, runId, AgentScripts.ChannelDirectory(runId))],
             "/",
             AsRoot: true,
             TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
             AuditAction: RecoveryActions.AgentVerify,
             ReadOnlyProbe: true));
+        if (TryDescribeCleanupPending(verify, runId, out var pending))
+        {
+            verdict = $"pending: {pending}";
+            clearRecord = false;
+            return null;
+        }
+
         if (verify.Succeeded)
         {
             if (!RemoveStaleGuestState(driver, guestRoot, runId, out var cleanupFailure))
@@ -421,6 +453,85 @@ internal sealed partial class VmRunnerService(
         return true;
     }
 
+    private static string TrustedChannelFunctions(string expectedOwnerUid)
+    {
+        var owner = ShellQuote.Quote(expectedOwnerUid);
+        return "trusted_dir() { "
+            + "trusted_path=\"$1\"; "
+            + "if [ ! -e \"$trusted_path\" ] && [ ! -L \"$trusted_path\" ]; then echo \"the cleanup channel directory is missing: $trusted_path\" >&2; return 1; fi; "
+            + "trusted_listing=\"$(ls -ldn \"$trusted_path\" 2>/dev/null)\" || { echo \"cannot inspect the cleanup channel directory: $trusted_path\" >&2; return 1; }; "
+            + "set -f; set -- $trusted_listing; set +f; "
+            + "trusted_mode=\"${1-}\"; trusted_user=\"${3-}\"; "
+            + "case \"$trusted_mode\" in d*) ;; *) echo \"the cleanup channel directory is not a real directory: $trusted_path\" >&2; return 1;; esac; "
+            + "case \"$trusted_mode\" in d????w*|d???????w*) echo \"the cleanup channel directory is guest-writable: $trusted_path\" >&2; return 1;; esac; "
+            + $"if [ \"$trusted_user\" != {owner} ]; then echo \"the cleanup channel directory is not owned by the expected user: $trusted_path\" >&2; return 1; fi; "
+            + "return 0; }; "
+            + "trusted_channel() { "
+            + "trusted_channel_path=\"$1\"; "
+            + "trusted_dir \"$trusted_channel_path\" || return 1; "
+            + "trusted_parent=\"${trusted_channel_path%/*}\"; "
+            + "if [ -z \"$trusted_parent\" ]; then trusted_parent=/; fi; "
+            + "if [ \"$trusted_parent\" != \"$trusted_channel_path\" ]; then trusted_dir \"$trusted_parent\" || return 1; fi; "
+            + "return 0; }; ";
+    }
+
+    internal static string ArmCleanupHoldScript(
+        string channelDirectory,
+        string runId,
+        string expectedOwnerUid = TrustedChannelOwnerUid)
+    {
+        var channel = ShellQuote.Quote(channelDirectory);
+        var hold = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}");
+        var staging = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}.tmp");
+        var expected = ShellQuote.Quote(runId);
+        return "set -eu; "
+            + TrustedChannelFunctions(expectedOwnerUid)
+            + $"trusted_channel {channel} || exit 1; "
+            + $"rm -f {staging}; "
+            + $"printf '%s\\n' {expected} > {staging}; "
+            + $"mv -f {staging} {hold}; "
+            + $"content=\"$(cat {hold})\" || {{ echo \"cannot read the installed-panel cleanup hold\" >&2; exit 1; }}; "
+            + $"test \"$content\" = {expected} || {{ echo \"the installed-panel cleanup hold does not match the run\" >&2; exit 1; }}; "
+            + $"printf '%s\\n' {CleanupHoldArmed}";
+    }
+
+    internal static string ReleaseCleanupHoldScript(
+        string channelDirectory,
+        string expectedOwnerUid = TrustedChannelOwnerUid)
+    {
+        var channel = ShellQuote.Quote(channelDirectory);
+        var hold = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}");
+        var staging = ShellQuote.Quote($"{channelDirectory}/{CleanupHoldFileName}.tmp");
+        return "set -eu; "
+            + TrustedChannelFunctions(expectedOwnerUid)
+            + $"trusted_channel {channel} || exit 1; "
+            + $"rm -f {hold} {staging}; "
+            + $"if [ -e {hold} ] || [ -L {hold} ] || [ -e {staging} ] || [ -L {staging} ]; then echo \"cannot remove the installed-panel cleanup hold\" >&2; exit 1; fi; "
+            + $"printf '%s\\n' {CleanupHoldReleased}";
+    }
+
+    internal static string VerifyStaleRunScript(
+        string pidPath,
+        string runId,
+        string channelDirectory,
+        string expectedOwnerUid = TrustedChannelOwnerUid)
+    {
+        var channel = ShellQuote.Quote(channelDirectory);
+        var channelExit = CleanupHoldChannelExitCode.ToString(CultureInfo.InvariantCulture);
+        return TrustedChannelFunctions(expectedOwnerUid)
+            + $"if ! trusted_channel {channel}; then exit {channelExit}; fi; "
+            + "trusted_entries=\"$(ls -A " + channel + " 2>/dev/null)\" || { echo \"cannot inspect the cleanup channel directory entries\" >&2; exit " + channelExit + "; }; "
+            + "case \"\n$trusted_entries\n\" in *\"\n" + CleanupHoldFileName + "\n\"*) "
+            + "echo \"an installed-panel cleanup hold marker is present for this run\" >&2; exit "
+            + CleanupHoldPresentExitCode.ToString(CultureInfo.InvariantCulture)
+            + "; esac; "
+            + "case \"\n$trusted_entries\n\" in *\"\n" + CleanupHoldFileName + ".tmp\n\"*) "
+            + "echo \"an installed-panel cleanup hold staging file is present for this run\" >&2; exit "
+            + CleanupHoldStagingExitCode.ToString(CultureInfo.InvariantCulture)
+            + "; esac; "
+            + AgentScripts.Verify(pidPath, runId);
+    }
+
     private static string NormalizeGuestRoot(string guestRoot)
     {
         var normalized = (guestRoot.Length == 0 ? AgentScripts.DefaultGuestRoot : guestRoot).TrimEnd('/');
@@ -447,6 +558,49 @@ internal sealed partial class VmRunnerService(
             AgentScripts.SocketPath(candidate.RunId),
             AgentScripts.ReadyPath(candidate.RunId),
             AgentScripts.RunPidPath(candidate.RunId));
+
+    private static bool TryDescribeCleanupPending(ProcessResult verify, string runId, out string pending)
+    {
+        pending = string.Empty;
+        if (verify.TimedOut)
+        {
+            return false;
+        }
+
+        switch (verify.ExitCode)
+        {
+            case CleanupHoldPresentExitCode:
+                pending = $"{runId} has an installed-panel cleanup hold marker in its trusted channel directory";
+                return true;
+            case CleanupHoldStagingExitCode:
+                pending = $"{runId} has an installed-panel cleanup hold staging file in its trusted channel directory";
+                return true;
+            case CleanupHoldChannelExitCode:
+                pending = $"the cleanup channel directory for run {runId} is missing, untrusted, or could not be inspected";
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool ShouldRetainGuestState(VmRunRequest request, SuiteExecutionState suiteState) =>
+        request.Suite == "installed-panel" && suiteState.Dispatched && !suiteState.TeardownVerified;
+
+    private static bool ArmInstalledPanelHold(
+        IVmDriver driver,
+        VmRunRequest request,
+        string runId,
+        List<string> logLines)
+    {
+        if (request.Suite != "installed-panel")
+        {
+            return false;
+        }
+
+        ArmCleanupHold(driver, runId);
+        logLines.Add("cleanup_hold=armed");
+        return true;
+    }
 
     private sealed record GuestPaths(string SocketPath, string ReadyPath, string PidPath);
 
@@ -481,6 +635,17 @@ internal sealed partial class VmRunnerService(
         var workspace = Path.GetFullPath(request.Workspace);
         var repo = $"{guestRoot}/{runId}/repo";
         Dictionary<string, string> guestEnvironment = GuestEnvironment(runId);
+        if (request.Suite == "installed-panel")
+        {
+            // The guest's /tmp is a small quota-limited tmpfs shared with other runs; keep the
+            // .NET build and harness scratch on the guest root filesystem instead.
+            guestEnvironment["TMPDIR"] = "/var/tmp";
+            guestEnvironment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+            guestEnvironment["DOTNET_NOLOGO"] = "1";
+            guestEnvironment["MSBUILDDISABLENODEREUSE"] = "1";
+            guestEnvironment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+        }
+
         var commandsDirectory = Path.Combine(runDirectory, "commands");
         Directory.CreateDirectory(commandsDirectory);
 
@@ -494,6 +659,8 @@ internal sealed partial class VmRunnerService(
         var guestTouched = false;
         var agentLaunched = false;
         var launchOutcomeKnown = false;
+        var holdArmed = false;
+        var suiteState = new SuiteExecutionState();
         var logLines = new List<string>
         {
             $"run_id={runId}",
@@ -549,7 +716,23 @@ internal sealed partial class VmRunnerService(
                 () => agentLaunched = true,
                 () => launchOutcomeKnown = true,
                 logLines);
-            primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
+            if (request.Suite == "installed-panel")
+            {
+                // The trusted hold must guard cleanup from the moment arming is attempted, so a
+                // failed or uncertain arming is treated as an unverified installed-panel dispatch.
+                suiteState.Dispatched = true;
+            }
+
+            holdArmed = ArmInstalledPanelHold(driver, request, runId, logLines);
+
+            primaryError = RunSuites(
+                driver,
+                request,
+                repo,
+                guestEnvironment,
+                commandsDirectory,
+                logLines,
+                suiteState);
             if (primaryError is null && request.UpdateBaselines)
             {
                 driver.CopyOut($"{repo}/{BaselinesRelativePath}", Path.Combine(workspace, BaselinesRelativePath), workspace);
@@ -568,6 +751,7 @@ internal sealed partial class VmRunnerService(
         }
         finally
         {
+            var retainGuestState = ShouldRetainGuestState(request, suiteState);
             FinishRun(
                 driver,
                 policy,
@@ -584,6 +768,8 @@ internal sealed partial class VmRunnerService(
                 agentLaunched,
                 launchOutcomeKnown,
                 startDispatched,
+                holdArmed,
+                retainGuestState,
                 ref ownCleared,
                 ref collectError,
                 ref teardownError,
@@ -659,6 +845,8 @@ internal sealed partial class VmRunnerService(
         bool agentLaunched,
         bool launchOutcomeKnown,
         bool startDispatched,
+        bool holdArmed,
+        bool retainGuestState,
         ref bool ownCleared,
         ref string? collectError,
         ref string? teardownError,
@@ -690,6 +878,8 @@ internal sealed partial class VmRunnerService(
                 agentLaunched,
                 launchOutcomeKnown,
                 startDispatched,
+                holdArmed,
+                retainGuestState,
                 ref ownCleared,
                 ref teardownError,
                 logLines);
@@ -738,6 +928,8 @@ internal sealed partial class VmRunnerService(
         bool agentLaunched,
         bool launchOutcomeKnown,
         bool startDispatched,
+        bool holdArmed,
+        bool retainGuestState,
         ref bool ownCleared,
         ref string? teardownError,
         List<string> logLines)
@@ -753,8 +945,11 @@ internal sealed partial class VmRunnerService(
                 guestTouched,
                 agentLaunched,
                 launchOutcomeKnown,
+                holdArmed,
+                retainGuestState,
                 ref ownCleared,
-                ref teardownError);
+                ref teardownError,
+                logLines);
         }
         finally
         {
@@ -780,8 +975,11 @@ internal sealed partial class VmRunnerService(
         bool guestTouched,
         bool agentLaunched,
         bool launchOutcomeKnown,
+        bool holdArmed,
+        bool retainGuestState,
         ref bool ownCleared,
-        ref string? teardownError)
+        ref string? teardownError,
+        List<string> logLines)
     {
         try
         {
@@ -792,8 +990,20 @@ internal sealed partial class VmRunnerService(
                 StopChannelAgent(driver, runId, launchOutcomeKnown);
             }
 
+            if (retainGuestState)
+            {
+                logLines.Add("cleanup=retained_unverified_teardown");
+                throw new DriverUnavailableException(
+                    "installed-panel teardown was not verified; the guest run directory and ownership record are retained");
+            }
+
             if (verified && guestTouched)
             {
+                if (holdArmed)
+                {
+                    ReleaseCleanupHold(driver, runId, logLines);
+                }
+
                 RemoveOwnGuestState(driver, guestRoot, runId);
             }
 
@@ -839,6 +1049,10 @@ internal sealed partial class VmRunnerService(
             {
                 logLines.Add("cleanup=stop_skipped_other_active_run");
             }
+            else if (HasUnresolvedRunRecords(runLock, policy.SelectedId, runId))
+            {
+                logLines.Add("cleanup=stop_skipped_pending_cleanup");
+            }
             else
             {
                 logLines.Add("cleanup=stop");
@@ -854,6 +1068,9 @@ internal sealed partial class VmRunnerService(
             teardownError = exception.Message;
         }
     }
+
+    private static bool HasUnresolvedRunRecords(IRunLock runLock, string vmId, string runId) =>
+        runLock.Inspect(vmId).Any(candidate => !string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
 
     /// <summary>
     /// Runs one power command. When it fails before being dispatched, the state is re-read once: a VM
@@ -1005,6 +1222,43 @@ internal sealed partial class VmRunnerService(
             throw new DriverUnavailableException(
                 $"cannot remove the guest run state: exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}");
         }
+    }
+
+    private static void ArmCleanupHold(IVmDriver driver, string runId)
+    {
+        ProcessResult result = driver.Execute(new ExecCommand(
+            ["sh", "-c", ArmCleanupHoldScript(AgentScripts.ChannelDirectory(runId), runId)],
+            "/",
+            AsRoot: true,
+            AuditAction: HoldArmAction,
+            RetryTransient: true));
+        if (result.TimedOut || result.ExitCode != 0 || result.StdOut.Trim() != CleanupHoldArmed)
+        {
+            throw new DriverUnavailableException(
+                $"cannot arm the installed-panel guest cleanup hold: exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}"
+                + (result.TimedOut ? " (timed out)" : string.Empty));
+        }
+    }
+
+    private static void ReleaseCleanupHold(
+        IVmDriver driver,
+        string runId,
+        List<string> logLines)
+    {
+        ProcessResult result = driver.Execute(new ExecCommand(
+            ["sh", "-c", ReleaseCleanupHoldScript(AgentScripts.ChannelDirectory(runId))],
+            "/",
+            AsRoot: true,
+            AuditAction: HoldReleaseAction,
+            RetryTransient: true));
+        if (result.TimedOut || result.ExitCode != 0 || result.StdOut.Trim() != CleanupHoldReleased)
+        {
+            throw new DriverUnavailableException(
+                $"cannot release the installed-panel guest cleanup hold: exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}"
+                + (result.TimedOut ? " (timed out)" : string.Empty));
+        }
+
+        logLines.Add("cleanup_hold=released");
     }
 
     private static void StopChannelAgent(IVmDriver driver, string runId, bool launchOutcomeKnown)
@@ -1299,21 +1553,32 @@ internal sealed partial class VmRunnerService(
         return singleLine.Length <= ErrorTailCharacters ? singleLine : "..." + singleLine[^ErrorTailCharacters..];
     }
 
-    private static string? RunSuites(
+    private string? RunSuites(
         IVmDriver driver,
         VmRunRequest request,
         string repo,
         IReadOnlyDictionary<string, string> environment,
         string commandsDirectory,
-        List<string> logLines)
+        List<string> logLines,
+        SuiteExecutionState suiteState)
     {
         var steps = new List<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)>();
         AddSuiteSteps(request, steps);
+        var installedPanel = request.Suite == "installed-panel";
         var index = 0;
         foreach ((string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment) step in steps)
         {
             index++;
-            var failure = RunSuiteStep(driver, repo, environment, commandsDirectory, step, index, logLines);
+            var failure = RunSuiteStep(
+                driver,
+                repo,
+                environment,
+                commandsDirectory,
+                step,
+                index,
+                logLines,
+                installedPanel,
+                suiteState);
             if (failure is not null)
             {
                 return failure;
@@ -1323,11 +1588,11 @@ internal sealed partial class VmRunnerService(
         return null;
     }
 
-    private static void AddSuiteSteps(
+    private void AddSuiteSteps(
         VmRunRequest request,
         List<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)> steps)
     {
-        if (!request.SkipSetup && request.Suite != "board")
+        if (!request.SkipSetup && request.Suite is not ("board" or "installed-panel"))
         {
             steps.Add((InstallDependenciesLabel, "plugin", ["npm", "ci"], null));
         }
@@ -1353,7 +1618,9 @@ internal sealed partial class VmRunnerService(
         string commandsDirectory,
         (string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment) step,
         int index,
-        List<string> logLines)
+        List<string> logLines,
+        bool installedPanel,
+        SuiteExecutionState suiteState)
     {
         var stepEnvironment = new Dictionary<string, string>(environment, StringComparer.Ordinal);
         if (step.ExtraEnvironment is not null)
@@ -1367,6 +1634,11 @@ internal sealed partial class VmRunnerService(
         var workingDirectory = step.RelativeDirectory == "."
             ? repo
             : $"{repo}/{step.RelativeDirectory}";
+        if (installedPanel)
+        {
+            suiteState.Dispatched = true;
+        }
+
         // Only dependency installation is idempotent enough to retry on a transient
         // guest-exec failure; suite commands can have side effects and stay fail-closed.
         ProcessResult result = driver.Execute(new ExecCommand(
@@ -1374,6 +1646,11 @@ internal sealed partial class VmRunnerService(
             workingDirectory,
             stepEnvironment,
             RetryTransient: step.Label == InstallDependenciesLabel));
+        if (installedPanel)
+        {
+            suiteState.TeardownVerified = HasVerifiedTeardownReceipt(result);
+        }
+
         WriteCommandEvidence(commandsDirectory, index, step.Label, result);
         logLines.Add($"command={step.Label} exit={result.ExitCode} timed_out={result.TimedOut}");
         if (result.ExitCode != 0 || result.TimedOut)
@@ -1386,7 +1663,30 @@ internal sealed partial class VmRunnerService(
         return null;
     }
 
-    private static IReadOnlyList<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)> Suites(
+    internal static bool HasVerifiedTeardownReceipt(ProcessResult result)
+    {
+        if (result.TimedOut)
+        {
+            return false;
+        }
+
+        var receipts = result.StdOut.Split('\n')
+            .Select(line => line.Trim())
+            .Where(line => line.Contains("installed-panel:", StringComparison.Ordinal)
+                && line.Contains("teardown", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        return receipts.Count == 1
+            && string.Equals(receipts[0], InstalledPanelCheck.TeardownReceipt, StringComparison.Ordinal);
+    }
+
+    private sealed class SuiteExecutionState
+    {
+        public bool Dispatched { get; set; }
+
+        public bool TeardownVerified { get; set; }
+    }
+
+    private IReadOnlyList<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)> Suites(
         string suite)
     {
         return suite switch
@@ -1405,6 +1705,12 @@ internal sealed partial class VmRunnerService(
                     ["BOARD_PROTOTYPE_ARTIFACTS"] = "artifacts/board-prototype/publish",
                 }),
                 ("package-smoke", ".", ["bash", "apps/board-prototype/scripts/package.sh", "--rids", "host", "--smoke", "--output-dir", "artifacts/board-prototype/package"], null),
+            ],
+            "installed-panel" => [
+                ("installed-panel", ".", ["dotnet", "run", "--project", "src/OcFleet.VmRunner/OcFleet.VmRunner.csproj", "-c", "Release", "--", "installed-panel", "run", "--evidence-dir", "artifacts/installed-panel"], new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["OC_FLEET_BUILD_STAMP"] = installedPanelBuildStamp,
+                }),
             ],
             _ => throw new PolicyDeniedException($"unsupported VM suite '{suite}'"),
         };
@@ -1427,9 +1733,12 @@ internal sealed partial class VmRunnerService(
         string suite,
         List<string> logLines)
     {
-        IEnumerable<string> paths = suite == "board"
-            ? PluginArtifacts.Concat(BoardArtifacts)
-            : PluginArtifacts;
+        IEnumerable<string> paths = suite switch
+        {
+            "board" => PluginArtifacts.Concat(BoardArtifacts),
+            "installed-panel" => PluginArtifacts.Concat(InstalledPanelArtifacts),
+            _ => PluginArtifacts,
+        };
         foreach (var relative in paths)
         {
             var guestPath = $"{repo}/{relative}";

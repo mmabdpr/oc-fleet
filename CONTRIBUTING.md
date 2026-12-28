@@ -291,12 +291,13 @@ for the exact commands and the negative proof.
 
 Bug fixes should include a regression test when the failure is reproducible.
 
-## Architecture declarations: CQRS and boundaries
+## Architecture declarations: CQRS, boundaries, and active entries
 
 Changes that touch state or an external boundary state the architecture in the
 pull request under **Risk**. The canonical guidance is
-[`docs/CQRS.md`](docs/CQRS.md) and
-[`docs/BOUNDARY-PLAYBOOK.md`](docs/BOUNDARY-PLAYBOOK.md).
+[`docs/CQRS.md`](docs/CQRS.md),
+[`docs/BOUNDARY-PLAYBOOK.md`](docs/BOUNDARY-PLAYBOOK.md), and
+[`docs/ACTIVE-ENTRY-PLAYBOOK.md`](docs/ACTIVE-ENTRY-PLAYBOOK.md).
 
 - `CQRS:` applies when a change adds or modifies command or query handlers,
   read or write ports, or persistence. Name the read path and the write path,
@@ -306,8 +307,17 @@ pull request under **Risk**. The canonical guidance is
   boundary or a layer dependency. Name the boundary owner, the dependency
   direction, and how it is verified (for example the narrow owned port, its
   adapter, and the contract or guardrail test).
-- Both are risk-based. For a docs-only or otherwise local change, write
-  `CQRS: not applicable` and `Boundary: not applicable`, or omit them.
+- `Active-entry:` applies when a change touches runtime, user-facing, or
+  externally loaded behavior. Name the shipped entrypoint or artifact the host
+  or user loads and the exact proof command that exercises it; test that
+  shipped surface rather than an unexported or parallel dead implementation.
+  Submit evidence must include the exact proof command, which the gate runs in
+  the task worktree; Finish and delivery revalidate and rerun it. A docs-only or
+  otherwise non-runtime change records `Active-entry: not applicable — <reason>`.
+- All three are risk-based. For a docs-only or otherwise local change, write
+  `CQRS: not applicable`, `Boundary: not applicable`, and
+  `Active-entry: not applicable — <reason>`, or omit them when the gate does not
+  apply.
 
 ## CI and security automation
 

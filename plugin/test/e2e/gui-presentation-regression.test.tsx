@@ -2,9 +2,10 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { createBoardDataPort, type BoardDataPort } from "./harness/board-data.ts"
+import { createBoardDataPort, createRichDetailPort, type BoardDataPort } from "./harness/board-data.ts"
 import { desktopGuiTimeouts, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
+import { analyzeGuiLayout, GUI_GEOMETRY_EXPRESSION, type VisualGeometry } from "./harness/visual-layout.ts"
 
 const timeouts = desktopGuiTimeouts(30000)
 
@@ -42,8 +43,18 @@ type ColumnProbe = {
     scrollTop: number
     documentScrollHeight: number
     windowInnerHeight: number
+    rowScrollLeft: number
     columns: Array<{ key: string; x: number; y: number; width: number; height: number }>
+    scrollCue: {
+        text: string
+        insideScroller: boolean
+        width: number
+        height: number
+        top: number
+        bottom: number
+    } | null
     geometry: ShortWindowGeometry
+    layout: VisualGeometry
 }
 
 type ShortWindowGeometry = {
@@ -165,6 +176,8 @@ const COLUMN_LAYOUT_PROBE = `(() => {
       const rect = el.getBoundingClientRect()
       return { key: el.dataset.key, x: rect.x, y: rect.y, width: rect.width, height: rect.height }
     })
+  const cue = document.querySelector('[data-key="fleet-scroll-cue"]')
+  const cueRect = cue ? cue.getBoundingClientRect() : null
   return {
     overflowX: style.overflowX,
     flexWrap: style.flexWrap,
@@ -176,8 +189,18 @@ const COLUMN_LAYOUT_PROBE = `(() => {
     scrollTop: row.scrollTop,
     documentScrollHeight: document.documentElement.scrollHeight,
     windowInnerHeight: window.innerHeight,
+    rowScrollLeft: row.scrollLeft,
     columns,
-    geometry
+    scrollCue: cue && cueRect ? {
+      text: (cue.textContent || "").trim(),
+      insideScroller: row.contains(cue),
+      width: cueRect.width,
+      height: cueRect.height,
+      top: cueRect.top,
+      bottom: cueRect.bottom
+    } : null,
+    geometry,
+    layout: ${GUI_GEOMETRY_EXPRESSION}
   }
 })()`
 
@@ -191,6 +214,38 @@ async function openPanel(host: DesktopGuiHost, url: string): Promise<void> {
     await host.waitForKey("fleet-title")
     await host.waitForKey("fleet-card-T-0101")
 }
+
+function initialLaneBounds(probe: ColumnProbe): {
+    left: number
+    right: number
+    visible: ColumnProbe["columns"]
+    partial: ColumnProbe["columns"]
+    offscreen: ColumnProbe["columns"]
+} {
+    const row = probe.layout.elements.find((element) => element.key === "fleet-columns")
+    if (!row) throw new Error("fleet-columns geometry is missing")
+    const left = row.rect.x
+    const right = left + (row.clientWidth > 0 ? row.clientWidth : row.rect.width)
+    const visible = probe.columns.filter((column) => column.x < right - 1)
+    const partial = visible.filter((column) => column.x < left - 1 || column.x + column.width > right + 1)
+    const offscreen = probe.columns.filter((column) => column.x >= right - 1)
+    return { left, right, visible, partial, offscreen }
+}
+
+const REACH_FINAL_LANE = `(() => {
+  const row = document.querySelector('[data-key="fleet-columns"]')
+  const box = row.getBoundingClientRect()
+  row.scrollLeft = row.scrollWidth
+  const cancelled = document.querySelector('[data-key="fleet-column-cancelled"]').getBoundingClientRect()
+  return {
+    scrollLeft: row.scrollLeft,
+    maxScroll: row.scrollWidth - row.clientWidth,
+    boxLeft: box.x,
+    boxRight: box.x + row.clientWidth,
+    cancelledLeft: cancelled.x,
+    cancelledRight: cancelled.right
+  }
+})()`
 
 const LONG_DONE_CARDS = 30
 
@@ -217,6 +272,7 @@ describe(
     "OpenCode Desktop Fleet GUI presentation regressions",
     () => {
         let populatedServer: PluginHostServer
+        let richDetailServer: PluginHostServer
         let blockedServer: PluginHostServer
         let longColumnServer: PluginHostServer
         let host: DesktopGuiHost
@@ -224,6 +280,7 @@ describe(
 
         beforeAll(async () => {
             populatedServer = await startPluginHostServer()
+            richDetailServer = await startPluginHostServer({ boardPort: createRichDetailPort() })
             blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
             longColumnServer = await startPluginHostServer({ boardPort: createLongDoneColumnPort() })
             host = await launchChromeGuiHost({ timeoutMs: timeouts.launchTimeoutMs })
@@ -238,6 +295,7 @@ describe(
             if (host) await host.close()
             if (shortHost) await shortHost.close()
             if (populatedServer) await populatedServer.close()
+            if (richDetailServer) await richDetailServer.close()
             if (blockedServer) await blockedServer.close()
             if (longColumnServer) await longColumnServer.close()
         })
@@ -261,11 +319,184 @@ describe(
             const baselineY = probe.columns[0].y
             for (const column of probe.columns) {
                 expect(Math.abs(column.y - baselineY)).toBeLessThan(2)
-                expect(Math.round(column.width)).toBe(230)
+                expect(Math.round(column.width)).toBe(289)
             }
             for (let index = 1; index < probe.columns.length; index += 1) {
                 expect(probe.columns[index].x).toBeGreaterThan(probe.columns[index - 1].x)
             }
+            expect(probe.rowScrollLeft).toBe(0)
+            const lanes = initialLaneBounds(probe)
+            expect(lanes.partial).toEqual([])
+            expect(lanes.visible).toHaveLength(2)
+            for (const column of lanes.visible) {
+                expect(column.x).toBeGreaterThanOrEqual(lanes.left - 1)
+                expect(column.x + column.width).toBeLessThanOrEqual(lanes.right + 1)
+            }
+            expect(lanes.offscreen.length).toBeGreaterThan(0)
+            expect(analyzeGuiLayout(probe.layout)).toEqual([])
+        })
+
+        it("applies the mockup type scale, spacing, card surface, and toolbar hierarchy in the rendered panel", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+
+            // Act
+            const probe = await host.evaluate<{
+                title: { size: string; weight: string }
+                directory: { size: string }
+                counts: { size: string }
+                actions: { gap: string; keys: string[]; labels: string[] }
+                diagnostics: { count: number; gap: string; sizes: string[]; insideColumns: boolean }
+                columns: { gap: string; headerGap: string }
+                list: { gap: string; padding: string }
+                column: { gap: string }
+                card: { gap: string; padding: string; radius: string; borderWidth: string; borderStyle: string }
+                cardTitle: { size: string; weight: string }
+                cardId: { size: string }
+                cardTop: { gap: string }
+            }>(
+                `(() => {
+                  const byKey = (key) => document.querySelector('[data-key="' + key + '"]')
+                  const style = (el) => (el ? getComputedStyle(el) : null)
+                  const font = (el) => ({ size: style(el)?.fontSize || "", weight: style(el)?.fontWeight || "" })
+                  const actions = byKey("fleet-actions")
+                  const buttons = actions ? Array.from(actions.querySelectorAll("button")) : []
+                  const diagnostics = byKey("fleet-diagnostics")
+                  const diagnosticsTexts = diagnostics ? Array.from(diagnostics.querySelectorAll('[data-role="text"]')) : []
+                  const card = byKey("fleet-card-T-0101")
+                  const cardStyle = style(card)
+                  const cardTitle = byKey("fleet-card-title-T-0101")
+                  const directChildren = diagnostics ? Array.from(diagnostics.children).map((el) => el.dataset.key || el.tagName) : []
+                  return {
+                    title: font(byKey("fleet-title")),
+                    directory: font(byKey("fleet-directory")),
+                    counts: font(byKey("fleet-counts")),
+                    actions: {
+                      gap: style(actions)?.gap || "",
+                      keys: buttons.map((el) => el.dataset.key || ""),
+                      labels: buttons.map((el) => (el.textContent || "").trim()),
+                    },
+                    diagnostics: {
+                      count: directChildren.length > 0 ? 1 : 0,
+                      gap: style(diagnostics)?.gap || "",
+                      sizes: diagnosticsTexts.map((el) => style(el)?.fontSize || ""),
+                      insideColumns: Boolean(byKey("fleet-columns")?.contains(diagnostics)),
+                    },
+                    columns: {
+                      gap: style(byKey("fleet-columns"))?.gap || "",
+                      headerGap: style(byKey("fleet-column-header-ready"))?.gap || "",
+                    },
+                    list: {
+                      gap: style(byKey("fleet-column-cards-ready"))?.gap || "",
+                      padding: style(byKey("fleet-column-cards-ready"))?.padding || "",
+                    },
+                    column: { gap: style(byKey("fleet-column-ready"))?.gap || "" },
+                    card: {
+                      gap: cardStyle?.gap || "",
+                      padding: cardStyle?.padding || "",
+                      radius: cardStyle?.borderRadius || "",
+                      borderWidth: cardStyle?.borderTopWidth || "",
+                      borderStyle: cardStyle?.borderTopStyle || "",
+                    },
+                    cardTitle: font(cardTitle),
+                    cardId: font(byKey("fleet-card-id-T-0101")),
+                    cardTop: { gap: style(byKey("fleet-card-top-T-0101"))?.gap || "" },
+                  }
+                })()`,
+            )
+
+            // Assert
+            expect(probe.title).toEqual({ size: "14px", weight: "600" })
+            expect(probe.directory.size).toBe("12px")
+            expect(probe.counts.size).toBe("12px")
+            expect(probe.actions.gap).toBe("3px")
+            expect(probe.actions.keys).toEqual([
+                "fleet-refresh",
+                "fleet-switch-view",
+                "fleet-run",
+                "fleet-pause",
+                "fleet-restart-loop",
+                "fleet-add",
+                "fleet-fleet-actions",
+                "fleet-search",
+            ])
+            expect(probe.actions.labels).toContain("Run tick")
+            expect(probe.actions.labels).toContain("Add task")
+            expect(probe.diagnostics.count).toBe(1)
+            expect(probe.diagnostics.gap).toBe("8px")
+            expect(probe.diagnostics.sizes.length).toBeGreaterThan(0)
+            expect(new Set(probe.diagnostics.sizes)).toEqual(new Set(["12px"]))
+            expect(probe.diagnostics.insideColumns).toBe(false)
+            expect(probe.columns.gap).toBe("12px")
+            expect(probe.columns.headerGap).toBe("6px")
+            expect(probe.list).toEqual({ gap: "6px", padding: "6px" })
+            expect(probe.column.gap).toBe("6px")
+            expect(probe.card).toEqual({
+                gap: "6px",
+                padding: "10px",
+                radius: "8px",
+                borderWidth: "1px",
+                borderStyle: "solid",
+            })
+            expect(probe.cardTitle).toEqual({ size: "13px", weight: "500" })
+            expect(probe.cardId.size).toBe("12px")
+            expect(probe.cardTop.gap).toBe("8px")
+        })
+
+        it("applies the mockup detail title, metadata, and section hierarchy in the task dialog", async () => {
+            // Arrange
+            await openPanel(host, `${richDetailServer.url}/?mode=side`)
+            await host.clickKey("fleet-card-T-0102")
+            await host.waitForKey("fleet-detail-title", 4000)
+
+            // Act
+            const probe = await host.evaluate<{
+                title: { size: string; weight: string }
+                status: { size: string }
+                statusBox: { radius: string; borderWidth: string }
+                metaLabel: { size: string; color: string }
+                sectionHeading: { size: string; weight: string; color: string }
+                description: { size: string }
+                dialogGap: string
+                bodyGap: string
+            }>(
+                `(() => {
+                  const byKey = (key) => document.querySelector('[data-key="' + key + '"]')
+                  const style = (el) => (el ? getComputedStyle(el) : null)
+                  const font = (el) => ({
+                    size: style(el)?.fontSize || "",
+                    weight: style(el)?.fontWeight || "",
+                    color: style(el)?.color || "",
+                  })
+                  return {
+                    title: font(byKey("fleet-detail-title")),
+                    status: font(byKey("fleet-detail-status")),
+                    statusBox: {
+                      radius: style(byKey("fleet-detail-chip-box-status"))?.borderRadius || "",
+                      borderWidth: style(byKey("fleet-detail-chip-box-status"))?.borderTopWidth || "",
+                    },
+                    metaLabel: font(byKey("fleet-detail-meta-label-0")),
+                    sectionHeading: font(byKey("fleet-detail-section-description")),
+                    description: font(byKey("fleet-detail-line-description-0")),
+                    dialogGap: style(byKey("fleet-detail"))?.gap || "",
+                    bodyGap: style(byKey("fleet-detail-body"))?.gap || "",
+                  }
+                })()`,
+            )
+
+            // Assert
+            expect(probe.title).toEqual({ size: "17px", weight: "600", color: "rgb(230, 230, 230)" })
+            expect(probe.status.size).toBe("12px")
+            expect(probe.statusBox).toEqual({ radius: "6px", borderWidth: "1px" })
+            expect(probe.metaLabel).toEqual({ size: "12px", weight: "400", color: "rgb(154, 160, 166)" })
+            expect(probe.sectionHeading).toEqual({
+                size: "12px",
+                weight: "500",
+                color: "rgb(154, 160, 166)",
+            })
+            expect(probe.description.size).toBe("13px")
+            expect(probe.dialogGap).toBe("12px")
+            expect(probe.bodyGap).toBe("12px")
         })
 
         for (const mode of ["side", "popup"] as const) {
@@ -287,12 +518,59 @@ describe(
                 expect(probe.scrollHeight, diagnostic).toBeLessThanOrEqual(probe.clientHeight)
                 expect(probe.scrollTop, diagnostic).toBe(0)
                 expect(probe.columns, diagnostic).toHaveLength(7)
-                for (const column of probe.columns) expect(column.height, diagnostic).toBeGreaterThan(0)
+                for (const column of probe.columns) {
+                    expect(column.height, diagnostic).toBeGreaterThan(0)
+                    if (mode === "side") {
+                        expect(Math.round(column.width), diagnostic).toBe(289)
+                    } else {
+                        expect(Math.abs(Math.round(column.width) - probe.clientWidth), diagnostic).toBeLessThanOrEqual(
+                            1,
+                        )
+                    }
+                }
                 const tops = new Set(probe.columns.map((column) => Math.round(column.y)))
                 expect(tops.size, diagnostic).toBe(1)
                 const lefts = probe.columns.map((column) => column.x)
                 expect(lefts, diagnostic).toEqual([...lefts].sort((a, b) => a - b))
                 expect(new Set(lefts).size, diagnostic).toBe(lefts.length)
+                const lanes = initialLaneBounds(probe)
+                expect(lanes.partial, diagnostic).toEqual([])
+                expect(lanes.visible, diagnostic).toHaveLength(mode === "side" ? 2 : 1)
+                for (const column of lanes.visible) {
+                    expect(column.x, diagnostic).toBeGreaterThanOrEqual(lanes.left - 1)
+                    expect(column.x + column.width, diagnostic).toBeLessThanOrEqual(lanes.right + 1)
+                }
+                expect(lanes.offscreen.length, diagnostic).toBeGreaterThan(0)
+                expect(probe.scrollCue, diagnostic).not.toBeNull()
+                expect(probe.scrollCue?.text, diagnostic).toBe("Scroll sideways for more columns")
+                expect(probe.scrollCue?.insideScroller, diagnostic).toBe(false)
+                expect(probe.scrollCue?.width ?? 0, diagnostic).toBeGreaterThan(0)
+                expect(probe.scrollCue?.height ?? 0, diagnostic).toBeGreaterThan(0)
+                expect(probe.scrollCue?.top ?? -1, diagnostic).toBeGreaterThanOrEqual(0)
+                expect(probe.scrollCue?.bottom ?? 0, diagnostic).toBeLessThanOrEqual(probe.windowInnerHeight)
+                expect(analyzeGuiLayout(probe.layout), diagnostic).toEqual([])
+            })
+
+            it(`scrolls sideways to reach the final lane in the ${mode} layout`, async () => {
+                // Arrange
+                await openPanel(host, `${populatedServer.url}/?mode=${mode}`)
+
+                // Act
+                const reached = await host.evaluate<{
+                    scrollLeft: number
+                    maxScroll: number
+                    boxLeft: number
+                    boxRight: number
+                    cancelledLeft: number
+                    cancelledRight: number
+                }>(REACH_FINAL_LANE)
+
+                // Assert
+                expect(reached.maxScroll).toBeGreaterThan(0)
+                expect(reached.scrollLeft).toBeGreaterThan(0)
+                expect(Math.abs(reached.scrollLeft - reached.maxScroll)).toBeLessThanOrEqual(1)
+                expect(reached.cancelledLeft).toBeGreaterThanOrEqual(reached.boxLeft - 1)
+                expect(reached.cancelledRight).toBeLessThanOrEqual(reached.boxRight + 1)
             })
 
             it(`wheels only the long column's cards and keeps headers in view in the ${mode} layout`, async () => {
@@ -303,10 +581,12 @@ describe(
                 const diagnostic = JSON.stringify(before.geometry)
                 const doneBefore = before.columns.find((column) => column.key === "fleet-column-done")
                 await keepFrame(shortHost, mode, "loaded")
+                // A full-page screenshot resets inner scroll offsets, so restore the
+                // Done column into view before dispatching the wheel gesture.
+                await shortHost.evaluate<boolean>(SCROLL_DONE_INTO_VIEW)
 
                 // Act
                 await shortHost.wheelKey("fleet-column-cards-done", 400)
-                await keepFrame(shortHost, mode, "wheel-after")
 
                 // Assert
                 expect(before.windowInnerHeight, diagnostic).toBe(SHORT_VIEWPORT_HEIGHT)
@@ -346,6 +626,7 @@ describe(
                     expect(column.scrollTop).toBe(0)
                     expect(column.headerY).toBe(before.columns[after.columns.indexOf(column)].headerY)
                 })
+                await keepFrame(shortHost, mode, "wheel-after")
             })
         }
 

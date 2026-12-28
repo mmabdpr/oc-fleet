@@ -549,6 +549,60 @@ public sealed class BoardClientTests
         Assert.Same(failure, exception);
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public void ChooseSortOnATerminalLanePropagatesAcrossLinkedColumns()
+    {
+        // Arrange
+        BoardClient client = LoadedClient(
+            snapshots: new ScriptedSnapshotReadPort(TerminalSnapshot()));
+
+        // Act
+        BoardView view = client.ChooseSort("cancelled", "priority", "asc");
+
+        // Assert
+        Assert.True(view.SyncEnabled);
+        Assert.Equal("Sort: Priority Asc ↑", view.SortSummary);
+        Assert.All(view.Columns, column =>
+        {
+            Assert.Equal("Priority", column.SortLabel);
+            Assert.Equal("Asc ↑", column.SortDirectionHint);
+        });
+        Assert.Equal(
+            ["sample-task-06", "sample-task-07"],
+            view.Columns[1].Cards.Select(card => card.Id));
+        Assert.Equal(
+            ["sample-task-09", "sample-task-08"],
+            view.Columns[2].Cards.Select(card => card.Id));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ChooseSortOnATerminalLaneStaysLocalWhenSortsAreUnlinked()
+    {
+        // Arrange
+        BoardClient client = LoadedClient(
+            snapshots: new ScriptedSnapshotReadPort(TerminalSnapshot()));
+        _ = client.ToggleSync();
+
+        // Act
+        BoardView view = client.ChooseSort("archived", "title");
+
+        // Assert
+        Assert.False(view.SyncEnabled);
+        Assert.Equal("Sort: Title Asc ↑", view.SortSummary);
+        Assert.Equal("Last changed", view.Columns[0].SortLabel);
+        Assert.Equal("Last changed", view.Columns[1].SortLabel);
+        Assert.Equal("Title", view.Columns[2].SortLabel);
+        Assert.Equal("Asc ↑", view.Columns[2].SortDirectionHint);
+        Assert.Equal(
+            ["sample-task-09", "sample-task-08"],
+            view.Columns[2].Cards.Select(card => card.Id));
+        Assert.Equal(
+            ["sample-task-06", "sample-task-07"],
+            view.Columns[1].Cards.Select(card => card.Id));
+    }
+
     private static BoardClient LoadedClient(
         ScriptedSnapshotReadPort? snapshots = null,
         ScriptedDetailReadPort? details = null)
@@ -579,6 +633,32 @@ public sealed class BoardClientTests
                 new BoardColumnSnapshot("review", "REVIEW", []),
             ]);
     }
+
+    private static BoardSnapshot TerminalSnapshot() =>
+        new(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot(
+                    "doing",
+                    "DOING",
+                    [Card("sample-task-01", "Doing task", priority: 20, owner: "worker-a", updatedAt: "2026-01-01T12:00:00Z")]),
+                new BoardColumnSnapshot(
+                    "cancelled",
+                    "CANCELLED",
+                    [
+                        Card("sample-task-06", "Cancelled first", priority: 10, owner: "worker-a", updatedAt: "2026-01-01T12:00:00Z"),
+                        Card("sample-task-07", "Cancelled second", priority: 30, owner: "worker-b", updatedAt: "2026-01-01T11:00:00Z"),
+                    ]),
+                new BoardColumnSnapshot(
+                    "archived",
+                    "ARCHIVED",
+                    [
+                        Card("sample-task-08", "Archived beta", priority: 40, owner: "worker-a", updatedAt: "2026-01-01T10:00:00Z"),
+                        Card("sample-task-09", "Archived alpha", priority: 5, owner: "worker-b", updatedAt: "2026-01-01T09:00:00Z"),
+                    ]),
+            ]);
 
     private static BoardCardSnapshot Card(
         string id,
