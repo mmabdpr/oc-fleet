@@ -628,6 +628,9 @@ function BoardPanel(props: {
     const maxBlocked = () => Math.max(1, ...Object.values(blockedReasons()))
 
     const popup = () => popupSize(Number(ctx.renderer.width), Number(ctx.renderer.height))
+    // Very short terminals keep the board visible by collapsing the panel
+    // diagnostics to the work-in-progress and tick lines.
+    const compactPanel = () => Number(ctx.renderer.height) < 30
     // Panel content sits inside one cell of horizontal padding; the popup adds
     // a border on each side as well. Every summary line is fitted to this width
     // so a long value cannot overprint the next row or cell.
@@ -760,31 +763,43 @@ function BoardPanel(props: {
 
                 <Show when={!board().detail}>
                     <Show when={board().status && props.viewMode === "panel"}>
-                        <box flexDirection="column" flexShrink={0}>
-                            <text fg={text}>{line(wipLine(wip()))}</text>
-                            <text fg={text}>{line(distributionLine(counts()))}</text>
-                            <For each={LANES.filter((item) => item.id !== "all" && item.id !== "archived")}>
-                                {(item) => (
-                                    <text fg={muted}>{line(laneRow(item.title, laneCount()[item.id], maxLane()))}</text>
-                                )}
-                            </For>
-                            <text fg={muted}>{line(throughputLine(metrics()))}</text>
-                            <text fg={muted}>{line(quotaView(board().quota))}</text>
-                            <text fg={muted}>{line(syncDetails().summary)}</text>
-                            <text fg={muted}>{line(capacityLine(board().status))}</text>
-                            <text fg={tickColor()}>{line(needsTickLine(board().status))}</text>
-                            <Show when={board().loop || board().loopState}>
-                                <text fg={muted}>{line(loopLine(loopDetails()))}</text>
-                            </Show>
-                            <Show when={Object.keys(blockedReasons()).length > 0}>
-                                <text fg={muted}>blocked reasons</text>
-                                <For each={Object.entries(blockedReasons())}>
-                                    {([reason, amount]) => (
-                                        <text fg={muted}>{line(blockedRow(reason, amount, maxBlocked()))}</text>
-                                    )}
-                                </For>
-                            </Show>
-                        </box>
+                        <Show
+                            when={compactPanel()}
+                            fallback={
+                                <box flexDirection="column" flexShrink={0}>
+                                    <text fg={text}>{line(wipLine(wip()))}</text>
+                                    <text fg={text}>{line(distributionLine(counts()))}</text>
+                                    <For each={LANES.filter((item) => item.id !== "all" && item.id !== "archived")}>
+                                        {(item) => (
+                                            <text fg={muted}>
+                                                {line(laneRow(item.title, laneCount()[item.id], maxLane()))}
+                                            </text>
+                                        )}
+                                    </For>
+                                    <text fg={muted}>{line(throughputLine(metrics()))}</text>
+                                    <text fg={muted}>{line(quotaView(board().quota))}</text>
+                                    <text fg={muted}>{line(syncDetails().summary)}</text>
+                                    <text fg={muted}>{line(capacityLine(board().status))}</text>
+                                    <text fg={tickColor()}>{line(needsTickLine(board().status))}</text>
+                                    <Show when={board().loop || board().loopState}>
+                                        <text fg={muted}>{line(loopLine(loopDetails()))}</text>
+                                    </Show>
+                                    <Show when={Object.keys(blockedReasons()).length > 0}>
+                                        <text fg={muted}>blocked reasons</text>
+                                        <For each={Object.entries(blockedReasons())}>
+                                            {([reason, amount]) => (
+                                                <text fg={muted}>{line(blockedRow(reason, amount, maxBlocked()))}</text>
+                                            )}
+                                        </For>
+                                    </Show>
+                                </box>
+                            }
+                        >
+                            <box flexDirection="column" flexShrink={0}>
+                                <text fg={text}>{line(wipLine(wip()))}</text>
+                                <text fg={tickColor()}>{line(needsTickLine(board().status))}</text>
+                            </box>
+                        </Show>
                     </Show>
 
                     <Show when={board().status && props.viewMode === "popup"}>

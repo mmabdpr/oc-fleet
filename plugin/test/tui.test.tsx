@@ -3923,6 +3923,27 @@ describe("TUI keyboard attachment controls (collaboration tests)", () => {
 })
 
 describe("TUI small-terminal layout and readability (state-based render tests)", () => {
+    it("collapses panel diagnostics on very short terminals while keeping board controls and cards", async () => {
+        // Arrange
+        const harness = createHarness({ width: 150, height: 24 })
+        wireFullBoard(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const body = text(mounted.container)
+            expect(body).toContain("WIP")
+            expect(body).toContain("needs tick: yes — ready work")
+            expect(body).not.toContain("distribution")
+            expect(body).toContain("T-0300")
+            expect(body).toContain("↑↓ task")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("clamps a popup shell to a 10x10 terminal instead of clipping borders", async () => {
         // Arrange
         const harness = createHarness({ viewMode: "popup", width: 10, height: 10 })
