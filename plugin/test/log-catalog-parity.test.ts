@@ -207,3 +207,147 @@ test("the generator rejects malformed, unknown, self, and chained aliases", asyn
     cases.forEach(([name, , pattern], index) => assert.match(results[index], pattern, name))
     assert.doesNotThrow(() => generator.validateAliases(base([{ code: "a.x", alias_of: "a.base" }])))
 })
+
+function fieldNamed(target: Catalog, code: string, name: string): CatalogField {
+    const event = target.events.find((candidate) => candidate.code === code)
+    const field = event?.fields.find((candidate) => candidate.name === name)
+    if (!field) throw new Error(`fixture is missing ${code}.${name}`)
+    return field
+}
+
+async function loadRenderGenerator() {
+    const scriptUrl = new URL("../scripts/gen-log-catalog.mjs", import.meta.url).href
+    return (await import(scriptUrl)) as {
+        renderLogCatalog(catalog: unknown, outputPath?: string): Promise<string>
+    }
+}
+
+test("the generator rejects a catalog missing a required event", async () => {
+    // Arrange
+    const generator = await loadRenderGenerator()
+    const withoutOriginEvent = {
+        ...catalog,
+        events: catalog.events.filter((event) => event.code !== "plugin.rpc.call"),
+    }
+
+    // Act
+    const rendering = generator.renderLogCatalog(withoutOriginEvent)
+
+    // Assert
+    await assert.rejects(rendering, /catalog is missing plugin\.rpc\.call\.origin\.allowed_values/)
+})
+
+test("the generator rejects a catalog missing a required field", async () => {
+    // Arrange
+    const generator = await loadRenderGenerator()
+    const withoutReasonField = {
+        ...catalog,
+        events: catalog.events.map((event) =>
+            event.code === "logging.ingress.dropped" ? { ...event, fields: [] } : event,
+        ),
+    }
+
+    // Act
+    const rendering = generator.renderLogCatalog(withoutReasonField)
+
+    // Assert
+    await assert.rejects(rendering, /catalog is missing logging\.ingress\.dropped\.reason\.allowed_values/)
+})
+
+test("the generator rejects a catalog missing a field value list", async () => {
+    // Arrange
+    const generator = await loadRenderGenerator()
+    const withoutLevelValues = structuredClone(catalog)
+    delete fieldNamed(withoutLevelValues, "logging.pipeline.dropped", "level").allowed_values
+
+    // Act
+    const rendering = generator.renderLogCatalog(withoutLevelValues)
+
+    // Assert
+    await assert.rejects(rendering, /catalog is missing logging\.pipeline\.dropped\.level\.allowed_values/)
+})
+
+test("the generator rejects a catalog with no outcomes", async () => {
+    // Arrange
+    const generator = await loadRenderGenerator()
+    const withoutOutcomes = {
+        ...catalog,
+        events: catalog.events.map((event) => {
+            const clone = { ...event }
+            delete clone.outcomes
+            return clone
+        }),
+    }
+
+    // Act
+    const rendering = generator.renderLogCatalog(withoutOutcomes)
+
+    // Assert
+    await assert.rejects(rendering, /catalog is missing outcomes/)
+})
+
+test("closed attribute schemas cover numeric bounds, booleans, text merges, token limits, and mixed kinds", async () => {
+    // Arrange
+    const generator = await loadRenderGenerator()
+    const schemaCatalog = {
+        schema_version: 1,
+        events: [
+            {
+                code: "logging.pipeline.dropped",
+                default_level: "info",
+                subsystem: "logging",
+                outcomes: ["recorded"],
+                fields: [
+                    { name: "level", kind: "text", allowed_values: ["info", "warn"] },
+                    { name: "bounded", kind: "number", minimum: 2, maximum: 8 },
+                    { name: "unbounded", kind: "number", minimum: 1 },
+                    { name: "flag", kind: "boolean" },
+                    { name: "mode", kind: "text", allowed_values: ["fast"] },
+                    { name: "tag", kind: "token", max_length: 16 },
+                    { name: "plainTag", kind: "token" },
+                    { name: "mixed", kind: "text", allowed_values: ["a"] },
+                ],
+            },
+            {
+                code: "plugin.rpc.call",
+                default_level: "info",
+                subsystem: "plugin",
+                fields: [
+                    { name: "origin", kind: "token", allowed_values: ["ui", "cli"] },
+                    { name: "bounded", kind: "number", minimum: 4, maximum: 6 },
+                    { name: "mode", kind: "text", allowed_values: ["slow", "fast"] },
+                    { name: "tag", kind: "token", max_length: 32 },
+                    { name: "mixed", kind: "boolean" },
+                ],
+            },
+            {
+                code: "logging.ingress.dropped",
+                default_level: "warn",
+                subsystem: "logging",
+                fields: [{ name: "reason", kind: "text", allowed_values: ["overflow"] }],
+            },
+        ],
+    }
+
+    // Act
+    const source = await generator.renderLogCatalog(schemaCatalog)
+
+    // Assert
+    assert.match(source, /bounded: \{\s+type: "integer",\s+minimum: 2,\s+maximum: 8,\s+\}/)
+    assert.match(source, /unbounded: \{\s+type: "integer",\s+minimum: 1,\s+\}/)
+    assert.match(source, /flag: \{\s+type: "boolean",\s+\}/)
+    assert.match(source, /mode: \{\s+type: "string",\s+enum: \["fast", "slow"\],\s+\}/)
+    assert.match(
+        source,
+        /tag: \{\s+type: "string",\s+pattern: "\^\[a-z0-9\]\[a-z0-9_\.:-\]\*\$",\s+maxLength: 32,\s+\}/,
+    )
+    assert.match(
+        source,
+        /plainTag: \{\s+type: "string",\s+pattern: "\^\[a-z0-9\]\[a-z0-9_\.:-\]\*\$",\s+maxLength: 64,\s+\}/,
+    )
+    assert.match(
+        source,
+        /mixed: \{\s+anyOf: \[\s+\{\s+type: "string",\s+enum: \["a"\],\s+\},\s+\{\s+type: "boolean",\s+\},\s+\],\s+\}/,
+    )
+    assert.doesNotMatch(source, /origin:/)
+})

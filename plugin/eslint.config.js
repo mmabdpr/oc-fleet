@@ -152,11 +152,13 @@ const strictJsFiles = [
     "gui/host.js",
     "gui/init.js",
     "scripts/coverage-merge.mjs",
+    "scripts/gen-log-catalog.mjs",
     "test/e2e/fixtures/plugin-host.js",
     "test/e2e/fixtures/fake-browser.cjs",
     "test/e2e/fixtures/opencode-host/build.mjs",
     "test/e2e/fixtures/opencode-host/host-entry.jsx",
     "test/e2e/fixtures/opencode-host/slot-provider.jsx",
+    "test/e2e/run-visual-regression.mjs",
 ]
 const strictFiles = [...strictTsFiles, ...strictJsFiles]
 
@@ -366,6 +368,7 @@ export default tseslint.config(
             "test/e2e/fixtures/opencode-host/build.mjs",
             "test/e2e/fixtures/opencode-host/host-entry.jsx",
             "test/e2e/fixtures/opencode-host/slot-provider.jsx",
+            "test/e2e/run-visual-regression.mjs",
         ],
         languageOptions: {
             sourceType: "module",

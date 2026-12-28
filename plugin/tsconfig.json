@@ -26,6 +26,7 @@
     "test/**/*.mjs",
     "test/**/*.cjs",
     "scripts/coverage-merge.mjs",
+    "scripts/gen-log-catalog.mjs",
     "eslint.config.js",
     "vitest.config.ts"
   ],
