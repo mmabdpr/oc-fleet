@@ -6,6 +6,13 @@ import libReport from "istanbul-lib-report"
 import reports from "istanbul-reports"
 import ts from "typescript"
 
+/** @typedef {import("istanbul-lib-coverage").CoverageMap} CoverageMap */
+/** @typedef {import("istanbul-lib-coverage").CoverageMapData} CoverageMapData */
+/** @typedef {import("istanbul-lib-coverage").CoverageSummary} CoverageSummary */
+/** @typedef {import("istanbul-lib-coverage").CoverageSummaryData} CoverageSummaryData */
+/** @typedef {import("istanbul-lib-coverage").FileCoverage} FileCoverage */
+/** @typedef {import("istanbul-reports").ReportType} ReportType */
+
 const modulePath = fileURLToPath(import.meta.url)
 const pluginRoot = path.resolve(path.dirname(modulePath), "..")
 const vitestReport = path.join(pluginRoot, "coverage/vitest/coverage-final.json")
@@ -21,31 +28,70 @@ const outputDir = path.join(pluginRoot, "coverage")
 // report below covers only these two product roots.
 const sourceRoots = [path.join(pluginRoot, "src"), path.join(pluginRoot, "gui")]
 const REQUIRED_COVERAGE = 100
+/** @type {readonly (keyof CoverageSummaryData)[]} */
 const COVERAGE_METRICS = ["statements", "branches", "functions", "lines"]
+/** @type {readonly ReportType[]} */
+const REPORTERS = ["text", "text-summary", "lcov", "json-summary", "json"]
+const EXPECTED_REPORTS = ["lcov.info", "coverage-summary.json", "coverage-final.json"]
 
+/**
+ * @param {string} message
+ * @returns {never}
+ */
 function fail(message) {
     console.error(`coverage-merge: ${message}`)
     process.exit(1)
 }
 
+/**
+ * @param {string} text
+ * @returns {CoverageMapData}
+ */
+function parseCoverageReport(text) {
+    /** @type {unknown} */
+    const parsed = JSON.parse(text)
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new Error("coverage report must be a JSON object")
+    }
+    return /** @type {CoverageMapData} */ (parsed)
+}
+
+/**
+ * @param {string} file
+ * @returns {CoverageMapData}
+ */
 function readCoverageReport(file) {
     if (!existsSync(file)) fail(`missing coverage report: ${path.relative(pluginRoot, file)}`)
     try {
-        return JSON.parse(readFileSync(file, "utf8"))
+        return parseCoverageReport(readFileSync(file, "utf8"))
     } catch (error) {
-        fail(`cannot parse ${path.relative(pluginRoot, file)}: ${error.message}`)
+        const reason = error instanceof Error ? error.message : String(error)
+        fail(`cannot parse ${path.relative(pluginRoot, file)}: ${reason}`)
     }
 }
 
+/**
+ * @param {FileCoverage} fileCoverage
+ * @returns {number}
+ */
 function coveredLines(fileCoverage) {
     return Object.values(fileCoverage.getLineCoverage()).filter((hits) => hits > 0).length
 }
 
+/**
+ * @param {FileCoverage} fileCoverage
+ * @returns {number}
+ */
 function totalLines(fileCoverage) {
     return Object.keys(fileCoverage.getLineCoverage()).length
 }
 
+/**
+ * @param {string} dir
+ * @returns {string[]}
+ */
 function sourceFiles(dir) {
+    /** @type {string[]} */
     const found = []
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name)
@@ -66,9 +112,13 @@ function sourceFiles(dir) {
  * directories. The plugin's TypeScript modules live under src and its
  * zero-build Psychoscript GUI modules live under gui, so both roots feed the
  * missing-file and expected-file checks.
+ *
+ * @param {string | readonly string[]} sourceDirs
+ * @returns {string[]}
  */
 function collectSourceFiles(sourceDirs) {
-    const dirs = Array.isArray(sourceDirs) ? sourceDirs : [sourceDirs]
+    const dirs = typeof sourceDirs === "string" ? [sourceDirs] : [...sourceDirs]
+    /** @type {string[]} */
     const found = []
     for (const dir of dirs) {
         found.push(...sourceFiles(dir))
@@ -76,6 +126,10 @@ function collectSourceFiles(sourceDirs) {
     return found.map((file) => path.resolve(file)).sort()
 }
 
+/**
+ * @param {import("typescript").Statement} statement
+ * @returns {boolean}
+ */
 function isNoRuntimeEffect(statement) {
     if (ts.isEmptyStatement(statement)) return true
     if (
@@ -102,6 +156,10 @@ function isNoRuntimeEffect(statement) {
  * type-only imports/exports only. The emitter is the authority here; a file
  * that emits even one runtime statement is never considered declaration-only.
  * A module with syntax errors is kept so the failure stays visible.
+ *
+ * @param {string} sourceText
+ * @param {string} [fileName]
+ * @returns {boolean}
  */
 export function isDeclarationOnlyModule(sourceText, fileName = "module.ts") {
     const transpiled = ts.transpileModule(sourceText, {
@@ -126,6 +184,28 @@ export function isDeclarationOnlyModule(sourceText, fileName = "module.ts") {
 }
 
 /**
+ * @param {FileCoverage} fileCoverage
+ * @returns {boolean}
+ */
+function isAllSourcePlaceholder(fileCoverage) {
+    if (!("all" in fileCoverage)) return false
+    return fileCoverage.all === true
+}
+
+/**
+ * @param {FileCoverage} vitestFile
+ * @param {FileCoverage} nodeFile
+ * @returns {FileCoverage}
+ */
+function preferCoverageFile(vitestFile, nodeFile) {
+    const vitestCovered = coveredLines(vitestFile)
+    const nodeCovered = coveredLines(nodeFile)
+    if (vitestCovered > nodeCovered) return vitestFile
+    if (vitestCovered === nodeCovered && totalLines(vitestFile) > totalLines(nodeFile)) return vitestFile
+    return nodeFile
+}
+
+/**
  * Merges the Vitest V8 map and the c8 all-source map into one authoritative
  * map. Vitest remaps V8 data through the Vite transform and reports AST-level
  * statements, functions and branches. c8 remaps raw V8 data from node:test and
@@ -139,6 +219,11 @@ export function isDeclarationOnlyModule(sourceText, fileName = "module.ts") {
  * removed from the denominator and returned separately so the caller can list
  * them explicitly. The missing-file list is computed before that removal so a
  * source file absent from both authoritative reports still fails the gate.
+ *
+ * @param {CoverageMapData} vitestReportData
+ * @param {CoverageMapData} nodeReportData
+ * @param {string | readonly string[]} sourceDirs
+ * @returns {{ merged: CoverageMap; omitted: string[]; missing: string[] }}
  */
 export function mergeCoverageReports(vitestReportData, nodeReportData, sourceDirs) {
     const vitest = libCoverage.createCoverageMap(vitestReportData)
@@ -151,22 +236,18 @@ export function mergeCoverageReports(vitestReportData, nodeReportData, sourceDir
         const vitestFile = vitestFiles.has(file) ? vitest.fileCoverageFor(file) : undefined
         const nodeFile = nodeFiles.has(file) ? node.fileCoverageFor(file) : undefined
         if (vitestFile && nodeFile) {
-            const vitestCovered = coveredLines(vitestFile)
-            const nodeCovered = coveredLines(nodeFile)
-            const chosen =
-                vitestCovered > nodeCovered ||
-                (vitestCovered === nodeCovered && totalLines(vitestFile) > totalLines(nodeFile))
-                    ? vitestFile
-                    : nodeFile
-            merged.addFileCoverage(chosen)
-        } else {
-            merged.addFileCoverage(vitestFile ?? nodeFile)
+            merged.addFileCoverage(preferCoverageFile(vitestFile, nodeFile))
+        } else if (vitestFile) {
+            merged.addFileCoverage(vitestFile)
+        } else if (nodeFile) {
+            merged.addFileCoverage(nodeFile)
         }
     }
 
     const allSourceFiles = collectSourceFiles(sourceDirs)
     const missing = allSourceFiles.filter((file) => !merged.files().includes(file))
 
+    /** @type {string[]} */
     const omitted = []
     for (const file of allSourceFiles) {
         if (!merged.files().includes(file)) continue
@@ -174,7 +255,7 @@ export function mergeCoverageReports(vitestReportData, nodeReportData, sourceDir
         // A module that actually executed always has real V8 coverage. Only
         // c8's all-source placeholder can describe a module with no runtime
         // execution, and only the emitter can prove it is declaration-only.
-        if (fileCoverage.all !== true) continue
+        if (!isAllSourcePlaceholder(fileCoverage)) continue
         let sourceText
         try {
             sourceText = readFileSync(file, "utf8")
@@ -195,6 +276,10 @@ export function mergeCoverageReports(vitestReportData, nodeReportData, sourceDir
  * source roots. A tooling file that leaks into either runner's report would
  * otherwise be enforced as product code (or hide behind an unrelated gate), so
  * the merge rejects it instead of silently widening its boundary.
+ *
+ * @param {CoverageMap} coverageMap
+ * @param {string | readonly string[]} sourceDirs
+ * @returns {string[]}
  */
 export function unexpectedMergedFiles(coverageMap, sourceDirs) {
     const allowed = new Set(collectSourceFiles(sourceDirs))
@@ -204,6 +289,12 @@ export function unexpectedMergedFiles(coverageMap, sourceDirs) {
         .sort()
 }
 
+/**
+ * @param {string[]} failures
+ * @param {string} scope
+ * @param {CoverageSummaryData} summary
+ * @returns {void}
+ */
 function appendMetricFailures(failures, scope, summary) {
     for (const metric of COVERAGE_METRICS) {
         const totals = summary[metric]
@@ -220,8 +311,13 @@ function appendMetricFailures(failures, scope, summary) {
  * fails when even one statement, branch, function, or line is uncovered. It
  * also fails closed when an expected source file is absent from the merged
  * report. Each failure names the scope (total or file) and the metric.
+ *
+ * @param {CoverageMap} coverageMap
+ * @param {Iterable<string>} expectedFiles
+ * @returns {string[]}
  */
 export function verifyCoverage(coverageMap, expectedFiles) {
+    /** @type {string[]} */
     const failures = []
     const coveredFiles = new Set(coverageMap.files())
     const expected = [...expectedFiles].map((file) => path.resolve(file)).sort()
@@ -285,12 +381,11 @@ function run() {
 
     mkdirSync(outputDir, { recursive: true })
     const context = libReport.createContext({ dir: outputDir, coverageMap: merged })
-    for (const reporter of ["text", "text-summary", "lcov", "json-summary", "json"]) {
+    for (const reporter of REPORTERS) {
         reports.create(reporter, {}).execute(context)
     }
 
-    const expectedReports = ["lcov.info", "coverage-summary.json", "coverage-final.json"]
-    for (const report of expectedReports) {
+    for (const report of EXPECTED_REPORTS) {
         if (!existsSync(path.join(outputDir, report))) fail(`reporter did not write ${report}`)
     }
 }

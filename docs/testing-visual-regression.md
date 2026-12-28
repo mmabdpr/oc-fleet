@@ -69,7 +69,7 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `border`, `radius`, `clip`, `scrollX`, `scrollY`, `wrap`, `align`, text
   properties including `textAlign`, button variant/pressed/loading) to CSS and
   supports deterministic states through query parameters:
-  `mode=side|popup|no-session|error`, `width=<px>` (default 623),
+  `mode=side|popup|no-shell-tab|no-session|error`, `width=<px>` (default 623); removed or unknown modes fail closed instead of falling back to a default layout,
   `placement=mobile`, `state=loading|error`, the opt-in loop scenarios
   `loop=orchestrator-open|orchestrator-return`, and the seeded regressions
   `layout=broken|stacked`, `detail=inline`, `design=legacy`. Short-window

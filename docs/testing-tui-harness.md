@@ -23,7 +23,7 @@ layout-dependent clicks.
 | `terminal-host.ts`               | Composition root: launches the fixture with the native Bun executable (`node_modules/bun/bin/bun.exe`), exposes `press`, `release`, `click`, `key`, `sync`, `waitForText`, `waitForTextGone`.                                                                                                                                                                                                                                                   |
 | `sync.ts`                        | OSC request/acknowledgment markers; strips acknowledgments from PTY output.                                                                                                                                                                                                                                                                                                                                                                     |
 | `board-data.ts`                  | Deterministic read-only board port, mutable `createWorkflowBoardPort`, and a fetch adapter serving RPC without network.                                                                                                                                                                                                                                                                                                                         |
-| `fixtures/tui-host.tsx`          | Real OpenTUI/Solid host fixture: vendored host bundle (`fixtures/opencode-host/`, built from the OpenCode TUI sources, MIT; see its `README.md` and `LICENSE`), real plugin `setup`, real `session.panel` slot and `PanelHost`. Board data comes from the read-only port, or from the workflow port when `TUI_HOST_STATE_PATH` (launch option `statePath`) is set, in which case it atomically persists its snapshot after each port operation. |
+| `fixtures/tui-host.tsx`          | Real OpenTUI/Solid host fixture: pinned OpenCode TUI host dependency (`fixtures/opencode-host/`, built from the OpenCode TUI sources, MIT; see its `README.md` and `LICENSE`), real plugin `setup`, real `session.panel` slot and `PanelHost`. Board data comes from the read-only port, or from the workflow port when `TUI_HOST_STATE_PATH` (launch option `statePath`) is set, in which case it atomically persists its snapshot after each port operation. |
 
 Supervisor design: on POSIX a small supervisor process (spawned through node-pty)
 owns the target through Node's `ChildProcess` handle and listens on a per-spawn
@@ -97,13 +97,21 @@ host and never changes the user's OpenCode layout or edits `drafts.sqlite`.
   profile, loopback debugging port, real mouse press/release/click, text
   insertion via `Input.insertText`, screenshots via `Page.captureScreenshot`,
   SIGTERM-to-SIGKILL teardown, profile removal with retries).
-- `harness/plugin-host-server.ts`: serves the fixture page, packaged GUI modules,
-  and deterministic board RPC over loopback. `createBoardDataPort({ state:
+- `harness/plugin-host-server.ts`: serves the fixture page, the composed fixture
+  host script, packaged GUI modules, and deterministic board RPC over loopback.
+  The composed host script embeds the manifest-selected packaged GUI modules as
+  ordinary CommonJS factories, so the fixture boots without runtime string
+  compilation and without requesting module sources, using the manifest entry
+  and contract from `plugin/gui/plugin.toml`. `createBoardDataPort({ state:
   "tagged" })` adds deterministic tags to some backlog tasks for fixture
   coverage.
 - `fixtures/plugin-host.js`: browser-side host adapter emulating the Desktop host
   services the GUI uses (prompt, confirm, alert, select, toast, layout, sessions,
-  dialogs, tabs). It is not the real Desktop host. Task detail renders as a
+  dialogs, tabs). It is not the real Desktop host. The server-composed script
+  runs it with synchronous `require`/cache semantics and injected host modules
+  (`@opencode/plugin`, `@opencode/ui`), preserving the script URL, readiness,
+  and manifest entry. It accepts only the supported fixture modes and rejects
+  removed or unknown modes. Task detail renders as a
   host-owned overlay (`host-dialog-task` with scrollable `host-dialog-task-frame`)
   independent of the board panel and exposes host dismissal that invokes the
   registered `onDismiss`. Its declared contract version is checked against
@@ -259,13 +267,21 @@ hand-written product code); the product-code floor is unaffected:
   typecheck, lint, and formatting.
 - `plugin/test/e2e/fixtures/plugin-host.js` and `fake-browser.cjs` are plain
   JavaScript/CJS test adapters exercised by harness contract tests and real
-  browser tests; checked by lint, outside typecheck and formatting.
+  browser tests; they are checked by typecheck, lint, and formatting.
 - `plugin/test/e2e/fixtures/plugin-host.html` and the baselines, screenshots, and
   seeded broken-frame data under `plugin/test/e2e/visual/` are test data, not
   checked by typecheck, lint, or formatting.
-- The generated vendored host bundle and build inputs under
-  `plugin/test/e2e/fixtures/opencode-host/` (`host.js`, `host-entry.jsx`,
-  `slot-provider.jsx`, `build.mjs`) are outside the metric report.
+- The pinned OpenCode TUI host dependency tarball
+  (`plugin/test/e2e/fixtures/opencode-host/opencode-tui-host-2.5.1.tgz`) and its
+  generated package contents are outside the metric report and are not checked by
+  typecheck, lint, or formatting. The checked-in build inputs are covered as
+  follows: `host-entry.jsx`, `slot-provider.jsx`, and `build.mjs` are checked by
+  typecheck, lint, and formatting through the fixture JavaScript glob
+  `test/e2e/fixtures/**/*.{js,cjs,mjs,jsx}`; `host.d.ts` is checked by typecheck,
+  lint, and formatting through the TypeScript globs; `README.md` and `LICENSE`
+  are provenance documentation and are not checked by typecheck, lint, or
+  formatting. `scripts/coverage-merge.mjs` and `eslint.config.js` are checked by
+  lint and formatting as well as typecheck.
 
 ## Host-safe plugin gates
 
@@ -281,6 +297,7 @@ npm run lint:boundaries
 npm run format:check
 npm run test
 npm run test:jsx:headless
+npm run test:coverage:headless
 npm run test:guard:coverage
 npm run test:harness:coverage
 npm run test:logging:coverage
@@ -290,20 +307,26 @@ git status --short
 The harness uses dev dependencies from `npm ci`: the `bun` package supplies a
 native Bun executable on every platform (OpenTUI needs its FFI; no global Bun is
 required), `@lydell/node-pty`, `@xterm/headless`, and the OpenTUI/OpenCode host
-packages. No terminal application or display server is needed. The vendored host
-bundle records its upstream revision and regeneration command in
-`plugin/test/e2e/fixtures/opencode-host/README.md`.
+packages. No terminal application or display server is needed. The pinned host
+dependency tarball records its upstream revision, verification steps, and
+regeneration command in
+`plugin/test/e2e/fixtures/opencode-host/README.md`; it is installed from the
+lockfile as the local `opencode-tui-host` devDependency.
 
 - The catalog generator must be idempotent: `git status --short` after catalog
   generation must be clean (`src/log-catalog.generated.ts` unchanged).
 - `test:logging:coverage` enforces 100% line, branch, function, and statement
   coverage for `src/plugin-log.ts` and `src/log-catalog.generated.ts`.
-- `npm test` runs the `node:test` suite. `test:jsx:headless` runs every headless
-  JSX suite (component, GUI, harness, adapter, supervisor, terminal-host,
-  fake-browser adapter, and visual-harness tests with fake processes or fixtures)
-  and excludes only the suites that launch a real browser or TUI:
-  `desktop-interaction`, `desktop-workflow`, `gui-presentation-regression`,
-  `tui-interaction`, `tui-workflow`, and `visual-regression`.
+- `npm test` runs the `node:test` suite. `test:jsx:headless` runs the Vitest
+  selections listed in its script: `test/*.test.tsx` plus
+  `test/e2e/adapters.test.tsx`, `test/e2e/harness.test.tsx`,
+  `test/e2e/supervisor.test.tsx`, `test/e2e/terminal-host.test.tsx`, and
+  `test/e2e/visual-harness.test.tsx` (component, GUI, harness, adapter,
+  supervisor, terminal-host, fake-browser adapter, and visual-harness tests
+  with fake processes or fixtures). It does not include the real-browser or
+  real-TUI suites; those run only through the selected-VM gate.
+- `test:coverage:headless` runs the same headless selection with coverage
+  enabled, then merges the `node:test` c8 report.
 - The complete `npm run test:jsx` selection includes the real UI suites and runs
   only through the selected-VM gate. Hosted CI runs `test:jsx:headless` and
   `test:coverage:headless`, never the real UI suites.
