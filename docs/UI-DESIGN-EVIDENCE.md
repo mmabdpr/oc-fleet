@@ -266,8 +266,7 @@ The 30 failing checks were:
 After the rebuild, the same suite reported **48 total, 0 failed** (48 passed;
 nodes 3195, texts 1354, frames 1217, component sets 20, bound paints 2856, raw
 paints 0, color variables 51). The red/green evidence is reproducible with
-`openpencil eval <file> --stdin --json` on the committed sources (design-only,
-no product tests or Python).
+`openpencil eval <file> --stdin --json` on the committed sources (artifact validation only, no Python).
 
 ## Post-edit verification results
 
