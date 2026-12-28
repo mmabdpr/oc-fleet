@@ -204,6 +204,27 @@ const COLUMN_LAYOUT_PROBE = `(() => {
   }
 })()`
 
+const LANE_STRIP_PROBE = `(() => {
+  const strip = document.querySelector('[data-key="fleet-lanes"]')
+  if (!strip) return null
+  const style = getComputedStyle(strip)
+  const lanes = Array.from(strip.children)
+    .filter((el) => (el.dataset.key || "").startsWith("fleet-lane-"))
+    .map((el) => {
+      const rect = el.getBoundingClientRect()
+      return { key: el.dataset.key, text: (el.textContent || "").trim(), x: rect.x, y: rect.y, width: rect.width }
+    })
+  return {
+    flexWrap: style.flexWrap,
+    overflowX: style.overflowX,
+    overflowY: style.overflowY,
+    gap: style.gap,
+    scrollWidth: strip.scrollWidth,
+    clientWidth: strip.clientWidth,
+    lanes,
+  }
+})()`
+
 // Short enough that three stacked backlog cards cannot fit under the header.
 const SHORT_VIEWPORT_HEIGHT = 330
 
@@ -336,29 +357,76 @@ describe(
             expect(analyzeGuiLayout(probe.layout)).toEqual([])
         })
 
+        it("keeps the lane strip on one horizontal scrollable row including Archived", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+
+            // Act
+            const probe = await host.evaluate<{
+                flexWrap: string
+                overflowX: string
+                overflowY: string
+                gap: string
+                scrollWidth: number
+                clientWidth: number
+                lanes: Array<{ key: string; text: string; x: number; y: number; width: number }>
+            } | null>(LANE_STRIP_PROBE)
+
+            // Assert
+            expect(probe).not.toBeNull()
+            if (!probe) return
+            expect(probe.flexWrap).toBe("nowrap")
+            expect(probe.overflowX).toBe("auto")
+            expect(probe.overflowY).toBe("hidden")
+            expect(probe.gap).toBe("8px")
+            expect(probe.lanes.map((lane) => lane.key)).toEqual([
+                "fleet-lane-backlog",
+                "fleet-lane-ready",
+                "fleet-lane-doing",
+                "fleet-lane-review",
+                "fleet-lane-blocked",
+                "fleet-lane-done",
+                "fleet-lane-cancelled",
+                "fleet-lane-archived",
+            ])
+            expect(probe.lanes.at(-1)?.text).toBe("Archived")
+            const baselineY = probe.lanes[0]?.y ?? 0
+            for (const lane of probe.lanes) {
+                expect(Math.abs(lane.y - baselineY)).toBeLessThan(2)
+                expect(lane.width).toBeGreaterThan(0)
+            }
+            for (let index = 1; index < probe.lanes.length; index += 1) {
+                expect(probe.lanes[index].x).toBeGreaterThan(probe.lanes[index - 1].x)
+            }
+        })
+
         it("applies the mockup type scale, spacing, card surface, and toolbar hierarchy in the rendered panel", async () => {
             // Arrange
             await openPanel(host, `${populatedServer.url}/?mode=side`)
 
             // Act
             const probe = await host.evaluate<{
-                title: { size: string; weight: string }
-                directory: { size: string }
-                counts: { size: string }
+                title: { size: string; weight: string; lineHeight: string }
+                directory: { size: string; lineHeight: string }
+                counts: { size: string; lineHeight: string }
                 actions: { gap: string; keys: string[]; labels: string[]; minHeight: number }
                 diagnostics: { count: number; gap: string; sizes: string[]; insideColumns: boolean }
                 columns: { gap: string; headerGap: string }
                 list: { gap: string; padding: string }
                 column: { gap: string }
                 card: { gap: string; padding: string; radius: string; borderWidth: string; borderStyle: string }
-                cardTitle: { size: string; weight: string }
-                cardId: { size: string }
+                cardTitle: { size: string; weight: string; lineHeight: string }
+                cardId: { size: string; lineHeight: string }
                 cardTop: { gap: string }
             }>(
                 `(() => {
                   const byKey = (key) => document.querySelector('[data-key="' + key + '"]')
                   const style = (el) => (el ? getComputedStyle(el) : null)
-                  const font = (el) => ({ size: style(el)?.fontSize || "", weight: style(el)?.fontWeight || "" })
+                  const font = (el) => ({
+                    size: style(el)?.fontSize || "",
+                    weight: style(el)?.fontWeight || "",
+                    lineHeight: style(el)?.lineHeight || "",
+                  })
                   const actions = byKey("fleet-actions")
                   const buttons = actions ? Array.from(actions.querySelectorAll("button")) : []
                   const diagnostics = byKey("fleet-diagnostics")
@@ -407,9 +475,9 @@ describe(
             )
 
             // Assert
-            expect(probe.title).toEqual({ size: "20px", weight: "600" })
-            expect(probe.directory.size).toBe("12px")
-            expect(probe.counts.size).toBe("12px")
+            expect(probe.title).toEqual({ size: "20px", weight: "600", lineHeight: "24px" })
+            expect(probe.directory).toEqual({ size: "12px", weight: "400", lineHeight: "18px" })
+            expect(probe.counts).toEqual({ size: "12px", weight: "400", lineHeight: "18px" })
             expect(probe.actions.gap).toBe("4px")
             expect(probe.actions.minHeight).toBeGreaterThanOrEqual(40)
             expect(probe.actions.keys).toEqual([
@@ -440,8 +508,8 @@ describe(
                 borderWidth: "1px",
                 borderStyle: "solid",
             })
-            expect(probe.cardTitle).toEqual({ size: "14px", weight: "600" })
-            expect(probe.cardId.size).toBe("12px")
+            expect(probe.cardTitle).toEqual({ size: "14px", weight: "600", lineHeight: "20px" })
+            expect(probe.cardId).toEqual({ size: "12px", weight: "600", lineHeight: "18px" })
             expect(probe.cardTop.gap).toBe("8px")
         })
 
@@ -454,12 +522,12 @@ describe(
 
             // Act
             const probe = await host.evaluate<{
-                title: { size: string; weight: string }
-                status: { size: string }
+                title: { size: string; weight: string; lineHeight: string }
+                status: { size: string; lineHeight: string }
                 statusBox: { radius: string; borderWidth: string }
-                metaLabel: { size: string; color: string }
-                sectionHeading: { size: string; weight: string; color: string }
-                description: { size: string }
+                metaLabel: { size: string; color: string; lineHeight: string }
+                sectionHeading: { size: string; weight: string; color: string; lineHeight: string }
+                description: { size: string; lineHeight: string }
                 dialogGap: string
                 bodyGap: string
             }>(
@@ -470,6 +538,7 @@ describe(
                     size: style(el)?.fontSize || "",
                     weight: style(el)?.fontWeight || "",
                     color: style(el)?.color || "",
+                    lineHeight: style(el)?.lineHeight || "",
                   })
                   return {
                     title: font(byKey("fleet-detail-title")),
@@ -488,18 +557,91 @@ describe(
             )
 
             // Assert
-            expect(probe.title).toEqual({ size: "25px", weight: "600", color: "rgb(234, 239, 245)" })
-            expect(probe.status.size).toBe("12px")
+            expect(probe.title).toEqual({
+                size: "25px",
+                weight: "600",
+                color: "rgb(234, 239, 245)",
+                lineHeight: "30px",
+            })
+            expect(probe.status).toEqual({
+                size: "12px",
+                weight: "400",
+                color: "rgb(234, 239, 245)",
+                lineHeight: "18px",
+            })
             expect(probe.statusBox).toEqual({ radius: "4px", borderWidth: "1px" })
-            expect(probe.metaLabel).toEqual({ size: "12px", weight: "400", color: "rgb(181, 191, 203)" })
+            expect(probe.metaLabel).toEqual({
+                size: "12px",
+                weight: "400",
+                color: "rgb(181, 191, 203)",
+                lineHeight: "18px",
+            })
             expect(probe.sectionHeading).toEqual({
                 size: "14px",
                 weight: "600",
                 color: "rgb(181, 191, 203)",
+                lineHeight: "20px",
             })
-            expect(probe.description.size).toBe("14px")
+            expect(probe.description).toEqual({
+                size: "14px",
+                weight: "400",
+                color: "rgb(234, 239, 245)",
+                lineHeight: "20px",
+            })
             expect(probe.dialogGap).toBe("16px")
             expect(probe.bodyGap).toBe("16px")
+        })
+
+        it("applies reviewed default, active, hover, and focus interaction states in the browser", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+            const stateProbe = (key: string) =>
+                host.evaluate<{
+                    backgroundColor: string
+                    borderTopColor: string
+                    color: string
+                    outlineStyle: string
+                    outlineWidth: string
+                    outlineColor: string
+                }>(`(() => {
+                  const el = document.querySelector('[data-key="${key}"]')
+                  if (!el) throw new Error("missing ${key}")
+                  const style = getComputedStyle(el)
+                  return {
+                    backgroundColor: style.backgroundColor,
+                    borderTopColor: style.borderTopColor,
+                    color: style.color,
+                    outlineStyle: style.outlineStyle,
+                    outlineWidth: style.outlineWidth,
+                    outlineColor: style.outlineColor,
+                  }
+                })()`)
+
+            // Act
+            const initial = await stateProbe("fleet-pause")
+            await host.pressKey("fleet-pause")
+            const active = await stateProbe("fleet-pause")
+            await host.releaseKey("fleet-pause")
+            await expect.poll(async () => (await stateProbe("fleet-pause")).backgroundColor).toBe("rgb(33, 41, 53)")
+            const hover = await stateProbe("fleet-pause")
+            await host.pressKeyboard("Home")
+            await host.focusKey("fleet-card-T-0101")
+            const focus = await stateProbe("fleet-card-T-0101")
+
+            // Assert
+            expect(initial).toMatchObject({
+                backgroundColor: "rgb(25, 32, 42)",
+                borderTopColor: "rgb(112, 130, 152)",
+                color: "rgb(234, 239, 245)",
+                outlineStyle: "none",
+            })
+            expect(active.backgroundColor).toBe("rgb(26, 46, 76)")
+            expect(active.borderTopColor).toBe("rgb(0, 97, 216)")
+            expect(hover.backgroundColor).toBe("rgb(33, 41, 53)")
+            expect(hover.borderTopColor).toBe("rgb(112, 130, 152)")
+            expect(focus.outlineStyle).toBe("solid")
+            expect(focus.outlineWidth).toBe("2px")
+            expect(focus.outlineColor).toBe("rgb(106, 191, 255)")
         })
 
         for (const mode of ["side", "popup"] as const) {

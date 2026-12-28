@@ -208,13 +208,38 @@ test("the plugin folder contains only plugin.toml and plain developer JS modules
         "board-controller.js",
         "board-model.js",
         "bridge.js",
-        "design-tokens.js",
         "host.js",
         "init.js",
         "plugin.toml",
         "shell.js",
         "view.js",
     ])
+})
+
+test("board-model owns panel design tokens and the view has no require allowance", () => {
+    // Arrange
+    const viewSource = readFileSync(join(guiRoot, "view.js"), "utf8")
+    const modelSource = readFileSync(join(guiRoot, "board-model.js"), "utf8")
+    const eslintSource = readFileSync(join(pluginRoot, "eslint.config.js"), "utf8")
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as BoundaryManifest
+
+    // Act
+    const contract = {
+        designTokensModule: existsSync(join(guiRoot, "design-tokens.js")),
+        viewRequires: /require\s*\(/.test(viewSource),
+        viewAllowance: /files:\s*\[\s*["']gui\/view\.js["']\s*\]/.test(eslintSource),
+        modelOwnsTokens: modelSource.includes("PANEL_DESIGN_TOKENS"),
+        manifestReferencesDesignTokens: [...manifest.pureCore, ...manifest.adapters].includes("gui/design-tokens.js"),
+    }
+
+    // Assert
+    assert.deepEqual(contract, {
+        designTokensModule: false,
+        viewRequires: false,
+        viewAllowance: false,
+        modelOwnsTokens: true,
+        manifestReferencesDesignTokens: false,
+    })
 })
 
 test("every Psychoscript module is valid zero-build CommonJS source", () => {
@@ -285,7 +310,6 @@ test("the boundary manifest classifies every Psychoscript module exactly once", 
         "gui/board-controller.js",
         "gui/board-model.js",
         "gui/bridge.js",
-        "gui/design-tokens.js",
         "gui/shell.js",
     ])
     assert.deepEqual(manifest.adapters.filter((name) => name.startsWith("gui/")).sort(), [

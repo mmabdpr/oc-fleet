@@ -86,6 +86,7 @@ const COLUMN_KEY = /^fleet-column-(backlog|ready|doing|review|blocked|done|cance
 const CARD_KEY = /^fleet-card-T-\d+$/
 const CHIP_KEY = /^fleet-card-badge-/
 const COLUMN_ROW_KEY = "fleet-columns"
+const LANE_STRIP_KEY = "fleet-lanes"
 const CONTAINER_KEYS = new Set([
     "host-panel",
     "host-dialog-board",
@@ -144,9 +145,10 @@ function nearestContainer(elements: Map<string, VisualElement>, element: VisualE
 }
 
 function insideHorizontalScroller(elements: Map<string, VisualElement>, element: VisualElement): boolean {
-    return ancestorKeys(elements, element).some(
-        (key) => key === COLUMN_ROW_KEY && isHorizontalScroller(elements.get(key)),
-    )
+    return ancestorKeys(elements, element).some((key) => {
+        if (key !== COLUMN_ROW_KEY && key !== LANE_STRIP_KEY) return false
+        return isHorizontalScroller(elements.get(key))
+    })
 }
 
 /**

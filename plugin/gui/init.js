@@ -78,6 +78,7 @@
 /**
  * @typedef {object} BoardModelModule
  * @property {(state: unknown, signalVersion: number) => unknown} boardModel
+ * @property {unknown} PANEL_DESIGN_TOKENS
  */
 
 /**
@@ -260,7 +261,7 @@
  * @property {string} TASK_DIALOG_ID
  * @property {string} TEXT_DIALOG_ID
  * @property {string} PANEL_ID
- * @property {(ctx: HostContext, ui: Record<string, unknown>, task: TaskPort) => HostApi} createPsychoscriptHost
+ * @property {(ctx: HostContext, ui: Record<string, unknown>, task: TaskPort, tokens: unknown) => HostApi} createPsychoscriptHost
  */
 
 /**
@@ -429,7 +430,12 @@ const { createShellController } = /** @type {ShellModule} */ (require("./shell")
 const BACKGROUND_REFRESH_MS = 5000
 
 module.exports = plugin.defineWindow((ctx) => {
-    const host = createPsychoscriptHost(ctx, ui, /** @type {TaskPort} */ (asUnknown(task)))
+    const host = createPsychoscriptHost(
+        ctx,
+        ui,
+        /** @type {TaskPort} */ (asUnknown(task)),
+        boardModelModule.PANEL_DESIGN_TOKENS,
+    )
     const bridge = createRpcBridge({
         transport: host.transport,
         timers: {

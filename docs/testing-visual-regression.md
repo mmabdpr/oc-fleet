@@ -67,7 +67,8 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
 - `fixtures/plugin-host.js` maps the `@opencode/ui` layout props the GUI uses
   (`"full"`, numeric and percentage sizes, `minW`, `shrink`, `grow`, `gap`, `pad`,
   `border`, `radius`, `clip`, `scrollX`, `scrollY`, `wrap`, `align`, text
-  properties including `textAlign`, button variant/pressed/loading) to CSS and
+  properties including `lineHeight` and `textAlign`, button
+  variant/pressed/loading) to CSS and
   supports deterministic states through query parameters:
   `mode=side|popup|no-shell-tab|no-session|error`, `width=<px>` (default 623); removed or unknown modes fail closed instead of falling back to a default layout,
   `placement=mobile`, `state=loading|error`, the opt-in loop scenarios
@@ -78,7 +79,7 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   the shell a definite viewport-bounded height so the sidebar and board dialog
   flex into the space below the command bar; taller windows keep their existing
   sizing. The loop parameters
-  return a running loop session with an orchestrator parent so the GUI
+  return a running Fleet loop with an orchestrator parent so the GUI
   scenarios prove the toolbar has no loop or orchestrator buttons while the
   Fleet actions menu still offers the orchestrator entry; the default loop
   reply stays idle. It emulates CSS box
@@ -219,21 +220,36 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   keyboard sort/filter/view/refresh, attachment selection, logging, and dialogs
   through the owned host ports. External PTY interaction, workflow, and visual
   suites run only in the selected VM.
-- **The active GUI adopts the reviewed design tokens directly.** The pure
-  `design-tokens.js` module carries the 51 OKLCH semantic roles (26 dark, 25
-  light), type scale 12/14/16/20/25/31 with line heights 18/20/24/24/30/36,
-  weights 400/600/700, spacing 4/8/12/16/24/32/48/64, radii 4/8/12, two
-  elevation levels, 40 px desktop and 44 px touch targets, and the eight-state
-  interaction contract. State-based tests check these values plus the 272/12/16/12
-  column math; contract tests check header loop state, lane strip including
-  Archived, footer sync, detail Work/CI/Review/Merge stages, Overview/Reviews/
-  Activity/Files tabs, title-first cards, one grouped diagnostics row, and
-  preserved controls. Real-browser tests in `gui-presentation-regression.test.tsx`
-  assert the computed typography, spacing, 40 px control targets, card surface,
-  toolbar hierarchy, and detail hierarchy after opening the packaged GUI in the
-  isolated browser fixture. Host text nodes map to the closest
-  `@opencode/ui` semantic token; the browser fixture resolves the reviewed
-  OKLCH roles to sRGB for computed-style probes and baselines.
+- **The active GUI adopts the reviewed design tokens directly.**
+  `plugin/gui/board-model.js` owns `PANEL_DESIGN_TOKENS` as the single source:
+  the 51 OKLCH semantic roles (26 dark, 25 light), type scale 12/14/16/20/25/31
+  with line heights 18/20/24/24/30/36, weights 400/600/700, spacing
+  4/8/12/16/24/32/48/64, radii 4/8/12, two elevation levels, 40 px desktop and
+  44 px touch targets, the 272/12/16/12 column math, and the eight-state
+  interaction contract. `gui/init.js` injects those tokens into
+  `createPsychoscriptHost`, which passes them to `createView(tokens)`;
+  `gui/view.js` has no `require` and no ESLint allowance. State-based tests
+  check the token values and column math; contract tests check header loop
+  state, the one-row lane strip including Archived, footer sync, detail
+  Work/CI/Review/Merge stages, Overview/Reviews/Activity/Files tabs with
+  Overview accent/600 and inactive weak/400, title-first cards, one grouped
+  diagnostics row, preserved controls, canonical "Fleet loop" copy, and the
+  absence of banned aliases. Collaboration tests through the owned view and
+  host ports render default, disabled, loading, empty, and error states and
+  observe their output. Real-browser tests in
+  `gui-presentation-regression.test.tsx` assert the computed typography and
+  exact line heights, spacing, 40 px control targets, card surface, toolbar
+  hierarchy, one-row lane strip, detail hierarchy, and
+  default/hover/focus/active states after opening the packaged GUI in the
+  isolated browser fixture. The browser fixture maps the exact reviewed type
+  scale for line height and resolves the reviewed OKLCH roles to sRGB for
+  computed-style probes and baselines. Host text nodes map to the closest
+  `@opencode/ui` semantic token; product code does not hardcode raw hex
+  fallbacks. Scope limits for this presentation-only slice: detail stages and
+  tabs are documented static labels with no tab switching, and Archived is a
+  lane-strip entry only with no archived board column or lane switching. The
+  engine-owned loop restart copy remains on the engine module for the
+  follow-up copy task; the GUI view uses canonical "Fleet loop" copy.
 
 ### Reference mockups and reviewed design artifacts
 

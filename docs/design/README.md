@@ -232,6 +232,15 @@ Cancelled, Archived) remain in one horizontal row and never wrap or stack. The
 app uses the same 51 Theme variables and quantized Inter / JetBrains Mono
 scales as the board and TUI artifacts.
 
+## Active GUI implementation scope
+
+The active board GUI implements the reviewed tokens and components for this
+presentation slice. The lane strip is one horizontally scrollable row with
+Archived as a documented strip entry (no archived board column or lane
+switching yet), and task-detail stages and tabs are documented static labels
+with no tab switching. Engine-owned loop restart copy stays with the engine
+module for a follow-up copy task; GUI copy uses canonical "Fleet loop".
+
 ## Component and state contract
 
 Every artifact includes an editable `Interaction state contract` component set

@@ -2086,7 +2086,12 @@ function createHost(
     return {
         fixture,
         task,
-        host: hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), task.task),
+        host: hostModule.createPsychoscriptHost(
+            fixture.ctx,
+            createFakeUi(),
+            task.task,
+            boardModelModule.PANEL_DESIGN_TOKENS,
+        ),
     }
 }
 

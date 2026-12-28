@@ -541,6 +541,28 @@ describe("GUI layout analyzer", () => {
         expect(violations.some((violation) => violation.key === "fleet-detached")).toBe(false)
     })
 
+    it("accepts lane strip items clipped by a single horizontally scrollable row", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry(),
+            element("fleet-lanes", "row", box(21, 42, 581, 16), "fleet-panel", {
+                scrollWidth: 900,
+                clientWidth: 581,
+                overflowX: "auto",
+                overflowY: "hidden",
+                flexWrap: "nowrap",
+            }),
+            element("fleet-lane-backlog", "text", box(21, 42, 100, 16), "fleet-lanes"),
+            element("fleet-lane-archived", "text", box(810, 42, 80, 16), "fleet-lanes"),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
     it("accepts column headers whose title, sort, flip, and count share one row", () => {
         // Arrange
         const elements = [

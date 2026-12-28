@@ -7,6 +7,7 @@ import {
     loadPsychoscript,
     psychoscriptPath,
     type BridgeModule,
+    type BoardModelModule,
     type HostModule,
     type OwnedRpcResponse,
     type RpcTransport,
@@ -67,6 +68,7 @@ export function createMemoryRpcTransport(): MemoryRpcTransportFixture {
 }
 
 const bridgeModule = loadPsychoscript<BridgeModule>(psychoscriptPath("bridge.js"))
+const modelModule = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.js"))
 const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
 
 const implementations: readonly ContractImplementation<RpcContractSubject>[] = [
@@ -84,7 +86,12 @@ const implementations: readonly ContractImplementation<RpcContractSubject>[] = [
         name: "host adapter transport",
         create() {
             const fixture = createPsychoscriptHostFixture()
-            const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+            const host = hostModule.createPsychoscriptHost(
+                fixture.ctx,
+                createFakeUi(),
+                createFakeTask().task,
+                modelModule.PANEL_DESIGN_TOKENS,
+            )
             return {
                 bridge: bridgeModule.createRpcBridge({ transport: host.transport, timers: PASSIVE_TIMERS }),
                 calls: () =>

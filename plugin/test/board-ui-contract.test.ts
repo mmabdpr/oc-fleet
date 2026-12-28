@@ -112,7 +112,7 @@ test("@opencode/ui node failures surface unchanged through the view adapter boun
     // Act
     let failure: unknown
     try {
-        viewModule.renderBoard(failingUi(), view, model, handlers)
+        viewModule.createView(modelModule.PANEL_DESIGN_TOKENS).renderBoard(failingUi(), view, model, handlers)
     } catch (error) {
         failure = error
     }
@@ -125,7 +125,12 @@ test("@opencode/ui node failures surface unchanged through the view adapter boun
 test("@opencode/ui node failures surface unchanged through the host adapter boundary", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, failingUi(), createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        failingUi(),
+        createFakeTask().task,
+        modelModule.PANEL_DESIGN_TOKENS,
+    )
     const view = createFakeView().view
     const model = modelWithTasks()
     const handlers = emptyHandlers()

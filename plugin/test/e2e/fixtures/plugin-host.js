@@ -25,6 +25,7 @@
  *   focusable?: boolean;
  *   align?: string;
  *   size?: string | number;
+ *   lineHeight?: number;
  *   weight?: string | number;
  *   color?: string;
  *   textAlign?: string;
@@ -440,6 +441,16 @@ function bootFixtureHost(factoryTable, manifest) {
         }
 
         /** @type {Record<string, string>} */
+        const LINE_HEIGHTS = {
+            12: "18px",
+            14: "20px",
+            16: "24px",
+            20: "24px",
+            25: "30px",
+            31: "36px",
+        }
+
+        /** @type {Record<string, string>} */
         const TOKEN_COLORS = {
             "surface-canvas": "#080d16",
             "surface-panel": "#10161f",
@@ -549,8 +560,11 @@ function bootFixtureHost(factoryTable, manifest) {
         function applyTextLayout(style, p) {
             style.whiteSpace = p.wrap ? "normal" : "nowrap"
             style.overflowWrap = p.wrap ? "anywhere" : "normal"
-            style.fontSize = `${typeof p.size === "number" ? p.size : 12}px`
-            style.lineHeight = typeof p.size === "number" ? `${Math.max(18, Math.round(p.size * 1.45))}px` : "18px"
+            const size = typeof p.size === "number" ? p.size : 12
+            style.fontSize = `${size}px`
+            const lineHeight =
+                typeof p.lineHeight === "number" ? p.lineHeight : (LINE_HEIGHTS[String(size)] ?? LINE_HEIGHTS["12"])
+            style.lineHeight = typeof lineHeight === "number" ? `${lineHeight}px` : lineHeight
             style.fontWeight = p.weight ? String(p.weight) : "400"
             style.color = textColor(p.color)
             if (typeof p.textAlign === "string") style.textAlign = p.textAlign
@@ -579,8 +593,17 @@ function bootFixtureHost(factoryTable, manifest) {
             style.fontFamily = "inherit"
             style.cursor = p.disabled ? "not-allowed" : "pointer"
             if (p.pressed) style.background = TOKEN_COLORS["accent-soft"]
-            if (p.disabled) style.opacity = "0.55"
-            if (p.loading) style.opacity = "0.65"
+            if (p.disabled) {
+                style.background = TOKEN_COLORS["surface-inset"]
+                style.borderColor = TOKEN_COLORS["border-subtle"]
+                style.color = TOKEN_COLORS["text-muted"]
+                style.opacity = "0.55"
+            }
+            if (p.loading) {
+                style.borderColor = TOKEN_COLORS["border-control"]
+                style.color = TOKEN_COLORS["text-weak"]
+                style.opacity = "0.65"
+            }
         }
 
         /**

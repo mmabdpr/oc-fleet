@@ -137,8 +137,11 @@ input borders, and focus meet 3:1. `accent` is a fill paired with
 ### Product host mapping
 
 The zero-build Fleet board GUI derives its scales, radii, targets, states, and
-51 OKLCH roles from the pure `plugin/gui/design-tokens.js` module. Host text
-nodes map to the closest `@opencode/ui` semantic color token (`text-base`,
+51 OKLCH roles from `PANEL_DESIGN_TOKENS` in `plugin/gui/board-model.js` as the
+single source. `gui/init.js` injects the tokens into
+`createPsychoscriptHost`, which passes them to `createView(tokens)`;
+`plugin/gui/view.js` has no `require` and no lint allowance. Host text nodes map
+to the closest `@opencode/ui` semantic color token (`text-base`,
 `text-weak`, `text-muted`, `status-info`, `status-success`,
 `status-danger`, `status-warn`) because the host does not expose the full
 role set; the browser fixture resolves reviewed OKLCH roles to sRGB for
@@ -155,7 +158,15 @@ component set named `Interaction state contract` with eight variants:
 (`Retry` in the board/TUI sheets, `Refresh` in the app sheet). Existing button
 and control catalogs also record default, hover, focus, active, disabled, and
 loading states; cards, columns, and dialogs record focus/blocked/empty/error
-states.
+states. In the active GUI, collaboration tests through the owned view and host
+ports render default, disabled, loading, empty, and error states and observe
+their output, while guarded browser tests assert default, hover, active, and
+focus computed CSS. Scope limits for this presentation-only slice: detail
+Work/CI/Review/Merge stages and Overview/Reviews/Activity/Files tabs are
+documented static labels with no tab switching, and Archived is a lane-strip
+entry with no archived board column or lane switching yet. Engine-owned loop
+restart copy remains on the engine module for a follow-up copy task; GUI copy
+uses canonical "Fleet loop" and omits banned aliases.
 
 Layout coverage is preserved across the supported surfaces:
 

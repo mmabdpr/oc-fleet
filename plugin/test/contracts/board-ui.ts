@@ -54,12 +54,20 @@ const implementations: readonly ContractImplementation<BoardUiSubject>[] = [
             return {
                 render(model, handlers) {
                     const fixture = createFakeView()
-                    const node = assertRendered(viewModule.renderBoard(ui, fixture.view, model, handlers))
+                    const node = assertRendered(
+                        viewModule
+                            .createView(modelModule.PANEL_DESIGN_TOKENS)
+                            .renderBoard(ui, fixture.view, model, handlers),
+                    )
                     return { node, memos: fixture.memos }
                 },
                 renderDetail(model, handlers) {
                     const fixture = createFakeView()
-                    const node = assertRendered(viewModule.renderTaskDetail(ui, fixture.view, model, handlers))
+                    const node = assertRendered(
+                        viewModule
+                            .createView(modelModule.PANEL_DESIGN_TOKENS)
+                            .renderTaskDetail(ui, fixture.view, model, handlers),
+                    )
                     return { node, memos: fixture.memos }
                 },
                 rpcCalls: () => 0,
@@ -70,7 +78,12 @@ const implementations: readonly ContractImplementation<BoardUiSubject>[] = [
         name: "host adapter @opencode/ui boundary",
         create() {
             const fixture = createPsychoscriptHostFixture()
-            const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+            const host = hostModule.createPsychoscriptHost(
+                fixture.ctx,
+                createFakeUi(),
+                createFakeTask().task,
+                modelModule.PANEL_DESIGN_TOKENS,
+            )
             return {
                 render(model, handlers) {
                     const viewFixture = createFakeView()
@@ -310,6 +323,15 @@ function modelAtWidth(width: number, overrides: Partial<WidthState> = {}): Board
         width,
     }
     return modelModule.boardModel(state, 3)
+}
+
+function collectText(node: FakeUiNode | null | undefined): string[] {
+    if (!node) return []
+    const own = [
+        typeof node.text === "string" ? node.text : "",
+        typeof node.props.text === "string" ? node.props.text : "",
+    ]
+    return [...own, ...(node.children ?? []).flatMap((child) => collectText(child))].filter((text) => text.length > 0)
 }
 
 const detailModel = modelFor({ rules: closedRules, glossary: closedGlossary })
@@ -1225,7 +1247,9 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-detail-trail-1")?.props.text, "T-0001 · Ready task")
             assert.equal(findUiNode(rendered.node, "fleet-detail-title")?.props.size, 25)
             assert.equal(findUiNode(rendered.node, "fleet-detail-title")?.props.weight, 600)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-title")?.props.lineHeight, 30)
             assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.props.size, 12)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.props.lineHeight, 18)
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-value-0")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-value-0")?.props.color, "text-base")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-value-2")?.props.color, "status-danger")
@@ -1243,6 +1267,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.props.color, "text-weak")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.size, 14)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.lineHeight, 20)
             assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.weight, 600)
             assert.ok(findUiNode(rendered.node, "fleet-detail-stages"))
             assert.equal(findUiNode(rendered.node, "fleet-detail-stage-work")?.text, "Work")
@@ -1250,9 +1275,15 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-detail-stage-review")?.text, "Review")
             assert.equal(findUiNode(rendered.node, "fleet-detail-stage-merge")?.text, "Merge")
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-overview")?.text, "Overview")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-tab-overview")?.props.color, "accent")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-tab-overview")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-reviews")?.text, "Reviews")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-tab-reviews")?.props.color, "text-weak")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-tab-reviews")?.props.weight, 400)
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-activity")?.text, "Activity")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-tab-activity")?.props.color, "text-weak")
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-files")?.text, "Files")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-tab-files")?.props.color, "text-weak")
         },
     },
     {
@@ -1794,21 +1825,46 @@ const cases: ContractCase<BoardUiSubject>[] = [
             // Assert
             assert.equal(findUiNode(rendered.node, "fleet-title")?.props.size, 20)
             assert.equal(findUiNode(rendered.node, "fleet-title")?.props.weight, 600)
+            assert.equal(findUiNode(rendered.node, "fleet-title")?.props.lineHeight, 24)
             assert.equal(findUiNode(rendered.node, "fleet-directory")?.props.size, 12)
+            assert.equal(findUiNode(rendered.node, "fleet-directory")?.props.lineHeight, 18)
             assert.equal(findUiNode(rendered.node, "fleet-counts")?.props.size, 12)
+            assert.equal(findUiNode(rendered.node, "fleet-counts")?.props.lineHeight, 18)
             assert.equal(findUiNode(rendered.node, "fleet-counts")?.props.color, "text-base")
             assert.equal(findUiNode(rendered.node, "fleet-loop-status")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-column-title-ready")?.props.size, 16)
+            assert.equal(findUiNode(rendered.node, "fleet-column-title-ready")?.props.lineHeight, 24)
             assert.equal(findUiNode(rendered.node, "fleet-column-title-ready")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-column-count-ready")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-card-id-T-0001")?.props.size, 12)
+            assert.equal(findUiNode(rendered.node, "fleet-card-id-T-0001")?.props.lineHeight, 18)
             assert.equal(findUiNode(rendered.node, "fleet-card-id-T-0001")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-card-id-T-0001")?.props.color, "text-weak")
             assert.equal(findUiNode(rendered.node, "fleet-card-title-T-0001")?.props.size, 14)
+            assert.equal(findUiNode(rendered.node, "fleet-card-title-T-0001")?.props.lineHeight, 20)
             assert.equal(findUiNode(rendered.node, "fleet-card-title-T-0001")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-card-flags-T-0001")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-card-blocked-T-0001")?.props.size, 12)
-            assert.equal(findUiNode(rendered.node, "fleet-lanes")?.props.wrap, true)
+            const lanes = findUiNode(rendered.node, "fleet-lanes")
+            assert.equal(lanes?.props.wrap, false)
+            assert.equal(lanes?.props.scrollX, true)
+            assert.equal(lanes?.props.clip, true)
+            assert.equal(lanes?.props.minW, 0)
+            assert.equal(lanes?.props.shrink, true)
+            assert.equal(lanes?.props.gap, 8)
+            assert.deepEqual(
+                lanes?.children?.map((child) => child.props.key),
+                [
+                    "fleet-lane-backlog",
+                    "fleet-lane-ready",
+                    "fleet-lane-doing",
+                    "fleet-lane-review",
+                    "fleet-lane-blocked",
+                    "fleet-lane-done",
+                    "fleet-lane-cancelled",
+                    "fleet-lane-archived",
+                ],
+            )
             assert.equal(findUiNode(rendered.node, "fleet-lane-archived")?.text, "Archived")
             assert.ok(findUiNode(rendered.node, "fleet-footer"))
             assert.equal(findUiNode(rendered.node, "fleet-footer-sync")?.text, "Link sorts: on")
@@ -2040,6 +2096,53 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const restart = findUiNode(rendered.node, "fleet-restart-loop")
             assert.equal(restart?.props.disabled, true)
             assert.equal(restart?.props.loading, true)
+        },
+    },
+    {
+        name: "pins documented lanes, detail stages, tabs, canonical Fleet loop copy, and no banned aliases",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const board = subject.render(
+                modelFor({ detail: closedDetail, rules: closedRules, glossary: closedGlossary }),
+                handlers,
+            )
+            const detail = subject.renderDetail(detailModel, handlers)
+            const texts = [...collectText(board.node), ...collectText(detail.node)]
+
+            // Assert
+            assert.ok(texts.some((text) => text.startsWith("In progress ·")))
+            for (const label of [
+                "Archived",
+                "Work",
+                "CI",
+                "Review",
+                "Merge",
+                "Overview",
+                "Reviews",
+                "Activity",
+                "Files",
+                "Fleet actions",
+            ]) {
+                assert.ok(texts.includes(label), `missing documented label ${label}`)
+            }
+            for (const text of texts) {
+                assert.equal(/loop session|background loop|inbox/i.test(text), false, `banned copy: ${text}`)
+            }
+            const states = modelModule.PANEL_DESIGN_TOKENS.interaction
+            assert.deepEqual(Object.keys(states), [
+                "default",
+                "hover",
+                "focus",
+                "active",
+                "disabled",
+                "loading",
+                "empty",
+                "error",
+            ])
+            assert.equal(states.error?.recovery, "Retry")
         },
     },
 ]

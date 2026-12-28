@@ -300,18 +300,6 @@ export default tseslint.config(
         },
     },
     {
-        files: ["gui/view.js"],
-        languageOptions: {
-            globals: {
-                module: "writable",
-                require: "readonly",
-            },
-        },
-        rules: {
-            "@typescript-eslint/no-require-imports": ["error", { allow: ["^\\./design-tokens$"] }],
-        },
-    },
-    {
         files: ["gui/init.js"],
         languageOptions: {
             globals: {

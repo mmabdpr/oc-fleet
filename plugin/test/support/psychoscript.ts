@@ -424,7 +424,45 @@ export type BoardModel = {
 
 export type BoardAttachmentModel = NonNullable<BoardModel["detail"]>["attachments"][number]
 
+export type PanelFontToken = { size: number; lineHeight: number; weight?: number }
+export type PanelInteractionState = {
+    surface: string
+    border: string
+    text: string
+    outline?: string
+    outlineWidth?: number
+    recovery?: string
+}
+export type PanelDesignTokens = {
+    palette: { dark: Record<string, string>; light: Record<string, string> }
+    roles: { dark: Record<string, string>; light: Record<string, string> }
+    typography: {
+        body: PanelFontToken
+        meta: PanelFontToken
+        header: PanelFontToken
+        detailTitle: PanelFontToken
+        columnTitle: PanelFontToken
+        cardTitle: PanelFontToken
+        sectionTitle: PanelFontToken
+    }
+    type: {
+        scale: readonly number[]
+        weights: readonly number[]
+        lineHeights: Readonly<Record<number, number>>
+    }
+    spacing: { xs: number; sm: number; md: number; lg: number; xl: number; xxl: number; xxxl: number; xxxxl: number }
+    radius: { card: number; control: number; chip: number; overlay: number }
+    radiusScale: readonly number[]
+    border: { hairline: number }
+    column: { minWidth: number; gap: number; pad: number; compactPad: number }
+    targets: { desktop: number; touch: number }
+    elevation: { card: number; overlay: number }
+    interaction: Record<string, PanelInteractionState>
+}
+
 export type BoardModelModule = {
+    PANEL_DESIGN_TOKENS: PanelDesignTokens
+    INTERACTION_STATES?: Record<string, PanelInteractionState>
     EMPTY_DETAIL: BoardState["detail"]
     EMPTY_RULES: BoardState["rules"]
     EMPTY_GLOSSARY: BoardState["glossary"]
@@ -636,9 +674,19 @@ export type BoardControllerModule = {
     createBoardController(ports: BoardControllerPorts): BoardController
 }
 
-export type BoardViewModule = {
+export type PanelView = {
     renderBoard(ui: FakeUi, view: FakeView, model: BoardModel, handlers: BoardViewHandlers): FakeUiNode | null
     renderTaskDetail(ui: FakeUi, view: FakeView, model: BoardModel, handlers: BoardViewHandlers): FakeUiNode | null
+    renderTextDialog(
+        ui: FakeUi,
+        view: FakeView,
+        data: { title?: string; body?: string },
+        handlers: { close: () => void },
+    ): FakeUiNode | null
+}
+
+export type BoardViewModule = {
+    createView(tokens: PanelDesignTokens): PanelView
 }
 
 export type BoardViewHandlers = {
@@ -701,6 +749,7 @@ export type HostModule = {
             delay(seconds: number, callback: () => unknown): unknown
             cancel(handle: unknown): void
         },
+        tokens: PanelDesignTokens,
     ): {
         transport: RpcTransport
         dialogs: BoardDialogsPort
