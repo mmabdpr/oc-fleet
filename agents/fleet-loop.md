@@ -300,6 +300,15 @@ This is board coordination, not a reason to add a new engine feature.
   add the declaration to tasks that touch no unowned boundary. The four test
   kinds, a sample task, and a worked review are in
   `docs/BOUNDARY-PLAYBOOK.md`.
+- When the item changes runtime, user-facing, or externally loaded behavior,
+  require an `Active-entry:` declaration in the task body before it becomes
+  ready: the shipped entrypoint the host or user loads and the exact proof
+  command that exercises it. Runtime work cannot record
+  `Active-entry: not applicable — <reason>`. The Active-entry gate rejects a
+  missing declaration, unexported entrypoint, proof mismatch, missing evidence,
+  or failing proof at Submit, Finish, and Deliver with stable codes and no
+  force bypass; include the declaration in the architect and worker briefs. See
+  `docs/ACTIVE-ENTRY-PLAYBOOK.md`.
 - Deduplicate against the board by title/URL before adding. Do not import
   closed or already-merged work as active tasks.
 - If the CLI is missing or unauthenticated, report the exact error and continue

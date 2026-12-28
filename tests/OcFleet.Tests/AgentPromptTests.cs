@@ -1595,6 +1595,77 @@ public sealed partial class AgentPromptTests
         Assert.Contains("STATUS: BLOCKED", text, StringComparison.Ordinal);
     }
 
+    // Contract kind: every agent brief publishes the Active-entry verification duty.
+    [Theory]
+    [InlineData("agents/fleet-architect.md")]
+    [InlineData("agents/fleet-worker.md")]
+    [InlineData("agents/fleet-reviewer.md")]
+    [InlineData("agents/fleet-verifier.md")]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void AgentBriefsRequireActiveEntryShippedEntrypointAndExactProofCommand(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Active-entry", prompt, StringComparison.Ordinal);
+        Assert.Contains("shipped entrypoint", prompt, StringComparison.Ordinal);
+        Assert.Contains("exact proof command", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the playbook is the public workflow contract for Active-entry proofs.
+    [Fact]
+    public void PlaybookDocumentsActiveEntryWorkflowAndWorkedExamples()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs/ACTIVE-ENTRY-PLAYBOOK.md");
+
+        // Act
+        var playbook = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Active-entry:", playbook, StringComparison.Ordinal);
+        Assert.Contains("Entry:", playbook, StringComparison.Ordinal);
+        Assert.Contains("Proof:", playbook, StringComparison.Ordinal);
+        Assert.Contains("package-export plugin", playbook, StringComparison.Ordinal);
+        Assert.Contains("built CLI/service", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_declaration_missing", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_unexported", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_proof_failed", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_proof_unapproved", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_artifact_missing", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_worktree_mismatch", playbook, StringComparison.Ordinal);
+        Assert.Contains("approved_proofs", playbook, StringComparison.Ordinal);
+        Assert.Contains("package_manifests", playbook, StringComparison.Ordinal);
+        Assert.Contains("board-ui-contract", playbook, StringComparison.Ordinal);
+        Assert.Contains("psychoscript-package", playbook, StringComparison.Ordinal);
+        Assert.Contains("not applicable", playbook, StringComparison.Ordinal);
+        Assert.DoesNotContain("gui.test.mjs", playbook, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"T-\d{4}|fleet/|/Users/|\.fleet|coordinator", playbook);
+    }
+
+    // Contract kind: public contribution surfaces point to the Active-entry playbook.
+    [Theory]
+    [InlineData("README.md")]
+    [InlineData("CONTRIBUTING.md")]
+    [InlineData(".github/pull_request_template.md")]
+    public void PublicContributionGuidanceMentionsActiveEntryPlaybook(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var guidance = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Active-entry", guidance, StringComparison.Ordinal);
+        Assert.Contains("docs/ACTIVE-ENTRY-PLAYBOOK.md", guidance, StringComparison.Ordinal);
+    }
+
     private static List<string> GlossaryAliases(string glossary)
     {
         const string header = "| Canonical term | Meaning | Aliases to avoid |";

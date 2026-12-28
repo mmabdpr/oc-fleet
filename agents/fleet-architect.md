@@ -193,6 +193,18 @@ Cover these points, in this order, and omit no point:
 Quote file paths and symbols instead of pasting code. Fold constraints into
 `WHY`, `BOUNDARIES/PORTS`, and `RISKS`; there is no separate field for them.
 
+## Active-entry verification
+
+When the task changes runtime, user-facing, or externally loaded behavior,
+name the shipped entrypoint or artifact the host or user loads and the exact
+proof command that exercises it. The task body must carry an `Active-entry:`
+declaration with `Entry:` and `Proof:` lines, and the decision must state the
+same shipped entrypoint and exact proof command. Plan tests against the shipped
+entrypoint, never an unexported source file or a parallel dead implementation;
+`Active-entry: not applicable` is rejected for runtime changes. For example, a
+package-export plugin must be proven through its package export and a built
+CLI/service through the built artifact. See `docs/ACTIVE-ENTRY-PLAYBOOK.md`.
+
 ## Splits and missing decisions
 
 Return `DECISION: SPLIT` when the task is too large for one thin slice. Name the
