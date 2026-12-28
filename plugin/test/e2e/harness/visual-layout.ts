@@ -1,4 +1,5 @@
-import { visibleText } from "../../../src/tui-format.ts"
+import { LANES, SELECTION_GUTTER, STATUS_GLYPHS, visibleText } from "../../../src/tui-format.ts"
+import { LANE_STRIDE, LANE_WIDTH } from "../../../src/tui-view.ts"
 
 export type VisualRect = {
     x: number
@@ -401,107 +402,174 @@ function hasBrokenBorder(line: string, open: string, close: string): boolean {
     return false
 }
 
-type TuiBox = {
-    startRow: number
-    endRow: number
-    startCol: number
-    endCol: number
-    width: number
-    brokenRows: number[]
+const TUI_LANE_TITLES = LANES.filter((lane) => lane.id !== "all").map((lane) => lane.title)
+const TUI_GLYPHS = new Set<string>(Object.values(STATUS_GLYPHS))
+const TUI_DIRECTION = /Asc ↑|Desc ↓/
+const TUI_LANE_PADDING = 1
+
+type TuiLane = {
+    title: string
+    start: number
+    contentStart: number
+    full: boolean
+    headerText: string
 }
 
-function findTuiBoxes(lines: readonly string[]): TuiBox[] {
-    const boxes: TuiBox[] = []
-    for (let row = 0; row < lines.length; row += 1) {
-        const line = lines[row]
-        const pattern = /┌─+┐/g
-        let match: RegExpExecArray | null
-        while ((match = pattern.exec(line)) !== null) {
-            const startCol = match.index
-            const endCol = startCol + match[0].length - 1
-            let endRow = -1
-            for (let candidate = row + 1; candidate < lines.length; candidate += 1) {
-                const candidateLine = lines[candidate]
-                if (
-                    candidateLine[startCol] === "└" &&
-                    candidateLine[endCol] === "┘" &&
-                    isFill(candidateLine, startCol + 1, endCol - 1, "─")
-                ) {
-                    endRow = candidate
-                    break
-                }
-            }
-            if (endRow === -1) continue
-            const brokenRows: number[] = []
-            for (let interior = row + 1; interior < endRow; interior += 1) {
-                const interiorLine = lines[interior]
-                if (interiorLine[startCol] !== "│" || interiorLine[endCol] !== "│") brokenRows.push(interior)
-            }
-            boxes.push({ startRow: row, endRow, startCol, endCol, width: endCol - startCol + 1, brokenRows })
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function findLaneTitleMatches(line: string): Array<{ title: string; index: number }> {
+    const matches: Array<{ title: string; index: number }> = []
+    for (const title of TUI_LANE_TITLES) {
+        let from = 0
+        for (;;) {
+            const index = line.indexOf(title, from)
+            if (index === -1) break
+            const before = index === 0 ? " " : line[index - 1]
+            if (before === " " && line[index + title.length] === " ") matches.push({ title, index })
+            from = index + 1
         }
     }
-    return boxes
+    return matches.sort((left, right) => left.index - right.index)
 }
 
-function isCardBox(lines: readonly string[], box: TuiBox): boolean {
-    const top = lines[box.startRow]
-    return top[box.startCol - 1] === "│" && top[box.endCol + 1] === "│"
+function parseTuiLanes(line: string, cols: number): TuiLane[] {
+    return findLaneTitleMatches(line).map((match) => {
+        const start = match.index - TUI_LANE_PADDING
+        const contentStart = match.index
+        const contentEnd = contentStart + LANE_WIDTH - 2 * TUI_LANE_PADDING
+        const headerText = line.slice(contentStart, contentEnd).trim()
+        return {
+            title: match.title,
+            start,
+            contentStart,
+            full: start >= 0 && start + LANE_WIDTH <= cols,
+            headerText,
+        }
+    })
 }
 
-function analyzePanelFrame(lines: readonly string[], violations: VisualViolation[], expectCards: boolean): void {
+function isScrollbarRow(line: string): boolean {
+    return /^\s*█+\s*$/.test(line)
+}
+
+function isCardTitleRow(slice: string): boolean {
+    const glyph = slice[2]
+    const idFirst = slice[4]
+    const hasGlyph =
+        glyph !== undefined && TUI_GLYPHS.has(glyph) && slice[3] === " " && idFirst !== undefined && idFirst !== " "
+    const selected = slice[0] === SELECTION_GUTTER && slice[1] === " "
+    const unselected = slice[0] === " " && slice[1] === " "
+    return (selected || unselected) && hasGlyph
+}
+
+function analyzePanelFrame(
+    rawLines: readonly string[],
+    violations: VisualViolation[],
+    expectCards: boolean,
+    cols: number,
+): void {
     const push = (rule: string, key: string, message: string) => {
         violations.push({ rule, key, message })
     }
-    const boxes = findTuiBoxes(lines)
-    const lanes = boxes.filter((box) => !isCardBox(lines, box))
-    const cards = boxes.filter((box) => isCardBox(lines, box))
-    if (lanes.length === 0) {
+    const lines = rawLines.map((line) => line.padEnd(cols, " ").slice(0, cols))
+    const headerRow = lines.findIndex((line) => line.includes("Fleet board"))
+    if (headerRow === -1) {
+        push("header-defect", "panel", "panel header is missing")
+    } else {
+        const header = lines[headerRow]
+        if (!header.includes("[ view: panel ]") || !header.includes("[ close ]")) {
+            push("header-defect", "panel", "panel header is missing controls or context")
+        }
+    }
+    const laneHeaderRow = lines.findIndex(
+        (line, row) => row > headerRow && TUI_DIRECTION.test(line) && findLaneTitleMatches(line).length > 0,
+    )
+    if (laneHeaderRow === -1) {
         push("missing-lane", "panel", "panel frame has no complete column lanes")
+        return
     }
-    if (expectCards && cards.length === 0) {
-        push("missing-card", "panel", "populated panel frame has no complete card boxes")
+    const laneHeader = lines[laneHeaderRow]
+    const lanes = parseTuiLanes(laneHeader, cols)
+    const arrowCount = [...laneHeader.matchAll(/Asc ↑|Desc ↓/g)].length
+    if (arrowCount > lanes.length) {
+        push("clipped-column", `lane@${laneHeaderRow}`, "column header is clipped or incomplete")
     }
-    const laneWidth = lanes.length > 0 ? lanes[0].width : 0
-    for (const lane of lanes) {
-        const key = `lane@${lane.startRow}`
-        if (lane.width !== laneWidth) {
-            push("clipped-column", key, `column width ${lane.width} does not match expected ${laneWidth}`)
+    for (let index = 0; index < lanes.length; index += 1) {
+        const lane = lanes[index]
+        const key = `lane@${laneHeaderRow}`
+        const headerPattern = new RegExp(`^${escapeRegExp(lane.title)}\\s+(?:Asc ↑|Desc ↓)\\s+.+\\s+\\d+$`)
+        if (lane.full) {
+            if (!headerPattern.test(lane.headerText)) {
+                push("clipped-column", key, "column header is clipped or incomplete")
+            }
+            const slice = laneHeader.slice(lane.start, lane.start + LANE_WIDTH)
+            if (slice[LANE_WIDTH - 1] !== " ") {
+                push("clipped-column", key, "column header padding is clipped")
+            }
         }
-        if (lane.brokenRows.length > 0) {
-            push("clipped-column", key, "column border is overwritten or missing")
-        }
-        const header = lines[lane.startRow + 1]
-        const inner = header.slice(lane.startCol + 1, lane.endCol)
-        if (inner.length !== lane.width - 2 || inner[0] !== " " || inner[inner.length - 1] !== " ") {
-            push("clipped-column", key, "column header padding or border is clipped")
-        } else if (!/^\S.*[↑↓].*\d+$/.test(inner.trim())) {
-            push("clipped-column", key, "column header is clipped or incomplete")
+        if (index > 0) {
+            const previous = lanes[index - 1]
+            if (lane.start - previous.start !== LANE_STRIDE) {
+                push("clipped-column", key, "lane columns do not preserve whole-lane width")
+            }
         }
     }
-    for (const card of cards) {
-        const key = `card@${card.startRow}`
-        if (card.width !== laneWidth - 2) {
-            push("card-spill", key, `card width ${card.width} does not match column geometry`)
-        }
-        if (card.brokenRows.length > 0) {
-            push("card-spill", key, "card border is overwritten or missing")
-        }
-        for (let row = card.startRow + 1; row < card.endRow; row += 1) {
-            const inner = lines[row].slice(card.startCol + 1, card.endCol)
-            if (inner.length !== card.width - 2 || inner[0] !== " " || inner[inner.length - 1] !== " ") {
-                push("card-spill", key, "card content touches or spills past the card border")
+    const footerStart = lines.findIndex(
+        (line, row) => row > laneHeaderRow && (line.includes("↑↓ task") || line.includes("esc / backspace")),
+    )
+    if (footerStart === -1) {
+        push("footer-defect", "panel", "panel footer hints are missing or clipped")
+    } else if (!lines.slice(footerStart).some((line) => line.includes("[ close ]"))) {
+        push("footer-defect", "panel", "panel footer close control is missing or clipped")
+    }
+    const boardEnd = footerStart === -1 ? lines.length : footerStart
+    const anchor = lanes[0].start
+    let cardRows = 0
+    const gutterRows: number[] = []
+    for (let row = laneHeaderRow + 1; row < boardEnd; row += 1) {
+        const line = lines[row]
+        if (line.trim().length === 0 || isScrollbarRow(line)) continue
+        for (let column = 0; column < cols; column += 1) {
+            if (line[column] === " ") continue
+            const offset = (((column - anchor) % LANE_STRIDE) + LANE_STRIDE) % LANE_STRIDE
+            if (offset === LANE_STRIDE - 1) {
+                push("card-spill", `row-${row}`, "content spills outside the whole-lane bounds")
+                break
+            }
+            if (offset === 0 || offset === LANE_WIDTH - 1) {
+                push("card-spill", `row-${row}`, "card content spills into the lane padding")
                 break
             }
         }
-        const insideLane = lanes.some(
-            (lane) =>
-                card.startCol === lane.startCol + 1 &&
-                card.endCol === lane.endCol - 1 &&
-                card.startRow > lane.startRow &&
-                card.endRow < lane.endRow,
-        )
-        if (!insideLane) {
-            push("card-spill", key, "card is outside the lane bounds")
+        const gutterIndex = line.indexOf(SELECTION_GUTTER)
+        if (gutterIndex !== -1) {
+            const gutterOffset = (((gutterIndex - anchor) % LANE_STRIDE) + LANE_STRIDE) % LANE_STRIDE
+            if (gutterOffset !== TUI_LANE_PADDING) {
+                push("selection-defect", `row-${row}`, "selection gutter is misaligned with a card row")
+            }
+        }
+        for (const lane of lanes) {
+            const contentEnd = Math.min(cols, lane.contentStart + LANE_WIDTH - 2 * TUI_LANE_PADDING)
+            const slice = line.slice(lane.contentStart, contentEnd)
+            if (isCardTitleRow(slice)) cardRows += 1
+            if (slice.startsWith(`${SELECTION_GUTTER} `)) {
+                gutterRows.push(row)
+                if (!isCardTitleRow(slice)) {
+                    push("selection-defect", `row-${row}`, "selected card gutter is misplaced")
+                }
+            }
+        }
+    }
+    if (expectCards) {
+        if (cardRows === 0) {
+            push("missing-card", "panel", "populated panel frame has no flat card rows")
+        }
+        if (gutterRows.length === 0) {
+            push("selection-defect", "panel", "populated panel frame has no selected-card gutter")
+        } else if (gutterRows.length > 1) {
+            push("selection-defect", `row-${gutterRows[1]}`, "multiple selected-card gutters are visible")
         }
     }
 }
@@ -597,7 +665,7 @@ export function analyzeTuiLayout(frame: string, options: TuiLayoutOptions): Visu
         }
     }
     if (options.viewMode === "popup") analyzePopupFrame(lines, violations)
-    else analyzePanelFrame(lines, violations, options.expectCards === true)
+    else analyzePanelFrame(lines, violations, options.expectCards === true, options.cols)
     return violations
 }
 

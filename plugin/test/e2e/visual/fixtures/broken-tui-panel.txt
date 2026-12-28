@@ -1,13 +1,8 @@
- Fleet board  [ view: panel ]  [ close ]
+ Fleet board  [ close ]  /repo
 
-┌────────────────────────────────┐
-│ Backlog            ↓ Changed 3 │
-│┌──────────────────────────────┐│
-││ T-0102  Backlog beta         ││
-││ P30 · S/standard spills past the card border x
-││ the card border right here   ││
-│└──────────────────────────────┘│
-││ T-0103  Backlog gamma        ││
-││ P20 · S/standard             ││
-│└──────────────────────────────┘│
-└────────────────────────────────┘
+ Backlog Desc ↓ Last changed
+   ◌ T-0102  Backlog beta            
+   P30 · S · standard                x
+   ◌ T-0103  Backlog gamma           
+   P20 · S · standard                
+ ↑↓ task · ←→ lane · enter open · a actions

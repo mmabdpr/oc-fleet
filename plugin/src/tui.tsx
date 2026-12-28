@@ -3,7 +3,7 @@ import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid
 import { spawn } from "node:child_process"
 import { readFile, stat } from "node:fs/promises"
 import { basename } from "node:path"
-import type { ScrollBoxRenderable } from "@opentui/core"
+import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { FleetRpc } from "./rpc"
 import { engineFor } from "./engine"
@@ -20,11 +20,14 @@ import {
 } from "./tui-types"
 import {
     LANES,
+    SELECTION_GUTTER,
     deliveryBar,
     laneCounts,
     parseMarkdown,
+    resolveTuiTheme,
     riskToneColor,
-    statusTone,
+    statusGlyph,
+    statusRole,
     truncate,
     type LaneId,
     taskTags,
@@ -83,18 +86,21 @@ import { createPanelActions, scrollDetail } from "./tui-panel"
 import {
     attachmentLine,
     blockedRow,
-    CARD_CONTENT_WIDTH,
+    CARD_TEXT_WIDTH,
     capacityLine,
+    cardTitleIndent,
+    cardTitleLines,
     childLine,
     columnScrollLeft,
     cycleIndex,
-    detailHeader,
+    detailHeaderLines,
     detailStatusLine,
     displayWidth,
     distributionLine,
     eventLine,
     fieldRow,
     fitLine,
+    LANE_WIDTH,
     laneRow,
     loopLine,
     markdownBlockView,
@@ -211,10 +217,7 @@ export default Plugin.define({
         const [view, setView] = ctx.storage.store<{ mode: ViewMode }>("oc-fleet-tui-view", {
             initial: { mode: "panel" },
         })
-        const popupBackground = () => {
-            const theme = ctx.theme as unknown as { background?: { base?: string } }
-            return theme.background?.base ?? "#101010"
-        }
+        const popupBackground = () => resolveTuiTheme(ctx.theme).background
 
         const call = async (method: string, params: Record<string, unknown> = {}) => {
             const response = (await rpc().call({ root: root(), method, params }, { location: location() })) as {
@@ -613,12 +616,14 @@ function BoardPanel(props: {
     const metrics = () => statsView(board().stats)
     const loopDetails = () => loopView(board().loop, board().loopState)
     const syncDetails = () => syncView(board().sync ?? undefined)
-    const text = ctx.theme.text.base
-    const muted = ctx.theme.text.muted
-    const accent = ctx.theme.text.feedback?.info?.base ?? ctx.theme.text.base
-    const errorColor = ctx.theme.text.feedback?.error?.base ?? muted
-    const warningColor = ctx.theme.text.feedback?.warning?.base ?? muted
-    const successColor = ctx.theme.text.feedback?.success?.base ?? muted
+    const tokens = resolveTuiTheme(ctx.theme)
+    const text = tokens.text
+    const weak = tokens.weak
+    const muted = tokens.muted
+    const accent = tokens.accent
+    const errorColor = tokens.danger
+    const warningColor = tokens.running
+    const successColor = tokens.success
     const maxLane = () => Math.max(1, ...LANES.map((item) => laneCount()[item.id]))
     const maxBlocked = () => Math.max(1, ...Object.values(blockedReasons()))
 
@@ -645,11 +650,13 @@ function BoardPanel(props: {
             width={props.viewMode === "popup" ? popup().width : undefined}
             height={props.viewMode === "popup" ? popup().height : undefined}
             border={props.viewMode === "popup"}
+            borderColor={props.viewMode === "popup" ? tokens.line : undefined}
+            backgroundColor={props.viewMode === "popup" ? tokens.panel : undefined}
             padding={1}
             gap={1}
         >
-            <box flexDirection="row" gap={2} flexWrap="wrap">
-                <text fg={text} onMouseDown={props.onToggleView}>
+            <box flexDirection="row" gap={2} flexWrap="wrap" flexShrink={0}>
+                <text fg={text} attributes={TextAttributes.BOLD} onMouseDown={props.onToggleView}>
                     Fleet board
                 </text>
                 <text fg={accent} onMouseDown={props.onToggleView}>{`[ view: ${props.viewMode} ]`}</text>
@@ -694,7 +701,7 @@ function BoardPanel(props: {
             </Show>
 
             <Show when={!board().fleetMissing}>
-                <box flexDirection="row" gap={2} flexWrap="wrap">
+                <box flexDirection="row" gap={2} flexWrap="wrap" flexShrink={0}>
                     <text fg={accent} onMouseDown={() => void controller.tick()}>
                         [ tick ]
                     </text>
@@ -743,7 +750,7 @@ function BoardPanel(props: {
                             onScrollRef={setDetailScroller}
                             onAttachment={attachmentHandler}
                         />
-                        <text fg={muted}>
+                        <text fg={muted} flexShrink={0}>
                             {line(
                                 "esc / backspace / b back · ↑↓ scroll · a actions · [ ] select attachment · u add · o open · x remove · wheel scroll",
                             )}
@@ -753,7 +760,7 @@ function BoardPanel(props: {
 
                 <Show when={!board().detail}>
                     <Show when={board().status && props.viewMode === "panel"}>
-                        <box flexDirection="column">
+                        <box flexDirection="column" flexShrink={0}>
                             <text fg={text}>{line(wipLine(wip()))}</text>
                             <text fg={text}>{line(distributionLine(counts()))}</text>
                             <For each={LANES.filter((item) => item.id !== "all" && item.id !== "archived")}>
@@ -784,7 +791,7 @@ function BoardPanel(props: {
                         <text fg={text}>{line(popupBoardLine(wip(), counts()))}</text>
                     </Show>
 
-                    <box flexDirection="row" gap={1} flexWrap="wrap">
+                    <box flexDirection="row" gap={1} flexWrap="wrap" flexShrink={0}>
                         <text fg={accent} onMouseDown={() => void controller.ensureAndRefresh()}>
                             [ refresh ]
                         </text>
@@ -848,9 +855,9 @@ function BoardPanel(props: {
                         }}
                     />
 
-                    <box flexDirection="row" gap={2} flexWrap="wrap">
+                    <box flexDirection="row" gap={2} flexWrap="wrap" flexShrink={0}>
                         <For each={footerHintLines(props.viewMode)}>
-                            {(hint) => <text fg={muted}>{line(hint)}</text>}
+                            {(hint) => <text fg={weak}>{line(hint)}</text>}
                         </For>
                         <text fg={muted} onMouseDown={props.onClose}>
                             [ close ]
@@ -876,10 +883,11 @@ function BoardColumns(props: {
     onOpen: (task: BoardTask) => void
 }) {
     const ctx = usePlugin()
-    const text = ctx.theme.text.base
-    const muted = ctx.theme.text.muted
-    const accent = ctx.theme.text.feedback?.info?.base ?? text
-    const errorColor = ctx.theme.text.feedback?.error?.base ?? text
+    const tokens = resolveTuiTheme(ctx.theme)
+    const text = tokens.text
+    const weak = tokens.weak
+    const muted = tokens.muted
+    const accent = tokens.accent
     const [scroller, setScroller] = createSignal<ScrollBoxRenderable | undefined>(undefined)
 
     createEffect(() => {
@@ -917,22 +925,20 @@ function BoardColumns(props: {
                         const sort = () => columnSort(props.sorts, lane.id)
                         const items = () =>
                             laneTasksFor(props.tasks, lane.id, props.query, props.sorts, props.tagFilters)
-                        const color = () => (lane.id === "archived" ? muted : statusTone(lane.id))
                         return (
                             <box
                                 flexDirection="column"
-                                width={37}
+                                width={LANE_WIDTH}
                                 flexShrink={0}
-                                border
-                                borderColor={props.focusLane === lane.id ? color() : muted}
+                                paddingLeft={1}
+                                paddingRight={1}
                             >
-                                <box
-                                    flexDirection="row"
-                                    justifyContent="space-between"
-                                    paddingLeft={1}
-                                    paddingRight={1}
-                                >
-                                    <text fg={color()} onMouseDown={() => props.onFocusLane(lane.id)}>
+                                <box flexDirection="row" justifyContent="space-between">
+                                    <text
+                                        fg={props.focusLane === lane.id ? accent : text}
+                                        attributes={TextAttributes.BOLD}
+                                        onMouseDown={() => props.onFocusLane(lane.id)}
+                                    >
                                         {lane.title}
                                     </text>
                                     <box flexDirection="row" gap={1}>
@@ -952,35 +958,77 @@ function BoardColumns(props: {
                                     </box>
                                 </box>
                                 <Show when={items().length === 0}>
-                                    <text fg={muted}> —</text>
+                                    <text fg={muted}>—</text>
                                 </Show>
                                 <For each={items()}>
                                     {(task) => {
                                         const selected = () => props.selectedId === task.id
-                                        const titleLine = () => fitLine(`${task.id}  ${task.title}`, CARD_CONTENT_WIDTH)
-                                        const reference = () => fitLine(referenceFor(task), CARD_CONTENT_WIDTH)
-                                        const tagLine = () => tagChipLine(taskTags(task), CARD_CONTENT_WIDTH)
+                                        const titles = () => cardTitleLines(task)
+                                        const titleWidth = () => cardTitleIndent(task.id)
+                                        const reference = () => fitLine(referenceFor(task), CARD_TEXT_WIDTH)
+                                        const tagLine = () => tagChipLine(taskTags(task), CARD_TEXT_WIDTH)
+                                        const role = () => statusRole(task.status)
+                                        const glyphColor = () =>
+                                            selected() ? tokens.onSelection[role()] : tokens[role()]
                                         return (
                                             <box
                                                 flexDirection="column"
-                                                border
-                                                borderColor={selected() ? accent : muted}
-                                                paddingLeft={1}
-                                                paddingRight={1}
+                                                width={LANE_WIDTH - 2}
+                                                flexShrink={0}
+                                                backgroundColor={selected() ? tokens.selection : undefined}
+                                                marginBottom={1}
                                                 onMouseDown={() => props.onOpen(task)}
                                             >
-                                                <text fg={selected() ? accent : text}>{titleLine()}</text>
-                                                <text fg={muted}>
-                                                    {fitLine(taskCardMeta(task), CARD_CONTENT_WIDTH)}
+                                                <box flexDirection="row">
+                                                    <text fg={selected() ? tokens.onSelection.accent : muted}>
+                                                        {selected() ? `${SELECTION_GUTTER} ` : "  "}
+                                                    </text>
+                                                    <text fg={glyphColor()}>{`${statusGlyph(task.status)} `}</text>
+                                                    <text fg={selected() ? tokens.onSelection.accent : muted}>
+                                                        {task.id}
+                                                    </text>
+                                                    <text
+                                                        fg={selected() ? tokens.onSelection.text : weak}
+                                                        attributes={TextAttributes.BOLD}
+                                                    >
+                                                        {`  ${titles()[0]}`}
+                                                    </text>
+                                                </box>
+                                                <For each={titles().slice(1)}>
+                                                    {(titleLine) => (
+                                                        <text
+                                                            fg={selected() ? tokens.onSelection.text : weak}
+                                                            attributes={TextAttributes.BOLD}
+                                                        >
+                                                            {`${" ".repeat(titleWidth())}${titleLine}`}
+                                                        </text>
+                                                    )}
+                                                </For>
+                                                <text fg={selected() ? tokens.onSelection.muted : muted}>
+                                                    {`  ${fitLine(taskCardMeta(task), CARD_TEXT_WIDTH)}`}
                                                 </text>
                                                 <Show when={tagLine()}>
-                                                    <text fg={accent}>{tagLine()}</text>
+                                                    <text fg={selected() ? tokens.onSelection.accent : accent}>
+                                                        {`  ${tagLine()}`}
+                                                    </text>
                                                 </Show>
                                                 <Show when={reference()}>
-                                                    <text fg={accent}>{reference()}</text>
+                                                    <text fg={selected() ? tokens.onSelection.accent : accent}>
+                                                        {`  ${reference()}`}
+                                                    </text>
                                                 </Show>
-                                                <text fg={task.blocked_reason ? errorColor : muted}>
-                                                    {taskFlagLine(task)}
+                                                <text
+                                                    fg={
+                                                        task.blocked_reason
+                                                            ? selected()
+                                                                ? tokens.onSelection.danger
+                                                                : tokens.danger
+                                                            : selected()
+                                                              ? tokens.onSelection.muted
+                                                              : muted
+                                                    }
+                                                >
+                                                    {`  ${fitLine(taskFlagLine(task), CARD_TEXT_WIDTH)}`}
                                                 </text>
                                             </box>
                                         )
@@ -1005,14 +1053,19 @@ export function DetailView(props: {
 }) {
     const ctx = usePlugin()
     const task = () => props.task
-    const text = ctx.theme.text.base
-    const muted = ctx.theme.text.muted
-    const heading = ctx.theme.text.feedback?.info?.base ?? text
-    const accent = ctx.theme.text.feedback?.info?.base ?? text
-    const errorColor = ctx.theme.text.feedback?.error?.base ?? text
-    const successColor = ctx.theme.text.feedback?.success?.base ?? muted
+    const tokens = resolveTuiTheme(ctx.theme)
+    const text = tokens.text
+    const muted = tokens.muted
+    const accent = tokens.accent
+    const errorColor = tokens.danger
+    const successColor = tokens.success
     const riskColor = () =>
-        riskToneColor(task().risk, { danger: errorColor, info: accent, success: successColor, neutral: muted })
+        riskToneColor(task().risk, {
+            danger: errorColor,
+            info: accent,
+            success: successColor,
+            neutral: tokens.muted,
+        })
     // Detail rows are single display lines. Fit them to the panel width minus
     // the scrollbox's right padding so the longest row cannot touch the
     // scrollbar gutter.
@@ -1047,11 +1100,21 @@ export function DetailView(props: {
                 ref={(element) => props.onScrollRef?.(element)}
             >
                 <box flexDirection="column" gap={1}>
-                    <text fg={text}>{fit(detailHeader(task()))}</text>
-                    <text fg={statusTone(task().status)}>{fit(detailStatusLine(task()))}</text>
+                    <For each={detailHeaderLines(task(), props.width - 1)}>
+                        {(line) => (
+                            <text fg={text} attributes={TextAttributes.BOLD}>
+                                {fit(line)}
+                            </text>
+                        )}
+                    </For>
+                    <text fg={tokens[statusRole(task().status)]}>
+                        {`${statusGlyph(task().status)} ${fit(detailStatusLine(task()))}`}
+                    </text>
 
                     <Show when={has("metadata")}>
-                        <text fg={heading}>{sectionTitle(section("metadata"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("metadata"))}
+                        </text>
                         <For each={detailMetaGroups(task(), task().id)}>
                             {(group) => (
                                 <box flexDirection="column">
@@ -1077,7 +1140,9 @@ export function DetailView(props: {
                         </For>
                     </Show>
 
-                    <text fg={heading}>{sectionTitle(`Attachments (${attachmentCount(task())})`)}</text>
+                    <text fg={text} attributes={TextAttributes.BOLD}>
+                        {sectionTitle(`Attachments (${attachmentCount(task())})`)}
+                    </text>
                     <Show when={attachments().length > 0} fallback={<text fg={muted}>{"  no attachments"}</text>}>
                         <For each={attachments()}>
                             {(attachment) => {
@@ -1114,25 +1179,35 @@ export function DetailView(props: {
                     </text>
 
                     <Show when={has("blocked")}>
-                        <text fg={heading}>{sectionTitle(section("blocked"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("blocked"))}
+                        </text>
                         <text fg={errorColor}>{fitMultiline(`  ${task().blocked_reason}`)}</text>
                     </Show>
 
                     <Show when={has("acceptance")}>
-                        <text fg={heading}>{sectionTitle(section("acceptance"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("acceptance"))}
+                        </text>
                         <MarkdownView text={task().acceptance!} />
                     </Show>
                     <Show when={has("checkpoint")}>
-                        <text fg={heading}>{sectionTitle(section("checkpoint"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("checkpoint"))}
+                        </text>
                         <MarkdownView text={task().checkpoint!} />
                     </Show>
                     <Show when={has("description")}>
-                        <text fg={heading}>{sectionTitle(section("description"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("description"))}
+                        </text>
                         <MarkdownView text={task().body!} />
                     </Show>
 
                     <Show when={has("dependencies")}>
-                        <text fg={heading}>{sectionTitle(section("dependencies"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("dependencies"))}
+                        </text>
                         <For each={task().deps}>
                             {(id) => (
                                 <text fg={accent} onMouseDown={() => props.onOpen(id)}>
@@ -1143,7 +1218,9 @@ export function DetailView(props: {
                     </Show>
 
                     <Show when={children().length > 0}>
-                        <text fg={heading}>{sectionTitle(section("children"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("children"))}
+                        </text>
                         <For each={children()}>
                             {(child) => (
                                 <text fg={accent} onMouseDown={() => props.onOpen(child.id)}>
@@ -1154,19 +1231,25 @@ export function DetailView(props: {
                     </Show>
 
                     <Show when={reviews().length > 0}>
-                        <text fg={heading}>{sectionTitle(section("reviews"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("reviews"))}
+                        </text>
                         <For each={reviews()}>{(item) => <text fg={muted}>{fit(reviewLine(item))}</text>}</For>
                     </Show>
 
                     <Show when={verifications().length > 0}>
-                        <text fg={heading}>{sectionTitle(section("verification"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("verification"))}
+                        </text>
                         <For each={verifications()}>
                             {(item) => <text fg={muted}>{fit(verificationLine(item))}</text>}
                         </For>
                     </Show>
 
                     <Show when={has("delivery")}>
-                        <text fg={heading}>{sectionTitle(section("delivery"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("delivery"))}
+                        </text>
                         <text fg={muted}>{fit(`  ${delivery()?.summary}`)}</text>
                         <text fg={muted}>{fit(`  ${delivery()?.bar}  ${delivery()?.url}`)}</text>
                         <text fg={muted}>
@@ -1178,12 +1261,16 @@ export function DetailView(props: {
                     </Show>
 
                     <Show when={has("sync")}>
-                        <text fg={heading}>{sectionTitle(section("sync"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("sync"))}
+                        </text>
                         <text fg={muted}>{fit(`  ${task().sync_reference}`)}</text>
                     </Show>
 
                     <Show when={events().length > 0}>
-                        <text fg={heading}>{sectionTitle(section("events"))}</text>
+                        <text fg={text} attributes={TextAttributes.BOLD}>
+                            {sectionTitle(section("events"))}
+                        </text>
                         <For each={events().slice(-12)}>{(item) => <text fg={muted}>{fit(eventLine(item))}</text>}</For>
                     </Show>
                 </box>
@@ -1194,15 +1281,18 @@ export function DetailView(props: {
 
 function MarkdownView(props: { text: string }) {
     const ctx = usePlugin()
-    const text = ctx.theme.text.base
-    const muted = ctx.theme.text.muted
-    const heading = ctx.theme.text.feedback?.info?.base ?? text
+    const tokens = resolveTuiTheme(ctx.theme)
+    const text = tokens.text
+    const muted = tokens.muted
     return (
         <For each={parseMarkdown(props.text)}>
             {(block) => {
                 const view = markdownBlockView(block)
                 return (
-                    <text fg={view.tone === "heading" ? heading : view.tone === "code" ? muted : text}>
+                    <text
+                        fg={view.tone === "code" ? muted : text}
+                        attributes={view.tone === "heading" ? TextAttributes.BOLD : undefined}
+                    >
                         {view.text}
                     </text>
                 )

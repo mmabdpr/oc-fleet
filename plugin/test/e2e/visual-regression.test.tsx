@@ -1299,7 +1299,7 @@ const brokenTuiFixtures: Array<{
         name: "panel",
         fixture: "broken-tui-panel.txt",
         options: { cols: 60, rows: 16, viewMode: "panel", expectCards: true },
-        expectedRules: ["clipped-column", "card-spill"],
+        expectedRules: ["header-defect", "clipped-column", "card-spill", "footer-defect", "selection-defect"],
     },
     {
         name: "popup",

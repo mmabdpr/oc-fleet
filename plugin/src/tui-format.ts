@@ -281,28 +281,242 @@ export function deliveryBar(delivery?: Delivery, width = 8): string {
     return `CI ${bar(passing, total, width)} ${passing}/${total}`
 }
 
+export const SELECTION_GUTTER = "▌"
+
+export const STATUS_GLYPHS = {
+    backlog: "◌",
+    ready: "○",
+    doing: "◐",
+    review: "◕",
+    blocked: "⊘",
+    done: "●",
+    cancelled: "✕",
+    archived: "◌",
+} as const
+
+export function statusGlyph(status: string): string {
+    return status in STATUS_GLYPHS ? STATUS_GLYPHS[status as keyof typeof STATUS_GLYPHS] : STATUS_GLYPHS.backlog
+}
+
+export type StatusRole = "muted" | "weak" | "running" | "accent" | "danger" | "success"
+
+export function statusRole(status: string): StatusRole {
+    switch (status) {
+        case "ready":
+            return "weak"
+        case "doing":
+            return "running"
+        case "review":
+            return "accent"
+        case "blocked":
+            return "danger"
+        case "done":
+            return "success"
+        default:
+            return "muted"
+    }
+}
+
+export type TuiThemeInput = {
+    readonly background?: {
+        readonly base?: unknown
+        readonly selection?: unknown
+        readonly raised?: { readonly base?: unknown; readonly high?: unknown } | null
+    } | null
+    readonly text?: {
+        readonly base?: unknown
+        readonly muted?: unknown
+        readonly faint?: unknown
+        readonly feedback?: {
+            readonly info?: { readonly base?: unknown } | null
+            readonly warning?: { readonly base?: unknown } | null
+            readonly error?: { readonly base?: unknown } | null
+            readonly success?: { readonly base?: unknown } | null
+        } | null
+    } | null
+    readonly border?: { readonly base?: unknown } | null
+}
+
+type TuiThemePalette = {
+    background: string
+    panel: string
+    raised: string
+    selection: string
+    line: string
+    text: string
+    weak: string
+    muted: string
+    accent: string
+    running: string
+    danger: string
+    success: string
+    inverse: string
+}
+
+export type TuiThemeTokens = TuiThemePalette & {
+    onSelection: Pick<TuiThemePalette, "text" | "weak" | "muted" | "accent" | "running" | "danger" | "success">
+}
+
+const DARK_PALETTE: TuiThemePalette = {
+    background: "#0a0a0a",
+    panel: "#141414",
+    raised: "#1e1e1e",
+    selection: "#252a36",
+    line: "#333333",
+    text: "#eeeeee",
+    weak: "#a8a8a8",
+    muted: "#969696",
+    accent: "#829ff2",
+    running: "#d6a04c",
+    danger: "#e4716c",
+    success: "#69b582",
+    inverse: "#111111",
+}
+
+const LIGHT_PALETTE: TuiThemePalette = {
+    background: "#fcfcfc",
+    panel: "#f3f3f3",
+    raised: "#eef1f5",
+    selection: "#edf2fb",
+    line: "#cfcfcf",
+    text: "#191919",
+    weak: "#404040",
+    muted: "#555555",
+    accent: "#3457b8",
+    running: "#7f5208",
+    danger: "#ad3a36",
+    success: "#276b3d",
+    inverse: "#ffffff",
+}
+
+type ColorRecord = { toInts?: () => unknown; r?: unknown; g?: unknown; b?: unknown }
+
+function channelToByte(value: unknown, normalized: boolean): number | undefined {
+    if (typeof value !== "number" || !Number.isFinite(value)) return undefined
+    const scaled = normalized && value >= 0 && value <= 1 ? value * 255 : value
+    return Math.max(0, Math.min(255, Math.round(scaled)))
+}
+
+function bytesToHex(r: unknown, g: unknown, b: unknown, normalized: boolean): string | undefined {
+    const red = channelToByte(r, normalized)
+    const green = channelToByte(g, normalized)
+    const blue = channelToByte(b, normalized)
+    if (red === undefined || green === undefined || blue === undefined) return undefined
+    return `#${[red, green, blue].map((value) => value.toString(16).padStart(2, "0")).join("")}`
+}
+
+/** Normalize host theme colors (hex strings, RGBA objects, or channels) to lowercase #rrggbb. */
+export function colorToHex(value: unknown): string | undefined {
+    if (typeof value === "string") {
+        const hex = value.trim().replace(/^#/, "")
+        if (!/^(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex)) return undefined
+        const expanded = hex.length === 3 ? [...hex].map((digit) => `${digit}${digit}`).join("") : hex.slice(0, 6)
+        return `#${expanded.toLowerCase()}`
+    }
+    if (!value || typeof value !== "object") return undefined
+    const color = value as ColorRecord
+    if (typeof color.toInts === "function") {
+        const ints = color.toInts()
+        if (!Array.isArray(ints) || ints.length < 3) return undefined
+        return bytesToHex(ints[0], ints[1], ints[2], false)
+    }
+    return bytesToHex(color.r, color.g, color.b, true)
+}
+
+function relativeLuminance(hex: string): number {
+    const channels = [0, 2, 4].map((offset) => parseInt(hex.slice(offset + 1, offset + 3), 16) / 255)
+    const [red, green, blue] = channels.map((channel) =>
+        channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4,
+    )
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+}
+
+/** WCAG contrast ratio between two colors; invalid colors are treated as no contrast. */
+export function contrastRatio(foreground: unknown, background: unknown): number {
+    const fg = colorToHex(foreground)
+    const bg = colorToHex(background)
+    if (!fg || !bg) return 1
+    const lighter = Math.max(relativeLuminance(fg), relativeLuminance(bg))
+    const darker = Math.min(relativeLuminance(fg), relativeLuminance(bg))
+    return (lighter + 0.05) / (darker + 0.05)
+}
+
+function record(value: unknown): Record<string, unknown> {
+    return value && typeof value === "object" ? (value as Record<string, unknown>) : {}
+}
+
+function themedColor(value: unknown, fallback: string, surface?: string): string {
+    const candidate = colorToHex(value)
+    if (!candidate) return fallback
+    if (surface !== undefined && contrastRatio(candidate, surface) < 4.5) return fallback
+    return candidate
+}
+
+/** Resolve quiet TUI tokens from host theme colors with AA contrast fallbacks. */
+export function resolveTuiTheme(input?: TuiThemeInput | null): TuiThemeTokens {
+    const root = record(input)
+    const backgroundRoot = record(root.background)
+    const raisedRoot = record(backgroundRoot.raised)
+    const textRoot = record(root.text)
+    const feedbackRoot = record(textRoot.feedback)
+    const borderRoot = record(root.border)
+    const background = themedColor(backgroundRoot.base, DARK_PALETTE.background)
+    const palette = relativeLuminance(background) > 0.5 ? LIGHT_PALETTE : DARK_PALETTE
+    const selection = themedColor(backgroundRoot.selection, palette.selection)
+    const raw = {
+        text: textRoot.base,
+        weak: textRoot.muted,
+        muted: textRoot.faint ?? textRoot.muted,
+        accent: record(feedbackRoot.info).base,
+        running: record(feedbackRoot.warning).base,
+        danger: record(feedbackRoot.error).base,
+        success: record(feedbackRoot.success).base,
+    }
+    const accent = themedColor(raw.accent, palette.accent, background)
+    return {
+        background,
+        panel: themedColor(raisedRoot.base, palette.panel),
+        raised: themedColor(raisedRoot.high, palette.raised),
+        selection,
+        line: themedColor(borderRoot.base, palette.line),
+        text: themedColor(raw.text, palette.text, background),
+        weak: themedColor(raw.weak, palette.weak, background),
+        muted: themedColor(raw.muted, palette.muted, background),
+        accent,
+        running: themedColor(raw.running, palette.running, background),
+        danger: themedColor(raw.danger, palette.danger, background),
+        success: themedColor(raw.success, palette.success, background),
+        inverse: themedColor(backgroundRoot.base, palette.inverse, accent),
+        onSelection: {
+            text: themedColor(raw.text, palette.text, selection),
+            weak: themedColor(raw.weak, palette.weak, selection),
+            muted: themedColor(raw.muted, palette.muted, selection),
+            accent: themedColor(raw.accent, palette.accent, selection),
+            running: themedColor(raw.running, palette.running, selection),
+            danger: themedColor(raw.danger, palette.danger, selection),
+            success: themedColor(raw.success, palette.success, selection),
+        },
+    }
+}
+
 /**
  * TUI lane palette. The GUI lane palette in ./gui/board-model.js intentionally
  * differs in the `ready` and `cancelled` lanes; see its statusTone helper
  * before consolidating the two helpers.
  */
 export function statusTone(status: string): string {
-    switch (status) {
-        case "doing":
-            return "#61afef"
-        case "review":
-            return "#c678dd"
-        case "done":
-            return "#98c379"
-        case "blocked":
-            return "#e06c75"
-        case "cancelled":
-            return "#777777"
-        case "ready":
-            return "#e5c07b"
-        default:
-            return "#d19a66"
-    }
+    const role = statusRole(status)
+    return role === "running"
+        ? "#d6a04c"
+        : role === "accent"
+          ? "#829ff2"
+          : role === "success"
+            ? "#69b582"
+            : role === "danger"
+              ? "#e4716c"
+              : role === "weak"
+                ? "#a8a8a8"
+                : "#969696"
 }
 
 /** Semantic risk tone shared by the TUI theme tokens and the GUI host tokens. */
@@ -331,11 +545,11 @@ export function riskToneColor<T>(risk: string | undefined, palette: Readonly<Rec
 
 export function riskTone(risk: string): string {
     const role = riskRole(risk)
-    return role === "danger" ? "#e06c75" : role === "info" ? "#61afef" : "#98c379"
+    return role === "danger" ? "#e4716c" : role === "info" ? "#829ff2" : "#69b582"
 }
 
 export function verdictTone(verdict: string): string {
-    return verdict.startsWith("APPROVE") ? "#98c379" : verdict === "BLOCK" ? "#e06c75" : "#d19a66"
+    return verdict.startsWith("APPROVE") ? "#69b582" : verdict === "BLOCK" ? "#e4716c" : "#d6a04c"
 }
 
 export type MarkdownBlock = {

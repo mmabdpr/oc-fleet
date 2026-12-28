@@ -24,15 +24,22 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   controls/text, and rejects a `fleet-detail`
   element not descended from both `host-dialog-task` and `host-dialog-task-frame`
   (`task-detail-overlay`). `analyzeTuiLayout` parses the captured terminal frame
-  and checks row bounds, lane and card borders and padding, lane header
-  integrity, popup border/footer overlap, and content outside the popup.
+  and checks row bounds, broken borders, panel header controls/context, footer
+  hints and close control, whole-lane 37-cell columns with a one-cell gap
+  (stride 38), lane header sort/count padding, flat card rows with status glyphs
+  and a selected-card `▌` gutter, card spill into lane padding or gaps, and
+  missing lanes, cards, or selection. Popup frames keep the bordered host
+  surface contract: box bounds, side and bottom borders, footer overlap, and
+  content outside the popup. Lanes clipped at the viewport edge by horizontal
+  scrolling are accepted while they preserve the whole-lane grid.
   `normalizeTuiFrame` makes frames diffable; `renderTerminalFrameSvg` renders a
   frame as a standalone monochrome SVG with an explicit dark background and fixed
   monospace cells (`Menlo, 'DejaVu Sans Mono', monospace`), placing each code
   point with an explicit `x` position (`padding + index * 8.4`, one decimal) so
-  box borders stay aligned; empty lines keep only the left padding position. PNG
-  conversions use the same Chromium rasterizer for before/after captures
-  (frames carry no ANSI color, so color and contrast review uses the GUI PNGs).
+  box borders and lane cells stay aligned; empty lines keep only the left padding
+  position. PNG conversions use the same Chromium rasterizer for before/after
+  captures (frames carry no ANSI color, so color and contrast review uses the GUI
+  PNGs and the TUI host-theme state tests).
 - `harness/visual-baseline.ts`: platform-tolerant GUI layout fingerprint
   (scenario, viewport width, container width from the panel, board dialog, or task
   dialog frame, column widths and card order, sorted rendered element keys) and
@@ -124,10 +131,12 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   loop-parent scenarios asserting the toolbar keeps no loop or orchestrator
   buttons, each asserting no layout violations and canonical labels.
 - TUI: 150x45 populated panel, empty, loading, error, blocked, open sort dialog,
-  orchestrator open and return actions, the TUI help dialog, and the 150x45 popup;
-  the narrow 80x50 panel is also covered.
-  Populated frames include the `[ restart loop ]` toolbar control, and the
-  `/fleet restart-loop` footer hint appears in the popup, narrow, loading,
+  tag chips and overflow, board and lane tag filters, glossary, orchestrator open
+  and return actions, the TUI help dialog, and the 150x45 popup; the narrow
+  80x50 panel is also covered. The populated, blocked, and tag-overflow captures
+  are checked for flat borderless lanes, status glyphs, and a selected-card `▌`
+  gutter. Populated frames include the `[ restart loop ]` toolbar control, and
+  the `/fleet restart-loop` footer hint appears in the popup, narrow, loading,
   and error frames. A real-terminal interaction case clicks `[ restart loop ]`
   and asserts both the rendered running-loop state and the persisted fresh loop
   session.
@@ -192,6 +201,24 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   rows, while the rest of the card metadata is 12px, with size text in the weak
   text token and priority text in the base text token. State-based view tests
   assert the semantic host risk roles and the CSS token fallbacks.
+- **The Fleet TUI uses the flat mockup hierarchy directly.** State-based render
+  tests load the active `./tui` package export (`plugin/src/tui.tsx`) through the
+  owned plugin host ports and assert borderless lanes and cards (no border
+  attribute), eight whole 37-cell lanes, bold header, lane, card, and section
+  titles, muted metadata, a single selected-card `▌` gutter inside the selection
+  surface, the status glyph set (`◌○◐◕⊘●✕` beside the `▌` gutter), wrapped card
+  titles up to two lines, wrapped detail headers up to three lines, and the
+  mockup palette resolved through host theme roles with WCAG AA contrast fallback
+  for normal and selected surfaces. Host prompts, selects, dialogs, focus,
+  keyboard and mouse controls, filters, sorts, help, glossary, attachments, and
+  status lines stay on their existing ports. The contract analyzer accepts
+  150x45, 80x50, and narrow 40x14 popup frames and rejects seeded overflow,
+  overlap, header, footer, selection, card-spill, and popup defects. A contract
+  check confirms the `./tui` export resolves to the same entry the terminal
+  fixture imports. Collaboration tests cover mouse press/release dialog timing,
+  keyboard sort/filter/view/refresh, attachment selection, logging, and dialogs
+  through the owned host ports. External PTY interaction, workflow, and visual
+  suites run only in the selected VM.
 - **The mockup visual language is asserted directly.** State-based tests check
   the exported panel design tokens (dark and light palettes, 13/1.45 body,
   14/600 board header, 17/600 detail title, 13/600 column titles, 13/500 card
@@ -248,7 +275,18 @@ The product view maps the mockup to the host's supported semantic props:
 The earlier gates missed wrapped columns, inline detail, and restyled badges
 because baselines recorded no row positions, no overlay ancestry, and no computed
 styles, and `--update` accepted any change silently; the analyzers, token probes,
-and review manifest above close each gap. The 330px short-window regression had
+and review manifest above close each gap. The TUI reference is reconciled against
+the mockup and OpenPencil direction: the panel adopts the flat borderless lane and
+card hierarchy, bold titles, muted metadata, whole-lane sizing, selection gutter,
+status glyphs, wrapped titles, footer hints, and host-token AA fallback while
+keeping the current single horizontally scrollable lane row, `v` popup/panel
+toggle, full-panel detail with `[ ← back ]` and `[ actions ]`, host prompts and
+selects, and `/fleet` commands. The mockup's alternate list/split views, tabs,
+boxed filters, creation forms, command palette, and quiet-gray `#6e6e6e` text are
+not adopted; the latter falls back to an AA-valid muted token. Popup remains a
+bordered surface, marks and task identifiers stay synthetic, and the terminal
+baselines are monochrome cell captures rather than OpenPencil renders, so color
+and contrast are covered by the state-level role and contrast tests. The 330px short-window regression had
 two causes. A 330px `--window-size` window produced only a 243px CSS viewport,
 leaving a zero-height board row with 2025px of content. Setting a true 330 CSS
 pixel viewport through CDP alone produced a 71-79px row that still overflowed
@@ -314,14 +352,18 @@ Geometry thresholds are deterministic and platform tolerant:
   flex/overflow rules, so widths follow those rules rather than font metrics.
 - Card design-token assertions are exact with no tolerance; any changed color
   token, font size, border, radius, or padding fails with a field-level diff.
-- TUI assertions operate on terminal cells: complete lane and card boxes keep
-  their borders and padding, lane and card widths derive from the captured boxes
-  (complete lanes match the first lane's width and header geometry; cards match
-  the lane's inner width and stay inside it), and populated/blocked captures must
-  contain at least one complete lane and card so an empty analysis cannot pass.
-  Lanes clipped at the viewport edge are expected horizontal scrolling. The open
-  sort dialog is an intentional modal overlay, so its check verifies row bounds
-  without treating occlusion as a defect.
+- TUI assertions operate on terminal cells. Panel frames must keep a complete
+  header with view and close controls, footer hints and close control, whole
+  37-cell lanes on a 38-cell stride with lane header sort/count padding, flat
+  card rows with status glyphs, and exactly one selected-card `▌` gutter when
+  cards are expected. Card content may not enter lane padding or the gap between
+  lanes, and edge lanes clipped by horizontal scrolling must preserve the
+  whole-lane grid. Popup frames must keep their bordered box, complete side and
+  bottom borders, and all content inside the popup. The open sort dialog and
+  host dialogs are intentional overlays, so their checks verify row bounds
+  without treating occlusion as a defect. Host theme role and AA contrast
+  fallback checks are exact state-level assertions over normal and selected
+  surfaces, including dark and light palettes.
 
 ## Reviewed baselines and screenshots
 
@@ -343,8 +385,13 @@ Under `plugin/test/e2e/visual/baselines/`:
 
 Reviewers (human or agent) inspect the GUI PNGs for hierarchy, spacing,
 alignment, contrast, wrapping, clipping, overflow, overlap, and affordance
-clarity, and the TUI SVGs for the same except contrast, since frames carry no ANSI
-color. Every baseline-checked scenario writes fresh screenshots, geometry
+clarity, and the TUI SVGs for hierarchy, spacing, clipping, overflow, overlap,
+wrapping, and footer/selection geometry. TUI frames carry no ANSI color, so
+contrast and semantic role review uses the host-token state tests rather than the
+SVGs. Before and after TUI captures from the selected VM in every affected
+layout (150x45 panel, 80x50 narrow panel, 150x45 popup, and overlays) are
+attached as review evidence, and the monochrome limit is recorded with the
+review note. Every baseline-checked scenario writes fresh screenshots, geometry
 reports, and normalized frames to the gitignored
 `plugin/test/e2e/visual/artifacts/` before assertions run, so a failing capture
 can be inspected without touching tracked files. Mobile-placement attribute and
@@ -370,14 +417,18 @@ The gate is proven against seeded failure modes through the real rendered plugin
   trivial, and unclassified risk colors.
 - `plugin/test/e2e/visual/fixtures/broken-tui-panel.txt` and
   `broken-tui-popup.txt`: seeded broken frames; `analyzeTuiLayout` must report
-  `clipped-column`, `card-spill`, `border-overlap`, and `popup-overflow`.
+  `header-defect`, `clipped-column`, `card-spill`, `footer-defect`, and
+  `selection-defect` for the flat panel fixture, and `border-overlap` and
+  `popup-overflow` for the popup fixture. Seeded `frame-overflow` and
+  `horizontal-overflow` cases cover overflow, and the analyzer contract tests
+  cover every header, footer, selection, spill, and popup branch.
 
 ## Running the gate and updating baselines
 
 Run from the repository root through the VM runner:
 
 ```sh
-bash scripts/oc-fleet-vm.sh run --suite visual
+bash scripts/oc-fleet-vm.sh run --guest-root /var/tmp/oc-fleet-ui --suite visual
 ```
 
 The runner executes the gate in the guest with `OC_FLEET_UI_ISOLATION=vm` and the
@@ -393,8 +444,9 @@ explicit review note that explains the design change, for example:
 
 ```sh
 bash scripts/oc-fleet-vm.sh run \
+  --guest-root /var/tmp/oc-fleet-ui \
   --update-baselines \
-  --review-note "Mockup-driven fleet panel visual language and responsive columns"
+  --review-note "Flat borderless TUI with gutter/glyph cards and AA host tokens; SVGs are monochrome so contrast is state-tested"
 ```
 
 The runner executes `plugin/test/e2e/run-visual-regression.mjs --update` with the

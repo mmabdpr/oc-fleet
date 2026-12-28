@@ -2,9 +2,10 @@
 // baseline comparison, SVG rendering, and deterministic board fixture states.
 // The true external-boundary visual checks live in visual-regression.test.tsx.
 
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import { createBoardDataPort, createWorkflowBoardPort } from "./harness/board-data.ts"
 import {
@@ -851,42 +852,56 @@ describe("GUI layout analyzer", () => {
     })
 })
 
-function laneTop(): string {
-    return `┌${"─".repeat(32)}┐`
+function laneFill(content: string): string {
+    return ` ${content.padEnd(35, " ").slice(0, 35)} `
 }
 
-function laneBottom(): string {
-    return `└${"─".repeat(32)}┘`
+function laneHeader(title: string, count: number, direction = "Desc ↓"): string {
+    return laneFill(`${title} ${direction} Last changed ${count}`)
 }
 
-function laneHeader(text = "Backlog            ↓ Changed 3"): string {
-    return `│ ${text.padEnd(30, " ").slice(0, 30)} │`
-}
-
-function cardTop(): string {
-    return `│┌${"─".repeat(30)}┐│`
-}
-
-function cardBottom(): string {
-    return `│└${"─".repeat(30)}┘│`
-}
-
-function cardRow(text: string): string {
-    return `││ ${text.padEnd(28, " ").slice(0, 28)} ││`
+function panelRow(segments: readonly string[], cols = 80): string {
+    return ` ${segments.join(" ")}`.padEnd(cols, " ").slice(0, cols)
 }
 
 function cleanPanelFrame(): string {
     return [
-        " Fleet board  [ view: panel ]  [ close ]",
+        " Fleet board  [ view: panel ]  [ close ]  /repo",
         "",
-        laneTop(),
-        laneHeader(),
-        cardTop(),
-        cardRow("T-0102  Backlog beta"),
-        cardRow("P30 · S/standard"),
-        cardBottom(),
-        laneBottom(),
+        panelRow([laneHeader("Backlog", 3), laneHeader("Ready", 1)]),
+        panelRow([laneFill("▌ ◌ T-0102  Backlog beta"), laneFill("  ○ T-0202  Ready beta")]),
+        panelRow([laneFill("  P30 · S · standard"), laneFill("  P30 · S · standard")]),
+        panelRow([laneFill("  backlog"), laneFill("  ready")]),
+        panelRow([laneFill(""), laneFill("")]),
+        " ↑↓ task · ←→ lane · enter open · a actions",
+        " [ close ]",
+    ].join("\n")
+}
+
+function clippedLeftPanelFrame(): string {
+    const clipped = (content: string) => `${content.padEnd(35, " ").slice(0, 35)} `
+    return [
+        " Fleet board  [ view: panel ]  [ close ]  /repo",
         "",
+        `${clipped("Backlog Desc ↓ Last changed 3")} ${laneHeader("Ready", 1)}`.padEnd(80),
+        `${clipped("▌ ◌ T-0102  Backlog beta")} ${laneFill("  ○ T-0202  Ready beta")}`.padEnd(80),
+        `${clipped("  P30 · S · standard")} ${laneFill("  P30 · S · standard")}`.padEnd(80),
+        " ↑↓ task · ←→ lane · enter open · a actions",
+        " [ close ]",
+    ].join("\n")
+}
+
+function clippedRightPanelFrame(): string {
+    const segments = (left: string, middle: string, right: string) =>
+        panelRow([laneFill(left), laneFill(middle), laneFill(right)], 102)
+    return [
+        " Fleet board  [ view: panel ]  [ close ]  /repo",
+        "",
+        segments("Backlog Desc ↓ Last changed 3", "Ready Desc ↓ Last changed 1", "In progress Desc ↓ Last changed 0"),
+        segments("▌ ◌ T-0102  Backlog beta", "  ○ T-0202  Ready beta", "  ◐ T-0301  Working beta"),
+        segments("  P30 · S · standard", "  P30 · S · standard", "  P30 · S · standard"),
+        " ↑↓ task · ←→ lane · enter open · a actions",
+        " [ close ]",
     ].join("\n")
 }
 
@@ -906,36 +921,29 @@ function cleanPopupFrame(): string {
     ].join("\n")
 }
 
-function brokenPanelFrame(): string {
-    const lines = cleanPanelFrame().split("\n")
-    lines[3] = "│Backlog            ↓ Changed 3 │"
-    lines[5] = `││${"x".repeat(30)}││`
-    lines[6] = "││ P30 · S/standard spills past the card border x"
-    return lines.join("\n")
-}
-
-function detachedCardFrame(): string {
+function cleanNarrowPopupFrame(): string {
+    const width = 40
+    const border = (left: string, right: string) => `${left}${"─".repeat(width - 2)}${right}`
+    const inner = (text: string) => `│${text.padEnd(width - 2, " ").slice(0, width - 2)}│`
     return [
-        " Fleet board",
+        " [ host panel: fullscreen ]",
         "",
-        laneTop(),
-        laneHeader(),
-        laneBottom(),
-        "",
-        cardTop(),
-        cardRow("T-0102  Backlog beta"),
-        cardBottom(),
+        border("┌", "┐"),
+        inner(" Fleet board  [ view: popup ]  [ close ]"),
+        inner(" [ refresh ] [ actions ]"),
+        border("└", "┘"),
     ].join("\n")
 }
 
-const panelLayoutOptions: TuiLayoutOptions = { cols: 60, rows: 12, viewMode: "panel" }
-const popupLayoutOptions: TuiLayoutOptions = { cols: 60, rows: 5, viewMode: "popup" }
+const panelLayoutOptions: TuiLayoutOptions = { cols: 80, rows: 12, viewMode: "panel" }
+const populatedPanelOptions: TuiLayoutOptions = { ...panelLayoutOptions, expectCards: true }
+const popupLayoutOptions: TuiLayoutOptions = { cols: 60, rows: 8, viewMode: "popup" }
 
 const cleanTuiCases: Array<{ name: string; frame: string; options: TuiLayoutOptions }> = [
     {
         name: "panel",
         frame: cleanPanelFrame(),
-        options: { cols: 60, rows: 12, viewMode: "panel", expectCards: true },
+        options: populatedPanelOptions,
     },
     {
         name: "popup",
@@ -945,7 +953,22 @@ const cleanTuiCases: Array<{ name: string; frame: string; options: TuiLayoutOpti
     {
         name: "overlay",
         frame: cleanPanelFrame(),
-        options: { cols: 60, rows: 12, viewMode: "panel", overlay: true },
+        options: { ...populatedPanelOptions, overlay: true },
+    },
+    {
+        name: "150x45 panel",
+        frame: cleanPanelFrame(),
+        options: { cols: 150, rows: 45, viewMode: "panel", expectCards: true },
+    },
+    {
+        name: "80x50 panel",
+        frame: cleanPanelFrame(),
+        options: { cols: 80, rows: 50, viewMode: "panel", expectCards: true },
+    },
+    {
+        name: "narrow popup",
+        frame: cleanNarrowPopupFrame(),
+        options: { cols: 40, rows: 14, viewMode: "popup" },
     },
 ]
 
@@ -956,6 +979,18 @@ describe("TUI layout analyzer", () => {
 
         // Act
         const violations = analyzeTuiLayout(input.frame, input.options)
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
+    it("accepts a clean borderless panel without expected cards", () => {
+        // Arrange
+        const lines = cleanPanelFrame().split("\n").slice(0, 3).concat(" ↑↓ task · ←→ lane", " [ close ]")
+        const frame = lines.join("\n")
+
+        // Act
+        const violations = analyzeTuiLayout(frame, panelLayoutOptions)
 
         // Assert
         expect(violations).toEqual([])
@@ -989,76 +1024,313 @@ describe("TUI layout analyzer", () => {
 
     it.each([
         {
-            name: "a broken lane border",
-            frame: brokenPanelFrame(),
+            name: "a missing header",
+            mutate: (lines: string[]) => {
+                lines[0] = " plain header"
+                return lines.join("\n")
+            },
+            expected: {
+                rule: "header-defect",
+                key: "panel",
+                message: "panel header is missing",
+            },
+        },
+        {
+            name: "a missing view control in the header",
+            mutate: (lines: string[]) => {
+                lines[0] = " Fleet board  [ close ]  /repo"
+                return lines.join("\n")
+            },
+            expected: {
+                rule: "header-defect",
+                key: "panel",
+                message: "panel header is missing controls or context",
+            },
+        },
+        {
+            name: "a missing close control in the header",
+            mutate: (lines: string[]) => {
+                lines[0] = " Fleet board  [ view: panel ]  /repo"
+                return lines.join("\n")
+            },
+            expected: {
+                rule: "header-defect",
+                key: "panel",
+                message: "panel header is missing controls or context",
+            },
+        },
+        {
+            name: "a missing footer hint line",
+            mutate: (lines: string[]) => {
+                lines.splice(7, 2)
+                return lines.join("\n")
+            },
+            expected: {
+                rule: "footer-defect",
+                key: "panel",
+                message: "panel footer hints are missing or clipped",
+            },
+        },
+        {
+            name: "a missing footer close control",
+            mutate: (lines: string[]) => {
+                lines.splice(8, 1)
+                return lines.join("\n")
+            },
+            expected: {
+                rule: "footer-defect",
+                key: "panel",
+                message: "panel footer close control is missing or clipped",
+            },
+        },
+        {
+            name: "an extra arrow in the lane header",
+            mutate: (lines: string[]) => {
+                lines[2] = lines[2].replace("Last changed 1", "Last changed 1 Desc ↓")
+                return lines.join("\n")
+            },
             expected: {
                 rule: "clipped-column",
                 key: "lane@2",
-                message: "column border is overwritten or missing",
+                message: "column header is clipped or incomplete",
             },
         },
         {
-            name: "clipped lane header padding",
-            frame: brokenPanelFrame(),
+            name: "an incomplete lane header",
+            mutate: (lines: string[]) => {
+                lines[2] = lines[2].replace("Last changed 1", "changed")
+                return lines.join("\n")
+            },
             expected: {
                 rule: "clipped-column",
                 key: "lane@2",
-                message: "column header padding or border is clipped",
+                message: "column header is clipped or incomplete",
             },
         },
         {
-            name: "a broken card border",
-            frame: brokenPanelFrame(),
+            name: "a clipped lane header padding",
+            mutate: (lines: string[]) => {
+                const chars = [...lines[2]]
+                chars[37] = "x"
+                lines[2] = chars.join("")
+                return lines.join("\n")
+            },
             expected: {
-                rule: "card-spill",
-                key: "card@4",
-                message: "card border is overwritten or missing",
+                rule: "clipped-column",
+                key: "lane@2",
+                message: "column header padding is clipped",
             },
         },
         {
-            name: "card content spilling past its border",
-            frame: brokenPanelFrame(),
+            name: "lane columns that are not whole-lane spaced",
+            mutate: (lines: string[]) => {
+                lines[2] = ` ${laneHeader("Backlog", 3)}  ${laneHeader("Ready", 1)}`.padEnd(80)
+                return lines.join("\n")
+            },
             expected: {
-                rule: "card-spill",
-                key: "card@4",
-                message: "card content touches or spills past the card border",
+                rule: "clipped-column",
+                key: "lane@2",
+                message: "lane columns do not preserve whole-lane width",
             },
         },
         {
-            name: "a card outside lane bounds",
-            frame: detachedCardFrame(),
+            name: "card content outside the whole-lane bounds",
+            mutate: (lines: string[]) => {
+                const chars = [...lines[3]]
+                chars[38] = "x"
+                lines[3] = chars.join("")
+                return lines.join("\n")
+            },
             expected: {
                 rule: "card-spill",
-                key: "card@6",
-                message: "card is outside the lane bounds",
+                key: "row-3",
+                message: "content spills outside the whole-lane bounds",
             },
         },
-    ])("reports $name", ({ frame, expected }) => {
+        {
+            name: "card content in the lane padding",
+            mutate: (lines: string[]) => {
+                const chars = [...lines[3]]
+                chars[1] = "x"
+                lines[3] = chars.join("")
+                return lines.join("\n")
+            },
+            expected: {
+                rule: "card-spill",
+                key: "row-3",
+                message: "card content spills into the lane padding",
+            },
+        },
+        {
+            name: "a missing selected-card gutter",
+            mutate: (lines: string[]) => {
+                lines[3] = lines[3].replace("▌ ", "  ")
+                return lines.join("\n")
+            },
+            expected: {
+                rule: "selection-defect",
+                key: "panel",
+                message: "populated panel frame has no selected-card gutter",
+            },
+        },
+        {
+            name: "duplicate selected-card gutters",
+            mutate: (lines: string[]) => {
+                const chars = [...lines[3]]
+                chars[40] = "▌"
+                lines[3] = chars.join("")
+                return lines.join("\n")
+            },
+            expected: {
+                rule: "selection-defect",
+                key: "row-3",
+                message: "multiple selected-card gutters are visible",
+            },
+        },
+        {
+            name: "a misaligned selection gutter",
+            mutate: (lines: string[]) => {
+                const chars = [...lines[4]]
+                chars[3] = "▌"
+                lines[4] = chars.join("")
+                return lines.join("\n")
+            },
+            expected: {
+                rule: "selection-defect",
+                key: "row-4",
+                message: "selection gutter is misaligned with a card row",
+            },
+        },
+        {
+            name: "a selected gutter on a non-card row",
+            mutate: (lines: string[]) => {
+                const chars = [...lines[4]]
+                chars[2] = "▌"
+                lines[4] = chars.join("")
+                return lines.join("\n")
+            },
+            expected: {
+                rule: "selection-defect",
+                key: "row-4",
+                message: "selected card gutter is misplaced",
+            },
+        },
+    ])("reports $name", ({ mutate, expected }) => {
         // Arrange
-        const input = { frame, options: panelLayoutOptions }
+        const lines = cleanPanelFrame().split("\n")
+        const frame = mutate(lines)
 
         // Act
-        const violations = analyzeTuiLayout(input.frame, input.options)
+        const violations = analyzeTuiLayout(frame, populatedPanelOptions)
 
         // Assert
         expect(violations).toContainEqual(expected)
     })
 
-    it("reports incomplete lane headers without a sort indicator or count", () => {
+    it("resolves the ./tui package export to the active fixture entry", async () => {
+        // Arrange
+        const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
+        const metadata = JSON.parse(await readFile(join(pluginRoot, "package.json"), "utf8")) as {
+            exports: Record<string, string>
+        }
+        const fixture = await readFile(join(pluginRoot, "test/e2e/fixtures/tui-host.tsx"), "utf8")
+
+        // Act
+        const exportPath = resolve(pluginRoot, metadata.exports["./tui"])
+
+        // Assert
+        expect(exportPath).toBe(join(pluginRoot, "src/tui.tsx"))
+        expect((await stat(exportPath)).isFile()).toBe(true)
+        expect(fixture).toContain('import plugin from "../../../src/tui.tsx"')
+    })
+
+    it("accepts a lane clipped on the left edge by horizontal scrolling", () => {
+        // Arrange
+        const frame = clippedLeftPanelFrame()
+
+        // Act
+        const violations = analyzeTuiLayout(frame, populatedPanelOptions)
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
+    it("accepts a lane clipped on the right edge by horizontal scrolling", () => {
+        // Arrange
+        const frame = clippedRightPanelFrame()
+
+        // Act
+        const violations = analyzeTuiLayout(frame, { cols: 102, rows: 12, viewMode: "panel", expectCards: true })
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
+    it("accepts detail footer hints and skips scrollbar rows", () => {
         // Arrange
         const lines = cleanPanelFrame().split("\n")
-        lines[3] = laneHeader("Backlog without sort metadata")
+        lines[7] = " esc / backspace / b back · ↑↓ scroll"
+        lines.splice(6, 0, ` ${"█".repeat(30)}`)
         const frame = lines.join("\n")
 
         // Act
-        const violations = analyzeTuiLayout(frame, { cols: 60, rows: 12, viewMode: "panel" })
+        const violations = analyzeTuiLayout(frame, populatedPanelOptions)
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
+    it("reports a panel frame with no complete column lanes", () => {
+        // Arrange
+        const frame = ["plain terminal output", ""].join("\n")
+
+        // Act
+        const violations = analyzeTuiLayout(frame, panelLayoutOptions)
 
         // Assert
         expect(violations).toContainEqual({
-            rule: "clipped-column",
-            key: "lane@2",
-            message: "column header is clipped or incomplete",
+            rule: "missing-lane",
+            key: "panel",
+            message: "panel frame has no complete column lanes",
         })
+    })
+
+    it("reports a populated panel with no flat card rows", () => {
+        // Arrange
+        const lines = cleanPanelFrame().split("\n")
+        lines[3] = panelRow([laneFill(""), laneFill("")])
+        lines[4] = panelRow([laneFill(""), laneFill("")])
+        lines.splice(5, 1)
+        const frame = lines.join("\n")
+
+        // Act
+        const violations = analyzeTuiLayout(frame, populatedPanelOptions)
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "missing-card",
+            key: "panel",
+            message: "populated panel frame has no flat card rows",
+        })
+    })
+
+    it("ignores lane-title substrings that are not standalone lane headers", () => {
+        // Arrange
+        const lines = cleanPanelFrame().split("\n")
+        lines[2] = " Backlogx Desc ↓ Last changed 3 Ready. Desc ↓ Last changed 1 xBacklog ".padEnd(80)
+        const frame = lines.join("\n")
+
+        // Act
+        const violations = analyzeTuiLayout(frame, populatedPanelOptions)
+
+        // Assert
+        expect(violations).toEqual([
+            {
+                rule: "missing-lane",
+                key: "panel",
+                message: "panel frame has no complete column lanes",
+            },
+        ])
     })
 
     it("detects text overlapping box borders across multiple box shapes", () => {
@@ -1208,113 +1480,6 @@ describe("TUI layout analyzer", () => {
 
         // Assert
         expect(violations).toContainEqual(expected)
-    })
-
-    it("reports a panel frame with no complete column lanes", () => {
-        // Arrange
-        const frame = ["plain terminal output", ""].join("\n")
-
-        // Act
-        const violations = analyzeTuiLayout(frame, panelLayoutOptions)
-
-        // Assert
-        expect(violations).toEqual([
-            {
-                rule: "missing-lane",
-                key: "panel",
-                message: "panel frame has no complete column lanes",
-            },
-        ])
-    })
-
-    it("reports a populated panel with no complete card boxes", () => {
-        // Arrange
-        const frame = [laneTop(), laneHeader(), laneBottom()].join("\n")
-
-        // Act
-        const violations = analyzeTuiLayout(frame, {
-            cols: 60,
-            rows: 12,
-            viewMode: "panel",
-            expectCards: true,
-        })
-
-        // Assert
-        expect(violations).toEqual([
-            {
-                rule: "missing-card",
-                key: "panel",
-                message: "populated panel frame has no complete card boxes",
-            },
-        ])
-    })
-
-    it("reports a column whose derived width differs from the other columns", () => {
-        // Arrange
-        const narrow = [`┌${"─".repeat(28)}┐`, `│ ${"Ready ↑ Changed 1".padEnd(26, " ")} │`, `└${"─".repeat(28)}┘`]
-        const frame = [laneTop(), laneHeader(), laneBottom(), ...narrow].join("\n")
-
-        // Act
-        const violations = analyzeTuiLayout(frame, panelLayoutOptions)
-
-        // Assert
-        expect(violations).toEqual([
-            {
-                rule: "clipped-column",
-                key: "lane@3",
-                message: "column width 30 does not match expected 34",
-            },
-        ])
-    })
-
-    it("reports a card whose derived width differs from its lane geometry", () => {
-        // Arrange
-        const frame = [
-            laneTop(),
-            laneHeader(),
-            `│┌${"─".repeat(28)}┐│`,
-            `││ ${"T-0102  Backlog beta".padEnd(26, " ").slice(0, 26)} ││`,
-            `││ ${"P30 · S/standard".padEnd(26, " ").slice(0, 26)} ││`,
-            `│└${"─".repeat(28)}┘│`,
-            laneBottom(),
-        ].join("\n")
-
-        // Act
-        const violations = analyzeTuiLayout(frame, panelLayoutOptions)
-
-        // Assert
-        expect(violations).toContainEqual({
-            rule: "card-spill",
-            key: "card@2",
-            message: "card width 30 does not match column geometry",
-        })
-    })
-
-    it("reports a card without any complete column lane", () => {
-        // Arrange
-        const frame = [cardTop(), cardRow("T-0102  Backlog beta"), cardBottom()].join("\n")
-
-        // Act
-        const violations = analyzeTuiLayout(frame, panelLayoutOptions)
-
-        // Assert
-        expect(violations).toEqual([
-            {
-                rule: "missing-lane",
-                key: "panel",
-                message: "panel frame has no complete column lanes",
-            },
-            {
-                rule: "card-spill",
-                key: "card@0",
-                message: "card width 32 does not match column geometry",
-            },
-            {
-                rule: "card-spill",
-                key: "card@0",
-                message: "card is outside the lane bounds",
-            },
-        ])
     })
 })
 
