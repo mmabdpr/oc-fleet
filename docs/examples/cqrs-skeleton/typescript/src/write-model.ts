@@ -1,9 +1,9 @@
-export type Order = {
+export interface Order {
     readonly orderId: string
     readonly customer: string
 }
 
-export type PlaceOrder = {
+export interface PlaceOrder {
     readonly orderId: string
     readonly customer: string
 }
