@@ -1,17 +1,21 @@
-# Fleet board UI design
+# Fleet UI design
 
-This directory holds the reviewed interface design for the Fleet board, authored
-in [OpenPencil](https://github.com/open-pencil/open-pencil), the locally run
+This directory holds the reviewed interface designs for Fleet, authored in
+[OpenPencil](https://github.com/open-pencil/open-pencil), the locally run
 open-source design tool described in the
-[design workflow guide](../design-workflow.md). The editable `.fig` source and
-its 1× PNG previews are the versioned design artifact that product UI changes
-derive from.
+[design workflow guide](../design-workflow.md). The editable `.fig` sources and
+their 1× PNG previews are the versioned design artifacts that product UI changes
+derive from:
 
-The OpenPencil design sheets use synthetic workspace, task, rule, and glossary
-content only. They cover the current supported layouts: the Tabs/Sidebar side
-panel, the popup, and the narrow popup. They do not change product UI, tests,
-runtime, or visual baselines. Implementation work waits for design approval, and
-reverting the design artifact has no runtime effect.
+- `docs/design/fleet-board.fig` — the Fleet board for the OpenCode Desktop host
+  and in-host GUI.
+- `docs/design/fleet-tui.fig` — the Fleet terminal TUI in its current supported
+  layouts.
+
+Both artifacts use synthetic workspace, task, rule, and glossary content only.
+They do not change product UI, tests, runtime, or visual baselines.
+Implementation work waits for design approval, and reverting a design artifact
+has no runtime effect.
 
 ## Reference mockups
 
@@ -30,7 +34,288 @@ the product, build, or test suites. Their illustrative board identifiers and
 sample content stay confined to those files and are not project data or
 terminology to copy into product code, tests, or public docs.
 
-## Files and export frames
+## Fleet TUI design artifact
+
+`docs/design/fleet-tui.fig` is the OpenPencil source for the terminal TUI
+redesign. It has one page, `Fleet TUI`, with four top-level 1536-wide annotation
+sheets and four matching 1× PNG previews. Each sheet pairs terminal screens,
+drawn on an 8 × 18 cell grid, with notes that are part of the design review
+surface rather than product copy.
+
+| Frame name | Preview | Dimensions | Purpose |
+| --- | --- | --- | --- |
+| `fleet-tui-panel` | `docs/design/fleet-tui-panel.png` | 1536 × 6156 | Side-panel layout, full-panel task detail, help, every UI state, and all dialog and menu overlays |
+| `fleet-tui-popup` | `docs/design/fleet-tui-popup.png` | 1536 × 6295 | Centered popup layout with the same detail, help, state, and overlay coverage at popup width |
+| `fleet-tui-narrow` | `docs/design/fleet-tui-narrow.png` | 1536 × 6223 | Narrow panel layout with the same detail, help, state, and overlay coverage at 50 columns |
+| `fleet-tui-components` | `docs/design/fleet-tui-components.png` | 1536 × 5023 | 51 Theme roles, typography and cell grid, semantic mapping, light theme sample, component catalog, keyboard/focus/contrast notes, and reconciliation limits |
+
+### TUI layout, states, and interactions
+
+The design covers the three current supported layouts and no others:
+
+- **Side panel** at 116 × 38 cells: header with `view` switch, `close`, paused
+  reason, and workspace; `[ tick ]`, `[ pause ]`/`[ resume ]`, `[ restart loop ]`,
+  Fleet loop and orchestrator routes; WIP, load, distribution, health,
+  throughput, capacity, needs-tick, sync, and loop status lines; the action row;
+  a single horizontally scrollable row of eight 37-cell lane columns (Backlog,
+  Ready, In progress, Review, Blocked, Done, Cancelled, Archived); the selected
+  task; and footer key hints. Columns never wrap or stack.
+- **Centered popup**: the same board inside a centered bordered surface with the
+  host backdrop and dimmed scrim. Popup size is clamped with `popupDimension`
+  (minimum 40 × 14, horizontal margin 8, vertical margin 6): at the illustrated
+  110 × 38 host it is 102 × 32, centered with 4-column and 3-row margins, and
+  content width is `outer width − 4 = 98` cells. The popup omits the
+  side-panel-only mouse hint suffix. Footer hints wrap in full without
+  truncation: all hints and `[ close ]` fit in three complete rows at 98 cells,
+  and in two complete rows when the popup reaches 140 × 39 from a 150 × 45 host
+  (136-cell content). The popup sheet's task-detail and help tiles show the same
+  clamp: 88 × 32 inside a 96 × 38 host and 80 × 30 inside an 88 × 36 host.
+- **Narrow panel** at 50 × 28 cells: compact header, status summary, action row,
+  one visible lane with a sideways-scroll cue for the remaining columns, and
+  condensed footer hints.
+
+Every layout sheet covers these states as separate tiles: populated, loading,
+empty, no matches with active filter and clear action, filter and tags with AND
+semantics, error with retry, paused with reason and resume, blocked with text
+reason, active board and lane tags, and status variants (healthy, paused or
+suppressed tick, and attention rows for quota exhaustion, sync conflict, and
+ready work needing a tick). Status labels always accompany status color.
+
+Every layout sheet also covers these dialog, menu, and overlay routes:
+
+- **Task detail** is the current full-panel route: opening a task replaces the
+  board inside the current layout, and the header keeps `[ ← back ]` and
+  `[ actions ]` reachable. Sections are Metadata, Attachments, Blocked reason,
+  Acceptance criteria, Checkpoint, Description, Dependencies, Children, Reviews,
+  Verification, Delivery, Remote sync, and Activity; the footer keeps back,
+  scroll, actions, attachment select/add/open/remove, and wheel hints.
+- **Help** lists every `/fleet` command plus View, Board, Board controls, Detail,
+  Escape, and Mouse contracts.
+- **Host prompts and selects**: `Filter tasks`, `Board tags`, `Lane tags`, and
+  `Sort <column>` with Search, Default order, Priority, Created, Last changed,
+  Completed, Started, Title, and Size options; direction and linked-sort
+  controls stay visible on the board.
+- **Fleet actions** group plus task actions (show detail through rules for
+  task), project rules, the add-rule form, maintenance, board sync settings,
+  the read-only project glossary (a `glossary` read query with no mutation),
+  loop restart confirmation, and Fleet loop status.
+
+Keyboard, mouse, focus, read-only, and read-query notes are rendered on the
+sheets and the components sheet: board keys (`↑↓`, `←→`, `enter`, `a`, `r`, `t`,
+`p`, `s`, `d`, `y`, `l`, `c`, `/`, `g`, `f`, `?`, `v`, `esc`), detail keys
+(`esc`/`backspace`/`b`, `↑↓`, `a`, `[ ]`, `u`, `o`, `x`, wheel scroll), escape
+layering, 2 px `focus-ring` focus outlines, selected-row `accent-soft` plus a
+`status-info` marker, click/wheel parity, and the request boundary: opening the
+Project glossary issues a `glossary` read query with no mutation, while status,
+help, diagnostics, and hover use already-loaded or static data and send no
+request.
+
+### TUI theme roles, typography, and accessibility
+
+The TUI artifact reuses the same 51 Theme roles as `docs/design/fleet-board.fig`:
+26 dark reference roles and 25 light reference roles. The working previews use
+the dark canvas; the components sheet includes a light theme sample covering the
+25 light roles. Exact values are listed under [Design tokens](#design-tokens).
+
+The mockup palette is mapped by meaning to shared roles rather than hardcoded
+hex values:
+
+| Mockup role | Shared Theme role |
+| --- | --- |
+| `bg`, `panel`, `el`, `sel`, `line` | `surface-canvas`, `surface-panel`, `surface-raised`, `accent-soft`, `border-subtle` |
+| `tx`, `tx2`, `tx3` | `text-base`, `text-weak`, `text-muted` |
+| `accent`, `run`, `bad`, `ok`, `inv` | `status-info` for text and keys; `accent` fill with `text-inverse`; `status-warn`; `status-danger`; `status-success`; `text-inverse` for inverse text |
+| Status labels | Backlog, Ready, Review, Cancelled, Archived → `status-neutral`; In progress → `status-info`; Blocked → `status-danger`; Done → `status-success`; Paused → `status-warn` |
+
+Typography uses the 8 × 18 terminal cell grid: JetBrains Mono 13 / 18 for
+terminal rows and JetBrains Mono 12 / 16 for compact labels and captions, with
+sheet captions and notes in Inter 12 px or larger. No text is below the 12 px
+floor. The terminal screens use 13 px with 0.2 px tracking to fit an 8 px cell
+and 12 px with 0.15 px tracking to fit a 7.35 px cell.
+
+Accessibility and contrast notes shown in the artifact:
+
+- Text and status tokens meet WCAG AA on their intended surfaces: dark
+  `text-base` on `surface-canvas` is 16.1:1, `text-weak` on `surface-raised` is
+  7.8:1, `text-inverse` on `accent` is 5.2:1, `focus-ring` on `surface-raised`
+  is 7.6:1, `status-info` on `status-info-bg` is 8.0:1, and `status-danger` on
+  `status-danger-bg` is 7.4:1. Light `light-text-base` on `light-surface-panel`
+  is 17.9:1, `light-text-weak` is 6.9:1, `light-text-inverse` on
+  `light-accent` is 6.7:1, and `light-focus-ring` on `light-surface-panel` is
+  6.7:1.
+- Control boundaries and focus indicators that meet 3:1 do so with measured
+  ratios: dark `border-control` on `surface-panel` is 3.52:1 and on
+  `surface-raised` is 3.16:1; light `light-border-control` on
+  `light-surface-panel` is 4.10:1; dark `focus-ring` on `surface-raised` is
+  7.64:1; light `light-focus-ring` on `light-surface-panel` is 6.70:1. Subtle
+  borders are decorative, not control boundaries: dark `border-subtle` is about
+  1.54:1 on `surface-panel` (about 1.64:1 on `surface-canvas`) and light
+  `light-border-subtle` is about 1.36:1 on `light-surface-panel` (about 1.25:1
+  on `light-surface-canvas`). Every status, risk, size, severity, and rule
+  severity badge pairs color with a text label.
+- `accent` is a fill paired with `text-inverse`; dark text never uses `accent`
+  directly, and dark links/keys use `status-info`.
+- The 9 component sets on the components sheet (terminal button, status badge,
+  key hint, task card, lane header, dialog header, input, progress bar, feedback
+  banner) carry default, focus, disabled, selected, loading, warning, or error
+  variants with shared roles and the 12 px floor.
+
+### TUI reconciliation, deliberate differences, and limits
+
+The user-supplied `docs/design/fleet-tui-mockup.html` and reference-only
+`docs/design/fleet-tui-mockup.mjs` interactive terminal mockup were reconciled
+with the Fleet board design artifact and current TUI behavior. They are
+reference-only inputs: their scripts, demo data, network calls, and
+dependencies are not imported into product code, tests, tooling, or runtime,
+and the interactive mockup is not executed as part of verification. The
+user-supplied mockup files are approved design reference material, not public
+product documentation; their scripts and data are not product source.
+
+Adopted from the mockups: the 8 × 18 terminal cell grid and 13 / 18 rows,
+header and context hierarchy, horizontal lane columns with selected-task
+emphasis, full-panel detail direction, footer key hints, and the mockup palette
+semantics through shared Theme roles. Adopted from the Fleet board artifact:
+the 51 Theme variables, annotation-sheet header and notes pattern, state-tile
+grid, overlay tiles, component-set catalog, 12 px floor, and contrast notes.
+
+Deliberate differences, recorded so implementation preserves current behavior:
+
+- The mockup list, split, and alternate board views and their view keys are not
+  adopted. The current TUI keeps the single horizontally scrollable row of lane
+  columns that never wraps or stacks, and `v` toggles centered popup and side
+  panel.
+- Mockup task-detail tabs (Overview, Reviews, Activity, Files) are replaced by
+  the current full-panel task-detail route with `[ ← back ]` and `[ actions ]`
+  in the header and scrollable sections for Metadata, Attachments, Acceptance
+  criteria, Checkpoint, Description, Dependencies, Children, Reviews,
+  Verification, Delivery, Remote sync, and Activity.
+- Mockup boxed filters, checkbox menus, and sort menus are reconciled as host
+  prompts and selects for Filter tasks, Board tags, Lane tags, and Sort
+  `<column>`, preserving AND semantics and view-only filter/tag state.
+- Mockup creation forms and command-palette routes are not added as parallel
+  surfaces; current `/fleet` commands and host flows remain the entry points.
+- Task action labels use canonical change-request wording (`Deliver change
+  request`, `Merge change request`) instead of provider-specific aliases, and
+  the status label is `In progress`.
+- Mockup illustrative task IDs, branches, run identifiers, provider names, and
+  URLs are not copied. The artifact uses synthetic `T-01xx`/`T-02xx`/`T-03xx`/
+  `T-04xx`/`T-06xx` labels and the synthetic `/repo` workspace.
+- Only current supported layouts are included: side panel, centered popup, and
+  narrow panel.
+
+Limits: these are OpenPencil design sheets and CLI-rendered previews, not live
+terminal-host captures; host prompts, selects, focus management, terminal font
+selection, and ANSI mapping remain host-owned. OpenPencil 0.19.0 is required to
+reproduce the previews. The TUI artifact adds no product code, tests, runtime
+dependency, Python, or retired layout. The source and previews are design
+inputs only; implementation work must keep the reviewed layout, tokens,
+keyboard, focus, and interaction contracts.
+
+### Open, inspect, and export the TUI artifact
+
+Authoring and verification were performed with OpenPencil CLI 0.19.0. Open the
+source in the desktop app from the repository root on an unlocked macOS console:
+
+```sh
+open -a OpenPencil docs/design/fleet-tui.fig
+```
+
+Inspect it with the CLI, or open the `.fig` in OpenPencil Desktop and zoom to
+each top-level frame:
+
+```sh
+openpencil --version
+openpencil info docs/design/fleet-tui.fig
+openpencil tree docs/design/fleet-tui.fig --depth 1
+openpencil tree docs/design/fleet-tui.fig --depth 2
+openpencil variables docs/design/fleet-tui.fig
+openpencil variables docs/design/fleet-tui.fig | grep -c "value:"
+openpencil lint docs/design/fleet-tui.fig
+openpencil find docs/design/fleet-tui.fig --name fleet-tui-panel --type FRAME --json
+```
+
+Observed results from the committed source:
+
+- `--version` (exit 0): `0.19.0`.
+- `info` (exit 0): `1 pages, 3361 nodes` — `1046 FRAME`, `2266 TEXT`,
+  `9 COMPONENT_SET`, `40 COMPONENT`; fonts `Inter, JetBrainsMono Nerd Font Mono`.
+- `tree --depth 1` (exit 0): page `Fleet TUI` containing the four top-level
+  frames `fleet-tui-panel`, `fleet-tui-popup`, `fleet-tui-narrow`, and
+  `fleet-tui-components`. `tree --depth 2` expands them into `sheet-head`,
+  `section-head`, stage panels, state tiles, and notes columns.
+- `variables` (exit 0): a `Theme` collection with 51 color roles; the
+  `grep -c "value:"` check prints `51` (26 dark and 25 light).
+- `lint` (exit 0): `Lint issues: 0 errors, 0 warnings, 1462 info`. The
+  informational notices are layout-style hints, not contrast or target-size
+  errors.
+- `find` (exit 0): returns the frame node id as JSON; resolve ids at run time
+  rather than copying them.
+
+A read-only `openpencil eval docs/design/fleet-tui.fig --stdin --json` check
+asserts the page name, four frame sizes, 51 variables (26 dark, 25 light),
+9 component sets, 40 component variants, the clamped popup geometry and complete
+footer hints, all required state/dialog/label strings, and scans the 2266 text
+nodes for banned aliases and private metadata. Observed output:
+`missingRequired: []`, `missingLabels: []`, `aliasHits: []`, and no local paths,
+branch names, session or model identifiers, or internal process metadata.
+
+Local font note: the TUI sheets use `JetBrainsMono Nerd Font Mono` (a locally
+installed, metric-compatible JetBrains Mono build) for terminal rows and
+`Inter` for annotations. Both resolve locally without network fetches on the
+verified host. OpenPencil 0.19.0 can substitute or attempt to fetch
+`JetBrains Mono` when that family is not installed, which changes pixels and
+breaks byte-identical re-export; install the matching local font or keep the
+documented local family when editing the artifact.
+
+### Re-export the TUI previews and compare bytes
+
+Run this from the repository root. It writes only to a temporary scratch
+directory and compares each fresh render against the committed preview:
+
+```sh
+set -eu
+scratch="$(mktemp -d)"
+for frame in fleet-tui-panel fleet-tui-popup fleet-tui-narrow fleet-tui-components; do
+  node_id="$(openpencil find docs/design/fleet-tui.fig --name "$frame" --type FRAME --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).nodes[0].id))')"
+  openpencil export docs/design/fleet-tui.fig -f png -s 1 --node="$node_id" -o "$scratch/$frame.png"
+  file "$scratch/$frame.png"
+  cmp "docs/design/$frame.png" "$scratch/$frame.png"
+done
+echo "scratch: $scratch"
+```
+
+Observed results: every `find`, `export`, `file`, and `cmp` exited 0. `file`
+reported `PNG image data, 1536 x 6156` (panel), `1536 x 6295` (popup),
+`1536 x 6223` (narrow), and `1536 x 5023` (components), all 8-bit/color RGBA and
+non-interlaced. `cmp` produced no output and exited 0 for all four frames,
+confirming each committed preview is byte-identical to a fresh render of the
+committed source with no font-substitution warnings.
+
+Before previews exist or after a source edit makes them stale, the same check
+fails with a non-zero status before any committed preview is updated and before
+the scratch path is printed: `set -eu` aborts the loop at the failing command
+and propagates its failure from the snippet. A missing preview makes `cmp`
+exit 2 with `No such file or directory`, and a stale preview makes `cmp` exit 1
+with a differing byte offset. Only export into the committed preview paths after
+reviewing the fresh render and confirming the dimensions and diff.
+
+To update previews together with the source (after reviewing the fresh images):
+
+```sh
+for frame in fleet-tui-panel fleet-tui-popup fleet-tui-narrow fleet-tui-components; do
+  node_id="$(openpencil find docs/design/fleet-tui.fig --name "$frame" --type FRAME --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).nodes[0].id))')"
+  openpencil export docs/design/fleet-tui.fig -f png -s 1 --node="$node_id" -o "docs/design/$frame.png"
+done
+```
+
+The TUI source is versioned with its four PNGs; do not create other preview
+names or edit previews by hand. On an unlocked console, also open the `.fig` in
+OpenPencil Desktop, inspect every frame, and re-run the lint, info, variables,
+eval, and `cmp` checks after any edit or OpenPencil upgrade.
+
+## Fleet board design artifact
+
+### Fleet board files and export frames
 
 Every preview is a top-level frame in the single page `Fleet board` of
 `docs/design/fleet-board.fig`.
