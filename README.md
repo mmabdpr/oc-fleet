@@ -107,14 +107,21 @@ to workers and scouts. See
 
 It also installs the fleet skills `fleet-testing`, `fleet-cqrs`, and
 `fleet-ui-design` under `$HOME/.local/share/oc-fleet/skills` and links them
-into global discovery as `skills/fleet-*/SKILL.md`. Roles receive the `skill`
-permission for `fleet-*` only where restricted; skill discovery precedence is
-project `.opencode/skills`, then global config skills, then `.agents/` and
-`.claude/`, then built-ins. Run `./install.sh`, verify with
-`./install.sh --verify`, then reload OpenCode (`/reload`) or restart the
-OpenCode service. Rollback reinstalls a previous release or runs
-`./uninstall.sh`; uninstall removes only managed links and preserves user skills
-and configuration. See [`docs/SKILLS.md`](docs/SKILLS.md).
+into global discovery as `skills/fleet-*/SKILL.md`, where `$config_dir` is the
+OpenCode config directory (see
+[Standard locations](docs/INSTALL.md#standard-locations)). All seven fleet
+prompts add the `skill` permission for `fleet-*` resources: worker and reviewer
+retain `skill *` access with `*browser*` and `computer-use*` denies, while
+architect, verifier, and scout allow only `fleet-*` skills. OpenCode registers
+skill sources from lowest to highest precedence: built-in skills,
+`.claude/skills`, `.agents/skills`, global config skills (`$config_dir/skills`),
+project `.opencode/skills`, and explicit `skills` entries in `opencode.json(c)`;
+a later source wins. Run `./install.sh`, verify with `./install.sh --verify`,
+then reload OpenCode (`/reload`) or restart the OpenCode service. Rollback
+reinstalls a previous release or runs `./uninstall.sh`; uninstall removes
+managed `fleet*.md` agent links and `skills/fleet-*/SKILL.md` skill links while
+preserving user skills, custom links, and configuration. See
+[`docs/SKILLS.md`](docs/SKILLS.md).
 
 ### Model configuration
 

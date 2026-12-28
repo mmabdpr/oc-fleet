@@ -256,15 +256,22 @@ directories from an interrupted earlier install are removed at startup.
 
 For fleet skills, see [SKILLS.md](SKILLS.md). `install.sh` installs the fleet
 skills `fleet-testing`, `fleet-cqrs`, and `fleet-ui-design` under
-`$HOME/.local/share/oc-fleet/skills`, links them into OpenCode global discovery
-as `skills/fleet-*/SKILL.md`, and gives restricted roles the `skill` permission
-only for `fleet-*` resources. Skill discovery precedence is project
-`.opencode/skills`, then global config skills, then `.agents/` and `.claude/`,
-then built-ins. Run `./install.sh`, then `./install.sh --verify`, then reload
+`$HOME/.local/share/oc-fleet/skills` and links them into OpenCode global
+discovery as `skills/fleet-*/SKILL.md`, where `$config_dir` is the OpenCode
+config directory from [Standard locations](#standard-locations). All seven
+fleet prompts add the `skill` permission for `fleet-*` resources: worker and reviewer retain
+`skill *` access with `*browser*` and `computer-use*` denies, while architect,
+verifier, and scout allow only `fleet-*` skills. OpenCode registers skill
+sources from lowest to highest precedence: built-in skills, `.claude/skills`,
+`.agents/skills`, global config skills (`$config_dir/skills`), project
+`.opencode/skills`, and explicit `skills` entries in `opencode.json(c)`; a later
+source wins. Run `./install.sh`, then `./install.sh --verify`, then reload
 OpenCode with `/reload` or restart the OpenCode service. Rollback reinstalls a
-previous release or runs `./uninstall.sh`, which removes only managed links and
-preserves user skills and configuration. See [SKILLS.md](SKILLS.md) for the full
-catalog, triggers, permissions, precedence, and rollback notes.
+previous release or runs `./uninstall.sh`, which removes managed `fleet*.md`
+agent links and `skills/fleet-*/SKILL.md` skill links while preserving user
+agents, user skills, custom links, configuration, and installed data. See
+[SKILLS.md](SKILLS.md) for the full catalog, triggers, permissions, precedence,
+and rollback notes.
 
 `install.sh` installs every prompt in `agents/*.md` and links it into the
 OpenCode config `agents/` directory. It refuses to install when a required
@@ -794,7 +801,9 @@ Interface layout, editing `drafts.sqlite`, or reopening the session.
   `oc-fleet-<version>-<timestamp>.tar.gz` beside it.
 - Remove the installed plugin directory and the `fleet*.md` links from the
   OpenCode config `agents/` directory to uninstall locally.
-- Run `./uninstall.sh` to remove only managed agent and skill links, including
-  the `skills/fleet-*/SKILL.md` links, while preserving user skills and
-  configuration; remove the oc-fleet plugin entry from `opencode.json(c)`
-  separately, then reload OpenCode with `/reload` or restart the service.
+- Run `./uninstall.sh` to remove managed `fleet*.md` agent links and
+  `skills/fleet-*/SKILL.md` skill links, including links to installed copies,
+  while preserving user agents, user skills, custom links, configuration, and
+  installed plugin, engine, agent, and skill copies. Remove the oc-fleet plugin
+  entry from `opencode.json(c)` separately, then reload OpenCode with `/reload`
+  or restart the service.

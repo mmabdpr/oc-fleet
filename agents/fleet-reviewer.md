@@ -45,6 +45,9 @@ permissions:
     resource: "*"
     effect: allow
   - action: skill
+    resource: "fleet-*"
+    effect: allow
+  - action: skill
     resource: "*"
     effect: allow
   - action: skill
@@ -53,9 +56,6 @@ permissions:
   - action: skill
     resource: "computer-use*"
     effect: deny
-  - action: skill
-    resource: "fleet-*"
-    effect: allow
 
   - action: "fleet_*"
     resource: "*"

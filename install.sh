@@ -390,6 +390,48 @@ if [ "$mode" = "verify" ]; then
   exit 0
 fi
 
+# Validate required assets and preflight managed links before removing stale
+# staging, building, or rotating release archives, so a missing asset or a
+# non-symlink collision leaves user files and the previous release untouched.
+for agent in fleet.md fleet-loop.md fleet-architect.md fleet-worker.md fleet-reviewer.md fleet-verifier.md fleet-scout.md; do
+  if [ ! -f "$repo/agents/$agent" ]; then
+    echo "install: missing required agent prompt: $agent" >&2
+    exit 1
+  fi
+done
+for skill in fleet-testing fleet-cqrs fleet-ui-design; do
+  if [ ! -f "$repo/skills/$skill/SKILL.md" ]; then
+    echo "install: missing required skill: $skill" >&2
+    exit 1
+  fi
+done
+
+for managed_dir in "$config_dir" "$config_dir/agents" "$config_dir/skills"; do
+  if { [ -e "$managed_dir" ] || [ -L "$managed_dir" ]; } && [ ! -d "$managed_dir" ]; then
+    echo "install: refusing to overwrite non-directory $managed_dir" >&2
+    exit 1
+  fi
+done
+for agent in "$repo"/agents/*.md; do
+  target="$config_dir/agents/$(basename "$agent")"
+  if [ -e "$target" ] && [ ! -L "$target" ]; then
+    echo "install: refusing to overwrite non-symlink $target" >&2
+    exit 1
+  fi
+done
+for skill in fleet-testing fleet-cqrs fleet-ui-design; do
+  skill_config_dir="$config_dir/skills/$skill"
+  target="$skill_config_dir/SKILL.md"
+  if [ -e "$target" ] && [ ! -L "$target" ]; then
+    echo "install: refusing to overwrite non-symlink $target" >&2
+    exit 1
+  fi
+  if [ -e "$skill_config_dir" ] && [ ! -d "$skill_config_dir" ]; then
+    echo "install: refusing to overwrite non-directory $skill_config_dir" >&2
+    exit 1
+  fi
+done
+
 remove_stale_install_dirs
 
 echo "publishing the oc-fleet engine…"
@@ -417,41 +459,8 @@ if [ -d "$repo/artifacts/engine" ]; then
   cp -R "$repo/artifacts/engine/." "$release_dir/engine/"
 fi
 cp "$repo"/agents/*.md "$release_dir/agents/"
-for agent in fleet.md fleet-loop.md fleet-architect.md fleet-worker.md fleet-reviewer.md fleet-verifier.md fleet-scout.md; do
-  if [ ! -f "$release_dir/agents/$agent" ]; then
-    echo "install: missing required agent prompt: $agent" >&2
-    exit 1
-  fi
-done
-for skill in fleet-testing fleet-cqrs fleet-ui-design; do
-  if [ ! -f "$repo/skills/$skill/SKILL.md" ]; then
-    echo "install: missing required skill: $skill" >&2
-    exit 1
-  fi
-done
 cp -R "$repo/skills/." "$release_dir/skills/"
 
-# Preflight managed links before replacing any installed artifact so a
-# non-symlink collision leaves user files and the previous install untouched.
-for agent in "$release_dir"/agents/*.md; do
-  target="$config_dir/agents/$(basename "$agent")"
-  if [ -e "$target" ] && [ ! -L "$target" ]; then
-    echo "install: refusing to overwrite non-symlink $target" >&2
-    exit 1
-  fi
-done
-for skill in fleet-testing fleet-cqrs fleet-ui-design; do
-  skill_config_dir="$config_dir/skills/$skill"
-  target="$skill_config_dir/SKILL.md"
-  if [ -e "$target" ] && [ ! -L "$target" ]; then
-    echo "install: refusing to overwrite non-symlink $target" >&2
-    exit 1
-  fi
-  if [ -e "$skill_config_dir" ] && [ ! -d "$skill_config_dir" ]; then
-    echo "install: refusing to overwrite non-directory $skill_config_dir" >&2
-    exit 1
-  fi
-done
 cat > "$release_dir/RELEASE.json" <<EOF
 {
   "name": "oc-fleet",

@@ -12,8 +12,22 @@ public sealed partial class AgentPromptTests
 {
     private const string SkillsBlockStart = "<!-- fleet-skills:start -->";
     private const string SkillsBlockEnd = "<!-- fleet-skills:end -->";
+    private const string SkillPrecedenceGuidance =
+        "OpenCode registers skill sources from lowest to highest precedence: built-in skills, `.claude/skills`, `.agents/skills`, global config skills (`$config_dir/skills`), project `.opencode/skills`, and explicit `skills` entries in `opencode.json(c)`; a later source wins.";
+    private const string SkillPermissionGuidance =
+        "All seven fleet prompts add the `skill` permission for `fleet-*` resources: worker and reviewer retain `skill *` access with `*browser*` and `computer-use*` denies, while architect, verifier, and scout allow only `fleet-*` skills.";
     private static readonly string[] FleetSkillIds =
         ["fleet-cqrs", "fleet-testing", "fleet-ui-design"];
+    private static readonly string[] FleetAgentFiles =
+        [
+            "fleet.md",
+            "fleet-loop.md",
+            "fleet-architect.md",
+            "fleet-worker.md",
+            "fleet-reviewer.md",
+            "fleet-verifier.md",
+            "fleet-scout.md",
+        ];
 
     // Test kind: contract test of the skill catalog and frontmatter.
     [Fact]
@@ -257,6 +271,35 @@ public sealed partial class AgentPromptTests
         Assert.Contains("action: skill resource: \"computer-use*\" effect: deny", permissions, StringComparison.Ordinal);
     }
 
+    // Test kind: contract guardrail. OpenCode skill rules are evaluated with the
+    // last match winning, so the managed fleet allow must precede the browser and
+    // computer-use denials or those denials would stop applying.
+    [Theory]
+    [InlineData("agents/fleet-worker.md")]
+    [InlineData("agents/fleet-reviewer.md")]
+    public void WorkerAndReviewerFleetSkillAllowPrecedesRestrictedSkillDenies(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+        const string fleetAllow = "action: skill resource: \"fleet-*\" effect: allow";
+        const string browserDeny = "action: skill resource: \"*browser*\" effect: deny";
+        const string computerUseDeny = "action: skill resource: \"computer-use*\" effect: deny";
+
+        // Act
+        var permissions = NormalizeWhitespace(Frontmatter(File.ReadAllText(path)));
+        var fleetAllowIndex = permissions.IndexOf(fleetAllow, StringComparison.Ordinal);
+        var browserDenyIndex = permissions.IndexOf(browserDeny, StringComparison.Ordinal);
+        var computerUseDenyIndex = permissions.IndexOf(computerUseDeny, StringComparison.Ordinal);
+
+        // Assert
+        Assert.True(fleetAllowIndex >= 0, $"{relativePath} must allow fleet-* skills");
+        Assert.True(browserDenyIndex >= 0, $"{relativePath} must deny *browser* skills");
+        Assert.True(computerUseDenyIndex >= 0, $"{relativePath} must deny computer-use* skills");
+        Assert.True(
+            fleetAllowIndex < browserDenyIndex && fleetAllowIndex < computerUseDenyIndex,
+            $"{relativePath} must place the fleet-* allow before the *browser* and computer-use* denials");
+    }
+
     // Test kind: contract guardrail. Prompts reference skills by ID and trigger
     // instead of copying the canonical skill body.
     [Theory]
@@ -383,6 +426,146 @@ public sealed partial class AgentPromptTests
         Assert.False(Directory.Exists(harness.PluginDirectory), "a refused skill collision must not install the plugin");
     }
 
+    // Test kind: true external-boundary integration. A file where the global
+    // skills parent directory belongs is refused before release archives are
+    // rotated or the plugin is installed.
+    [Fact]
+    public void InstallScriptRefusesNonDirectorySkillsParentBeforeReleaseArchiveMutation()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var harness = new InstallHarness();
+        string? checkout = null;
+
+        try
+        {
+            checkout = CreateInstallCheckout(string.Empty);
+            var skillsParent = Path.Combine(harness.ConfigDirectory, "skills");
+            Directory.CreateDirectory(harness.ConfigDirectory);
+            File.WriteAllText(skillsParent, "user-owned file\n");
+            var (version, buildReleases, installedReleases) = SeedReleaseArchives(
+                checkout,
+                harness,
+                "old build archive\n",
+                "old installed archive\n");
+
+            // Act
+            ProcessResult result = harness.RunInstall(checkout);
+
+            // Assert
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("install: refusing to overwrite non-directory", result.StdErr, StringComparison.Ordinal);
+            Assert.Contains(skillsParent, result.StdErr, StringComparison.Ordinal);
+            Assert.Equal("user-owned file\n", File.ReadAllText(skillsParent));
+            AssertReleaseArchivesUnchanged(buildReleases, installedReleases, version, "old build archive\n", "old installed archive\n");
+            AssertNoReleaseMutation(checkout, harness, version);
+        }
+        finally
+        {
+            if (checkout is not null)
+            {
+                DeleteTree(checkout);
+            }
+        }
+    }
+
+    // Test kind: true external-boundary integration. A file where a managed
+    // fleet skill directory belongs is refused before release archives are
+    // rotated or the plugin is installed.
+    [Fact]
+    public void InstallScriptRefusesNonDirectorySkillEntryBeforeReleaseArchiveMutation()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var harness = new InstallHarness();
+        string? checkout = null;
+
+        try
+        {
+            checkout = CreateInstallCheckout(string.Empty);
+            var skillDirectory = Path.Combine(harness.ConfigDirectory, "skills", "fleet-testing");
+            Directory.CreateDirectory(Path.GetDirectoryName(skillDirectory)!);
+            File.WriteAllText(skillDirectory, "user-owned skill file\n");
+            var (version, buildReleases, installedReleases) = SeedReleaseArchives(
+                checkout,
+                harness,
+                "old build archive\n",
+                "old installed archive\n");
+
+            // Act
+            ProcessResult result = harness.RunInstall(checkout);
+
+            // Assert
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("install: refusing to overwrite non-directory", result.StdErr, StringComparison.Ordinal);
+            Assert.Contains(skillDirectory, result.StdErr, StringComparison.Ordinal);
+            Assert.Equal("user-owned skill file\n", File.ReadAllText(skillDirectory));
+            AssertReleaseArchivesUnchanged(buildReleases, installedReleases, version, "old build archive\n", "old installed archive\n");
+            AssertNoReleaseMutation(checkout, harness, version);
+        }
+        finally
+        {
+            if (checkout is not null)
+            {
+                DeleteTree(checkout);
+            }
+        }
+    }
+
+    // Test kind: true external-boundary integration. A file where the OpenCode
+    // config directory belongs is refused before release archives are rotated
+    // or the plugin is installed.
+    [Fact]
+    public void InstallScriptRefusesNonDirectoryConfigDirectoryBeforeReleaseArchiveMutation()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var harness = new InstallHarness();
+        string? checkout = null;
+
+        try
+        {
+            checkout = CreateInstallCheckout(string.Empty);
+            Directory.CreateDirectory(Path.GetDirectoryName(harness.ConfigDirectory)!);
+            File.WriteAllText(harness.ConfigDirectory, "user-owned config file\n");
+            var (version, buildReleases, installedReleases) = SeedReleaseArchives(
+                checkout,
+                harness,
+                "old build archive\n",
+                "old installed archive\n");
+
+            // Act
+            ProcessResult result = harness.RunInstall(checkout);
+
+            // Assert
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("install: refusing to overwrite non-directory", result.StdErr, StringComparison.Ordinal);
+            Assert.Contains(harness.ConfigDirectory, result.StdErr, StringComparison.Ordinal);
+            Assert.Equal("user-owned config file\n", File.ReadAllText(harness.ConfigDirectory));
+            AssertReleaseArchivesUnchanged(buildReleases, installedReleases, version, "old build archive\n", "old installed archive\n");
+            AssertNoReleaseMutation(checkout, harness, version);
+        }
+        finally
+        {
+            if (checkout is not null)
+            {
+                DeleteTree(checkout);
+            }
+        }
+    }
+
     // Test kind: true external-boundary integration. --verify compares the
     // installed skill payload with the checkout and reports stale data.
     [Fact]
@@ -484,6 +667,45 @@ public sealed partial class AgentPromptTests
         Assert.Equal("{ \"plugins\": [] }\n", File.ReadAllText(config));
     }
 
+    // Test kind: true external-boundary integration. Uninstall removes managed
+    // agent links pointing at installed agents or this checkout while preserving
+    // user agents, custom links, and installed agent data.
+    [Fact]
+    public void UninstallScriptRemovesManagedAgentLinksAndPreservesUserAgents()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var root = RepositoryRoot();
+        using var harness = new InstallHarness();
+        InstallForTest(harness, root);
+        var userAgent = Path.Combine(harness.ConfigDirectory, "agents", "custom.md");
+        var userAgentLink = Path.Combine(harness.ConfigDirectory, "agents", "custom-link.md");
+        File.WriteAllText(userAgent, "custom agent\n");
+        File.CreateSymbolicLink(userAgentLink, userAgent);
+
+        // Act
+        ProcessResult result = harness.RunUninstall(root);
+
+        // Assert
+        Assert.True(result.ExitCode == 0, result.StdErr);
+        foreach (var agent in FleetAgentFiles)
+        {
+            var link = Path.Combine(harness.ConfigDirectory, "agents", agent);
+            Assert.Null(new FileInfo(link).LinkTarget);
+            Assert.False(File.Exists(link), $"uninstall.sh did not remove managed agent link {agent}");
+            Assert.True(
+                File.Exists(Path.Combine(harness.DataDirectory, "agents", agent)),
+                $"uninstall.sh must keep installed agent data for {agent}");
+        }
+
+        Assert.Equal("custom agent\n", File.ReadAllText(userAgent));
+        Assert.Equal(Path.GetFullPath(userAgent), Path.GetFullPath(new FileInfo(userAgentLink).LinkTarget!));
+    }
+
     // Test kind: true external-boundary integration. The installer refuses a
     // checkout missing a required skill before installing the plugin.
     [Fact]
@@ -549,6 +771,80 @@ public sealed partial class AgentPromptTests
         Assert.Contains("uninstall", docs, StringComparison.OrdinalIgnoreCase);
     }
 
+    // Test kind: contract test of the documented OpenCode skill precedence.
+    [Theory]
+    [InlineData("docs/SKILLS.md")]
+    [InlineData("docs/INSTALL.md")]
+    [InlineData("README.md")]
+    public void FleetSkillsDocsStateOpenCodePrecedenceOrder(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var docs = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(SkillPrecedenceGuidance, docs, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the public role skill permission description.
+    [Theory]
+    [InlineData("docs/SKILLS.md")]
+    [InlineData("docs/INSTALL.md")]
+    [InlineData("README.md")]
+    public void FleetSkillsDocsStateRoleSkillPermissions(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var docs = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(SkillPermissionGuidance, docs, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of current public skills documentation.
+    [Fact]
+    public void FleetSkillsDocsDescribeVersioningAndTestsWithoutPendingWork()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs", "SKILLS.md");
+
+        // Act
+        var docs = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.DoesNotContain("Follow-up work", docs, StringComparison.Ordinal);
+        Assert.DoesNotContain("UI design principles guidance links", docs, StringComparison.Ordinal);
+        Assert.Contains("## Versioning and tests", docs, StringComparison.Ordinal);
+        Assert.Contains("The skills version with the release and the checkout", docs, StringComparison.Ordinal);
+        Assert.Contains(
+            "`./install.sh --verify` compares the installed skill payload with the checkout and checks that every managed `skills/fleet-*/SKILL.md` link resolves to the installed file.",
+            docs,
+            StringComparison.Ordinal);
+        Assert.Contains("Contract, role, installer, and package tests guard the skill assets", docs, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test that public docs describe managed link uninstall.
+    [Theory]
+    [InlineData("docs/SKILLS.md")]
+    [InlineData("docs/INSTALL.md")]
+    [InlineData("README.md")]
+    public void FleetSkillsDocsDescribeUninstallOfManagedAgentAndSkillLinks(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var docs = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("managed `fleet*.md` agent links", docs, StringComparison.Ordinal);
+        Assert.Contains("`skills/fleet-*/SKILL.md` skill links", docs, StringComparison.Ordinal);
+    }
+
     // Test kind: contract test of the public glossary term.
     [Fact]
     public void SkillsGlossaryDefinesSkillTerm()
@@ -586,6 +882,50 @@ public sealed partial class AgentPromptTests
 
         // Assert
         Assert.Empty(leaks);
+    }
+
+    private static (string Version, string BuildReleases, string InstalledReleases) SeedReleaseArchives(
+        string checkout,
+        InstallHarness harness,
+        string buildContent,
+        string installedContent)
+    {
+        var version = ReadPackageVersion(File.ReadAllText(Path.Combine(checkout, "plugin", "package.json")));
+        var buildReleases = Path.Combine(checkout, "artifacts", "releases");
+        var installedReleases = Path.Combine(harness.DataDirectory, "releases");
+        Directory.CreateDirectory(buildReleases);
+        Directory.CreateDirectory(installedReleases);
+        File.WriteAllText(Path.Combine(buildReleases, $"oc-fleet-{version}.tar.gz"), buildContent);
+        File.WriteAllText(Path.Combine(installedReleases, $"oc-fleet-{version}.tar.gz"), installedContent);
+        return (version, buildReleases, installedReleases);
+    }
+
+    private static void AssertReleaseArchivesUnchanged(
+        string buildReleases,
+        string installedReleases,
+        string version,
+        string buildContent,
+        string installedContent)
+    {
+        var archiveName = $"oc-fleet-{version}.tar.gz";
+        Assert.Equal(
+            [archiveName],
+            Directory.GetFiles(buildReleases).Select(path => Path.GetFileName(path) ?? string.Empty).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(
+            [archiveName],
+            Directory.GetFiles(installedReleases).Select(path => Path.GetFileName(path) ?? string.Empty).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(buildContent, File.ReadAllText(Path.Combine(buildReleases, archiveName)));
+        Assert.Equal(installedContent, File.ReadAllText(Path.Combine(installedReleases, archiveName)));
+    }
+
+    private static void AssertNoReleaseMutation(string checkout, InstallHarness harness, string version)
+    {
+        Assert.False(
+            Directory.Exists(harness.PluginDirectory),
+            "a refused collision must not install the plugin");
+        Assert.False(
+            Directory.Exists(Path.Combine(checkout, "artifacts", "releases", $"oc-fleet-{version}")),
+            "a refused collision must not create a release directory");
     }
 
     private static Dictionary<string, string> ParseSkillFrontmatter(string content)

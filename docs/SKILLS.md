@@ -48,30 +48,46 @@ OpenCode service.
 
 Every fleet agent prompt names the three skill IDs and their triggers. The
 `fleet.md` and `fleet-loop.md` orchestrators include the same trigger block.
-Restricted roles (architect, verifier, and scout) receive the `skill` permission
-only for `fleet-*` resources; worker and reviewer roles gain the same allow
-while keeping their `*browser*` and `computer-use*` skill denials. Prompt files
-reference the skill IDs instead of copying the skill bodies, so there is one
-canonical body per direction.
+All seven fleet prompts add the `skill` permission for `fleet-*` resources:
+worker and reviewer retain `skill *` access with `*browser*` and
+`computer-use*` denies, while architect, verifier, and scout allow only
+`fleet-*` skills. Prompt files reference the skill IDs instead of copying the
+skill bodies, so there is one canonical body per direction.
 
 ## Precedence
 
-OpenCode skill precedence is project `.opencode/skills` first, then global
-config skills such as `$config_dir/skills`, then `.agents/` and `.claude/`, then
-built-in skills. A project skill with the same ID can therefore override a
-global `fleet-*` skill; keep project overrides deliberate, and rely on the
-`fleet-*` IDs to avoid accidental shadowing of unrelated user skills.
+OpenCode registers skill sources from lowest to highest precedence: built-in
+skills, `.claude/skills`, `.agents/skills`, global config skills
+(`$config_dir/skills`), project `.opencode/skills`, and explicit `skills`
+entries in `opencode.json(c)`; a later source wins. Global compatibility skills
+register before ancestor-to-project compatibility skills, and explicit config
+entries rank above project skills. A project skill or explicit config entry with
+the same ID can therefore override a global `fleet-*` skill; keep overrides
+deliberate, and rely on the `fleet-*` IDs to avoid accidental shadowing of
+unrelated user skills.
 
 ## Rollback and uninstall
 
 Rollback by reinstalling the previous release with `./install.sh` from that
-revision, or run `./uninstall.sh` to remove only managed `fleet-*` skill links
-and leave user skills, custom links, configuration, and installed skill data
-untouched. Remove the oc-fleet plugin entry from `opencode.json(c)` separately
-when uninstalling the plugin completely. Reload OpenCode with `/reload` or
-restart the service after a rollback or uninstall.
+revision, or run `./uninstall.sh` to remove managed `fleet*.md` agent links and
+`skills/fleet-*/SKILL.md` skill links while leaving user agents, user skills,
+custom links, configuration, and installed agent and skill data untouched.
+Remove the oc-fleet plugin entry from `opencode.json(c)` separately when
+uninstalling the plugin completely. Reload OpenCode with `/reload` or restart
+the service after a rollback or uninstall.
 
-## Follow-up work
+## Versioning and tests
 
-UI design principles guidance links `fleet-ui-design` without copying its body.
-A later change migrates remaining playbook prose to these canonical skills.
+The skills version with the release and the checkout: `./install.sh` packages
+the current `skills/` tree into the release archive and the installed payload,
+so a release and its skills move together. `./install.sh --verify` compares
+the installed skill payload with the checkout and checks that every managed
+`skills/fleet-*/SKILL.md` link resolves to the installed file.
+
+Contract, role, installer, and package tests guard the skill assets: contract
+tests cover the catalog, frontmatter triggers, canonical bodies,
+documentation, and prompt-to-skill references; role tests cover triggers,
+permissions, and permission ordering; installer tests cover payload
+installation, managed links, verification, collision preflight, and uninstall;
+package tests cover the release archive and installed package shipping the
+skills. Update skill bodies and their contract expectations in the same change.
