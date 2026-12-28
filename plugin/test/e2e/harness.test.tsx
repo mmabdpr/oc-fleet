@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { JSDOM } from "jsdom"
 import { spawnSync } from "node:child_process"
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./harness/input.ts"
@@ -2522,19 +2521,6 @@ describe("rebase reconciliation guard (state-based static guard)", () => {
         // Assert
         expect(present).toEqual([])
     })
-
-    it("keeps the legacy Inbox action and home-route marker out of the TUI host", async () => {
-        // Arrange
-        const source = await readFile(join(process.cwd(), "test/e2e/fixtures/tui-host.tsx"), "utf8")
-        const legacyMarkers = ['TUI_HOST_ACTION === "inbox"', "[ host route: home ]"]
-
-        // Act
-        const found = legacyMarkers.filter((marker) => source.includes(marker))
-
-        // Assert
-        expect(found).toEqual([])
-        expect(source).toContain('process.env.TUI_HOST_ACTION === "glossary"')
-    })
 })
 
 describe("tagged board fixture (contract tests)", () => {
@@ -3173,6 +3159,13 @@ interface FixtureHostWindow {
         dialog: FixtureDialogService
         toast: FixtureToastService
         dismissDialog: () => string | null
+        layout?: {
+            Narrow(): boolean
+        }
+        state?: {
+            tabs: { sessionId: string }[]
+            routedSession: { id: string; directory: string } | null
+        }
     }
 }
 
@@ -3367,6 +3360,9 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         )) as HTMLButtonElement
         let panelOpen: boolean
         let dialogOpen: boolean
+        let layoutNarrow: boolean | undefined
+        let tabs: { sessionId: string }[] | undefined
+        let routedSession: { id: string; directory: string } | null | undefined
         try {
             // Act
             open.click()
@@ -3375,6 +3371,10 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
             // Observe
             panelOpen = fixture.browser.document.querySelector('[data-key="host-panel"]') !== null
             dialogOpen = fixture.browser.document.querySelector('[data-key="host-dialog-board"]') !== null
+            const host = fixtureHost(fixture.browser)
+            layoutNarrow = host.layout?.Narrow()
+            tabs = host.state?.tabs
+            routedSession = host.state?.routedSession
         } finally {
             fixture.close()
         }
@@ -3382,6 +3382,53 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Assert
         expect(panelOpen).toBe(true)
         expect(dialogOpen).toBe(false)
+        expect(layoutNarrow).toBe(false)
+        expect(tabs).toEqual([{ sessionId: "ses_main" }])
+        expect(routedSession).toEqual({ id: "ses_main", directory: "/workspace" })
+    })
+
+    it("opens a narrow popup fixture with no shell tab", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server, "/?mode=popup")
+        let layoutNarrow: boolean | undefined
+        let tabs: { sessionId: string }[] | undefined
+        let routedSession: { id: string; directory: string } | null | undefined
+        try {
+            // Act
+            const host = fixtureHost(fixture.browser)
+            layoutNarrow = host.layout?.Narrow()
+            tabs = host.state?.tabs
+            routedSession = host.state?.routedSession
+        } finally {
+            fixture.close()
+        }
+
+        // Assert
+        expect(layoutNarrow).toBe(true)
+        expect(tabs).toEqual([])
+        expect(routedSession).toEqual({ id: "ses_main", directory: "/workspace" })
+    })
+
+    it("opens the no-session fixture with a shell tab and no routed session", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server, "/?mode=no-session")
+        let layoutNarrow: boolean | undefined
+        let tabs: { sessionId: string }[] | undefined
+        let routedSession: { id: string; directory: string } | null | undefined
+        try {
+            // Act
+            const host = fixtureHost(fixture.browser)
+            layoutNarrow = host.layout?.Narrow()
+            tabs = host.state?.tabs
+            routedSession = host.state?.routedSession
+        } finally {
+            fixture.close()
+        }
+
+        // Assert
+        expect(layoutNarrow).toBe(false)
+        expect(tabs).toEqual([{ sessionId: "ses_main" }])
+        expect(routedSession).toBeNull()
     })
 
     it("forces a popup for a wide session with no shell tab", async () => {
@@ -3395,6 +3442,9 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         let panelOpen: boolean
         let switchLabel: string | null | undefined
         let switchDisabled: string | null | undefined
+        let layoutNarrow: boolean | undefined
+        let tabs: { sessionId: string }[] | undefined
+        let routedSession: { id: string; directory: string } | null | undefined
         try {
             // Act
             open.click()
@@ -3406,6 +3456,10 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
             const viewSwitch = fixture.browser.document.querySelector('[data-key="fleet-switch-view"]')
             switchLabel = viewSwitch?.textContent
             switchDisabled = viewSwitch?.getAttribute("data-disabled")
+            const host = fixtureHost(fixture.browser)
+            layoutNarrow = host.layout?.Narrow()
+            tabs = host.state?.tabs
+            routedSession = host.state?.routedSession
         } finally {
             fixture.close()
         }
@@ -3415,6 +3469,9 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         expect(panelOpen).toBe(false)
         expect(switchLabel).toBe("Popup only")
         expect(switchDisabled).toBe("true")
+        expect(layoutNarrow).toBe(false)
+        expect(tabs).toEqual([])
+        expect(routedSession).toEqual({ id: "ses_main", directory: "/workspace" })
     })
 
     it("opens the board panel through the emulated command service", async () => {

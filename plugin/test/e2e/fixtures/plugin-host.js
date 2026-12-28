@@ -315,7 +315,7 @@ function createFixtureState(config) {
         confirm: null,
         alert: null,
         toast: null,
-        narrow: !tabbedLayout,
+        narrow: config.mode === "popup",
         tabs: tabbedLayout ? [{ sessionId: "ses_main" }] : [],
         routedSession: config.mode === "no-session" ? null : { id: "ses_main", directory: config.routedDirectory },
         routedChanged: null,
