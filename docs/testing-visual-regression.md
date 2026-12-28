@@ -167,7 +167,9 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   views: the before captures show the pre-feature base without the Settings
   view, and the after captures show the Settings menus in those layouts and the
   effort and model pickers in the terminal narrow popup, with no layout
-  violations.
+  violations. Workflow artifacts also capture the invalid-save error, unreadable
+  override file, recovery and restart confirmations, and failed recovery and
+  restart states in each GUI layout.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 

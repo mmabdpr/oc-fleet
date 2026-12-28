@@ -621,8 +621,8 @@ Then activate the installed release:
    `board-controller.js`, `settings.generated.js`, and `view.js`.
    `settings.generated.js` is the checked-in self-contained CommonJS copy of the
    shared TypeScript Settings workflow; `npm run build:gui` verifies its byte
-   parity with `src/psychoscript-settings.ts` without rewriting it before
-   building the JSX compatibility bundle. The `plugin.toml` manifest declares
+   parity with `src/psychoscript-settings.ts` without rewriting it. The
+   `plugin.toml` manifest declares
    Psychoscript contract `1.21`, entry `init.js`, and the `server-write`
    capability.
 4. Confirm the installed package's `./gui-experimental` export resolves to its
