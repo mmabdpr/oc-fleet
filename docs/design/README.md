@@ -150,7 +150,9 @@ The user-supplied `docs/design/fleet-tui-mockup.html` and reference-only
 with the Fleet board design artifact and current TUI behavior. They are
 reference-only inputs: their scripts, demo data, network calls, and
 dependencies are not imported into product code, tests, tooling, or runtime,
-and the interactive mockup is not executed as part of verification.
+and the interactive mockup is not executed as part of verification. The
+user-supplied mockup files are approved design reference material, not public
+product documentation; their scripts and data are not product source.
 
 Adopted from the mockups: the 8 × 18 terminal cell grid and 13 / 18 rows,
 header and context hierarchy, horizontal lane columns with selected-task
