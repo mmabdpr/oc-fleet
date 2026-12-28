@@ -62,6 +62,12 @@ before running a command, for example `openpencil export --help`.
 
 ## Repository artifacts and workflow
 
+The portable, cross-project principles and the concrete review checklist and
+question set live in [docs/UI-DESIGN-PRINCIPLES.md](UI-DESIGN-PRINCIPLES.md).
+Before implementation starts, the reviewed token, grid, type, color, target, and
+state artifacts must exist and be approved. Implementation follows the UI design
+principles; update the reviewed artifacts before changing product UI code.
+
 Editable design sources and their rendered previews live together under
 `docs/design/`:
 
@@ -72,21 +78,21 @@ Editable design sources and their rendered previews live together under
 Add or update both files together in the same change. A design change for a
 product interface should include:
 
-- design tokens for color, typography, spacing, and radii, defined as
-  OpenPencil variables or documented on a token page;
+- design tokens for color, typography, spacing, radii, and the spatial grid,
+  defined as OpenPencil variables or documented on a token page;
 - a component and variant catalog;
 - layouts for every currently supported layout, excluding retired layouts;
 - interaction and edge states such as hover, focus, disabled, empty, loading,
   and error;
-- accessibility and contrast notes, including keyboard focus order and
-  WCAG AA contrast for text and controls.
+- target sizes, navigation limits, and accessibility and contrast notes,
+  including keyboard focus order and WCAG AA contrast for text and controls.
 
 Review the committed `.fig` source and exported preview before implementation
 starts. Reviewers approve the versioned design tokens, components and variants,
-current layouts, interaction states, and accessibility notes. Implementation
-changes derive from the reviewed artifacts. When a visual change is needed,
-update the design source and preview first, review them, and then change product
-UI code in a separate implementation change.
+current layouts, interaction states, target sizes, and accessibility notes.
+Implementation changes derive from the reviewed artifacts. When a visual change
+is needed, update the design source and preview first, review them, and then
+change product UI code in a separate implementation change.
 
 ## Creating, editing, and exporting
 
@@ -167,7 +173,8 @@ Design review is part of the change, not an optional step after coding:
    exported preview.
 2. Confirm the change includes the required tokens, components and variants,
    layouts for every current supported layout, interaction and edge states, and
-   accessibility/contrast notes.
+   accessibility/contrast notes, and that the reviewed token, grid, type, color,
+   target, and state artifacts are present and approved.
 3. Confirm the design contains no retired layouts and no real user data or
    secrets in a synthetic sample.
 4. Record approval in the normal code review of the design artifacts.

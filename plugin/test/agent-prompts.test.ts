@@ -646,3 +646,279 @@ test("prompts keep machine-facing tool names and status tokens", () => {
     // Assert
     assert.deepEqual(missing, [])
 })
+
+const allAgentPromptFiles = [
+    "fleet-architect.md",
+    "fleet-loop.md",
+    "fleet-reviewer.md",
+    "fleet-scout.md",
+    "fleet-verifier.md",
+    "fleet-worker.md",
+    "fleet.md",
+] as const
+
+const uiDesignGroupAnchors = [
+    "1. Quantized design tokens",
+    "2. Layout and spacing",
+    "3. Visual hierarchy",
+    "4. Typography",
+    "5. Color",
+    "6. Interaction and state machines",
+    "7. Deterministic workflow",
+] as const
+
+const uiDesignGroupNames = [
+    "Quantized design tokens",
+    "Layout and spacing",
+    "Visual hierarchy",
+    "Typography",
+    "Color",
+    "Interaction and state machines",
+    "Deterministic workflow",
+] as const
+
+const uiDesignPrincipleAnchors = [
+    "constraint satisfaction and information architecture",
+    "discrete design systems",
+    "deterministic perceptual rules",
+    "4, 8, 12, 16, 24, 32, 48, 64 px",
+    "5–7 font sizes",
+    "2–3 weights",
+    "semantic color tokens (surface, muted text, accent) not raw hex",
+    "2–3 radius and shadow/elevation levels",
+    "lock invariants before building screens",
+    "8px spatial grid",
+    "4px only for tight micro-adjustments",
+    "Gestalt proximity",
+    "internal spacing between related items smaller than external spacing between unrelated groups",
+    "favor whitespace over borders/dividers",
+    "left-align text and labels",
+    "avoid centering multi-line text",
+    "400 regular vs 600–700 bold",
+    "de-emphasize secondary elements rather than making primary louder",
+    "high-contrast value with smaller muted label",
+    "one clean sans-serif UI family and one monospace for code/logs/tabular numbers",
+    "1.25 from 16px base",
+    "12 caption, 14 secondary, 16 body, 20 section header, 25 page title, 31 hero",
+    "45–75ch",
+    "avoid >80",
+    "line-height 1.4–1.6 body and 1.1–1.25 large headings",
+    "HSL/OKLCH semantic roles",
+    "60% neutral backgrounds/surfaces",
+    "30% secondary cards/borders/body text",
+    "10% accent reserved for primary actions/active tabs/links",
+    "success green, warning amber/yellow, error red, info blue",
+    "4.5:1",
+    "3:1",
+    "24px regular/18px bold",
+    "interactive UI components/icons/input borders",
+    "Fitts",
+    "desktop primary targets at least 32–40px tall",
+    "touch targets at least 44×44px",
+    "actions near affected data",
+    "Hick",
+    "top-level navigation 5–7 items",
+    "progressive disclosure",
+    "default, hover, focus/visible keyboard outline, active/pressed, disabled, loading (skeleton/spinner), empty, and error (inline explanation + recovery action)",
+    "priority 1/2/3",
+    "grayscale layout using white/black/2–3 grays",
+    "verify hierarchy before color",
+    "verify WCAG contrast, keyboard focus states, empty/loading/error states",
+] as const
+
+const uiDesignPromptThresholds = [
+    "4, 8, 12, 16, 24, 32, 48, 64 px",
+    "8px",
+    "4px",
+    "5–7",
+    "2–3",
+    "400 regular vs 600–700 bold",
+    "12, 14, 16, 20, 25, 31",
+    "45–75ch",
+    "1.4–1.6",
+    "1.1–1.25",
+    "HSL/OKLCH",
+    "60/30/10",
+    "4.5:1",
+    "3:1",
+    "32–40px",
+    "44×44px",
+    "5–7 top-level navigation items",
+] as const
+
+function normalizedText(text: string): string {
+    return text.replace(/\s+/g, " ").trim()
+}
+
+function fleetSkillsBlock(prompt: string): string {
+    const start = prompt.indexOf("<!-- fleet-skills:start -->")
+    const end = prompt.indexOf("<!-- fleet-skills:end -->")
+    return start === -1 || end <= start ? "" : normalizedText(prompt.slice(start, end))
+}
+
+test("all seven agent prompts share the mandatory UI design direction block", () => {
+    // Arrange
+    const blocks = allAgentPromptFiles.map((name) => fleetSkillsBlock(readPrompt(name)))
+
+    // Act
+    const direction = blocks[0]
+
+    // Assert
+    assert.equal(
+        blocks.every((block) => block !== ""),
+        true,
+        "every prompt has a fleet-skills block",
+    )
+    assert.equal(new Set(blocks).size, 1, "all seven prompts share one fleet-skills block")
+    assert.ok(direction.includes("mandatory cross-project UI design direction"))
+    assert.ok(direction.includes("`fleet-ui-design`"))
+    assert.ok(direction.includes("tagged `visual` or touching UI surfaces, layout, interaction, or accessibility"))
+    for (const group of uiDesignGroupNames) {
+        assert.ok(direction.includes(group), `missing group: ${group}`)
+    }
+    for (const threshold of uiDesignPromptThresholds) {
+        assert.ok(direction.includes(threshold), `missing threshold: ${threshold}`)
+    }
+})
+
+const roleUiDuties: ReadonlyArray<readonly [string, readonly string[]]> = [
+    [
+        "fleet-architect.md",
+        [
+            "reviewed token, grid, type, color, target, and state artifacts",
+            "existing `WHY`, `BOUNDARIES/PORTS`, `TESTS`, and `RISKS` fields",
+            "never add a decision field",
+            "missing or unreviewed",
+            "`DECISION: NEEDS_DECISION` or `SPLIT`",
+            "instead of inventing values",
+        ],
+    ],
+    [
+        "fleet-worker.md",
+        [
+            "implement only from the reviewed token, grid, type, color, target, and state artifacts",
+            "observable checks",
+            "screenshot or visible-state evidence",
+            "do not invent visual values",
+        ],
+    ],
+    [
+        "fleet-reviewer.md",
+        [
+            "whether the diff implements the reviewed token, grid, type, color, target, and state artifacts",
+            "A UI design violation is S1 unless the review records an approved, documented exception",
+            "a UI design violation of the reviewed token, grid, type, color, target, or state artifacts",
+        ],
+    ],
+    [
+        "fleet-verifier.md",
+        [
+            "run the declared UI checks and confirm screenshot/state evidence",
+            "reviewed token, grid, type, color, target, and state artifacts",
+            "Missing or failing UI checks or evidence is FAIL",
+        ],
+    ],
+    [
+        "fleet-scout.md",
+        [
+            "report the affected UI surfaces",
+            "the available reviewed token, grid, type, color, target, and state artifacts",
+            "missing artifact or implementation gap",
+        ],
+    ],
+]
+
+for (const [file, phrases] of roleUiDuties) {
+    test(`${file} carries its role-specific UI design duty`, () => {
+        // Arrange
+        const prompt = normalizedText(readPrompt(file))
+
+        // Act
+        const missing = phrases.filter((phrase) => !prompt.includes(phrase))
+
+        // Assert
+        assert.deepEqual(missing, [])
+    })
+}
+
+const uiDesignBriefField =
+    'UI DESIGN: <the reviewed token, grid, type, color, target, and state artifacts and required UI checks, or "not applicable — <reason>">'
+
+for (const file of promptFiles) {
+    test(`${file} mirrors UI DESIGN fields and UI coverage in its briefs`, () => {
+        // Arrange
+        const prompt = normalizedText(readPrompt(file))
+
+        // Act
+        const fieldCount = prompt.split(uiDesignBriefField).length - 1
+
+        // Assert
+        assert.equal(fieldCount, 3, `${file} carries UI DESIGN in worker, reviewer, and verifier briefs`)
+        assert.ok(prompt.includes("mandatory UI design direction"))
+        assert.ok(
+            prompt.includes("A UI design violation is S1 unless the review records an approved, documented exception"),
+        )
+        assert.ok(prompt.includes("For UI work, run the declared UI checks and confirm screenshot/state evidence"))
+        assert.ok(prompt.includes("include observable checks and screenshot or visible-state evidence"))
+    })
+}
+
+test("the UI design principles guide preserves all seven groups without private identifiers", () => {
+    // Arrange
+    const guide = normalizedText(
+        readFileSync(fileURLToPath(new URL("../../docs/UI-DESIGN-PRINCIPLES.md", import.meta.url)), "utf8"),
+    )
+
+    // Act
+    const missing = [
+        ...uiDesignGroupAnchors.filter((anchor) => !guide.includes(anchor)),
+        ...uiDesignPrincipleAnchors.filter((anchor) => !guide.includes(anchor)),
+        ...["## Review checklist and question set"].filter((anchor) => !guide.includes(anchor)),
+    ]
+    const leaks = /R-\d{4}|T-\d{4}|fleet\/|\/Users\/|\.fleet|owner_session|oc-fleet|OpenPencil/.test(guide)
+    const productSpecific = /\b(board|sidebar|modal|popup)\b/i.test(guide)
+
+    // Assert
+    assert.deepEqual(missing, [])
+    assert.equal(leaks, false)
+    assert.equal(productSpecific, false)
+})
+
+test("the fleet-ui-design skill is self-contained, project-neutral, and preserves all thresholds", () => {
+    // Arrange
+    const skill = readFileSync(fileURLToPath(new URL("../../skills/fleet-ui-design/SKILL.md", import.meta.url)), "utf8")
+    const body = normalizedText(skill.slice(skill.indexOf("\n---", 3) + 4))
+
+    // Act
+    const missing = [
+        ...uiDesignGroupAnchors.filter((anchor) => !body.includes(anchor)),
+        ...uiDesignPrincipleAnchors.filter((anchor) => !body.includes(anchor)),
+        "default, hover, focus, active, disabled, loading, empty, and error",
+        "keyboard operation",
+        "Accessibility and visual review",
+    ].filter((anchor) => !body.includes(anchor))
+    const productSpecific = /\b(board|sidebar|modal|popup)\b/i.test(body)
+    const privateTerms = /selected VM|OpenPencil|oc-fleet|T-\d{4}|\/Users\//.test(body)
+
+    // Assert
+    assert.deepEqual(missing, [])
+    assert.equal(productSpecific, false)
+    assert.equal(privateTerms, false)
+})
+
+test("the design workflow links the portable UI principles and requires reviewed artifacts before implementation", () => {
+    // Arrange
+    const workflow = normalizedText(
+        readFileSync(fileURLToPath(new URL("../../docs/design-workflow.md", import.meta.url)), "utf8"),
+    )
+
+    // Act
+    const missing = [
+        "[docs/UI-DESIGN-PRINCIPLES.md](UI-DESIGN-PRINCIPLES.md)",
+        "reviewed token, grid, type, color, target, and state artifacts",
+        "before implementation",
+    ].filter((phrase) => !workflow.includes(phrase))
+
+    // Assert
+    assert.deepEqual(missing, [])
+})

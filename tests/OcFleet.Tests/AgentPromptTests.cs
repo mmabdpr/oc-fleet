@@ -25,6 +25,105 @@ public sealed partial class AgentPromptTests
     private static readonly string[] ArchitectBoundPromptPaths =
         ["agents/fleet-architect.md", "agents/fleet.md", "agents/fleet-loop.md"];
     private static readonly string[] AppliedAgentModelRoles = ["fleet", "fleet-loop", "scout", "verifier", "worker"];
+    private static readonly string[] AllAgentPromptPaths =
+        [
+            "agents/fleet.md",
+            "agents/fleet-loop.md",
+            "agents/fleet-architect.md",
+            "agents/fleet-worker.md",
+            "agents/fleet-reviewer.md",
+            "agents/fleet-verifier.md",
+            "agents/fleet-scout.md",
+        ];
+    private static readonly string[] UiDesignGroupAnchors =
+        [
+            "1. Quantized design tokens",
+            "2. Layout and spacing",
+            "3. Visual hierarchy",
+            "4. Typography",
+            "5. Color",
+            "6. Interaction and state machines",
+            "7. Deterministic workflow",
+        ];
+    private static readonly string[] UiDesignGroupNames =
+        [
+            "Quantized design tokens",
+            "Layout and spacing",
+            "Visual hierarchy",
+            "Typography",
+            "Color",
+            "Interaction and state machines",
+            "Deterministic workflow",
+        ];
+    private static readonly string[] UiDesignPrincipleAnchors =
+        [
+            "constraint satisfaction and information architecture",
+            "discrete design systems",
+            "deterministic perceptual rules",
+            "4, 8, 12, 16, 24, 32, 48, 64 px",
+            "5–7 font sizes",
+            "2–3 weights",
+            "semantic color tokens (surface, muted text, accent) not raw hex",
+            "2–3 radius and shadow/elevation levels",
+            "lock invariants before building screens",
+            "8px spatial grid",
+            "4px only for tight micro-adjustments",
+            "Gestalt proximity",
+            "internal spacing between related items smaller than external spacing between unrelated groups",
+            "favor whitespace over borders/dividers",
+            "left-align text and labels",
+            "avoid centering multi-line text",
+            "400 regular vs 600–700 bold",
+            "de-emphasize secondary elements rather than making primary louder",
+            "high-contrast value with smaller muted label",
+            "one clean sans-serif UI family and one monospace for code/logs/tabular numbers",
+            "1.25 from 16px base",
+            "12 caption, 14 secondary, 16 body, 20 section header, 25 page title, 31 hero",
+            "45–75ch",
+            "avoid >80",
+            "line-height 1.4–1.6 body and 1.1–1.25 large headings",
+            "HSL/OKLCH semantic roles",
+            "60% neutral backgrounds/surfaces",
+            "30% secondary cards/borders/body text",
+            "10% accent reserved for primary actions/active tabs/links",
+            "success green, warning amber/yellow, error red, info blue",
+            "4.5:1",
+            "3:1",
+            "24px regular/18px bold",
+            "interactive UI components/icons/input borders",
+            "Fitts",
+            "desktop primary targets at least 32–40px tall",
+            "touch targets at least 44×44px",
+            "actions near affected data",
+            "Hick",
+            "top-level navigation 5–7 items",
+            "progressive disclosure",
+            "default, hover, focus/visible keyboard outline, active/pressed, disabled, loading (skeleton/spinner), empty, and error (inline explanation + recovery action)",
+            "priority 1/2/3",
+            "grayscale layout using white/black/2–3 grays",
+            "verify hierarchy before color",
+            "verify WCAG contrast, keyboard focus states, empty/loading/error states",
+        ];
+    private static readonly string[] UiDesignPromptThresholds =
+        [
+            "4, 8, 12, 16, 24, 32, 48, 64 px",
+            "8px",
+            "4px",
+            "5–7",
+            "2–3",
+            "400 regular vs 600–700 bold",
+            "12, 14, 16, 20, 25, 31",
+            "45–75ch",
+            "1.4–1.6",
+            "1.1–1.25",
+            "HSL/OKLCH",
+            "60/30/10",
+            "4.5:1",
+            "3:1",
+            "32–40px",
+            "44×44px",
+            "5–7 top-level navigation items",
+        ];
     private const string OrdinaryWordsGuidance =
         "ordinary product words such as board, fleet, worktree, and kanban are allowed when they describe the change; "
         + "never replace descriptive words with placeholders such as `[redacted]`";
@@ -1676,6 +1775,314 @@ public sealed partial class AgentPromptTests
         // Assert
         Assert.Contains("Active-entry", guidance, StringComparison.Ordinal);
         Assert.Contains("docs/ACTIVE-ENTRY-PLAYBOOK.md", guidance, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the portable guide is the public, project-neutral source
+    // for the seven UI design groups and their concrete thresholds.
+    [Fact]
+    public void UiDesignPrinciplesGuidePreservesAllSevenGroupsAndThresholdsPublicly()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs", "UI-DESIGN-PRINCIPLES.md");
+
+        // Act
+        var guide = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        foreach (var anchor in UiDesignGroupAnchors)
+        {
+            Assert.Contains(anchor, guide, StringComparison.Ordinal);
+        }
+
+        foreach (var anchor in UiDesignPrincipleAnchors)
+        {
+            Assert.Contains(anchor, guide, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("## Review checklist and question set", guide, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"R-\d{4}|T-\d{4}|fleet/T-|/Users/|\.fleet|owner_session", guide);
+        Assert.DoesNotContain("oc-fleet", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("OpenPencil", guide, StringComparison.Ordinal);
+        Assert.False(
+            Regex.IsMatch(guide, @"\b(board|sidebar|modal|popup)\b", RegexOptions.IgnoreCase));
+    }
+
+    // Contract kind: the installed skill is self-contained and repeats the
+    // same seven groups and numbers without carrying product-specific prose.
+    [Fact]
+    public void FleetUiDesignSkillIsSelfContainedAndProjectNeutral()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "skills", "fleet-ui-design", "SKILL.md");
+
+        // Act
+        var body = NormalizeWhitespace(SkillBody(File.ReadAllText(path)));
+
+        // Assert
+        foreach (var anchor in UiDesignGroupAnchors)
+        {
+            Assert.Contains(anchor, body, StringComparison.Ordinal);
+        }
+
+        foreach (var anchor in UiDesignPrincipleAnchors)
+        {
+            Assert.Contains(anchor, body, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("default, hover, focus, active, disabled, loading, empty, and error", body, StringComparison.Ordinal);
+        Assert.Contains("keyboard operation", body, StringComparison.Ordinal);
+        Assert.Contains("Accessibility and visual review", body, StringComparison.Ordinal);
+        Assert.False(
+            Regex.IsMatch(body, @"\b(board|sidebar|modal|popup)\b", RegexOptions.IgnoreCase));
+        Assert.DoesNotContain("selected VM", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("OpenPencil", body, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the design workflow points to the portable guide and
+    // requires reviewed UI artifacts before implementation starts.
+    [Fact]
+    public void DesignWorkflowLinksUiDesignGuideAndRequiresReviewedArtifactsBeforeImplementation()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs", "design-workflow.md");
+
+        // Act
+        var workflow = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("[docs/UI-DESIGN-PRINCIPLES.md](UI-DESIGN-PRINCIPLES.md)", workflow, StringComparison.Ordinal);
+        Assert.Contains("reviewed token, grid, type, color, target, and state artifacts", workflow, StringComparison.Ordinal);
+        Assert.Contains("before implementation", workflow, StringComparison.Ordinal);
+    }
+
+    // Contract guardrail: all seven shipped role prompts carry the exact same
+    // mandatory UI design direction inside the shared fleet-skills block.
+    [Fact]
+    public void AllAgentPromptsShareTheMandatoryUiDesignDirectionBlock()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+
+        // Act
+        var blocks = AllAgentPromptPaths
+            .Select(relativePath => NormalizeWhitespace(
+                ExtractMarkedBlock(
+                    File.ReadAllText(Path.Combine(root, relativePath)),
+                    SkillsBlockStart,
+                    SkillsBlockEnd,
+                    "fleet-skills")))
+            .ToArray();
+
+        // Assert
+        Assert.Equal(AllAgentPromptPaths.Length, blocks.Length);
+        Assert.NotEmpty(blocks[0]);
+        Assert.All(blocks, block => Assert.Equal(blocks[0], block));
+        var direction = blocks[0];
+        Assert.Contains("mandatory cross-project UI design direction", direction, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("`fleet-ui-design`", direction, StringComparison.Ordinal);
+        Assert.Contains(
+            "tagged `visual` or touching UI surfaces, layout, interaction, or accessibility",
+            direction,
+            StringComparison.Ordinal);
+        foreach (var group in UiDesignGroupNames)
+        {
+            Assert.Contains(group, direction, StringComparison.Ordinal);
+        }
+
+        foreach (var threshold in UiDesignPromptThresholds)
+        {
+            Assert.Contains(threshold, direction, StringComparison.Ordinal);
+        }
+    }
+
+    // Contract kind: the architect folds UI constraints, tests, risks, and
+    // missing-artifact handling into the fixed decision fields.
+    [Fact]
+    public void ArchitectPromptFoldsUiDesignIntoFixedDecisionAndHandlesMissingArtifacts()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-architect.md");
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("reviewed token, grid, type, color, target, and state artifacts", prompt, StringComparison.Ordinal);
+        Assert.Contains("existing `WHY`, `BOUNDARIES/PORTS`, `TESTS`, and `RISKS` fields", prompt, StringComparison.Ordinal);
+        Assert.Contains("never add a decision field", prompt, StringComparison.Ordinal);
+        Assert.Contains("missing or unreviewed", prompt, StringComparison.Ordinal);
+        Assert.Contains("`DECISION: NEEDS_DECISION` or `SPLIT`", prompt, StringComparison.Ordinal);
+        Assert.Contains("instead of inventing values", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the worker implements from reviewed UI artifacts and
+    // reports observable checks and screenshot or state evidence.
+    [Fact]
+    public void WorkerPromptImplementsReviewedUiArtifactsWithObservableEvidence()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-worker.md");
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            "implement only from the reviewed token, grid, type, color, target, and state artifacts",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("observable checks", prompt, StringComparison.Ordinal);
+        Assert.Contains("screenshot or visible-state evidence", prompt, StringComparison.Ordinal);
+        Assert.Contains("do not invent visual values", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the reviewer blocks UI design violations as S1 unless a
+    // documented exception was approved.
+    [Fact]
+    public void ReviewerPromptBlocksUiDesignViolationsAsS1()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-reviewer.md");
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+        var lines = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var start = Array.FindIndex(lines, line => line.StartsWith("Only these are **S1**", StringComparison.Ordinal));
+        var end = Array.FindIndex(lines, line => line.StartsWith("Everything else is a note.", StringComparison.Ordinal));
+        var s1List = lines.Skip(start + 1).Take(end - start - 1).ToArray();
+
+        // Assert
+        Assert.Contains(
+            "whether the diff implements the reviewed token, grid, type, color, target, and state artifacts",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A UI design violation is S1 unless the review records an approved, documented exception",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            s1List,
+            line => line.Contains(
+                "a UI design violation of the reviewed token, grid, type, color, target, or state artifacts",
+                StringComparison.Ordinal));
+    }
+
+    // Contract kind: the verifier runs declared UI checks and confirms
+    // screenshot or state evidence for the reviewed UI artifacts.
+    [Fact]
+    public void VerifierPromptRunsUiChecksAndConfirmsScreenshotStateEvidence()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-verifier.md");
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            "run the declared UI checks and confirm screenshot/state evidence",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("reviewed token, grid, type, color, target, and state artifacts", prompt, StringComparison.Ordinal);
+        Assert.Contains("Missing or failing UI checks or evidence is FAIL", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the scout reports affected UI surfaces, available
+    // reviewed artifacts, and missing artifacts or implementation gaps.
+    [Fact]
+    public void ScoutPromptReportsUiSurfacesArtifactsAndGaps()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-scout.md");
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("report the affected UI surfaces", prompt, StringComparison.Ordinal);
+        Assert.Contains(
+            "the available reviewed token, grid, type, color, target, and state artifacts",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("missing artifact or implementation gap", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: both orchestrator prompts carry the UI DESIGN field in
+    // worker, reviewer, and verifier briefs plus coverage or a not-applicable reason.
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void OrchestratorPromptsMirrorUiDesignBriefFieldsAndCoverage(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+        const string uiDesignField =
+            "UI DESIGN: <the reviewed token, grid, type, color, target, and state artifacts and required UI checks, or \"not applicable — <reason>\">";
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+        var fieldCount = prompt.Split(uiDesignField, StringSplitOptions.None).Length - 1;
+
+        // Assert
+        Assert.Equal(3, fieldCount);
+        Assert.Contains("mandatory UI design direction", prompt, StringComparison.Ordinal);
+        Assert.Contains(
+            "A UI design violation is S1 unless the review records an approved, documented exception",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "For UI work, run the declared UI checks and confirm screenshot/state evidence",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("include observable checks and screenshot or visible-state evidence", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: thin external-boundary integration. The real installer
+    // links all seven prompts and skill payloads into a temporary home and
+    // verification accepts the installed set.
+    [Fact]
+    public void InstallScriptInstallsAllSevenPromptsAndUiDesignSkillAndVerifyPasses()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var root = RepositoryRoot();
+        using var harness = new InstallHarness();
+
+        // Act
+        ProcessResult install = harness.RunInstall(root);
+        ProcessResult verify = harness.RunVerify(root);
+
+        // Assert
+        Assert.True(install.ExitCode == 0, install.StdErr);
+        Assert.True(verify.ExitCode == 0, verify.StdErr);
+        foreach (var agent in FleetAgentFiles)
+        {
+            var source = Path.Combine(root, "agents", agent);
+            var installed = Path.Combine(harness.ConfigDirectory, "agents", agent);
+            Assert.True(File.Exists(installed), $"install.sh did not install {agent}");
+            Assert.Equal(File.ReadAllText(source), File.ReadAllText(installed));
+        }
+
+        foreach (var skill in FleetSkillIds)
+        {
+            var source = Path.Combine(root, "skills", skill, "SKILL.md");
+            var installed = Path.Combine(harness.DataDirectory, "skills", skill, "SKILL.md");
+            Assert.True(File.Exists(installed), $"install.sh did not install skills/{skill}/SKILL.md");
+            Assert.Equal(File.ReadAllText(source), File.ReadAllText(installed));
+        }
+
+        var installedSkill = NormalizeWhitespace(File.ReadAllText(
+            Path.Combine(harness.ConfigDirectory, "skills", "fleet-ui-design", "SKILL.md")));
+        Assert.Contains("1. Quantized design tokens", installedSkill, StringComparison.Ordinal);
+        Assert.Contains("4.5:1", installedSkill, StringComparison.Ordinal);
+        var installedWorker = NormalizeWhitespace(File.ReadAllText(
+            Path.Combine(harness.ConfigDirectory, "agents", "fleet-worker.md")));
+        Assert.Contains("`fleet-ui-design`", installedWorker, StringComparison.Ordinal);
+        Assert.Contains("UI DESIGN:", installedWorker, StringComparison.Ordinal);
     }
 
     private static List<string> GlossaryAliases(string glossary)
