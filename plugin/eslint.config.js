@@ -149,6 +149,8 @@ const strictTsFiles = [
 ]
 const strictJsFiles = [
     "eslint.config.js",
+    "gui/host.js",
+    "gui/init.js",
     "scripts/coverage-merge.mjs",
     "test/e2e/fixtures/plugin-host.js",
     "test/e2e/fixtures/fake-browser.cjs",
@@ -171,7 +173,9 @@ export default tseslint.config(
                 ...globals.node,
             },
             parserOptions: {
-                projectService: true,
+                projectService: {
+                    allowDefaultProject: ["gui/host.js", "gui/init.js"],
+                },
                 tsconfigRootDir: import.meta.dirname,
             },
         },
@@ -222,7 +226,9 @@ export default tseslint.config(
                 ...globals.node,
             },
             parserOptions: {
-                projectService: true,
+                projectService: {
+                    allowDefaultProject: ["gui/host.js", "gui/init.js"],
+                },
                 tsconfigRootDir: import.meta.dirname,
             },
         },
@@ -254,7 +260,9 @@ export default tseslint.config(
         languageOptions: {
             parser: tseslint.parser,
             parserOptions: {
-                projectService: true,
+                projectService: {
+                    allowDefaultProject: ["gui/host.js", "gui/init.js"],
+                },
                 tsconfigRootDir: import.meta.dirname,
             },
         },
@@ -272,6 +280,47 @@ export default tseslint.config(
             "@typescript-eslint/no-unsafe-return": "error",
             "@typescript-eslint/no-unsafe-unary-minus": "error",
             "no-implied-eval": "error",
+        },
+    },
+    {
+        // The Psychoscript GUI modules are zero-build CommonJS outside the
+        // TypeScript project. Only their existing literal require specifiers
+        // are allowed; any new or non-literal require still fails the rule.
+        files: ["gui/host.js"],
+        languageOptions: {
+            globals: {
+                module: "writable",
+                require: "readonly",
+            },
+        },
+        rules: {
+            "@typescript-eslint/no-require-imports": ["error", { allow: ["^\\./view$"] }],
+        },
+    },
+    {
+        files: ["gui/init.js"],
+        languageOptions: {
+            globals: {
+                module: "writable",
+                require: "readonly",
+                task: "readonly",
+            },
+        },
+        rules: {
+            "@typescript-eslint/no-require-imports": [
+                "error",
+                {
+                    allow: [
+                        "^@opencode/plugin$",
+                        "^@opencode/ui$",
+                        "^\\./bridge$",
+                        "^\\./board-controller$",
+                        "^\\./board-model$",
+                        "^\\./host$",
+                        "^\\./shell$",
+                    ],
+                },
+            ],
         },
     },
     {
