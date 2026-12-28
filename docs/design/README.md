@@ -348,9 +348,15 @@ Whole lanes are sized from the usable horizontal space:
 - For the side panel at width 623, padding is 16 per side, so `available = 591`,
   `n = 2`, and each of the two whole lanes is 289 wide with a 12 gap.
 - When the surface width is absent or unreliable, use one non-shrinking
-  full-width lane per visible page. The popup frame shows one 608-wide lane in a
-  640-wide popup; the narrow popup frame shows one 336-wide lane in a 360-wide
-  surface with compact padding 12.
+  full-width lane per visible page. The Popup frame shows one 608-wide lane in
+  a 640-wide popup; the Narrow popup frame shows one 336-wide lane in a
+  360-wide surface with compact padding 12.
+
+The sheets render the populated lanes they show rather than every status lane:
+the Tabs/Sidebar side panel shows two whole lanes (Backlog and Ready), while
+Popup and Narrow popup each show one full-width whole lane page (Ready for
+Popup; Backlog for the narrow main screen, Ready for its paused and diagnostics
+screens). Other statuses appear as counts and badges, not as additional lanes.
 
 No half-visible lane is left at rest. When more lanes remain, a visible
 `Scroll sideways for more columns →` cue sits outside the scroller. A keyboard
@@ -376,16 +382,31 @@ The wide toolbar presents two wrapping groups:
 A compact sort row keeps `Sort columns`, the linked-sort toggle, and `Tags`
 visible, and every lane header keeps its own tag and sort controls. Routine
 load, tick, and build details sit in a read-only `Diagnostics` disclosure that
-is always available and sends no request when opened. Errors and `Retry` stay
-outside that disclosure; a paused board is a labeled state with a visible
+is always available and sends no request when opened. In keyboard order,
+`Diagnostics` follows the sort row and precedes the lanes. Errors and `Retry`
+stay outside that disclosure; a paused board is a labeled state with a visible
 `Resume` control, not a color-only change.
 
 The narrow popup keeps `Run tick`, `Add task`, and a `More ↓` menu in the
 toolbar. `More ↓` holds `Pause`/`Resume`, `Refresh`, `Filter tasks…`,
-`Fleet actions`, `Restart loop`, and the view switch. The sort row and lane
+`Fleet actions`, `Restart loop`, and a disabled `Popup only` view item because
+placement is forced to the popup on a narrow surface. The sort row and lane
 header sort controls stay visible, and `Fleet actions → Board sync` keeps
 `Status`, `Plan`, `Enable`, `Sync now`, and `Disable` reachable. Sorting and
 sync therefore do not depend on the hidden toolbar group.
+
+### Recorded behavior deviations from the active GUI
+
+- **Run tick disabling**: the design disables `Run tick` while loading and on
+  an empty board; the active GUI currently disables it only while busy or
+  unavailable, so implementation needs an empty-board rule to match the design.
+- **Sorting dialog and target**: the design shows one unified host-owned
+  `Sort columns` dialog (key, direction, and link sorts); the active GUI opens a
+  per-lane `Sort <Lane>` select, flips direction with the lane arrow, and
+  toggles `Link sorts` from the sort row.
+- **Forced placement**: the design disables the view switch as `Popup only`
+  when the surface is narrow or has no shell tab; the active GUI forces Popup
+  placement there and makes the view toggle a no-op.
 
 ### Palette route without a shell tab
 
@@ -393,26 +414,39 @@ The command palette route is available in every current layout. The palette
 lists `Fleet: Toggle panel` (with its description of opening the board panel in
 any layout) and accepts `/fleet`; both open the board panel or popup without
 requiring a shell tab and without asking the user to change layout or reopen a
-session. The narrow popup sheet previews this route next to the board itself.
+session. When the surface is narrow or has no shell tab, placement is forced to
+the Popup and the view switch is disabled as `Popup only`. The Narrow popup
+sheet previews this route next to the board itself.
 
 ## States and interactions shown
 
 Each layout sheet includes populated, loading, empty, no-results, error/retry,
-paused, and expanded diagnostics states. Together they cover:
+paused, and expanded diagnostics states. The no-results and error/retry tiles
+are cropped detail tiles that omit the main toolbar; on the full screen the
+toolbar remains visible and usable. Together the sheets cover:
 
-- populated lanes with ready, active, reviewing, blocked, done, and cancelled
-  work;
-- loading placeholders with `loading…` titles and indeterminate counts;
-- an empty board with per-lane `No tasks` copy;
+- populated screens across the rendered whole lanes: two whole lanes in the
+  Tabs/Sidebar side panel (Backlog and Ready, with paused and diagnostics
+  variants showing Ready with In progress or Blocked) and one full-width whole
+  lane page in Popup (Ready) and Narrow popup (Backlog main; Ready for paused
+  and diagnostics). Populated lane variants rendered are Backlog, Ready, In
+  progress, and Blocked; Review, Done, and Cancelled appear as counts or
+  status badges rather than whole lanes;
+- loading placeholders with `loading…` titles and indeterminate counts, with
+  `Run tick` disabled;
+- an empty board with per-lane `No tasks` copy, with `Run tick` disabled with
+  no work to advance;
 - a filter with matching count, active filter text, `No matches`, and
-  `Clear filter` shown together;
-- an error state with an inline message and `Retry`, keeping the rest of the
-  shell usable;
+  `Clear filter` shown together in a cropped detail tile;
+- an error state cropped detail tile with an inline message and `Retry`; on the
+  full screen the toolbar remains visible and usable, and errors and `Retry`
+  stay outside the `Diagnostics` disclosure;
 - a paused state with a labeled paused reason and `Resume`;
-- expanded read-only diagnostics showing load, tick, and version lines;
-- open overlays: task detail modal over a dimmed board, the Fleet actions menu,
-  the Sort columns dialog, the narrow More menu, Board sync settings, and the
-  command palette.
+- expanded read-only diagnostics showing load, tick, and version lines with a
+  clearly synthetic `commit 0000000` placeholder;
+- open overlays: the base task-details modal over a dimmed board, the Fleet
+  actions menu, the unified `Sort columns` dialog (design deviation), the
+  Narrow popup `More ↓` menu, Board sync settings, and the command palette.
 
 The component catalog sheet pairs reusable shell, toolbar, lane, card, badge,
 button, and dialog variants with their normal, hover, focus, disabled, loading,
@@ -554,17 +588,19 @@ The components sheet holds reusable OpenPencil component sets and examples:
 - **Shell headers**: Default, Paused, and Loading.
 - **Toolbars**: Wide and Narrow.
 - **Dialogs**: Task details, Project rules, Project glossary, and Board sync
-  settings.
+  settings. The Task details variant shows the base pinned-header, single-body
+  shell; secondary detail states are deferred and listed under Limitations.
 - **Host-owned controls**: text input, select, checkbox, and destructive
   confirmation examples, noting that the host renders the live controls.
 
 ## Accessibility and interaction contract
 
 - **Keyboard order**: `Run tick`, then `Add task`, then the remaining toolbar
-  controls and sort row, then the lane row left to right, then cards top to
-  bottom within each lane. `Enter` or `Space` activates focused controls and
-  cards. In the narrow layout, `More ↓` is the single entry point for utility
-  actions after the two primary buttons.
+  controls, then the sort row, then Diagnostics after the sort row, then the
+  lane row left to right, then cards top to bottom within each lane. `Enter` or
+  `Space` activates focused controls and cards. In the Narrow popup layout,
+  `More ↓` is the single entry point for utility actions after the two primary
+  buttons.
 - **Visible focus**: every interactive element shows the 2 px `focus-ring` on
   keyboard focus; focused cards keep their 1 px outline plus the 2 px ring. Focus
   is never removed without a replacement indicator.
@@ -585,62 +621,64 @@ The components sheet holds reusable OpenPencil component sets and examples:
   motion, and elevation. The design supplies layout, hierarchy, semantic
   tokens, labeled states, and the dialog structure those host primitives fill.
 
-## Relationship to the accepted direction and proposals
+## Design rationale and deliberate choices
 
-This artifact reconciles the accepted redesign direction with the board-first
-proposal and the quiet-frame proposal:
+The artifact records the current Fleet board design decisions directly:
 
-- **Adopted from both proposals**: title-first cards; semantic status, risk,
-  size, and severity tokens with labels; a single accent `Run tick` primary
-  action; a quiet utility action group; a single border level on cards; whole
-  lane sizing from usable width; consolidated diagnostics behind a disclosure;
-  and host-owned controls and dialogs.
-- **Whole-lane pages with a scroll cue**: the accepted direction calls for whole
-  lanes sized from the scroller and a visible scroll hint outside the scroller.
-  The popup and narrow frames therefore show one full-width lane page with
-  `Scroll sideways for more columns →`, instead of leaving a clipped partial
-  lane as a teaser.
-- **Minimum 12 px metadata and badges**: both proposals use 10–11 px for some
-  metadata and badges. The artifact raises all text to at least 12 px to meet
-  the lint minimum and keep labels legible at narrow widths, accepting slightly
+- **Core visual system**: title-first cards; semantic status, risk, size, and
+  severity tokens with labels; a single accent `Run tick` primary action; a
+  quiet utility action group; a single border level on cards; whole-lane sizing
+  from usable width; consolidated diagnostics behind a disclosure; and
+  host-owned controls and dialogs.
+- **Whole-lane pages with a scroll cue**: `Tabs/Sidebar side panel` shows two
+  whole lanes at its known width, while `Popup` and `Narrow popup` show one
+  full-width whole lane page with `Scroll sideways for more columns →` instead
+  of a clipped partial lane as a teaser.
+- **Minimum 12 px metadata and badges**: all text is at least 12 px to meet the
+  lint minimum and keep labels legible at narrow widths, accepting slightly
   larger cards.
 - **`Restart loop` remains reachable**: it stays visible in the wide utility
-  group and inside `More ↓` in the narrow toolbar, rather than being removed or
-  hidden behind an extra submenu, so every existing board action remains
-  reachable in the active GUI's action inventory.
-- **Shared dialog pattern for settings and rules**: task detail, project rules,
+  group and inside `More ↓` in the Narrow popup toolbar, rather than being
+  removed or hidden behind an extra submenu, so every existing board action
+  remains reachable in the active GUI's action inventory.
+- **Shared dialog pattern for settings and rules**: task details, project rules,
   project glossary, and board sync settings use the same pinned-header,
   single-scroller dialog structure, dropping nested border frames.
 - **Narrow sorting and sync**: the compact toolbar hides utility actions under
   `More ↓`, while the sort row, lane sort controls, tag filters, and the
   `Fleet actions → Board sync` path stay reachable without expanding the
   toolbar.
-- **Light theme documented and sampled**: the accepted direction requires
-  contrast in both themes. Dark is shown in the working previews and all 25
-  light roles plus a light sample appear on the components sheet.
-- **Current layouts only**: the artifact shows the Tabs/Sidebar side panel,
-  popup, and narrow popup, and excludes retired layouts.
+- **Light theme documented and sampled**: dark is shown in the working previews
+  and all 25 light roles plus a light sample appear on the components sheet.
+- **Current layouts only**: the artifact shows `Tabs/Sidebar side panel`,
+  `Popup`, and `Narrow popup`, and excludes retired layouts.
 
 ## Human review and approval checklist
 
-1. Open `docs/design/fleet-board.fig` in OpenPencil Desktop:
+1. **Human OpenPencil Desktop inspection (required):** on an unlocked console,
+   open `docs/design/fleet-board.fig` in OpenPencil Desktop:
    ```sh
    open -a OpenPencil docs/design/fleet-board.fig
    ```
+   The CLI inspect, lint, and pixel-identical re-export checks do not replace
+   this visual inspection. When the console is locked, record that limitation
+   and perform this step on an unlocked console before approval.
 2. Inspect all four frames (`fleet-board-side-panel`, `fleet-board-popup`,
-   `fleet-board-narrow-popup`, `fleet-board-components`) and compare them with
-   their committed PNG previews.
+   `fleet-board-narrow-popup`, `fleet-board-components`) in OpenPencil Desktop
+   and compare them with their committed PNG previews.
 3. Confirm tokens, type and spacing scales, component variants, every current
-   layout, and the populated, loading, empty, no-results, error/retry, paused,
-   diagnostics, and open menu/dialog states are present.
-4. Check labels alongside color, text and control contrast, keyboard order,
-   visible focus, dialog dismissal and focus return, and narrow-width behavior.
+   layout, and the States and interactions shown list are present, and that the
+   deferred states listed in Limitations are not claimed as shown.
+4. Check labels alongside color, text and control contrast, keyboard order
+   (including `Diagnostics` after the sort row), visible focus, dialog dismissal
+   and focus return, and narrow-width behavior.
 5. Confirm the narrow toolbar keeps every action reachable, sorting remains
-   available, sync is reachable through `Fleet actions → Board sync`, and the
-   palette route opens the board without a shell tab.
+   available, sync is reachable through `Fleet actions → Board sync`, forced
+   placement disables the view switch as `Popup only`, and the palette route
+   opens the board without a shell tab.
 6. Confirm the artifact contains only synthetic content and no retired layouts.
 7. Request revisions by updating the `.fig` source and regenerating every
-   affected preview together; record approval in the normal change request.
+   affected preview together; record approval through the normal review flow.
 8. Start implementation only after the design is approved. Reverting the design
    artifact commit alone has no runtime effect.
 
@@ -675,7 +713,7 @@ Observed exit codes and results:
 - `variables` (exit 0): a `Theme` collection with the 51 color variables listed
   in this document; `tokens` (exit 0) prints the same values as CSS custom
   properties.
-- `lint` (exit 0): `Lint issues: 0 errors, 0 warnings, 967 info`. The
+- `lint` (exit 0): `Lint issues: 0 errors, 0 warnings, 963 info`. The
   informational notices are layout-style hints (mostly deep nesting and mixed
   style notices from imported layers), not contrast or target-size errors.
 - `find` (exit 0): returned the frame's node id in JSON; resolve ids at run
@@ -720,6 +758,13 @@ file docs/design/fleet-board-side-panel.png
   the live OpenCode Desktop host. Host-owned controls, fonts, focus rings, and
   motion are sketched as examples and must follow host semantics in product
   code.
+- Missing states are deferred and not designed in this artifact: task-detail
+  secondary states (loading and error placeholders), missing-board and
+  uninitialized-workspace states (`No Fleet board in this workspace`, `Check
+  again`), attachment action states (`Add attachment`, `Open`, `Remove` on
+  task detail), and linked-task/trail-link rendering. The Task details dialog
+  shows only the base pinned-header and single scrolling body; these states are
+  not claimed as shown and need a later design pass.
 - Interactive desktop inspection requires an unlocked macOS console. In the
   verification environment used for this artifact, `open -a OpenPencil
   docs/design/fleet-board.fig` exited 0 and the app process started, but the
