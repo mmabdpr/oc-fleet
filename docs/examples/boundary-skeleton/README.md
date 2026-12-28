@@ -116,13 +116,17 @@ service locators remain review concerns.
 
 ```sh
 cd docs/examples/boundary-skeleton/typescript
-npm install
+npm ci
 npm run check
 ```
 
-`npm run check` runs `tsc --noEmit` and the Node test runner with 100% line,
-function, and branch thresholds. Tests import `.ts` files directly through
-Node's type stripping, so there is no build output and no bundler.
+`npm run check` runs `tsc --noEmit`, strict ESLint with `--no-inline-config
+--max-warnings 0`, Prettier's format check, and the Node test runner with 100%
+line, function, and branch thresholds. The ESLint and Prettier configuration is
+standalone to this fixture: TypeScript files use the strict type-aware profile
+with Node globals, and `eslint.config.js` is type-checked with the same
+security and unicorn rules. Tests import `.ts` files directly through Node's
+type stripping, so there is no build output and no bundler.
 
 Both guard readers strip line comments, block comments, and string literals
 before scanning, so prose that mentions `implements` or `static` is never

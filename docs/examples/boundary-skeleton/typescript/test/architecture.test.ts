@@ -4,8 +4,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { staticMutableViolations, unownedMockViolations } from "../src/architecture.ts"
 
-const source = (relativePath: string): string =>
-    readFileSync(join(import.meta.dirname, "..", relativePath), "utf8")
+const source = (relativePath: string): string => readFileSync(join(import.meta.dirname, "..", relativePath), "utf8")
 
 const REFERENCE_SOURCES: readonly string[] = [
     "src/money.ts",
@@ -50,23 +49,18 @@ describe("architecture guard", () => {
         const violations = unownedMockViolations(probe)
 
         // Assert
-        assert.deepEqual(violations, [
-            "test double implements EventEmitter, which is not an owned port",
-        ])
+        assert.deepEqual(violations, ["test double implements EventEmitter, which is not an owned port"])
     })
 
     it("rejects an unowned interface that follows an owned port", () => {
         // Arrange
-        const probe =
-            "class MixedDouble implements ExchangeRateSource, EventEmitter {}"
+        const probe = "class MixedDouble implements ExchangeRateSource, EventEmitter {}"
 
         // Act
         const violations = unownedMockViolations(probe)
 
         // Assert
-        assert.deepEqual(violations, [
-            "test double implements EventEmitter, which is not an owned port",
-        ])
+        assert.deepEqual(violations, ["test double implements EventEmitter, which is not an owned port"])
     })
 
     it("ignores implements mentioned only in comments and strings", () => {
@@ -102,16 +96,13 @@ describe("architecture guard", () => {
 
     it("rejects a private static field", () => {
         // Arrange
-        const probe =
-            "class Registry { static #instance: Registry | null = null }"
+        const probe = "class Registry { static #instance: Registry | null = null }"
 
         // Act
         const violations = staticMutableViolations(probe)
 
         // Assert
-        assert.deepEqual(violations, [
-            "static mutable member #instance is not allowed",
-        ])
+        assert.deepEqual(violations, ["static mutable member #instance is not allowed"])
     })
 
     it("rejects static mutable state", () => {
@@ -122,9 +113,7 @@ describe("architecture guard", () => {
         const violations = staticMutableViolations(probe)
 
         // Assert
-        assert.deepEqual(violations, [
-            "static mutable member instance is not allowed",
-        ])
+        assert.deepEqual(violations, ["static mutable member instance is not allowed"])
     })
 
     it("rejects a static accessor", () => {
@@ -135,8 +124,6 @@ describe("architecture guard", () => {
         const violations = staticMutableViolations(probe)
 
         // Assert
-        assert.deepEqual(violations, [
-            "static mutable member instance is not allowed",
-        ])
+        assert.deepEqual(violations, ["static mutable member instance is not allowed"])
     })
 })

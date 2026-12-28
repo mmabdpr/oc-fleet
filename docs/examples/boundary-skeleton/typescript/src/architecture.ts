@@ -1,18 +1,15 @@
-const OWNED_PORTS: readonly string[] = ["ExchangeRateSource"]
+const OWNED_PORTS: ReadonlySet<string> = new Set(["ExchangeRateSource"])
 
-const COMMENT_OR_STRING =
-    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g
-const IMPLEMENTS_PATTERN = /\bimplements\s+([^{]+)/g
-const FIELD_PATTERN =
-    /\b(?:(readonly)\s+)?static\s+(?:(readonly)\s+)?(#?[A-Za-z_$][\w$]*)\s*[:=]/g
-const ACCESSOR_PATTERN = /\bstatic\s+(?:get|set)\s+([A-Za-z_$][\w$]*)\s*\(/g
+const COMMENT_OR_STRING = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g
+const IMPLEMENTS_PATTERN = /\bimplements\s+[^{]+/g
+const FIELD_PATTERN = /\b(?:(?:readonly)\s+)?static\s+(?:(?:readonly)\s+)?#?[A-Za-z_$][\w$]*\s*[:=]/g
+const ACCESSOR_PATTERN = /\bstatic\s+(?:get|set)\s+[A-Za-z_$][\w$]*\s*\(/g
 
 /**
  * Removes comments and string literals before the text scan. A class body that
  * only mentions `implements` in a comment or a string is not a declaration.
  */
-const stripCommentsAndStrings = (source: string): string =>
-    source.replace(COMMENT_OR_STRING, " ")
+const stripCommentsAndStrings = (source: string): string => source.replace(COMMENT_OR_STRING, " ")
 
 /**
  * Returns a violation for every interface a double declares outside the owned
@@ -21,9 +18,10 @@ const stripCommentsAndStrings = (source: string): string =>
  */
 export function unownedMockViolations(source: string): readonly string[] {
     return [...stripCommentsAndStrings(source).matchAll(IMPLEMENTS_PATTERN)]
-        .flatMap((match) => match[1]!.split(","))
-        .map((name) => name.trim().split("<")[0]!)
-        .filter((name) => !OWNED_PORTS.includes(name))
+        .map((match) => match[0])
+        .flatMap((declaration) => declaration.replace(/^implements\s+/, "").split(","))
+        .map((name) => name.trim().replace(/<[\s\S]*$/, ""))
+        .filter((name) => !OWNED_PORTS.has(name))
         .map((name) => `test double implements ${name}, which is not an owned port`)
 }
 
@@ -35,12 +33,11 @@ export function unownedMockViolations(source: string): readonly string[] {
 export function staticMutableViolations(source: string): readonly string[] {
     const stripped = stripCommentsAndStrings(source)
     const fields = [...stripped.matchAll(FIELD_PATTERN)]
-        .filter((match) => match[1] === undefined && match[2] === undefined)
-        .map((match) => match[3]!)
-    const accessors = [...stripped.matchAll(ACCESSOR_PATTERN)].map(
-        (match) => match[1]!,
-    )
-    return [...fields, ...accessors].map(
-        (name) => `static mutable member ${name} is not allowed`,
-    )
+        .map((match) => match[0])
+        .filter((declaration) => !/\breadonly\s/.test(declaration))
+        .map((declaration) => declaration.replace(/^(?:readonly\s+)?static\s+/, "").replace(/\s*[:=]$/, ""))
+    const accessors = [...stripped.matchAll(ACCESSOR_PATTERN)]
+        .map((match) => match[0])
+        .map((declaration) => declaration.replace(/^static\s+(?:get|set)\s+/, "").replace(/\s*\($/, ""))
+    return [...fields, ...accessors].map((name) => `static mutable member ${name} is not allowed`)
 }
