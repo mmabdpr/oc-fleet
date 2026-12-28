@@ -190,7 +190,9 @@ Limits: these are OpenPencil design sheets and CLI-rendered previews, not live
 terminal-host captures; host prompts, selects, focus management, terminal font
 selection, and ANSI mapping remain host-owned. OpenPencil 0.19.0 is required to
 reproduce the previews. The TUI artifact adds no product code, tests, runtime
-dependency, Python, or retired layout.
+dependency, Python, or retired layout. The source and previews are design
+inputs only; implementation work must keep the reviewed layout, tokens,
+keyboard, focus, and interaction contracts.
 
 ### Open, inspect, and export the TUI artifact
 
