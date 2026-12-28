@@ -799,8 +799,10 @@ Interface layout, editing `drafts.sqlite`, or reopening the session.
   its `plugin/` contents at the installed plugin location. Superseded archives
   for a repeated version are kept as
   `oc-fleet-<version>-<timestamp>.tar.gz` beside it.
-- Remove the installed plugin directory and the `fleet*.md` links from the
-  OpenCode config `agents/` directory to uninstall locally.
+- To uninstall locally without the script, remove the installed plugin
+  directory, the managed `fleet*.md` agent links from the OpenCode config
+  `agents/` directory, and the managed `skills/fleet-*/SKILL.md` skill links
+  from the OpenCode config `skills/` directory.
 - Run `./uninstall.sh` to remove managed `fleet*.md` agent links and
   `skills/fleet-*/SKILL.md` skill links, including links to installed copies,
   while preserving user agents, user skills, custom links, configuration, and

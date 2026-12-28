@@ -1821,6 +1821,9 @@ public sealed partial class AgentPromptTests
         public ProcessResult RunVerify(string repositoryRoot) =>
             RunScript(repositoryRoot, "install.sh", ["--verify"], buildStamp: null);
 
+        public ProcessResult RunHelp(string repositoryRoot) =>
+            RunScript(repositoryRoot, "install.sh", ["--help"], buildStamp: null);
+
         public ProcessResult RunUninstall(string repositoryRoot) =>
             RunScript(repositoryRoot, "uninstall.sh", [], buildStamp: null);
 

@@ -19,12 +19,16 @@ matches its trigger.
 
 Each skill lives in its own directory with only a `SKILL.md` file. The body is
 canonical pure Markdown with no executable scripts, no Python, and no secrets.
-The frontmatter is minimal: `name` must match the directory-derived ID, and
-`description` must state the trigger. Project rules, the architect decision,
-and declared test commands remain authoritative when a skill and a task differ.
+The frontmatter is minimal: `name` is the display label OpenCode advertises,
+and matching it to the directory-derived ID is a fleet asset convention
+enforced by repository contract tests; `description` must state the trigger.
+Project rules, the architect decision, and declared test commands remain
+authoritative when a skill and a task differ.
 
 Skill IDs keep the `fleet-*` prefix so oc-fleet assets are easy to identify in
-the global discovery directory and do not collide with project skills.
+the global discovery directory and reduce accidental collisions with unrelated
+project skills. A project skill with the same ID still overrides the global
+`fleet-*` skill; see Precedence below.
 
 ## Install, update, and verify
 

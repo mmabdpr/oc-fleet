@@ -566,6 +566,78 @@ public sealed partial class AgentPromptTests
         }
     }
 
+    // Test kind: contract test of install.sh --help. The help text must not
+    // promise verification of installed agent prompts that --verify does not
+    // compare.
+    [Fact]
+    public void InstallHelpDoesNotClaimVerifyChecksAgents()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var root = RepositoryRoot();
+        using var harness = new InstallHarness();
+
+        // Act
+        ProcessResult result = harness.RunHelp(root);
+
+        // Assert
+        Assert.Equal(0, result.ExitCode);
+        var help = NormalizeWhitespace(result.StdOut);
+        Assert.Contains("Check that the installed plugin, engine, and skills match this checkout", help, StringComparison.Ordinal);
+        Assert.DoesNotContain("agents", help, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Test kind: true external-boundary integration. A file where the global
+    // agents parent directory belongs is refused before release archives are
+    // rotated or the plugin is installed.
+    [Fact]
+    public void InstallScriptRefusesNonDirectoryAgentsDirectoryBeforeReleaseArchiveMutation()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var harness = new InstallHarness();
+        string? checkout = null;
+
+        try
+        {
+            checkout = CreateInstallCheckout(string.Empty);
+            var agentsParent = Path.Combine(harness.ConfigDirectory, "agents");
+            Directory.CreateDirectory(harness.ConfigDirectory);
+            File.WriteAllText(agentsParent, "user-owned agents file\n");
+            var (version, buildReleases, installedReleases) = SeedReleaseArchives(
+                checkout,
+                harness,
+                "old build archive\n",
+                "old installed archive\n");
+
+            // Act
+            ProcessResult result = harness.RunInstall(checkout);
+
+            // Assert
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("install: refusing to overwrite non-directory", result.StdErr, StringComparison.Ordinal);
+            Assert.Contains(agentsParent, result.StdErr, StringComparison.Ordinal);
+            Assert.Equal("user-owned agents file\n", File.ReadAllText(agentsParent));
+            AssertReleaseArchivesUnchanged(buildReleases, installedReleases, version, "old build archive\n", "old installed archive\n");
+            AssertNoReleaseMutation(checkout, harness, version);
+        }
+        finally
+        {
+            if (checkout is not null)
+            {
+                DeleteTree(checkout);
+            }
+        }
+    }
+
     // Test kind: true external-boundary integration. --verify compares the
     // installed skill payload with the checkout and reports stale data.
     [Fact]
@@ -825,6 +897,56 @@ public sealed partial class AgentPromptTests
             docs,
             StringComparison.Ordinal);
         Assert.Contains("Contract, role, installer, and package tests guard the skill assets", docs, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the documented fleet skill ID prefix purpose.
+    [Fact]
+    public void FleetSkillsDocsDescribePrefixAsCollisionReduction()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs", "SKILLS.md");
+
+        // Act
+        var docs = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("reduce accidental collisions with unrelated project skills", docs, StringComparison.Ordinal);
+        Assert.DoesNotContain("do not collide with project skills", docs, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the manual uninstall instructions.
+    [Fact]
+    public void FleetSkillsDocsDescribeManualUninstallSkillLinks()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs", "INSTALL.md");
+
+        // Act
+        var docs = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            "To uninstall locally without the script, remove the installed plugin directory, the managed `fleet*.md` agent links from the OpenCode config `agents/` directory, and the managed `skills/fleet-*/SKILL.md` skill links from the OpenCode config `skills/` directory.",
+            docs,
+            StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the documented skill frontmatter conventions.
+    [Fact]
+    public void FleetSkillsDocsDescribeNameAsFleetConvention()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs", "SKILLS.md");
+
+        // Act
+        var docs = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            "`name` is the display label OpenCode advertises, and matching it to the directory-derived ID is a fleet asset convention enforced by repository contract tests",
+            docs,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("`name` must match the directory-derived ID", docs, StringComparison.Ordinal);
     }
 
     // Test kind: contract test that public docs describe managed link uninstall.

@@ -23,7 +23,7 @@ usage: ./install.sh [--verify]
 With no options, build the engine, package the plugin, package a local release,
 and install it into the standard local OpenCode locations.
 
---verify  Check that the installed plugin, engine, agents, and skills match this
+--verify  Check that the installed plugin, engine, and skills match this
           checkout and that the Psychoscript GUI package is complete, without
           changing files. Requires Node.js plus the standard diff and cmp utilities.
 EOF
