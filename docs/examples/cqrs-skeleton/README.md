@@ -77,13 +77,17 @@ reflection, and service locators remain review concerns.
 
 ```sh
 cd docs/examples/cqrs-skeleton/typescript
-npm install
+npm ci
 npm run check
 ```
 
-`npm run check` runs `tsc --noEmit` and the Node test runner with 100% line,
-function, and branch thresholds. Tests import `.ts` files directly through
-Node's type stripping, so there is no build output and no bundler.
+The package pins its ESLint, Prettier, and TypeScript toolchain so the fixture
+runs the same strict type-aware lint, style, and formatting checks on its own.
+`npm run check` runs the strict ESLint gate (`--no-inline-config` and
+`--max-warnings 0`), the Prettier check, `tsc --noEmit`, and the Node test
+runner with 100% line, function, and branch thresholds. Tests import `.ts`
+files directly through Node's type stripping, so there is no build output and
+no bundler.
 
 The architecture guard is `src/architecture.ts`. It extracts static imports from
 a handler source file and classifies module specifiers:
