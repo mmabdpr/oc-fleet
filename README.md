@@ -75,6 +75,8 @@ that release into the standard local OpenCode locations:
 - engine: `$HOME/.local/share/oc-fleet/engine`
 - agents: `$HOME/.local/share/oc-fleet/agents`, linked into the OpenCode config
   `agents/` directory
+- skills: `$HOME/.local/share/oc-fleet/skills`, linked into the OpenCode config
+  `skills/` directory as `skills/fleet-*/SKILL.md`
 - release archive: `$HOME/.local/share/oc-fleet/releases/oc-fleet-<version>.tar.gz`
 
 It never edits `opencode.jsonc`, changes your default agent, or touches any
@@ -102,6 +104,24 @@ orchestrator-only: they keep the board moving, dispatch work, review, and
 integrate, and delegate every investigation, fix, test, and root-cause analysis
 to workers and scouts. See
 [Installed agents](docs/INSTALL.md#installed-agents-and-design-routing).
+
+It also installs the fleet skills `fleet-testing`, `fleet-cqrs`, and
+`fleet-ui-design` under `$HOME/.local/share/oc-fleet/skills` and links them
+into global discovery as `skills/fleet-*/SKILL.md`, where `$config_dir` is the
+OpenCode config directory (see
+[Standard locations](docs/INSTALL.md#standard-locations)). All seven fleet
+prompts add the `skill` permission for `fleet-*` resources: worker and reviewer
+retain `skill *` access with `*browser*` and `computer-use*` denies, while
+architect, verifier, and scout allow only `fleet-*` skills. OpenCode registers
+skill sources from lowest to highest precedence: built-in skills,
+`.claude/skills`, `.agents/skills`, global config skills (`$config_dir/skills`),
+project `.opencode/skills`, and explicit `skills` entries in `opencode.json(c)`;
+a later source wins. Run `./install.sh`, verify with `./install.sh --verify`,
+then reload OpenCode (`/reload`) or restart the OpenCode service. Rollback
+reinstalls a previous release or runs `./uninstall.sh`; uninstall removes
+managed `fleet*.md` agent links and `skills/fleet-*/SKILL.md` skill links while
+preserving user skills, custom links, and configuration. See
+[`docs/SKILLS.md`](docs/SKILLS.md).
 
 ### Model configuration
 
@@ -827,6 +847,7 @@ loop state are preserved unless the archive includes them. To restore:
 
 ```
 agents/                 fleet, fleet-loop, fleet-architect, fleet-worker, fleet-reviewer, fleet-verifier, fleet-scout
+skills/                 fleet-testing, fleet-cqrs, fleet-ui-design SKILL.md skills
 plugin/                 OpenCode server/TUI/GUI plugin (TypeScript/TSX)
 src/OcFleet.Core/       EF Core board, task lifecycle, integration, quota, renderer
 src/OcFleet.Engine/     stdio engine process used by the plugin

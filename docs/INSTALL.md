@@ -46,16 +46,18 @@ The script is repeatable and performs the full local release/install:
    commit is loaded. The plugin also records a `plugin.started` log event at
    startup; its `plugin_version` attribute uses the log token form, where `+`
    becomes `_` (`0.8.23_3b8fd2b`).
-4. Replaces the installed plugin, engine, and agent prompt copies under the
-   standard local locations below, and stores the release archive in the local
-   oc-fleet data directory. Each new copy is prepared outside OpenCode's plugin
-   discovery directory. The previous copy is kept until the new one is renamed
-   into place and is restored if the swap fails; staging and backup directories
-   are removed on failure, so discovery never sees a staging or partial
-   duplicate plugin.
+4. Replaces the installed plugin, engine, agent prompt, and skill copies under
+   the standard local locations below, and stores the release archive in the
+   local oc-fleet data directory. Each new copy is prepared outside OpenCode's
+   plugin discovery directory. The previous copy is kept until the new one is
+   renamed into place and is restored if the swap fails; staging and backup
+   directories are removed on failure, so discovery never sees a staging or
+   partial duplicate plugin.
 5. Links the installed agent prompts into the OpenCode config `agents/`
-   directory, prunes links to prompts that are no longer installed, and removes
-   obsolete `fleetctl`/`fleetd` symlinks from earlier installations.
+   directory and the installed skills into the config `skills/` directory as
+   `skills/fleet-*/SKILL.md`, refuses non-symlink collisions at those managed
+   link paths, prunes links to prompts or skills that are no longer installed,
+   and removes obsolete `fleetctl`/`fleetd` symlinks from earlier installations.
 
 `install.sh` never edits `opencode.json(c)`, changes the default agent, or
 touches an existing board. It requires .NET SDK 11.0.101 and Node.js 25+/npm
@@ -202,15 +204,17 @@ checkout you built from:
 rejects unexpected top-level entries in the installed plugin folder (such as a
 leftover duplicate runtime directory), compares the installed plugin metadata,
 boundary manifest, `src/`, and zero-build `gui/` files with the checkout,
-confirms the installed release archive exists, and compares the installed
-engine with `artifacts/engine` when that build output is present. When
+confirms the installed release archive exists, compares the installed skills
+with `skills/`, confirms every managed `skills/fleet-*/SKILL.md` link points to
+the installed skill, and compares the installed engine with `artifacts/engine`
+when that build output is present. When
 `artifacts/engine` is absent it prints a note that engine comparison was
 skipped. It exits non-zero with a reinstall
-hint when the installed plugin package, files, archive, or engine are stale or
-incomplete, so an older GUI or engine cannot silently keep running after a fix
-lands. It requires Node.js plus the standard `diff` and `cmp` utilities; it
-does not need the .NET SDK or npm, and it never stages, removes, or writes
-files.
+hint when the installed plugin package, files, archive, skills, skill links, or
+engine are stale or incomplete, so an older GUI or engine cannot silently keep
+running after a fix lands. It requires Node.js plus the standard `diff` and
+`cmp` utilities; it does not need the .NET SDK or npm, and it never stages,
+removes, or writes files.
 
 ### Peak-hour auto-pause
 
@@ -231,6 +235,8 @@ schedule and behaviour.
 | Engine | `$HOME/.local/share/oc-fleet/engine` |
 | Agent prompts | `$HOME/.local/share/oc-fleet/agents` |
 | Agent links | `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/agents/` (or under `$OPENCODE_CONFIG_DIR`) |
+| Skills | `$HOME/.local/share/oc-fleet/skills` |
+| Skill links | `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/fleet-*/SKILL.md` (or under `$OPENCODE_CONFIG_DIR`) |
 | Installed release archive | `$HOME/.local/share/oc-fleet/releases/oc-fleet-<version>.tar.gz` |
 | Build release archive | `artifacts/releases/oc-fleet-<version>.tar.gz` in the checkout |
 
@@ -247,6 +253,25 @@ directory is removed after a successful swap or on failure, and stale staging
 directories from an interrupted earlier install are removed at startup.
 
 ## Installed agents and design routing
+
+For fleet skills, see [SKILLS.md](SKILLS.md). `install.sh` installs the fleet
+skills `fleet-testing`, `fleet-cqrs`, and `fleet-ui-design` under
+`$HOME/.local/share/oc-fleet/skills` and links them into OpenCode global
+discovery as `skills/fleet-*/SKILL.md`, where `$config_dir` is the OpenCode
+config directory from [Standard locations](#standard-locations). All seven
+fleet prompts add the `skill` permission for `fleet-*` resources: worker and reviewer retain
+`skill *` access with `*browser*` and `computer-use*` denies, while architect,
+verifier, and scout allow only `fleet-*` skills. OpenCode registers skill
+sources from lowest to highest precedence: built-in skills, `.claude/skills`,
+`.agents/skills`, global config skills (`$config_dir/skills`), project
+`.opencode/skills`, and explicit `skills` entries in `opencode.json(c)`; a later
+source wins. Run `./install.sh`, then `./install.sh --verify`, then reload
+OpenCode with `/reload` or restart the OpenCode service. Rollback reinstalls a
+previous release or runs `./uninstall.sh`, which removes managed `fleet*.md`
+agent links and `skills/fleet-*/SKILL.md` skill links while preserving user
+agents, user skills, custom links, configuration, and installed data. See
+[SKILLS.md](SKILLS.md) for the full catalog, triggers, permissions, precedence,
+and rollback notes.
 
 `install.sh` installs every prompt in `agents/*.md` and links it into the
 OpenCode config `agents/` directory. It refuses to install when a required
@@ -774,5 +799,13 @@ Interface layout, editing `drafts.sqlite`, or reopening the session.
   its `plugin/` contents at the installed plugin location. Superseded archives
   for a repeated version are kept as
   `oc-fleet-<version>-<timestamp>.tar.gz` beside it.
-- Remove the installed plugin directory and the `fleet*.md` links from the
-  OpenCode config `agents/` directory to uninstall locally.
+- To uninstall locally without the script, remove the installed plugin
+  directory, the managed `fleet*.md` agent links from the OpenCode config
+  `agents/` directory, and the managed `skills/fleet-*/SKILL.md` skill links
+  from the OpenCode config `skills/` directory.
+- Run `./uninstall.sh` to remove managed `fleet*.md` agent links and
+  `skills/fleet-*/SKILL.md` skill links, including links to installed copies,
+  while preserving user agents, user skills, custom links, configuration, and
+  installed plugin, engine, agent, and skill copies. Remove the oc-fleet plugin
+  entry from `opencode.json(c)` separately, then reload OpenCode with `/reload`
+  or restart the service.

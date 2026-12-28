@@ -346,6 +346,7 @@ function createInstallFixture(includeBoundaryManifest: boolean): InstallFixture 
         cpSync(manifestPath, join(repository, "plugin", "boundary-manifest.json"))
     }
     cpSync(resolve(pluginRoot, "..", "agents"), join(repository, "agents"), { recursive: true })
+    cpSync(resolve(pluginRoot, "..", "skills"), join(repository, "skills"), { recursive: true })
     writeFileSync(fakeTools, ["dotnet() { return 0; }", "npm() { return 0; }", ""].join("\n"))
     const env = {
         ...process.env,
@@ -454,13 +455,24 @@ test("install.sh packages and installs the Psychoscript GUI release", { skip: pr
     assert.equal(existsSync(join(releasePlugin, "gui", "init.js")), true)
     assert.equal(existsSync(join(releasePlugin, "boundary-manifest.json")), true)
     assert.equal(existsSync(join(releasePlugin, "dist")), false)
+    for (const id of ["fleet-testing", "fleet-cqrs", "fleet-ui-design"]) {
+        const installedSkill = join(fixture.home, ".local", "share", "oc-fleet", "skills", id, "SKILL.md")
+        assert.equal(existsSync(installedSkill), true, `install.sh did not install ${id}`)
+        assert.equal(
+            readFileSync(installedSkill, "utf8"),
+            readFileSync(resolve(pluginRoot, "..", "skills", id, "SKILL.md"), "utf8"),
+        )
+        const skillLink = join(fixture.home, ".config", "opencode", "skills", id, "SKILL.md")
+        assert.equal(lstatSync(skillLink).isSymbolicLink(), true, `install.sh did not link ${id}`)
+        assert.equal(realpathSync(skillLink), realpathSync(installedSkill))
+    }
     const releaseArchive = join(releaseRoot, `oc-fleet-${fixture.version}.tar.gz`)
     assert.equal(existsSync(releaseArchive), true)
     const listing = spawnSync("tar", ["-tzf", releaseArchive], { encoding: "utf8" })
     assert.equal(listing.status, 0, listing.stderr)
     const archiveEntries = listing.stdout.split(/\r?\n/).filter((entry) => entry.length > 0)
     const archivePrefix = `oc-fleet-${fixture.version}/`
-    for (const required of ["RELEASE.json", "plugin/", "engine/", "agents/"]) {
+    for (const required of ["RELEASE.json", "plugin/", "engine/", "agents/", "skills/"]) {
         assert.ok(
             archiveEntries.includes(`${archivePrefix}${required}`),
             `release archive is missing ${required}: ${listing.stdout}`,
