@@ -315,7 +315,9 @@ its committed preview byte-for-byte with `cmp`.
 - **Review method:** all twelve 1× previews were exported from the committed
   sources and reviewed for hierarchy, spacing, alignment, contrast, wrapping,
   clipping, overflow, and state coverage; the four rebuilt board previews were
-  inspected as rendered at scale 1. Interactive OpenPencil Desktop window
+  inspected as rendered at scale 1. Before and after preview captures for the
+  side-panel, popup, and narrow-popup layouts were rendered in the selected test
+  VM through the guarded runner and inspected. Interactive OpenPencil Desktop window
   inspection was not used in this environment; the CLI inspect, lint, eval,
   export, and byte-identical compare results above are the reproducible
   evidence. On an unlocked console, open the three `.fig` files in OpenPencil
