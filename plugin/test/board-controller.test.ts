@@ -2336,6 +2336,31 @@ test("openTask opens the host task detail dialog with the workspace", async () =
     assert.equal(harness.calls.taskDialogClose, 0)
 })
 
+test("openTask opens the dialog with the loaded detail rather than a loading placeholder", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    const show = deferred<{ result: unknown }>()
+    const originalCall = harness.bridge.query.call.bind(harness.bridge.query)
+    harness.bridge.query.call = (root, method, params) =>
+        method === "show" ? show.promise : originalCall(root, method, params)
+
+    // Act
+    const opening = harness.controller.openTask("T-0001")
+    await flush()
+    const beforeResolve = {
+        dialogOpen: harness.calls.taskDialogOpen.length,
+        detailId: harness.controller.state().detail.id,
+    }
+    show.resolve({ result: defaultTask() })
+    const state = await opening
+
+    // Assert
+    assert.deepEqual(beforeResolve, { dialogOpen: 0, detailId: "" })
+    assert.deepEqual(harness.calls.taskDialogOpen, [{ sessionId: "", directory: "/repo" }])
+    assert.equal(state.detail.id, "T-0001")
+    assert.equal(state.detail.task?.id, "T-0001")
+})
+
 test("navigating to a linked task keeps the already open task dialog", async () => {
     // Arrange
     const harness = await readyHarness()

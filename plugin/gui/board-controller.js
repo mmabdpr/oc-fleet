@@ -705,19 +705,24 @@ function createBoardController(ports) {
             ...board,
             rules: { ...board.rules, open: false },
             glossary: { ...board.glossary, open: false },
-            detail: { id, history, task: null, loading: true, error: "" },
         }
         publish()
-        if (!wasOpen) ports.taskDialog.open({ sessionId: board.sessionId, directory })
         try {
             const response = await ports.bridge.query.call(root, "show", { id, reviews: true })
             if (seq !== detailSeq) return snapshot()
-            board = { ...board, detail: { ...board.detail, task: response.result || null, loading: false } }
+            board = {
+                ...board,
+                detail: { id, history, task: response.result || null, loading: false, error: "" },
+            }
         } catch (error) {
             if (seq !== detailSeq) return snapshot()
-            board = { ...board, detail: { ...board.detail, error: message(error), loading: false } }
+            board = {
+                ...board,
+                detail: { id, history, task: null, loading: false, error: message(error) },
+            }
         }
         publish()
+        if (!wasOpen) ports.taskDialog.open({ sessionId: board.sessionId, directory })
         return snapshot()
     }
 
