@@ -96,6 +96,13 @@ export function globalCommands(actions: FleetActions, helpEnabled: () => boolean
             run: actions.maintenance,
         },
         {
+            id: "oc-fleet.settings",
+            title: "Fleet: Settings",
+            group: "Fleet",
+            palette: true,
+            run: actions.settings,
+        },
+        {
             id: "oc-fleet.sync",
             title: "Fleet: Board sync",
             group: "Fleet",

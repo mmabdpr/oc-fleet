@@ -1,4 +1,5 @@
 import type { BoardTask, Postmortem, ProjectRule, SyncPlan, SyncStatus } from "./tui-types"
+import { createSettingsPort, settingsMenu } from "./settings-model.ts"
 import type { AttachmentMetadata, AttachmentTask } from "./ui-model.ts"
 import { attachmentPath, attachmentSize } from "./ui-model.ts"
 
@@ -293,7 +294,7 @@ export type TaskAction =
 
 export type FleetSurface = "gui" | "tui"
 
-export type FleetCommandGroup = "task" | "rules" | "maintenance" | "sync"
+export type FleetCommandGroup = "task" | "rules" | "maintenance" | "sync" | "settings"
 
 export type FleetCommand = {
     id: string
@@ -383,6 +384,14 @@ export const FLEET_COMMANDS: readonly FleetCommand[] = [
         surfaces: ["gui", "tui"],
     },
     {
+        id: "settings",
+        title: "Settings",
+        group: "settings",
+        description: "Choose the model and effort for every role",
+        args: [],
+        surfaces: ["gui", "tui"],
+    },
+    {
         id: "sync",
         title: "Board sync",
         group: "sync",
@@ -422,7 +431,7 @@ export async function chooseFleetCommand(
     refresh?: () => void | Promise<void>,
 ): Promise<void> {
     const commands = commandsForSurface(surface)
-    const groups: FleetCommandGroup[] = ["task", "rules", "maintenance", "sync"].filter(
+    const groups: FleetCommandGroup[] = ["task", "rules", "maintenance", "sync", "settings"].filter(
         (group): group is FleetCommandGroup => commands.some((command) => command.group === group),
     )
     if (groups.length === 0) return
@@ -437,7 +446,9 @@ export async function chooseFleetCommand(
                       ? "Maintenance"
                       : value === "sync"
                         ? "Board sync"
-                        : "Task actions",
+                        : value === "settings"
+                          ? "Settings"
+                          : "Task actions",
         })),
         task ? "task" : "rules",
     )
@@ -445,6 +456,7 @@ export async function chooseFleetCommand(
     if (group === "rules") return rulesMenu(api, refresh)
     if (group === "maintenance") return maintenanceMenu(api, refresh)
     if (group === "sync") return syncMenu(api, refresh)
+    if (group === "settings") return settingsMenu(api, createSettingsPort(api))
     if (!task) {
         await api.alert("Fleet actions", "Select a task first.")
         return

@@ -18,6 +18,15 @@ export type BoardDataPortOptions = {
     state?: BoardFixtureState
     loop?: Partial<LoopInfo>
     long?: boolean
+    failModelRecover?: boolean
+    failLoopRestart?: boolean
+    unreadableOverride?: boolean
+}
+
+export type WorkflowBoardPortOptions = {
+    failModelRecover?: boolean
+    failLoopRestart?: boolean
+    unreadableOverride?: boolean
 }
 
 export type BoardDataPort = {
@@ -218,6 +227,198 @@ export const glossaryResponse: { terms: GlossaryFixtureTerm[] } = {
             status: "archived",
         },
     ],
+}
+
+const MODEL_SELECTION_CATALOG = ["p/a-model", "p/b-model", "p/c-model"]
+const MODEL_EFFORT_LEVELS = ["low", "medium", "high"]
+const MODEL_EFFORT_ROLES = ["primary", "secondary", "fallback", "architect"]
+
+export type ModelSelectionConflict = { role?: string; model?: string; source_path?: string; error?: string }
+
+export type ModelSelectionRole = {
+    role: string
+    model: string | null
+    effort: string | null
+    source: string
+    conflicts: ModelSelectionConflict[]
+}
+
+export type ModelSelectionView = {
+    roles: ModelSelectionRole[]
+    conflicts: ModelSelectionConflict[]
+    effort_levels: string[]
+    needs_recovery: boolean
+    recovery_hint: string | null
+}
+
+type ModelSelectionState = ModelSelectionView
+
+const initialConflict: ModelSelectionConflict = {
+    role: "architect",
+    model: "p/x-model",
+    source_path: "global/opencode.jsonc",
+}
+
+const unreadableConflict: ModelSelectionConflict = {
+    source_path: "global/opencode-unreadable.jsonc",
+    error: "permission denied",
+}
+
+function initialModelSelections(options: BoardDataPortOptions = {}): ModelSelectionState {
+    const conflicts: ModelSelectionConflict[] = [
+        { ...initialConflict },
+        ...(options.unreadableOverride === true ? [{ ...unreadableConflict }] : []),
+    ]
+    return {
+        roles: [
+            { role: "fleet", model: "p/a-model", effort: null, source: "fleet config", conflicts: [] },
+            { role: "fleet-loop", model: "p/a-model", effort: null, source: "fleet config", conflicts: [] },
+            {
+                role: "architect",
+                model: "p/b-model",
+                effort: "high",
+                source: "fleet config",
+                conflicts: [{ ...initialConflict }],
+            },
+            { role: "worker", model: "p/a-model", effort: null, source: "fleet config", conflicts: [] },
+            { role: "reviewer", model: "p/b-model", effort: null, source: "fleet config", conflicts: [] },
+            { role: "verifier", model: "p/c-model", effort: null, source: "fleet config", conflicts: [] },
+            { role: "scout", model: "p/a-model", effort: null, source: "fleet config", conflicts: [] },
+            { role: "primary", model: "p/b-model", effort: "medium", source: "fleet config", conflicts: [] },
+            { role: "secondary", model: "p/b-model", effort: "low", source: "fleet config", conflicts: [] },
+            { role: "fallback", model: "p/c-model", effort: "low", source: "fleet config", conflicts: [] },
+        ],
+        conflicts,
+        effort_levels: [...MODEL_EFFORT_LEVELS],
+        needs_recovery: true,
+        recovery_hint:
+            "the live Fleet loop uses p/old-model but fleet-loop resolves to p/a-model; recover the Fleet loop to retarget it",
+    }
+}
+
+function modelSelectionsView(state: ModelSelectionState): ModelSelectionView {
+    return {
+        roles: state.roles.map((item) => ({
+            ...item,
+            conflicts: item.conflicts.map((conflict) => ({ ...conflict })),
+        })),
+        conflicts: state.conflicts.map((conflict) => ({ ...conflict })),
+        effort_levels: [...state.effort_levels],
+        needs_recovery: state.needs_recovery,
+        recovery_hint: state.recovery_hint,
+    }
+}
+
+function modelSelectionRecord(value: unknown, label: string): Record<string, unknown> {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error(`${label} must be an object`)
+    }
+    return value as Record<string, unknown>
+}
+
+function modelReferenceProblem(value: unknown): string | null {
+    if (typeof value !== "string") return "model must be a provider/model reference"
+    if (value.length === 0 || /\s/.test(value)) return "model must not be empty or contain whitespace"
+    const hash = value.indexOf("#")
+    if (hash >= 0 && hash === value.length - 1) return "model has an empty variant; use provider/model#variant"
+    const spec = value.split("#")[0]
+    const slash = spec.indexOf("/")
+    return slash <= 0 || slash === spec.length - 1 ? "model must be a provider/model reference" : null
+}
+
+function withoutVariant(model: string): string {
+    const hash = model.indexOf("#")
+    return hash < 0 ? model : model.slice(0, hash)
+}
+
+function setModelSelections(state: ModelSelectionState, params?: Record<string, unknown>): ModelSelectionView {
+    const models = params?.models
+    const efforts = params?.efforts
+    const modelEntries = models === undefined ? {} : modelSelectionRecord(models, "models")
+    const effortEntries = efforts === undefined ? {} : modelSelectionRecord(efforts, "efforts")
+    const problems: Array<{ role: string; reason: string }> = []
+    if (Object.keys(modelEntries).length === 0 && Object.keys(effortEntries).length === 0) {
+        problems.push({ role: "request", reason: "names no model or effort to change" })
+    }
+    const pendingModels: Array<{ index: number; model: string }> = []
+    const pendingEfforts: Array<{ index: number; effort: string }> = []
+    const known = MODEL_SELECTION_CATALOG.map(withoutVariant)
+    for (const [role, model] of Object.entries(modelEntries)) {
+        const index = state.roles.findIndex((item) => item.role === role)
+        if (index < 0) {
+            problems.push({ role, reason: "is not a selectable role" })
+            continue
+        }
+        const malformed = modelReferenceProblem(model)
+        if (malformed) {
+            problems.push({ role, reason: malformed })
+            continue
+        }
+        const modelValue = String(model)
+        if (!known.includes(withoutVariant(modelValue))) {
+            problems.push({ role, reason: `model ${modelValue} is not in the model catalog` })
+            continue
+        }
+        pendingModels.push({ index, model: modelValue })
+    }
+    for (const [role, effort] of Object.entries(effortEntries)) {
+        const index = state.roles.findIndex((item) => item.role === role)
+        if (!MODEL_EFFORT_ROLES.includes(role)) {
+            problems.push({ role, reason: "does not support an effort selection" })
+            continue
+        }
+        const level = String(effort)
+        if (typeof effort !== "string" || !MODEL_EFFORT_LEVELS.includes(level)) {
+            problems.push({ role, reason: `effort ${level} is not one of ${MODEL_EFFORT_LEVELS.join(", ")}` })
+            continue
+        }
+        pendingEfforts.push({ index, effort: level })
+    }
+    if (problems.length > 0) {
+        throw new Error(
+            `invalid model selection: ${problems.map((problem) => `${problem.role} ${problem.reason}`).join("; ")}`,
+        )
+    }
+    for (const update of pendingModels) state.roles[update.index].model = update.model
+    for (const update of pendingEfforts) state.roles[update.index].effort = update.effort
+    return modelSelectionsView(state)
+}
+
+function recoverModelSelections(state: ModelSelectionState, options: BoardDataPortOptions): unknown {
+    if (options.failModelRecover) {
+        return {
+            ok: false,
+            action: "busy",
+            error: "a Fleet loop operation is already in progress for this project",
+            next_step:
+                "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_model_recover.",
+        }
+    }
+    state.needs_recovery = false
+    state.recovery_hint = null
+    return {
+        ok: true,
+        action: "retargeted",
+        next_step: "The live loop session now uses the configured model.",
+    }
+}
+
+function restartLoop(options: BoardDataPortOptions): unknown {
+    if (options.failLoopRestart) {
+        return {
+            ok: false,
+            action: "busy",
+            error: "a Fleet loop operation is already in progress for this project",
+            next_step:
+                "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_loop_restart.",
+        }
+    }
+    return {
+        ok: true,
+        action: "restarted",
+        session: "ses_loop",
+        next_step: "Run fleet_tick if you want a fresh loop to start ticking.",
+    }
 }
 
 const blockedTask: BoardTask = makeTask({
@@ -436,6 +637,7 @@ export type WorkflowBoardSnapshot = {
     quota: QuotaPlan
     sync: SyncStatus
     controls: WorkflowBoardControls
+    modelSelections: ModelSelectionView
     calls: Array<{ method: string; params?: Record<string, unknown> }>
 }
 
@@ -552,6 +754,7 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
         [...initialAttachments].map(([taskId, items]) => [taskId, items.map((item) => ({ ...item }))]),
     )
     let addedAttachment = 0
+    const selections = initialModelSelections(options)
     const attachmentList = (taskId: string): AttachmentMetadata[] => attachments.get(taskId) ?? []
     const detail = (task: BoardTask): BoardTask & AttachmentTask => {
         const items = attachmentList(task.id).map((item) => ({ ...item }))
@@ -599,6 +802,14 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
                     return removeAttachment(params)
                 case "open_attachment":
                     return { content_base64: "" }
+                case "model_selections":
+                    return modelSelectionsView(selections)
+                case "set_model_selections":
+                    return setModelSelections(selections, params)
+                case "model_recover":
+                    return recoverModelSelections(selections, options)
+                case "loop_restart":
+                    return restartLoop(options)
                 default:
                     return rpcResult(data, method)
             }
@@ -639,18 +850,23 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
  * per instance, while each instance owns mutable attachment state for
  * attach_file/remove_attachment and serves attachment detail through show.
  */
-export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnapshot) => void): WorkflowBoardPort {
+export function createWorkflowBoardPort(
+    onChange?: (snapshot: WorkflowBoardSnapshot) => void,
+    options: WorkflowBoardPortOptions = {},
+): WorkflowBoardPort {
     const initialTasks = tasks.map((task) => structuredClone(task))
     initialTasks[1].acceptance = "Acceptance: verify isolated fixture workflow"
     initialTasks[1].body = "Workflow fixture task body"
     const state: {
         tasks: BoardTask[]
         controls: WorkflowBoardControls
+        modelSelections: ModelSelectionState
         calls: Array<{ method: string; params?: Record<string, unknown> }>
         nextTask: number
     } = {
         tasks: initialTasks,
         controls: { ticks: 0, paused: false, tickCalls: 0, pauseCalls: 0, resumeCalls: 0 },
+        modelSelections: initialModelSelections(options),
         calls: [],
         nextTask: 300,
     }
@@ -665,6 +881,7 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
         quota: structuredClone(quota),
         sync: structuredClone(sync),
         controls: { ...state.controls },
+        modelSelections: modelSelectionsView(state.modelSelections),
         calls: structuredClone(state.calls),
     })
     const notify = () => {
@@ -768,6 +985,14 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
                 return addTask(params ?? {})
             case "claim":
                 return claimTask(params ?? {})
+            case "model_selections":
+                return modelSelectionsView(state.modelSelections)
+            case "set_model_selections":
+                return setModelSelections(state.modelSelections, params)
+            case "model_recover":
+                return recoverModelSelections(state.modelSelections, options)
+            case "loop_restart":
+                return restartLoop(options)
             default:
                 return undefined
         }
@@ -875,12 +1100,20 @@ export function createBoardFetch(port: BoardDataPort): BoardFetch {
             input?: BoardRpcInput
         }
         const payload = body.input ?? {}
-        const output = boardRpcOutput(port, method, payload)
-        if (output === undefined) return new Response(null, { status: 404 })
-        return new Response(JSON.stringify({ output }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-        })
+        try {
+            const output = boardRpcOutput(port, method, payload)
+            if (output === undefined) return new Response(null, { status: 404 })
+            return new Response(JSON.stringify({ output }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+            })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return new Response(JSON.stringify({ error: { message }, message }), {
+                status: 500,
+                headers: { "content-type": "application/json" },
+            })
+        }
     }
 }
 

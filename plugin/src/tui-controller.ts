@@ -16,6 +16,7 @@ import { columnSort, sortTasks, type AttachmentTask, type ColumnSorts } from "./
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types.ts"
 import { glossaryLines } from "./tui-view.ts"
 import type { ActionApi, SelectOption } from "./ui-actions.ts"
+import { createSettingsPort, settingsMenu } from "./settings-model.ts"
 import { chooseTaskAction, maintenanceMenu, rulesMenu, runTaskAction, syncMenu } from "./ui-actions.ts"
 
 export const PAGE_SIZE = 200
@@ -184,7 +185,8 @@ export const HELP_TEXT = [
     "/fleet rules         rules menu",
     "/fleet glossary      project glossary terms and aliases to avoid",
     "/fleet maintenance   reviews and postmortems",
-    "/fleet sync          board sync plan/status/now (alias: boardsync)",
+    "/fleet settings      model and effort (alias: models)",
+    "/fleet sync          board sync (alias: boardsync)",
     "/fleet refresh       refresh the board and status",
     "/fleet context       workspace context",
     "/fleet init          initialize Fleet",
@@ -209,6 +211,7 @@ export type FleetArgument =
     | { kind: "rules" }
     | { kind: "glossary" }
     | { kind: "maintenance" }
+    | { kind: "settings" }
     | { kind: "remember" }
     | { kind: "task" }
     | { kind: "init" }
@@ -253,6 +256,9 @@ export function routeFleetArgument(input?: string): FleetArgument {
         case "reviews":
         case "postmortems":
             return { kind: "maintenance" }
+        case "settings":
+        case "models":
+            return { kind: "settings" }
         case "remember":
             return { kind: "remember" }
         case "task":
@@ -296,6 +302,7 @@ export type FleetArgumentHandlers = {
     rules(): void | Promise<void>
     glossary(): void | Promise<void>
     maintenance(): void | Promise<void>
+    settings(): void | Promise<void>
     remember(): void | Promise<void>
     task(): void | Promise<void>
     init(): void | Promise<void>
@@ -332,6 +339,8 @@ export async function runFleetArgument(input: string | undefined, handlers: Flee
             return handlers.glossary()
         case "maintenance":
             return handlers.maintenance()
+        case "settings":
+            return handlers.settings()
         case "remember":
             return handlers.remember()
         case "task":
@@ -395,6 +404,7 @@ export type FleetActions = {
     restartLoop(): Promise<void>
     rules(): Promise<void>
     maintenance(): Promise<void>
+    settings(): Promise<void>
     sync(): Promise<void>
     remember(): Promise<void>
     add(): Promise<void>
@@ -569,6 +579,17 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         await maintenanceMenu(api())
     }
 
+    const settings = async () => {
+        try {
+            await ports.ensure()
+        } catch (error) {
+            ports.toast(message(error), "error")
+            return
+        }
+        const host = api()
+        await settingsMenu(host, createSettingsPort(host))
+    }
+
     const sync = async () => {
         // Board sync is also reachable from the palette before the board has
         // ever been opened, so make sure the engine is running first.
@@ -725,6 +746,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             rules,
             glossary,
             maintenance,
+            settings,
             remember,
             task,
             init,
@@ -752,6 +774,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         restartLoop,
         rules,
         maintenance,
+        settings,
         sync,
         remember,
         add,

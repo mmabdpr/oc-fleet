@@ -54,6 +54,7 @@ const UI_ACTION_EVENT_MANIFEST: Readonly<Record<string, string>> = {
     help: "ui.action.invoke",
     init: "ui.action.invoke",
     maintenance: "ui.action.invoke",
+    settings: "ui.action.invoke",
     merge: "ui.action.invoke",
     move_lane: "ui.action.invoke",
     move_task: "ui.action.invoke",

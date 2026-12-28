@@ -1238,6 +1238,14 @@ describe("mutable workflow board fixture (state-based unit tests)", () => {
             expected: ["R-0001:Workflow fixture rule"],
         },
         {
+            name: "model_selections",
+            method: "model_selections",
+            params: undefined,
+            select: (result: unknown) =>
+                (result as { roles: Array<{ role: string }>; needs_recovery: boolean }).roles.length,
+            expected: 10,
+        },
+        {
             name: "unknown",
             method: "missing",
             params: { value: 1 },
@@ -1542,6 +1550,390 @@ describe("mutable workflow board fixture (state-based unit tests)", () => {
     })
 })
 
+describe("model selection fixture state (state-based unit tests)", () => {
+    it("answers model selection reads on the deterministic port", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const initial = port.call("model_selections") as {
+            needs_recovery: boolean
+            roles: Array<{ role: string; model: string | null }>
+        }
+
+        // Assert
+        expect(initial.needs_recovery).toBe(true)
+        expect(initial.roles.find((role) => role.role === "worker")?.model).toBe("p/a-model")
+    })
+
+    it("applies model and effort writes on the deterministic port", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const updated = port.call("set_model_selections", {
+            models: { worker: "p/c-model" },
+            efforts: { primary: "high" },
+        }) as { roles: Array<{ role: string; model: string | null; effort: string | null }> }
+
+        // Assert
+        expect(updated.roles.find((role) => role.role === "worker")?.model).toBe("p/c-model")
+        expect(updated.roles.find((role) => role.role === "primary")?.effort).toBe("high")
+    })
+
+    it("recovers the Fleet loop on the deterministic port", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const recovered = port.call("model_recover")
+
+        // Assert
+        expect(recovered).toEqual({
+            ok: true,
+            action: "retargeted",
+            next_step: "The live loop session now uses the configured model.",
+        })
+    })
+
+    it("restarts the Fleet loop on the deterministic port", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const restarted = port.call("loop_restart")
+
+        // Assert
+        expect(restarted).toEqual({
+            ok: true,
+            action: "restarted",
+            session: "ses_loop",
+            next_step: "Run fleet_tick if you want a fresh loop to start ticking.",
+        })
+    })
+
+    it("reports an unreadable override file when unreadableOverride is set", () => {
+        // Arrange
+        const port = createBoardDataPort({ unreadableOverride: true })
+
+        // Act
+        const view = port.call("model_selections") as {
+            conflicts: Array<{ role?: string; model?: string; source_path?: string; error?: string }>
+        }
+
+        // Assert
+        expect(view.conflicts).toEqual([
+            { role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" },
+            { source_path: "global/opencode-unreadable.jsonc", error: "permission denied" },
+        ])
+    })
+
+    it("exposes the initial model selections and recovery state in the workflow snapshot", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const snapshot = port.snapshot()
+
+        // Assert
+        expect(snapshot.modelSelections.needs_recovery).toBe(true)
+        expect(snapshot.modelSelections.recovery_hint).toContain("p/old-model")
+        expect(snapshot.modelSelections.effort_levels).toEqual(["low", "medium", "high"])
+        expect(snapshot.modelSelections.conflicts).toEqual([
+            { role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" },
+        ])
+        expect(snapshot.modelSelections.roles.find((role) => role.role === "architect")).toMatchObject({
+            model: "p/b-model",
+            effort: "high",
+            conflicts: [{ role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" }],
+        })
+    })
+
+    it("journals and applies valid model and effort updates atomically", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const result = port.call("set_model_selections", {
+            models: { worker: "p/c-model" },
+            efforts: { primary: "high" },
+        }) as { roles: Array<{ role: string; model: string | null; effort: string | null }> }
+
+        // Assert
+        expect(result.roles.find((role) => role.role === "worker")?.model).toBe("p/c-model")
+        expect(result.roles.find((role) => role.role === "primary")?.effort).toBe("high")
+        expect(port.snapshot().modelSelections.roles.find((role) => role.role === "worker")?.model).toBe("p/c-model")
+        expect(port.snapshot().calls).toEqual([
+            {
+                method: "set_model_selections",
+                params: { models: { worker: "p/c-model" }, efforts: { primary: "high" } },
+            },
+        ])
+    })
+
+    it("accepts a models-only update and leaves efforts untouched", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const result = port.call("set_model_selections", { models: { primary: "p/a-model" } }) as {
+            roles: Array<{ role: string; model: string | null; effort: string | null }>
+        }
+
+        // Assert
+        expect(result.roles.find((role) => role.role === "primary")).toMatchObject({
+            model: "p/a-model",
+            effort: "medium",
+        })
+    })
+
+    it("accepts an efforts-only update and leaves models untouched", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const result = port.call("set_model_selections", { efforts: { architect: "low" } }) as {
+            roles: Array<{ role: string; model: string | null; effort: string | null }>
+        }
+
+        // Assert
+        expect(result.roles.find((role) => role.role === "architect")).toMatchObject({
+            model: "p/b-model",
+            effort: "low",
+        })
+    })
+
+    it("accepts a model reference with a variant when the base model is in the catalog", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const result = port.call("set_model_selections", { models: { primary: "p/a-model#high" } }) as {
+            roles: Array<{ role: string; model: string | null; effort: string | null }>
+        }
+
+        // Assert
+        expect(result.roles.find((role) => role.role === "primary")).toMatchObject({
+            model: "p/a-model#high",
+            effort: "medium",
+        })
+    })
+
+    it("rejects an empty selection update like the engine and journals nothing", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        let error: unknown
+        try {
+            port.call("set_model_selections")
+        } catch (caught) {
+            error = caught
+        }
+
+        // Assert
+        expect((error as Error).message).toBe("invalid model selection: request names no model or effort to change")
+        expect(port.snapshot().calls).toEqual([{ method: "set_model_selections" }])
+    })
+
+    it("journals loop recovery, reports ok/action/next_step, and clears the recovery state", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const result = port.call("model_recover")
+
+        // Assert
+        expect(result).toEqual({
+            ok: true,
+            action: "retargeted",
+            next_step: "The live loop session now uses the configured model.",
+        })
+        expect(port.snapshot().modelSelections.needs_recovery).toBe(false)
+        expect(port.snapshot().modelSelections.recovery_hint).toBeNull()
+        expect(port.snapshot().calls).toEqual([{ method: "model_recover" }])
+    })
+
+    it("journals a loop restart request and reports ok/action/next_step", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const result = port.call("loop_restart")
+
+        // Assert
+        expect(result).toEqual({
+            ok: true,
+            action: "restarted",
+            session: "ses_loop",
+            next_step: "Run fleet_tick if you want a fresh loop to start ticking.",
+        })
+        expect(port.snapshot().calls).toEqual([{ method: "loop_restart" }])
+    })
+
+    it("reports a forced recovery failure with ok false and leaves selection state unchanged", () => {
+        // Arrange
+        const port = createWorkflowBoardPort(undefined, { failModelRecover: true })
+        const before = port.snapshot().modelSelections
+
+        // Act
+        const result = port.call("model_recover")
+
+        // Assert
+        expect(result).toEqual({
+            ok: false,
+            action: "busy",
+            error: "a Fleet loop operation is already in progress for this project",
+            next_step:
+                "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_model_recover.",
+        })
+        expect(port.snapshot().modelSelections).toEqual(before)
+        expect(port.snapshot().calls).toEqual([{ method: "model_recover" }])
+    })
+
+    it("reports a forced restart failure with ok false and journals the request", () => {
+        // Arrange
+        const port = createWorkflowBoardPort(undefined, { failLoopRestart: true })
+
+        // Act
+        const result = port.call("loop_restart")
+
+        // Assert
+        expect(result).toEqual({
+            ok: false,
+            action: "busy",
+            error: "a Fleet loop operation is already in progress for this project",
+            next_step:
+                "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_loop_restart.",
+        })
+        expect(port.snapshot().calls).toEqual([{ method: "loop_restart" }])
+    })
+
+    it.each([
+        { name: "a non-object models payload", params: { models: "worker" }, message: "models must be an object" },
+        { name: "an array models payload", params: { models: [] }, message: "models must be an object" },
+        { name: "a non-object efforts payload", params: { efforts: [] }, message: "efforts must be an object" },
+        {
+            name: "an unknown model role",
+            params: { models: { ghost: "p/a-model" } },
+            message: "invalid model selection: ghost is not a selectable role",
+        },
+        {
+            name: "a non-string model",
+            params: { models: { worker: 42 } },
+            message: "invalid model selection: worker model must be a provider/model reference",
+        },
+        {
+            name: "an empty model",
+            params: { models: { worker: "" } },
+            message: "invalid model selection: worker model must not be empty or contain whitespace",
+        },
+        {
+            name: "a model with whitespace",
+            params: { models: { worker: "p/a model" } },
+            message: "invalid model selection: worker model must not be empty or contain whitespace",
+        },
+        {
+            name: "a model with an empty variant",
+            params: { models: { worker: "p/a-model#" } },
+            message: "invalid model selection: worker model has an empty variant; use provider/model#variant",
+        },
+        {
+            name: "a malformed model",
+            params: { models: { worker: "invalid" } },
+            message: "invalid model selection: worker model must be a provider/model reference",
+        },
+        {
+            name: "a model outside the catalog",
+            params: { models: { worker: "p/missing-model" } },
+            message: "invalid model selection: worker model p/missing-model is not in the model catalog",
+        },
+        {
+            name: "an unknown effort role",
+            params: { efforts: { ghost: "low" } },
+            message: "invalid model selection: ghost does not support an effort selection",
+        },
+        {
+            name: "an effort for a role without effort levels",
+            params: { efforts: { worker: "low" } },
+            message: "invalid model selection: worker does not support an effort selection",
+        },
+        {
+            name: "a non-string effort",
+            params: { efforts: { primary: 5 } },
+            message: "invalid model selection: primary effort 5 is not one of low, medium, high",
+        },
+        {
+            name: "an unsupported effort level",
+            params: { efforts: { primary: "extreme" } },
+            message: "invalid model selection: primary effort extreme is not one of low, medium, high",
+        },
+        {
+            name: "the empty effort clear value",
+            params: { efforts: { primary: "" } },
+            message: "invalid model selection: primary effort  is not one of low, medium, high",
+        },
+    ])("rejects $name without changing selection state", ({ params, message }) => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+        const before = port.snapshot().modelSelections
+
+        // Act
+        let error: unknown
+        try {
+            port.call("set_model_selections", params)
+        } catch (caught) {
+            error = caught
+        }
+
+        // Assert
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).toBe(message)
+        expect(port.snapshot().modelSelections).toEqual(before)
+    })
+
+    it("does not apply model updates when a later effort update is rejected", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+        const before = port.snapshot().modelSelections
+
+        // Act
+        let error: unknown
+        try {
+            port.call("set_model_selections", { models: { worker: "p/c-model" }, efforts: { worker: "low" } })
+        } catch (caught) {
+            error = caught
+        }
+
+        // Assert
+        expect((error as Error).message).toBe("invalid model selection: worker does not support an effort selection")
+        expect(port.snapshot().modelSelections).toEqual(before)
+    })
+
+    it("collects every validation problem in the engine's order and prefix", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+        const before = port.snapshot().modelSelections
+
+        // Act
+        let error: unknown
+        try {
+            port.call("set_model_selections", {
+                models: { worker: "p/missing-model" },
+                efforts: { primary: "" },
+            })
+        } catch (caught) {
+            error = caught
+        }
+
+        // Assert
+        expect((error as Error).message).toBe(
+            "invalid model selection: worker model p/missing-model is not in the model catalog; primary effort  is not one of low, medium, high",
+        )
+        expect(port.snapshot().modelSelections).toEqual(before)
+    })
+})
+
 describe("deterministic board fetch adapter (collaboration tests)", () => {
     it("routes a call RPC request to the injected board data port", async () => {
         // Arrange
@@ -1647,6 +2039,56 @@ describe("deterministic board fetch adapter (collaboration tests)", () => {
         // Assert
         expect(response.status).toBe(404)
         expect(calls).toEqual([])
+    })
+
+    it("returns the port error reason when a call throws", async () => {
+        // Arrange
+        const { port, calls } = createStubBoardPort()
+        const failing: BoardDataPort = {
+            ...port,
+            call(method, params) {
+                if (method === "set_model_selections") throw new Error("worker: model invalid")
+                return port.call(method, params)
+            },
+        }
+        const fetch = createBoardFetch(failing)
+
+        // Act
+        const response = await fetch("http://tui-host.test/api/rpc/oc-fleet/call", {
+            method: "POST",
+            body: JSON.stringify({ input: { method: "set_model_selections", params: { models: { worker: "x" } } } }),
+        })
+
+        // Assert
+        expect({ status: response.status, body: await response.json() }).toEqual({
+            status: 500,
+            body: { error: { message: "worker: model invalid" }, message: "worker: model invalid" },
+        })
+        expect(calls).toEqual([])
+    })
+
+    it("returns a non-Error port rejection as a string reason", async () => {
+        // Arrange
+        const { port } = createStubBoardPort()
+        const failing: BoardDataPort = {
+            ...port,
+            call() {
+                throw "plain rejection"
+            },
+        }
+        const fetch = createBoardFetch(failing)
+
+        // Act
+        const response = await fetch("http://tui-host.test/api/rpc/oc-fleet/call", {
+            method: "POST",
+            body: JSON.stringify({ input: { method: "list" } }),
+        })
+
+        // Assert
+        expect({ status: response.status, body: await response.json() }).toEqual({
+            status: 500,
+            body: { error: { message: "plain rejection" }, message: "plain rejection" },
+        })
     })
 })
 
@@ -2449,6 +2891,7 @@ describe("Desktop GUI plugin host server", () => {
         }
         const custom = await startPluginHostServer({ boardPort: failing })
         let status: number | undefined
+        let body: unknown
         try {
             // Act
             const response = await fetch(`${custom.url}/api/rpc/oc-fleet/call`, {
@@ -2456,12 +2899,44 @@ describe("Desktop GUI plugin host server", () => {
                 body: JSON.stringify({ input: { method: "list" } }),
             })
             status = response.status
+            body = await response.json()
         } finally {
             await custom.close()
         }
 
         // Assert
-        expect(status).toBe(500)
+        expect({ status, body }).toEqual({ status: 500, body: { error: { message: "boom" }, message: "boom" } })
+    })
+
+    it("returns an internal error when the board port throws a non-Error value", async () => {
+        // Arrange
+        const base = createBoardDataPort()
+        const failing: BoardDataPort = {
+            ...base,
+            call() {
+                throw "plain boom"
+            },
+        }
+        const custom = await startPluginHostServer({ boardPort: failing })
+        let status: number | undefined
+        let body: unknown
+        try {
+            // Act
+            const response = await fetch(`${custom.url}/api/rpc/oc-fleet/call`, {
+                method: "POST",
+                body: JSON.stringify({ input: { method: "list" } }),
+            })
+            status = response.status
+            body = await response.json()
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect({ status, body }).toEqual({
+            status: 500,
+            body: { error: { message: "plain boom" }, message: "plain boom" },
+        })
     })
 
     it("starts a custom server and serves missing plugin files as not found", async () => {

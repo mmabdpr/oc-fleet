@@ -1,4 +1,7 @@
-/* global module */
+/* eslint-disable @typescript-eslint/no-require-imports -- Psychoscript modules are zero-build CommonJS */
+/* global module, require */
+
+const { runPsychoscriptSettings } = require("./settings.generated")
 
 // Engine "no board here" answers, matched exactly so an unrelated failure
 // (for example a missing backup file) is never hidden behind the empty state.
@@ -702,19 +705,24 @@ function createBoardController(ports) {
             ...board,
             rules: { ...board.rules, open: false },
             glossary: { ...board.glossary, open: false },
-            detail: { id, history, task: null, loading: true, error: "" },
         }
         publish()
-        if (!wasOpen) ports.taskDialog.open({ sessionId: board.sessionId, directory })
         try {
             const response = await ports.bridge.query.call(root, "show", { id, reviews: true })
             if (seq !== detailSeq) return snapshot()
-            board = { ...board, detail: { ...board.detail, task: response.result || null, loading: false } }
+            board = {
+                ...board,
+                detail: { id, history, task: response.result || null, loading: false, error: "" },
+            }
         } catch (error) {
             if (seq !== detailSeq) return snapshot()
-            board = { ...board, detail: { ...board.detail, error: message(error), loading: false } }
+            board = {
+                ...board,
+                detail: { id, history, task: null, loading: false, error: message(error) },
+            }
         }
         publish()
+        if (!wasOpen) ports.taskDialog.open({ sessionId: board.sessionId, directory })
         return snapshot()
     }
 
@@ -1619,6 +1627,7 @@ function createBoardController(ports) {
                 { value: "rules", label: "Project rules" },
                 { value: "maintenance", label: "Maintenance" },
                 { value: "sync", label: "Board sync" },
+                { value: "settings", label: "Settings" },
                 { value: "open_glossary", label: "Open glossary" },
             ],
         })
@@ -1634,7 +1643,20 @@ function createBoardController(ports) {
         }
         if (choice === "rules") return rulesMenu()
         if (choice === "maintenance") return maintenanceMenu()
+        if (choice === "settings") return settingsMenu()
         return syncMenu()
+    }
+
+    async function settingsMenu() {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        await runPsychoscriptSettings({
+            root,
+            bridge: ports.bridge,
+            dialogs: ports.dialogs,
+            notify: ports.notify,
+        })
+        return snapshot()
     }
 
     function openLoop() {

@@ -65,3 +65,70 @@ reports `needs_recovery`, run `fleet_model_recover` to apply the change.
 | `config_write_failed` | The atomic replace failed; the original is kept. |
 | `invalid_config` | The existing config could not be parsed. |
 | `model_selection_unavailable` | The engine has no write wiring. |
+
+## Settings view
+
+The board offers a Settings view in the side, popup, and narrow-popup layouts
+on both the GUI and the terminal board.
+
+- Terminal: run `/fleet settings` (alias `/fleet models`) or the palette command
+  "Fleet: Settings".
+- GUI: open the fleet command menu and choose "Settings".
+
+The view lists every role with its effective model and effort. Choose
+a role, then pick a model from the dropdown (the models already configured, plus
+"Other model…" to type one) and, for roles that support it, an effort level.
+Global-override conflicts are shown with their full explanation and source file
+in the menu title; a conflicted role carries the compact `· override` marker,
+and an override file that cannot be read is shown as
+`Could not read <file>: <error>` for that file instead of an override line.
+The server scans host override files once for each successful Settings read or
+save reply. When the host routing config cannot be resolved, unreadable override
+files are still reported as roleless diagnostics without marking any role row;
+duplicate host pins appear once globally and once on their matching role row.
+When recovery is needed the menu offers `Model differs` with the full recovery
+hint kept in the confirmation prompt. The view reports when the live Fleet loop
+needs recovery and offers a confirmation to run model recovery or a Fleet loop
+restart. Recovery is needed when the engine reports a live-loop model mismatch
+or when the host detects applied routing drift (`routing_matches: false`), even
+when the live loop model still matches `fleet-loop`. In the combined case the
+confirmation keeps the engine's mismatch hint and appends the host next step
+(`Run fleet_model_recover to reapply every configured agent model from
+.fleet/config.json.`). An absent routing fingerprint leaves the engine result
+unchanged.
+
+The effort menu lists only the accepted effort levels; it has no "Default"
+entry. A role with no effort pin has nothing preselected, and its label reads
+`effort default` with the effective value resolved by the engine. Pins cannot
+be cleared from the Settings view yet: choose a different model or effort, or
+edit `.fleet/config.json` to remove a pin.
+
+Saving goes through the `set_model_selections` RPC method, which reaches the
+validated engine operation; the view never writes the config file. The server
+forwards the save once with the host-derived live loop model, replacing any
+caller `loop_model`, and resamples routing after a successful save against the
+committed config so drift created by the save is reported. A rejected selection
+is propagated unchanged and shows the engine reason in the reloaded menu (for
+example `invalid model selection: ...`), leaves the configuration unchanged,
+and keeps the current effective values visible. Saving never runs recovery or a
+loop restart; those remain separate confirmed actions. The read side is the
+`model_selections` RPC method, which derives the live loop model on the server
+(replacing or omitting any caller `loop_model`) and preserves engine effective
+values and conflicts, so `needs_recovery` and `recovery_hint` are accurate.
+
+Recovery and restart run only after the confirmation prompt is accepted;
+cancelling makes no engine call. Success is reported only when the engine reply
+has `ok: true`. Otherwise the view shows an error toast or message built from
+the reply's `error` (or `action` when no error is present) and `next_step`. A
+successful recovery with action `noop` is informational and shows the engine
+`next_step` or "No loop recovery needed.", never "Loop recovered"; action
+`no-live-session` shows its `next_step` or "No live Fleet loop." A successful
+restart uses the shared loop restart wording, for example "Loop restarted. New
+session ...".
+
+The Desktop GUI Settings menu uses the shared TypeScript Settings workflow:
+`plugin/src/psychoscript-settings.ts` binds the Desktop dialog, toast, and
+query/command bridge ports, and `plugin/gui/settings.generated.js` is its
+checked-in self-contained CommonJS copy. The terminal board reaches the same
+flow through its `/fleet settings` command. Both surfaces send the same
+selection shape to the same validated engine operation.

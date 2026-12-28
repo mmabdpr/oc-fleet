@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { createMemo, createSignal, getOwner, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, getOwner, onCleanup, onMount, Show } from "solid-js"
 import { createStore, produce, unwrap, type Store } from "solid-js/store"
 import { CliRenderEvents, createCliRenderer, type CliRenderer, type CliRendererFrameEvent } from "@opentui/core"
 import { render } from "@opentui/solid"
@@ -7,6 +7,7 @@ import { OpenCode } from "@opencode/client"
 import type { Context, Route, Storage } from "@opencode/plugin/tui/context"
 import { renameSync, writeFileSync } from "node:fs"
 import plugin from "../../../src/tui.tsx"
+import { resolveTuiTheme } from "../../../src/tui-format.ts"
 import {
     createBoardDataPort,
     createBoardFetch,
@@ -50,6 +51,37 @@ import {
 function isHostRegisteredSlot(value: unknown): value is HostRegisteredSlot {
     if (typeof value !== "object" || value === null) return false
     return "placement" in value && "render" in value
+}
+
+type ToastSnapshot = {
+    readonly currentToast?: {
+        readonly title?: string
+        readonly message: string
+        readonly variant?: string
+    } | null
+}
+
+function HarnessToast(props: { cols: number }) {
+    const toast = useToast() as HostToast & ToastSnapshot
+    const themes = useThemes()
+    return (
+        <Show when={toast.currentToast}>
+            {(current) => (
+                <box
+                    position="absolute"
+                    left={1}
+                    bottom={1}
+                    width={props.cols - 2}
+                    zIndex={10}
+                    backgroundColor={resolveTuiTheme(themes.current).background}
+                >
+                    <text wrapMode="word">
+                        {`${current().title ? `${current().title}: ` : ""}${current().message}`}
+                    </text>
+                </box>
+            )}
+        </Show>
+    )
 }
 
 function createMemoryStorage(): Storage {
@@ -137,6 +169,8 @@ function HarnessApp(props: {
     rows: number
     initialSessionID: string
     fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    command?: string
+    view?: string
 }) {
     const dialog = useDialog()
     const toast = useToast()
@@ -290,6 +324,13 @@ function HarnessApp(props: {
             clearInterval(timer)
         })
     }
+    onMount(() => {
+        const timer = setTimeout(() => {
+            if (props.view === "popup") keymap.dispatch("oc-fleet.view")
+            if (props.command) keymap.dispatch("oc-fleet.open", props.command)
+        }, 0)
+        owned.push(async () => clearTimeout(timer))
+    })
     const pluginValue: HostPluginContextValue = { slots: { register: registerSlot, resolved } }
     return (
         <PluginSlotProvider value={pluginValue}>
@@ -308,6 +349,7 @@ function HarnessApp(props: {
                 <box position="absolute" top={0} right={1}>
                     <text>{`[ host panel: ${panels.current() ? panels.presentation() : "closed"} ]`}</text>
                 </box>
+                <HarnessToast cols={props.cols} />
             </box>
         </PluginSlotProvider>
     )
@@ -356,7 +398,13 @@ async function main() {
     }
     // Interaction and visual suites keep the read-only deterministic port;
     // workflow scenarios opt into the mutable isolated port through a snapshot path.
-    const workflowPort = statePath ? createWorkflowBoardPort(persistSnapshot) : undefined
+    const fail = process.env.TUI_HOST_FAIL
+    const failureOptions = {
+        failModelRecover: fail === "model_recover",
+        failLoopRestart: fail === "loop_restart",
+        unreadableOverride: fail === "unreadable_config",
+    }
+    const workflowPort = statePath ? createWorkflowBoardPort(persistSnapshot, failureOptions) : undefined
     if (workflowPort) persistSnapshot(workflowPort.snapshot())
     const fixtureState = process.env.TUI_HOST_STATE ?? "populated"
     const scenario = process.env.TUI_HOST_SCENARIO
@@ -370,6 +418,7 @@ async function main() {
                     ? fixtureState
                     : "populated",
             loop: loopOverride,
+            ...failureOptions,
         })
     const fetchImpl =
         fixtureState === "loading"
@@ -398,6 +447,8 @@ async function main() {
                                             rows={rows}
                                             initialSessionID={initialSessionID}
                                             fetchImpl={fetchImpl}
+                                            command={process.env.TUI_HOST_COMMAND}
+                                            view={process.env.TUI_HOST_VIEW}
                                         />
                                     </PanelProvider>
                                 </DialogProvider>

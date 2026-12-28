@@ -288,49 +288,119 @@ test("taskCommandsForTask and chooseTaskAction expose only available actions", a
     assert.equal(scripted.selectRecords[0].current, "show")
 })
 
-test("chooseFleetCommand routes every group and guards missing task and group", async () => {
+test("chooseFleetCommand ignores an invalid surface without prompting", async () => {
+    // Arrange
     const invalid = fakeApi()
-    await chooseFleetCommand(invalid.api, undefined, "invalid" as FleetSurface)
-    assert.equal(invalid.selectRecords.length, 0)
 
+    // Act
+    await chooseFleetCommand(invalid.api, undefined, "invalid" as FleetSurface)
+
+    // Assert
+    assert.equal(invalid.selectRecords.length, 0)
+})
+
+test("chooseFleetCommand offers the Settings group and returns when the group is cancelled", async () => {
+    // Arrange
     const noGroup = fakeApi({ selects: [undefined] })
+
+    // Act
     await chooseFleetCommand(noGroup.api, task(), "tui")
+
+    // Assert
     assert.equal(noGroup.selectRecords[0].title, "Fleet action group")
     assert.equal(noGroup.selectRecords[0].current, "task")
-    assert.equal(noGroup.selectRecords[0].values.length, 4)
+    assert.equal(noGroup.selectRecords[0].values.length, 5)
+    assert.ok(noGroup.selectRecords[0].values.includes("settings"))
+})
 
+test("chooseFleetCommand routes the rules group to the rules menu", async () => {
+    // Arrange
     const rules = fakeApi({ selects: ["rules", undefined] })
+
+    // Act
     await chooseFleetCommand(rules.api, undefined, "tui")
-    assert.equal(rules.selectRecords[1].title, "Project rules")
+
+    // Assert
     assert.equal(rules.selectRecords[0].current, "rules")
+    assert.equal(rules.selectRecords[1].title, "Project rules")
+})
 
+test("chooseFleetCommand routes the maintenance group to the maintenance menu", async () => {
+    // Arrange
     const maintenance = fakeApi({ selects: ["maintenance", undefined] })
-    await chooseFleetCommand(maintenance.api, undefined, "gui")
-    assert.equal(maintenance.selectRecords[1].title, "Maintenance")
 
+    // Act
+    await chooseFleetCommand(maintenance.api, undefined, "gui")
+
+    // Assert
+    assert.equal(maintenance.selectRecords[1].title, "Maintenance")
+})
+
+test("chooseFleetCommand routes the sync group to the board sync menu", async () => {
+    // Arrange
     const sync = fakeApi({
         selects: ["sync", undefined],
         call: (method) => (method === "sync_status" ? syncStatus() : undefined),
     })
+
+    // Act
     await chooseFleetCommand(sync.api, undefined, "tui")
+
+    // Assert
     assert.equal(sync.selectRecords[1].title, "Board sync")
+})
 
+test("chooseFleetCommand alerts when the task group is chosen without a task", async () => {
+    // Arrange
     const missingTask = fakeApi({ selects: ["task"] })
-    await chooseFleetCommand(missingTask.api, undefined, "tui")
-    assert.deepEqual(missingTask.alerts, [{ title: "Fleet actions", message: "Select a task first." }])
 
+    // Act
+    await chooseFleetCommand(missingTask.api, undefined, "tui")
+
+    // Assert
+    assert.deepEqual(missingTask.alerts, [{ title: "Fleet actions", message: "Select a task first." }])
+})
+
+test("chooseFleetCommand runs the chosen task action and refreshes the board", async () => {
+    // Arrange
     const taskAction = fakeApi({ selects: ["task", "dep"], prompts: ["T-0002"] })
-    let refreshed = 0
     const current = task()
+    let refreshed = 0
+
+    // Act
     await chooseFleetCommand(taskAction.api, current, "tui", () => {
         refreshed++
     })
+
+    // Assert
     assert.equal(taskAction.selectRecords[1].title, "T-0010 · Coverage target")
     assert.equal(refreshed, 1)
+})
 
+test("chooseFleetCommand makes no calls when the task action is cancelled", async () => {
+    // Arrange
     const cancelledAction = fakeApi({ selects: ["task", undefined] })
-    await chooseFleetCommand(cancelledAction.api, current, "tui")
+
+    // Act
+    await chooseFleetCommand(cancelledAction.api, task(), "tui")
+
+    // Assert
     assert.equal(cancelledAction.calls.length, 0)
+})
+
+test("chooseFleetCommand routes the settings group to Fleet settings", async () => {
+    // Arrange
+    const settings = fakeApi({
+        selects: ["settings", undefined],
+        call: (method) => (method === "model_selections" ? { roles: [] } : undefined),
+    })
+
+    // Act
+    await chooseFleetCommand(settings.api, undefined, "gui")
+
+    // Assert
+    assert.equal(settings.selectRecords[1].title, "Fleet settings")
+    assert.deepEqual(settings.calls, [{ method: "model_selections", params: undefined }])
 })
 
 test("runTaskAction forwards prompt and select values for editing commands", async () => {

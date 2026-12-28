@@ -35,6 +35,9 @@ function fakeActions(calls: string[]): FleetActions {
         maintenance: async () => {
             calls.push("maintenance")
         },
+        settings: async () => {
+            calls.push("settings")
+        },
         sync: async () => {
             calls.push("sync")
         },
@@ -117,6 +120,7 @@ test("global commands keep the fleet palette ids, groups, and bindings", () => {
             "oc-fleet.restartLoop",
             "oc-fleet.rules",
             "oc-fleet.maintenance",
+            "oc-fleet.settings",
             "oc-fleet.sync",
             "oc-fleet.remember",
             "oc-fleet.task",

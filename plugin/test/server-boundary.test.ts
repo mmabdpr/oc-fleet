@@ -12,14 +12,30 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
 import { FleetRpc } from "../src/rpc.ts"
-import { DEPRECATED_TOOL_ALIASES, PERMANENT_TOOL_ALIASES } from "../src/server.ts"
+import {
+    DEPRECATED_TOOL_ALIASES,
+    FLEET_CALL_HANDLER_MAPS_DISJOINT,
+    PERMANENT_TOOL_ALIASES,
+    commandRpcHandlers,
+    createFleetCallRouter,
+    fleetCallHandlerMaps,
+    queryRpcHandlers,
+    rpcHandlers,
+    type FleetCallCommandHandlers,
+    type FleetCallHandler,
+    type FleetCallHandlerMaps,
+    type FleetCallQueryHandlers,
+    type FleetServerRpcHandler,
+    type FleetServerRpcHandlers,
+} from "../src/server.ts"
 import { ROOT, flush, harness } from "./support/server-boundary.ts"
 
 type Harness = Awaited<ReturnType<typeof harness>>
 
 // The RPC surface separates the dedicated read-only methods from the command
-// methods. `call` is the generic bridge onto the engine dispatcher, which owns
-// the query/command split for board methods.
+// methods. `call` is the neutral bridge: Settings methods route through
+// disjoint server-owned query and command maps, and every other engine method
+// stays on the separate opaque compatibility lane.
 const RPC_KINDS = {
     ping: "query",
     loop: "query",
@@ -43,6 +59,7 @@ const QUERY_TOOLS = [
     "fleet_board",
     "fleet_status",
     "fleet_models",
+    "fleet_model_selections",
     "fleet_context",
     "fleet_list",
     "fleet_show",
@@ -74,6 +91,7 @@ const COMMAND_TOOLS = [
     "fleet_pause",
     "fleet_resume",
     "fleet_model_recover",
+    "fleet_set_model_selections",
     "fleet_loop_restart",
     "fleet_tick",
     "fleet_add",
@@ -259,6 +277,8 @@ const PLUGIN_PATH_TOOLS = new Set([
     "fleet_pause",
     "fleet_resume",
     "fleet_models",
+    "fleet_model_selections",
+    "fleet_set_model_selections",
     "fleet_model_recover",
     "fleet_loop_restart",
 ])
@@ -330,6 +350,9 @@ function installEngine(h: Harness, board: EngineBoard): void {
         }
         return { content: JSON.stringify(board.dispatch(name.slice("fleet_".length), input)) }
     })
+    for (const method of ["model_selections", "set_model_selections"]) {
+        h.setEngine(method, () => ({ roles: [], conflicts: [], effort_levels: [], needs_recovery: false }))
+    }
     h.setEngine("ping", () => {
         board.reads.push("ping")
         return { ok: true, root: ROOT, initialized: true, version: ENGINE_VERSION, protocol: ENGINE_PROTOCOL }
@@ -444,6 +467,212 @@ test("the RPC surface classifies every method as a query, command, or bridge", (
     assert.deepEqual(commands, command)
 })
 
+test("call handler maps classify each Settings method on only its own side", () => {
+    // Arrange
+    const maps = fleetCallHandlerMaps({
+        model_selections: async () => undefined,
+        set_model_selections: async () => undefined,
+        model_recover: async () => undefined,
+        loop_restart: async () => undefined,
+    })
+
+    // Act
+    const classification = {
+        disjoint: FLEET_CALL_HANDLER_MAPS_DISJOINT,
+        query: Object.keys(maps.query),
+        command: Object.keys(maps.command).sort(),
+    }
+
+    // Assert
+    assert.deepEqual(classification, {
+        disjoint: true,
+        query: ["model_selections"],
+        command: ["loop_restart", "model_recover", "set_model_selections"],
+    })
+})
+
+function recordingRoute(reached: string[]): ReturnType<typeof createFleetCallRouter> {
+    const record =
+        (method: string): FleetCallHandler =>
+        async (projectRoot, params) => {
+            reached.push(`${method}:${projectRoot}:${JSON.stringify(params)}`)
+            return method
+        }
+    return createFleetCallRouter(
+        fleetCallHandlerMaps({
+            model_selections: record("model_selections"),
+            set_model_selections: record("set_model_selections"),
+            model_recover: record("model_recover"),
+            loop_restart: record("loop_restart"),
+        }),
+    )
+}
+
+test("call query map routes model_selections to the query handler once", async () => {
+    // Arrange
+    const reached: string[] = []
+    const route = recordingRoute(reached)
+
+    // Act
+    const read = await route("model_selections", ROOT, { loop_model: "caller/spoof" })
+
+    // Assert
+    assert.equal(read, "model_selections")
+    assert.deepEqual(reached, [`model_selections:${ROOT}:{"loop_model":"caller/spoof"}`])
+})
+
+test("call command map routes set_model_selections to the command handler once", async () => {
+    // Arrange
+    const reached: string[] = []
+    const route = recordingRoute(reached)
+
+    // Act
+    const write = await route("set_model_selections", ROOT, { models: { worker: "p/m" } })
+
+    // Assert
+    assert.equal(write, "set_model_selections")
+    assert.deepEqual(reached, [`set_model_selections:${ROOT}:{"models":{"worker":"p/m"}}`])
+})
+
+test("call command map routes model_recover to the command handler once", async () => {
+    // Arrange
+    const reached: string[] = []
+    const route = recordingRoute(reached)
+
+    // Act
+    const recovered = await route("model_recover", ROOT, { parent: "ses_parent" })
+
+    // Assert
+    assert.equal(recovered, "model_recover")
+    assert.deepEqual(reached, [`model_recover:${ROOT}:{"parent":"ses_parent"}`])
+})
+
+test("call command map routes loop_restart to the command handler once", async () => {
+    // Arrange
+    const reached: string[] = []
+    const route = recordingRoute(reached)
+
+    // Act
+    const restarted = await route("loop_restart", ROOT, { expected_session: "ses_loop" })
+
+    // Assert
+    assert.equal(restarted, "loop_restart")
+    assert.deepEqual(reached, [`loop_restart:${ROOT}:{"expected_session":"ses_loop"}`])
+})
+
+test("call router leaves an unrouted engine method to the compatibility passthrough lane", () => {
+    // Arrange
+    const reached: string[] = []
+    const route = recordingRoute(reached)
+
+    // Act
+    const passthrough = route("board", ROOT, {})
+
+    // Assert
+    assert.equal(passthrough, undefined)
+    assert.deepEqual(reached, [])
+})
+
+test("call handler map types reject overlapping or swapped Settings methods", () => {
+    // Arrange
+    type IsNever<T> = [T] extends [never] ? true : false
+    type IsAssignable<From, To> = [From] extends [To] ? true : false
+    type OverlappingMaps = FleetCallHandlerMaps<
+        { model_selections: FleetCallHandler },
+        { model_selections: FleetCallHandler }
+    >
+    type QueryKeys = keyof FleetCallQueryHandlers
+    type CommandKeys = keyof FleetCallCommandHandlers
+
+    // Act
+    const overlapRejected: IsNever<OverlappingMaps> = true
+    const mapsDisjoint: IsNever<Extract<QueryKeys, CommandKeys>> = true
+    const writeExcludedFromQuery: IsNever<Extract<"set_model_selections", QueryKeys>> = true
+    const readExcludedFromCommand: IsNever<Extract<"model_selections", CommandKeys>> = true
+    const writeNotAQueryMap: IsAssignable<{ set_model_selections: FleetCallHandler }, FleetCallQueryHandlers> = false
+    const readNotACommandMap: IsAssignable<{ model_selections: FleetCallHandler }, FleetCallCommandHandlers> = false
+
+    // Assert
+    assert.deepEqual(
+        {
+            overlapRejected,
+            mapsDisjoint,
+            writeExcludedFromQuery,
+            readExcludedFromCommand,
+            writeNotAQueryMap,
+            readNotACommandMap,
+        },
+        {
+            overlapRejected: true,
+            mapsDisjoint: true,
+            writeExcludedFromQuery: true,
+            readExcludedFromCommand: true,
+            writeNotAQueryMap: false,
+            readNotACommandMap: false,
+        },
+    )
+})
+
+function rpcHandlerSet(overrides: Partial<FleetServerRpcHandlers> = {}): FleetServerRpcHandlers {
+    const handler: FleetServerRpcHandler = async () => undefined
+    return {
+        ping: handler,
+        ensure: handler,
+        call: handler,
+        gui_log: handler,
+        tui_log: handler,
+        tick: handler,
+        pause: handler,
+        resume: handler,
+        loop: handler,
+        restart_loop: handler,
+        ...overrides,
+    }
+}
+
+test("query and command RPC builders exclude the neutral call bridge", () => {
+    // Arrange
+    const handlers = rpcHandlerSet()
+    type CommandBuilderAcceptsCall = "call" extends keyof Parameters<typeof commandRpcHandlers>[0] ? true : false
+    type QueryBuilderAcceptsCall = "call" extends keyof Parameters<typeof queryRpcHandlers>[0] ? true : false
+
+    // Act
+    const commands = commandRpcHandlers(handlers)
+    const queries = queryRpcHandlers(handlers)
+    const commandAcceptsCall: CommandBuilderAcceptsCall = false
+    const queryAcceptsCall: QueryBuilderAcceptsCall = false
+
+    // Assert
+    assert.equal(commandAcceptsCall, false)
+    assert.equal(queryAcceptsCall, false)
+    assert.deepEqual(Object.keys(commands).sort(), [
+        "ensure",
+        "gui_log",
+        "pause",
+        "restart_loop",
+        "resume",
+        "tick",
+        "tui_log",
+    ])
+    assert.deepEqual(Object.keys(queries).sort(), ["loop", "ping"])
+})
+
+test("rpcHandlers wires the neutral call bridge directly without command ownership", () => {
+    // Arrange
+    const call: FleetServerRpcHandler = async () => "call"
+    const handlers = rpcHandlerSet({ call })
+    type CommandResultAcceptsCall = "call" extends keyof ReturnType<typeof commandRpcHandlers> ? true : false
+
+    // Act
+    const registered = rpcHandlers(handlers)
+    const commandAcceptsCall: CommandResultAcceptsCall = false
+
+    // Assert
+    assert.equal(commandAcceptsCall, false)
+    assert.equal(registered.call, call)
+    assert.deepEqual(Object.keys(registered).sort(), Object.keys(handlers).sort())
+})
+
 test("every registered fleet tool is classified as a query or a command", async () => {
     // Arrange
     const h = await harness()
@@ -532,7 +761,18 @@ for (const name of QUERY_TOOLS) {
             assertNoBoardMutation(board)
             assertNoSessionCommands(h)
             assertNoStorageWrites(h)
-            if (name === "fleet_models") {
+            if (name === "fleet_model_selections") {
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["model_selections"],
+                )
+                assert.deepEqual(JSON.parse(result.content), {
+                    roles: [],
+                    conflicts: [],
+                    effort_levels: [],
+                    needs_recovery: false,
+                })
+            } else if (name === "fleet_models") {
                 const status = JSON.parse(result.content) as Record<string, unknown>
                 assert.deepEqual(h.engineCalls, [])
                 assert.equal(status.state, "unknown")
@@ -664,6 +904,12 @@ for (const name of COMMAND_TOOLS) {
                     owners: [],
                     dead_owner_requeued: [],
                 })
+            } else if (name === "fleet_set_model_selections") {
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["set_model_selections"],
+                )
+                assert.deepEqual(board.mutations, [])
             } else if (name === "fleet_loop_restart") {
                 const restart = JSON.parse(result.content) as Record<string, unknown>
                 assert.equal(restart.action, "no_session")

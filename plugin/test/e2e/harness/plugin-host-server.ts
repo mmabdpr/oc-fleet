@@ -298,9 +298,10 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
     const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
         try {
             await route(req, res)
-        } catch {
-            res.writeHead(500, { "content-type": "text/plain" })
-            res.end("internal error")
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            res.writeHead(500, { "content-type": "application/json" })
+            res.end(JSON.stringify({ error: { message }, message }))
         }
     }
     const server = createServer((req, res) => {

@@ -51,6 +51,7 @@ import {
     type LoopCandidateSnapshot,
     type LoopRestartPlan,
     type LoopRestartResult,
+    type LoopModelStatus,
     loopSessionKey,
     migrateLoopSession,
     parseAppliedModel,
@@ -389,7 +390,65 @@ function createConsoleOutput(target: FleetServerDeps["console"]): FleetServerDep
     }
 }
 
-function queryRpcHandlers(
+export type FleetCallHandler = (projectRoot: string, params: JsonObject) => Promise<unknown>
+
+export type FleetCallQueryHandlers = {
+    model_selections: FleetCallHandler
+}
+
+export type FleetCallCommandHandlers = {
+    set_model_selections: FleetCallHandler
+    model_recover: FleetCallHandler
+    loop_restart: FleetCallHandler
+}
+
+type FleetCallMapOverlap = Extract<keyof FleetCallQueryHandlers, keyof FleetCallCommandHandlers>
+
+export const FLEET_CALL_HANDLER_MAPS_DISJOINT: FleetCallMapOverlap extends never ? true : never = true
+
+export type FleetCallHandlerMaps<
+    Query extends Record<string, FleetCallHandler> = FleetCallQueryHandlers,
+    Command extends Record<string, FleetCallHandler> = FleetCallCommandHandlers,
+> = { query: Query; command: Command } & (Extract<keyof Query, keyof Command> extends never ? unknown : never)
+
+export function fleetCallHandlerMaps(handlers: {
+    model_selections: FleetCallHandler
+    set_model_selections: FleetCallHandler
+    model_recover: FleetCallHandler
+    loop_restart: FleetCallHandler
+}): FleetCallHandlerMaps {
+    return {
+        query: {
+            model_selections: handlers.model_selections,
+        },
+        command: {
+            set_model_selections: handlers.set_model_selections,
+            model_recover: handlers.model_recover,
+            loop_restart: handlers.loop_restart,
+        },
+    }
+}
+
+export function createFleetCallRouter<
+    Query extends Record<string, FleetCallHandler>,
+    Command extends Record<string, FleetCallHandler>,
+>(
+    maps: FleetCallHandlerMaps<Query, Command>,
+): (method: string, projectRoot: string, params: JsonObject) => Promise<unknown> | undefined {
+    const owns = (map: Record<string, FleetCallHandler>, method: string): boolean =>
+        Object.prototype.hasOwnProperty.call(map, method)
+    return (method, projectRoot, params) => {
+        if (owns(maps.query, method)) {
+            return maps.query[method](projectRoot, params)
+        }
+        if (owns(maps.command, method)) {
+            return maps.command[method](projectRoot, params)
+        }
+        return undefined
+    }
+}
+
+export function queryRpcHandlers(
     handlers: Pick<FleetServerRpcHandlers, "ping" | "loop">,
 ): Pick<FleetServerRpcHandlers, "ping" | "loop"> {
     return {
@@ -398,18 +457,14 @@ function queryRpcHandlers(
     }
 }
 
-function commandRpcHandlers(
+export function commandRpcHandlers(
     handlers: Pick<
         FleetServerRpcHandlers,
-        "ensure" | "call" | "gui_log" | "tui_log" | "tick" | "pause" | "resume" | "restart_loop"
+        "ensure" | "gui_log" | "tui_log" | "tick" | "pause" | "resume" | "restart_loop"
     >,
-): Pick<
-    FleetServerRpcHandlers,
-    "ensure" | "call" | "gui_log" | "tui_log" | "tick" | "pause" | "resume" | "restart_loop"
-> {
+): Pick<FleetServerRpcHandlers, "ensure" | "gui_log" | "tui_log" | "tick" | "pause" | "resume" | "restart_loop"> {
     return {
         ensure: handlers.ensure,
-        call: handlers.call,
         gui_log: handlers.gui_log,
         tui_log: handlers.tui_log,
         tick: handlers.tick,
@@ -419,13 +474,16 @@ function commandRpcHandlers(
     }
 }
 
-function rpcHandlers(handlers: FleetServerRpcHandlers): FleetServerRpcHandlers {
+export function rpcHandlers(handlers: FleetServerRpcHandlers): FleetServerRpcHandlers {
     const queries = queryRpcHandlers(handlers)
     const commands = commandRpcHandlers(handlers)
     return {
         ping: queries.ping,
         ensure: commands.ensure,
-        call: commands.call,
+        // The call bridge is a neutral router over the inner query and
+        // command maps plus the opaque engine compatibility lane; it is wired
+        // directly, never owned by the command builder.
+        call: handlers.call,
         gui_log: commands.gui_log,
         tui_log: commands.tui_log,
         tick: commands.tick,
@@ -1645,6 +1703,128 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
               }
     }
 
+    const formatLoopModel = (model: { providerID: string; id: string; variant?: string }): string =>
+        `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`
+
+    // Query: per-role model and effort read model. The live loop model is
+    // always taken from the host session here, never from a caller, so
+    // needs_recovery cannot read false because of a stale client value.
+    const selectionContextFor = async (
+        projectRoot: string,
+        params: JsonObject,
+    ): Promise<{ params: JsonObject; status: LoopModelStatus }> => {
+        const status = await loopModelStatusFor(projectRoot)
+        const forwarded: JsonObject = { ...params }
+        delete forwarded.loop_model
+        return {
+            status,
+            params: status.current_model
+                ? { ...forwarded, loop_model: formatLoopModel(status.current_model) }
+                : forwarded,
+        }
+    }
+
+    // Settings diagnostics sample the host override scan once per successful
+    // engine reply. When local routing cannot be resolved only unreadable files
+    // are knowable, and they stay roleless so they never mark a role row.
+    const selectionHostConflicts = (projectRoot: string): Array<Record<string, unknown>> => {
+        const scan = deps.overrides(projectRoot)
+        const unreadable = scan.unreadable.map((file) => ({ source_path: file.sourcePath, error: file.error }))
+        let routing: AgentModelRouting
+        try {
+            routing = resolveRouting(projectRoot)
+        } catch {
+            return unreadable
+        }
+        return detectOverrides(routing, scan).conflicts.map((conflict) => ({ ...conflict }))
+    }
+
+    const withSelectionConflicts = (projectRoot: string, view: JsonObject): JsonObject => {
+        const hostConflicts = selectionHostConflicts(projectRoot)
+        const engineConflicts = Array.isArray(view.conflicts) ? (view.conflicts as Array<Record<string, unknown>>) : []
+        const conflictKey = (entry: Record<string, unknown>, enclosingRole?: unknown): string =>
+            JSON.stringify([entry.role ?? enclosingRole ?? null, entry.source_path, entry.model, entry.error])
+        const merged: Array<Record<string, unknown>> = []
+        const seen = new Set<string>()
+        for (const entry of [...engineConflicts, ...hostConflicts]) {
+            const key = conflictKey(entry)
+            if (seen.has(key)) continue
+            seen.add(key)
+            merged.push(entry)
+        }
+        const roles = (view.roles as Array<Record<string, unknown>>).map((row) => {
+            const role = row.role as string
+            const existing = Array.isArray(row.conflicts) ? (row.conflicts as Array<Record<string, unknown>>) : []
+            const known = new Set(existing.map((current) => conflictKey(current, role)))
+            const additions: Array<Record<string, unknown>> = []
+            for (const entry of hostConflicts) {
+                if (typeof entry.role !== "string" || entry.role !== role) continue
+                const key = conflictKey(entry, role)
+                if (known.has(key)) continue
+                known.add(key)
+                additions.push(entry)
+            }
+            return additions.length === 0 ? row : { ...row, conflicts: [...existing, ...additions] }
+        })
+        return { ...view, conflicts: merged, roles }
+    }
+
+    // Applied routing drift is host state the engine cannot see. Only an
+    // explicit routing_matches:false adds the host recovery flag and next
+    // step; an absent fingerprint or a clean routing fingerprint leaves the
+    // engine's own model-mismatch result untouched.
+    const withHostRoutingRecovery = (view: JsonObject, status: LoopModelStatus): JsonObject => {
+        if (status.routing_matches !== false) {
+            return view
+        }
+        const hint =
+            typeof view.recovery_hint === "string" && view.recovery_hint.length > 0
+                ? `${view.recovery_hint} ${status.next_step}`
+                : status.next_step
+        return { ...view, needs_recovery: true, recovery_hint: hint }
+    }
+
+    const modelSelectionsFor = async (projectRoot: string, params: JsonObject): Promise<JsonObject> => {
+        const context = await selectionContextFor(projectRoot, params)
+        const view = await enginePort(projectRoot).call<JsonObject>("model_selections", context.params, projectRoot)
+        return withHostRoutingRecovery(withSelectionConflicts(projectRoot, view), context.status)
+    }
+
+    // Command: forwards the selection to the engine, which validates and is
+    // the only writer of the fleet config. Routing is resampled only after a
+    // successful save, against the committed config, so save-created drift is
+    // reported without this path ever recovering or restarting the loop.
+    const setModelSelectionsFor = async (projectRoot: string, params: JsonObject): Promise<JsonObject> => {
+        const context = await selectionContextFor(projectRoot, params)
+        const view = await enginePort(projectRoot).call<JsonObject>("set_model_selections", context.params, projectRoot)
+        const saved = withSelectionConflicts(projectRoot, view)
+        return withHostRoutingRecovery(saved, await loopModelStatusFor(projectRoot))
+    }
+
+    const recoverWithOwners = async (projectRoot: string, parent?: string): Promise<object> => {
+        const result = await recoverModelsFor(projectRoot, parent)
+        // A replaced loop may have orphaned workers; reconcile them now.
+        return { ...result, ...(await reconcileOwnersSafely(projectRoot)) }
+    }
+
+    const routeFleetCall = createFleetCallRouter(
+        fleetCallHandlerMaps({
+            model_selections: modelSelectionsFor,
+            set_model_selections: setModelSelectionsFor,
+            model_recover: (projectRoot, params) =>
+                recoverWithOwners(projectRoot, typeof params.parent === "string" ? params.parent : undefined),
+            loop_restart: async (projectRoot, params) => {
+                const restart = await restartLoopFor(
+                    projectRoot,
+                    typeof params.parent === "string" ? params.parent : undefined,
+                    typeof params.expected_session === "string" ? params.expected_session : undefined,
+                )
+                const owners = restart.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
+                return { ...restart, ...owners }
+            },
+        }),
+    )
+
     // Query only: a status read reports loop-model drift and the explicit
     // recovery step, and never retargets or replaces a session itself.
     const withLoopModelNotice = async (projectRoot: string, content: string): Promise<string> => {
@@ -2263,6 +2443,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     throw methodNotCallable(method)
                 }
                 const projectRoot = rpcRoot(input)
+                const routed = routeFleetCall(method, projectRoot, params ?? {})
+                if (routed !== undefined) {
+                    return { result: await routed }
+                }
                 let result: unknown
                 if (method === "ensure") {
                     result = withPluginVersion(
@@ -2387,6 +2571,19 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return { content }
     }
 
+    const modelSelectionsToolResult = async (projectRoot: string, params: JsonObject): Promise<{ content: string }> => {
+        const content = JSON.stringify(await modelSelectionsFor(projectRoot, params))
+        return { content }
+    }
+
+    const setModelSelectionsToolResult = async (
+        projectRoot: string,
+        params: JsonObject,
+    ): Promise<{ content: string }> => {
+        const content = JSON.stringify(await setModelSelectionsFor(projectRoot, params))
+        return { content }
+    }
+
     const modelRecoverToolResult = async (
         projectRoot: string,
         requestSession: string,
@@ -2460,6 +2657,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
         if (name === "fleet_models") {
             return await modelsToolResult(projectRoot)
+        }
+        if (name === "fleet_model_selections") {
+            return await modelSelectionsToolResult(projectRoot, params)
+        }
+        if (name === "fleet_set_model_selections") {
+            return await setModelSelectionsToolResult(projectRoot, params)
         }
         if (name === "fleet_model_recover") {
             return await modelRecoverToolResult(projectRoot, requestSession)
@@ -2713,6 +2916,7 @@ function syncSchema(required?: string[]): ToolSchema {
 interface FleetToolCommandHandlers {
     readonly fleet_init: ToolHandler
     readonly fleet_model_recover: ToolHandler
+    readonly fleet_set_model_selections: ToolHandler
     readonly fleet_loop_restart: ToolHandler
     readonly fleet_tick: ToolHandler
     readonly fleet_pause: ToolHandler
@@ -2777,6 +2981,7 @@ interface FleetToolQueryHandlers {
     readonly fleet_board: ToolHandler
     readonly fleet_status: ToolHandler
     readonly fleet_models: ToolHandler
+    readonly fleet_model_selections: ToolHandler
     readonly fleet_context: ToolHandler
     readonly fleet_list: ToolHandler
     readonly fleet_show: ToolHandler
@@ -2803,6 +3008,7 @@ function fleetCommandHandlers(handlers: FleetToolHandlers): FleetToolCommandHand
     return {
         fleet_init: runTool("fleet_init"),
         fleet_model_recover: runTool("fleet_model_recover"),
+        fleet_set_model_selections: runTool("fleet_set_model_selections"),
         fleet_loop_restart: runTool("fleet_loop_restart"),
         fleet_tick: runTool("fleet_tick"),
         fleet_pause: runTool("fleet_pause"),
@@ -2871,6 +3077,7 @@ function fleetQueryHandlers(handlers: FleetToolHandlers): FleetToolQueryHandlers
         fleet_board: runTool("fleet_board"),
         fleet_status: runTool("fleet_status"),
         fleet_models: runTool("fleet_models"),
+        fleet_model_selections: runTool("fleet_model_selections"),
         fleet_context: runTool("fleet_context"),
         fleet_list: runTool("fleet_list"),
         fleet_show: runTool("fleet_show"),
@@ -2994,6 +3201,23 @@ function fleetToolEntries(
             description:
                 "Report the live loop session model, whether it matches the configured agent models, and the exact recovery step.",
             input: schema({}),
+        }),
+
+        queryTool(queries.fleet_model_selections, {
+            name: "fleet_model_selections",
+            description:
+                "Read the effective model and effort per role, global override conflicts with their source file, and whether the live loop needs recovery. Never writes.",
+            input: schema({}),
+        }),
+
+        commandTool(commands.fleet_set_model_selections, {
+            name: "fleet_set_model_selections",
+            description:
+                "Validate and save per-role model and effort selections to the fleet config through the engine. Rejects unknown models or efforts and leaves the config unchanged; never recovers the loop.",
+            input: schema({
+                models: { type: "object", additionalProperties: { type: "string" } },
+                efforts: { type: "object", additionalProperties: { type: "string" } },
+            }),
         }),
 
         commandTool(commands.fleet_model_recover, {

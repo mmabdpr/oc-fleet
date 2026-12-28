@@ -23,8 +23,8 @@
  [ refresh ] [ actions ] [ filter ] [ tags ]    /fleet glossary      project glossary terms and
                                                 aliases to avoid
   Backlog       Desc ↓ Last changed 3   Ready   /fleet maintenance   reviews and postmortems             hanged 0   Review        Desc ↓ Last change█
-  ▌ ◌ T-0102  Backlog beta                ○ T   /fleet sync          board sync plan/status/now (                   —                               █
-    P30 · S · standard                    P30   alias: boardsync)                                                                                   █
+  ▌ ◌ T-0102  Backlog beta                ○ T   /fleet settings      model and effort (alias: models)               —                               █
+    P30 · S · standard                    P30   /fleet sync          board sync (alias: boardsync)                                                  █
     backlog                               rea   /fleet refresh       refresh the board and status                                                   █
                                                 /fleet context       workspace context                                                              █
     ◌ T-0103  Backlog gamma with an       ○ T   /fleet init          initialize Fleet                                                               █

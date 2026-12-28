@@ -187,6 +187,15 @@ denominator. Harness and isolation tooling under `plugin/test/e2e/harness` has
 separate complete boundaries in `npm run test:harness:coverage` and
 `npm run test:guard:coverage`, each enforced at 100% on all four metrics.
 
+The one product file excluded from the merged denominator is the deterministic
+emitted copy `plugin/gui/settings.generated.js`. Its TypeScript source
+`plugin/src/psychoscript-settings.ts` and the shared Settings modules it binds
+remain in the 100% boundary; `npm run build:gui` verifies the checked-in copy
+matches the generator byte-for-byte without rewriting it, and the packaged
+module tests exercise the emitted CommonJS file. The merge excludes only that
+exact path from the denominator; every other module under `plugin/src` and
+`plugin/gui` is counted.
+
 ### Test-support coverage boundary
 
 The merged 100% gate measures hand-written product code only. The following

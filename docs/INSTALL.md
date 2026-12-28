@@ -618,7 +618,11 @@ Then activate the installed release:
 
    The `gui/` directory contains the zero-build Psychoscript modules:
    `init.js`, `host.js`, `bridge.js`, `shell.js`, `board-model.js`,
-   `board-controller.js`, and `view.js`. The `plugin.toml` manifest declares
+   `board-controller.js`, `settings.generated.js`, and `view.js`.
+   `settings.generated.js` is the checked-in self-contained CommonJS copy of the
+   shared TypeScript Settings workflow; `npm run build:gui` verifies its byte
+   parity with `src/psychoscript-settings.ts` without rewriting it. The
+   `plugin.toml` manifest declares
    Psychoscript contract `1.21`, entry `init.js`, and the `server-write`
    capability.
 4. Confirm the installed package's `./gui-experimental` export resolves to its

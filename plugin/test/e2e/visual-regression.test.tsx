@@ -102,6 +102,24 @@ async function expectTuiBaseline(scenario: string, frame: string, options: TuiCa
     expect(diffTuiBaseline(expected, normalized)).toEqual([])
 }
 
+async function recordTuiArtifact(scenario: string, frame: string, options: TuiCaptureOptions): Promise<void> {
+    const normalized = normalizeTuiFrame(frame)
+    const svg = renderTerminalFrameSvg(frame, options)
+    await writeFileEnsured(join(artifactsDir, "tui", `${scenario}.txt`), `${normalized}\n`)
+    await writeFileEnsured(join(artifactsDir, "screenshots", "tui", `${scenario}.svg`), svg)
+    expect(analyzeTuiLayout(frame, tuiAnalysisOptions(options))).toEqual([])
+}
+
+async function clickTuiText(host: Awaited<ReturnType<typeof launchTuiHost>>, needle: string): Promise<void> {
+    await host.sync()
+    const point = host.findText(needle)
+    if (!point) throw new Error(`missing "${needle}" in the rendered TUI.\n${host.text()}`)
+    host.press(point)
+    await host.sync()
+    host.release(point)
+    await host.sync()
+}
+
 async function expectDesignTokens(tokens: DesignTokenBaseline): Promise<void> {
     const serialized = `${JSON.stringify(tokens, null, 2)}\n`
     await writeFileEnsured(join(artifactsDir, "gui", "design-tokens.json"), serialized)
@@ -175,8 +193,9 @@ async function waitForGuiText(host: DesktopGuiHost, key: string, expected: strin
 async function openGlossaryFromFleetActions(host: DesktopGuiHost, server: PluginHostServer): Promise<void> {
     await host.clickKey("fleet-fleet-actions")
     await host.waitForKey("host-select-dialog")
+    await waitForGuiText(host, "host-select-option-9", "Open glossary")
     server.clearRpcCalls()
-    await host.clickKey("host-select-option-8")
+    await host.clickKey("host-select-option-9")
     await host.waitForKey("fleet-glossary-panel")
     await host.waitForKey("fleet-glossary-term-0")
     await waitForGuiText(host, "fleet-glossary-term-0-term", "agent")
@@ -184,6 +203,26 @@ async function openGlossaryFromFleetActions(host: DesktopGuiHost, server: Plugin
 
 function expectOnlyGlossaryRpc(server: PluginHostServer): void {
     expect(server.rpcCalls()).toEqual([{ method: "call", inner: "glossary", directory: "/workspace" }])
+}
+
+async function waitForGuiTextPrefix(host: DesktopGuiHost, key: string, prefix: string): Promise<void> {
+    const deadline = Date.now() + 5000
+    let last = ""
+    while (Date.now() < deadline) {
+        last = (await host.exists(key)) ? await host.text(key) : ""
+        if (last.startsWith(prefix)) return
+        await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    throw new Error(`browser text mismatch for ${key}: expected prefix ${prefix}, got ${last}`)
+}
+
+async function openGuiSettings(host: DesktopGuiHost): Promise<void> {
+    await host.clickKey("fleet-fleet-actions")
+    await host.waitForKey("host-select-dialog")
+    await waitForGuiText(host, "host-select-title", "Fleet actions")
+    await waitForGuiText(host, "host-select-option-8", "Settings")
+    await host.clickKey("host-select-option-8")
+    await waitForGuiTextPrefix(host, "host-select-title", "Fleet settings")
 }
 
 type TuiCaptureOptions = {
@@ -194,6 +233,8 @@ type TuiCaptureOptions = {
     overlay?: boolean
     action?: string
     scenario?: TuiHostScenario
+    command?: string
+    view?: "panel" | "popup"
 }
 
 function tuiAnalysisOptions(options: TuiCaptureOptions): TuiLayoutOptions {
@@ -219,9 +260,11 @@ async function captureTui(
         scenario: options.scenario,
         timeoutMs: 15000,
         action: options.action,
+        command: options.command,
+        view: options.view,
     })
     try {
-        await host.waitForText("Fleet board")
+        if (!options.command) await host.waitForText("Fleet board")
         for (const needle of waitFor) await host.waitForText(needle)
         if (afterOpen) await afterOpen(host)
         await host.sync()
@@ -560,6 +603,24 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
+        "captures the settings menu in the side layout without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], openGuiSettings)
+
+            // Assert
+            expect(await wideHost.text("host-select-title")).toContain("Fleet settings")
+            expect(await wideHost.text("host-select-option-2")).toBe("architect: p/b-model · effort high · override")
+            expect(await wideHost.text("host-select-option-10")).toBe("Model differs")
+            await expectGuiBaseline("gui-settings-side", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
         "captures the read-only glossary dialog in the popup layout through the glossary query only",
         async () => {
             // Arrange
@@ -582,6 +643,28 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(await wideHost.text("fleet-glossary-term-0-term")).toBe("agent")
             expectOnlyGlossaryRpc(populatedServer)
             await expectGuiBaseline("gui-glossary-popup", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the settings menu in the popup layout without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=popup&width=623`
+
+            // Act
+            const capture = await captureGui(
+                wideHost,
+                url,
+                ["host-dialog-board", "fleet-title", "fleet-card-T-0101"],
+                openGuiSettings,
+            )
+
+            // Assert
+            expect(await wideHost.text("host-select-title")).toContain("Fleet settings")
+            expect(await wideHost.text("host-select-option-7")).toBe("primary: p/b-model · effort medium")
+            await expectGuiBaseline("gui-settings-popup", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -611,6 +694,28 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             )
             expectOnlyGlossaryRpc(populatedServer)
             await expectGuiBaseline("gui-glossary-narrow-popup", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the settings menu in the narrow popup layout without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=popup&width=360`
+
+            // Act
+            const capture = await captureGui(
+                narrowHost,
+                url,
+                ["host-dialog-board", "fleet-title", "fleet-card-T-0101"],
+                openGuiSettings,
+            )
+
+            // Assert
+            expect(await narrowHost.text("host-select-title")).toContain("Fleet settings")
+            expect(await narrowHost.text("host-select-option-10")).toBe("Model differs")
+            await expectGuiBaseline("gui-settings-popup-narrow", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -1065,6 +1170,152 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
     )
 
     it(
+        "captures the settings menu in the panel layout without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "panel",
+                overlay: true,
+                command: "settings",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Fleet settings", "Model differs", "· override"])
+
+            // Assert
+            expect(frame).toContain("architect: p/b-model · effort high · override")
+            expect(frame).toContain("Model differs")
+            expect(frame).not.toContain("[ host route: home ]")
+            await expectTuiBaseline("tui-settings-panel", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the settings menu in the popup layout without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "popup",
+                overlay: true,
+                command: "settings",
+                view: "popup",
+            }
+
+            // Act
+            const frame = await captureTui(options, [
+                "Fleet settings",
+                "Model differs",
+                "Restart Fleet loop",
+                "· override",
+            ])
+
+            // Assert
+            expect(frame).toContain("architect: p/b-model · effort high · override")
+            expect(frame).toContain("Model differs")
+            expect(frame).not.toContain("[ host route: home ]")
+            await expectTuiBaseline("tui-settings-popup", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the settings menu in the narrow popup layout without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 80,
+                rows: 50,
+                viewMode: "popup",
+                overlay: true,
+                command: "settings",
+                view: "popup",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Fleet settings", "Model differs", "· override"])
+
+            // Assert
+            expect(frame).toContain("[ host panel: fullscreen ]")
+            expect(frame).toContain("fleet: p/a-model")
+            expect(frame).toContain("architect: p/b-model · effort high · override")
+            expect(frame).toContain("primary: p/b-model · effort medium")
+            expect(frame).not.toContain("Default")
+            await expectTuiBaseline("tui-settings-popup-narrow", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the narrow popup effort picker as VM text and SVG artifacts without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 80,
+                rows: 50,
+                viewMode: "popup",
+                overlay: true,
+                command: "settings",
+                view: "popup",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Fleet settings"], async (host) => {
+                await clickTuiText(host, "primary: p/b-model · effort medium")
+                await host.waitForText("Change")
+                await clickTuiText(host, "Effort")
+                await host.waitForText("Effort for primary")
+            })
+
+            // Assert
+            expect(frame).toContain("Effort for primary")
+            expect(frame).toContain("low")
+            expect(frame).toContain("medium")
+            expect(frame).toContain("high")
+            expect(frame).not.toContain("Default")
+            await recordTuiArtifact("tui-settings-popup-narrow-effort", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the narrow popup model picker as VM text and SVG artifacts without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 80,
+                rows: 50,
+                viewMode: "popup",
+                overlay: true,
+                command: "settings",
+                view: "popup",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Fleet settings"], async (host) => {
+                await clickTuiText(host, "primary: p/b-model · effort medium")
+                await host.waitForText("Change")
+                await clickTuiText(host, "Model")
+                await host.waitForText("Model for primary")
+            })
+
+            // Assert
+            expect(frame).toContain("Model for primary")
+            expect(frame).toContain("p/a-model")
+            expect(frame).toContain("p/b-model")
+            expect(frame).toContain("p/c-model")
+            expect(frame).toContain("Other model…")
+            expect(frame).not.toContain("Default")
+            await recordTuiArtifact("tui-settings-popup-narrow-model", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
         "captures the open sort dialog without row overflow",
         async () => {
             // Arrange
@@ -1244,6 +1495,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             expect(frame).toContain("workspace context")
             expect(frame).toContain("c orchestrator")
             expect(frame).not.toContain("c coordinator")
+            expect(frame).toContain("Mouse works everywhere: click a lane, card, action, or")
+            expect(frame).toContain("[ back ].")
         },
         TEST_TIMEOUT_MS,
     )

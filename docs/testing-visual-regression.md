@@ -139,7 +139,37 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   the `/fleet restart-loop` footer hint appears in the popup, narrow, loading,
   and error frames. A real-terminal interaction case clicks `[ restart loop ]`
   and asserts both the rendered running-loop state and the persisted fresh loop
-  session.
+  session. The 150x45 TUI help test checks both lines of the closing mouse hint, which previously fell off-screen.
+- Settings view: the fleet command menu opens Settings in the side, popup, and
+  narrow-popup layouts for the GUI (`gui-settings-side`, `gui-settings-popup`,
+  `gui-settings-popup-narrow`) and the panel, popup, and narrow-popup views for
+  the terminal board (`tui-settings-panel`, `tui-settings-popup`,
+  `tui-settings-popup-narrow`, and the VM text/SVG artifacts
+  `tui-settings-popup-narrow-effort` and `tui-settings-popup-narrow-model`). The
+  captured menus show the per-role effective models and effort levels, the
+  compact `· override` marker, the `Model differs` recovery option, and the full
+  conflict explanation in the title; the narrow-popup picker captures show the
+  effort choices with no Default entry and the model choices. Settings menus are
+  captured in every listed layout. Effort and model pickers are captured only in
+  the terminal narrow popup (tui-settings-popup-narrow-effort,
+  tui-settings-popup-narrow-model); these two VM text/SVG captures have no
+  baseline.
+  Workflow tests run one-Act scenarios for effective values, model and effort
+  dropdowns without a Default entry, invalid-selection rejection with unchanged
+  fixture state, saving a model and an effort, recovery success and forced
+  failure, and restart success and forced failure in the GUI side, popup, and
+  narrow-popup layouts and the terminal panel and popup views; the narrow-popup
+  terminal case covers opening Settings and the effective role values. The
+  fixture offers forced failure options so recovery and restart error messages
+  and `next_step` guidance are exercised without a live engine.
+  Before/after evidence was captured in the selected VM for the GUI side, popup,
+  and narrow-popup layouts and the terminal panel, popup, and narrow-popup
+  views: the before captures show the pre-feature base without the Settings
+  view, and the after captures show the Settings menus in those layouts and the
+  effort and model pickers in the terminal narrow popup, with no layout
+  violations. Workflow artifacts also capture the invalid-save error, unreadable
+  override file, recovery and restart confirmations, and failed recovery and
+  restart states in each GUI layout.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 

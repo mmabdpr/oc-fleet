@@ -153,6 +153,103 @@ test("command call rejects glossary before touching the transport", () => {
     assert.equal(calls.length, 0)
 })
 
+test("query call forwards model_selections through the server call handler", async () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success({ roles: [] }))
+
+    // Act
+    const result = await bridge.query.call("/repo", "model_selections", {})
+
+    // Assert
+    assert.deepEqual(result, { roles: [] })
+    assert.deepEqual(calls[0]?.input, { root: "/repo", method: "model_selections", params: {} })
+})
+
+test("command call forwards set_model_selections through the server call handler", async () => {
+    // Arrange
+    const selection = { models: { worker: "p/a-model" } }
+    const { bridge, calls } = bridgeWith(success({ roles: [] }))
+
+    // Act
+    const result = await bridge.command.call("/repo", "set_model_selections", selection)
+
+    // Assert
+    assert.deepEqual(result, { roles: [] })
+    assert.deepEqual(calls[0]?.input, { root: "/repo", method: "set_model_selections", params: selection })
+})
+
+test("command call forwards model_recover through the server call handler", async () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success({ ok: true, action: "retargeted" }))
+
+    // Act
+    const result = await bridge.command.call("/repo", "model_recover", { parent: "ses_parent" })
+
+    // Assert
+    assert.deepEqual(result, { ok: true, action: "retargeted" })
+    assert.deepEqual(calls[0]?.input, { root: "/repo", method: "model_recover", params: { parent: "ses_parent" } })
+})
+
+test("command call forwards loop_restart through the server call handler", async () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success({ ok: true, action: "restarted" }))
+
+    // Act
+    const result = await bridge.command.call("/repo", "loop_restart", { parent: "ses_parent" })
+
+    // Assert
+    assert.deepEqual(result, { ok: true, action: "restarted" })
+    assert.deepEqual(calls[0]?.input, { root: "/repo", method: "loop_restart", params: { parent: "ses_parent" } })
+})
+
+test("query call rejects set_model_selections before touching the transport", () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success("unused"))
+
+    // Act
+    const failure = captureFailure(() => bridge.query.call("/repo", "set_model_selections", {}))
+
+    // Assert
+    assert.equal(failure, 'fleet RPC query cannot invoke "set_model_selections"')
+    assert.equal(calls.length, 0)
+})
+
+test("query call rejects model_recover before touching the transport", () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success("unused"))
+
+    // Act
+    const failure = captureFailure(() => bridge.query.call("/repo", "model_recover", {}))
+
+    // Assert
+    assert.equal(failure, 'fleet RPC query cannot invoke "model_recover"')
+    assert.equal(calls.length, 0)
+})
+
+test("query call rejects loop_restart before touching the transport", () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success("unused"))
+
+    // Act
+    const failure = captureFailure(() => bridge.query.call("/repo", "loop_restart", {}))
+
+    // Assert
+    assert.equal(failure, 'fleet RPC query cannot invoke "loop_restart"')
+    assert.equal(calls.length, 0)
+})
+
+test("command call rejects model_selections before touching the transport", () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success("unused"))
+
+    // Act
+    const failure = captureFailure(() => bridge.command.call("/repo", "model_selections", {}))
+
+    // Assert
+    assert.equal(failure, 'fleet RPC command cannot invoke "model_selections"')
+    assert.equal(calls.length, 0)
+})
+
 function bridgeFailure(options: unknown): string {
     try {
         bridgeModule.createRpcBridge(options as { transport?: RpcTransport })

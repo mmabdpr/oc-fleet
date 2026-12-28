@@ -13,6 +13,7 @@
     "src/log-catalog.generated.ts",
     "src/opencode-overrides.ts",
     "src/plugin-log.ts",
+    "src/psychoscript-settings.ts",
     "src/session-liveness.ts",
     "src/tui-actions.ts",
     "src/tui-controller.ts",
@@ -21,13 +22,13 @@
     "src/tui-panel.ts",
     "src/tui-types.ts",
     "src/tui-view.ts",
+    "src/settings-model.ts",
     "src/ui-actions.ts",
     "src/ui-model.ts",
     "src/version-label.ts",
     "gui/bridge.js",
-    "gui/shell.js",
-    "gui/board-model.js",
-    "gui/board-controller.js"
+    "gui/settings.generated.js",
+    "gui/shell.js"
   ],
   "adapters": [
     "src/engine.ts",
@@ -36,6 +37,8 @@
     "src/server.ts",
     "src/tui.tsx",
     "src/version.ts",
+    "gui/board-controller.js",
+    "gui/board-model.js",
     "gui/host.js",
     "gui/init.js",
     "gui/view.js"
