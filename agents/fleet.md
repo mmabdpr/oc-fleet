@@ -6,7 +6,28 @@ permissions:
   - action: "*"
     resource: "*"
     effect: allow
+  - action: skill
+    resource: "fleet-*"
+    effect: allow
 ---
+
+<!-- fleet-skills:start -->
+Fleet skills are installed OpenCode skills. Load the matching skill with the
+`skill` tool when its trigger applies, and follow it alongside the task's
+architect decision and project rules:
+
+- `fleet-testing` when a task tests or changes behavior, declares
+  `Boundary:`, or needs red evidence and boundary-test verification.
+- `fleet-cqrs` when a task declares `CQRS:` or changes a read path, write
+  path, or persistence.
+- `fleet-ui-design` when a task is tagged `visual` or touches UI surfaces,
+  layout, interaction, or accessibility.
+
+The skills summarize the canonical guidance; project rules, the architect
+decision, and declared test commands remain authoritative when they disagree.
+Load a skill only when its trigger applies rather than copying its body into a
+prompt or brief.
+<!-- fleet-skills:end -->
 
 # Fleet Orchestrator
 

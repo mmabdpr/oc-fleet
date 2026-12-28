@@ -23,9 +23,9 @@ usage: ./install.sh [--verify]
 With no options, build the engine, package the plugin, package a local release,
 and install it into the standard local OpenCode locations.
 
---verify  Check that the installed plugin and engine match this checkout and
-          that the Psychoscript GUI package is complete, without changing files.
-          Requires Node.js plus the standard diff and cmp utilities.
+--verify  Check that the installed plugin, engine, agents, and skills match this
+          checkout and that the Psychoscript GUI package is complete, without
+          changing files. Requires Node.js plus the standard diff and cmp utilities.
 EOF
     exit 0
     ;;
@@ -97,6 +97,7 @@ plugin_install_dir="$config_dir/plugins/oc-fleet"
 data_install_dir="$HOME/.local/share/oc-fleet"
 engine_install_dir="$data_install_dir/engine"
 agents_install_dir="$data_install_dir/agents"
+skills_install_dir="$data_install_dir/skills"
 installed_release_archive="$data_install_dir/releases/oc-fleet-$version.tar.gz"
 build_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 
@@ -348,6 +349,28 @@ verify_installed_engine() {
   fi
 }
 
+# Compare the installed skill payload with the checkout and confirm each
+# managed global discovery link resolves to the installed SKILL.md.
+verify_installed_skills() {
+  if [ ! -d "$skills_install_dir" ]; then
+    echo "install: installed skills are missing at $skills_install_dir; run ./install.sh to reinstall" >&2
+    return 1
+  fi
+  if ! diff -qr "$repo/skills" "$skills_install_dir" >/dev/null; then
+    echo "install: installed skills do not match this checkout; run ./install.sh to reinstall" >&2
+    return 1
+  fi
+  local skill expected link
+  for skill in fleet-testing fleet-cqrs fleet-ui-design; do
+    expected="$skills_install_dir/$skill/SKILL.md"
+    link="$config_dir/skills/$skill/SKILL.md"
+    if [ ! -L "$link" ] || [ "$(readlink "$link")" != "$expected" ] || [ ! -e "$link" ]; then
+      echo "install: installed skill link is missing or stale at $link; run ./install.sh to reinstall" >&2
+      return 1
+    fi
+  done
+}
+
 if [ "$mode" = "verify" ]; then
   if [ ! -d "$plugin_install_dir" ]; then
     echo "install: no installed plugin at $plugin_install_dir; run ./install.sh to install a local release" >&2
@@ -358,6 +381,7 @@ if [ "$mode" = "verify" ]; then
     exit 1
   fi
   verify_installed_plugin
+  verify_installed_skills
   verify_installed_engine
   echo "installed oc-fleet $stamped_version matches this checkout"
   echo "  plugin: $plugin_install_dir"
@@ -373,7 +397,7 @@ dotnet publish "$repo/src/OcFleet.Engine/OcFleet.Engine.csproj" -c Release -o "$
 
 echo "packaging local release oc-fleet-${version}…"
 rm -rf "$release_dir"
-mkdir -p "$release_dir/plugin" "$release_dir/engine" "$release_dir/agents"
+mkdir -p "$release_dir/plugin" "$release_dir/engine" "$release_dir/agents" "$release_dir/skills"
 mkdir -p "$data_install_dir/releases"
 # Keep a superseded build for rollback when the version has not changed.
 if [ -f "$release_archive" ]; then
@@ -396,6 +420,35 @@ cp "$repo"/agents/*.md "$release_dir/agents/"
 for agent in fleet.md fleet-loop.md fleet-architect.md fleet-worker.md fleet-reviewer.md fleet-verifier.md fleet-scout.md; do
   if [ ! -f "$release_dir/agents/$agent" ]; then
     echo "install: missing required agent prompt: $agent" >&2
+    exit 1
+  fi
+done
+for skill in fleet-testing fleet-cqrs fleet-ui-design; do
+  if [ ! -f "$repo/skills/$skill/SKILL.md" ]; then
+    echo "install: missing required skill: $skill" >&2
+    exit 1
+  fi
+done
+cp -R "$repo/skills/." "$release_dir/skills/"
+
+# Preflight managed links before replacing any installed artifact so a
+# non-symlink collision leaves user files and the previous install untouched.
+for agent in "$release_dir"/agents/*.md; do
+  target="$config_dir/agents/$(basename "$agent")"
+  if [ -e "$target" ] && [ ! -L "$target" ]; then
+    echo "install: refusing to overwrite non-symlink $target" >&2
+    exit 1
+  fi
+done
+for skill in fleet-testing fleet-cqrs fleet-ui-design; do
+  skill_config_dir="$config_dir/skills/$skill"
+  target="$skill_config_dir/SKILL.md"
+  if [ -e "$target" ] && [ ! -L "$target" ]; then
+    echo "install: refusing to overwrite non-symlink $target" >&2
+    exit 1
+  fi
+  if [ -e "$skill_config_dir" ] && [ ! -d "$skill_config_dir" ]; then
+    echo "install: refusing to overwrite non-directory $skill_config_dir" >&2
     exit 1
   fi
 done
@@ -427,14 +480,6 @@ if [ -f "$release_dir/engine/oc-fleet-engine.dll" ]; then
 fi
 
 mkdir -p "$config_dir/agents"
-for agent in "$release_dir"/agents/*.md; do
-  target="$config_dir/agents/$(basename "$agent")"
-  if [ -e "$target" ] && [ ! -L "$target" ]; then
-    echo "install: refusing to overwrite non-symlink $target" >&2
-    exit 1
-  fi
-done
-
 echo "installing the oc-fleet agents…"
 replace_dir "$release_dir/agents" "$agents_install_dir" "$data_install_dir"
 for agent in "$agents_install_dir"/*.md; do
@@ -448,6 +493,29 @@ for link in "$config_dir/agents"/*.md; do
     target="$(readlink "$link")"
     case "$target" in
       "$agents_install_dir"/*)
+        if [ ! -e "$target" ]; then
+          rm -f "$link"
+        fi
+        ;;
+    esac
+  fi
+done
+
+echo "installing the oc-fleet skills…"
+replace_dir "$release_dir/skills" "$skills_install_dir" "$data_install_dir"
+mkdir -p "$config_dir/skills"
+for skill in fleet-testing fleet-cqrs fleet-ui-design; do
+  mkdir -p "$config_dir/skills/$skill"
+  ln -sfn "$skills_install_dir/$skill/SKILL.md" "$config_dir/skills/$skill/SKILL.md"
+done
+
+# Prune links to skills that were removed since the previous install. Only
+# links pointing into the managed skills directory are removed.
+for link in "$config_dir/skills"/fleet-*/SKILL.md; do
+  if [ -L "$link" ]; then
+    target="$(readlink "$link")"
+    case "$target" in
+      "$skills_install_dir"/*)
         if [ ! -e "$target" ]; then
           rm -f "$link"
         fi
@@ -471,6 +539,7 @@ if [ "$engine_installed" -eq 1 ]; then
   echo "  engine: $engine_install_dir"
 fi
 echo "  agents: $agents_install_dir (linked into $config_dir/agents)"
+echo "  skills: $skills_install_dir (linked into $config_dir/skills)"
 echo "  release: $data_install_dir/releases/oc-fleet-$version.tar.gz"
 echo
 echo "Keep the installed plugin in your global opencode.json(c) by its installed path:"

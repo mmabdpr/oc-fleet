@@ -75,6 +75,8 @@ that release into the standard local OpenCode locations:
 - engine: `$HOME/.local/share/oc-fleet/engine`
 - agents: `$HOME/.local/share/oc-fleet/agents`, linked into the OpenCode config
   `agents/` directory
+- skills: `$HOME/.local/share/oc-fleet/skills`, linked into the OpenCode config
+  `skills/` directory as `skills/fleet-*/SKILL.md`
 - release archive: `$HOME/.local/share/oc-fleet/releases/oc-fleet-<version>.tar.gz`
 
 It never edits `opencode.jsonc`, changes your default agent, or touches any
@@ -102,6 +104,17 @@ orchestrator-only: they keep the board moving, dispatch work, review, and
 integrate, and delegate every investigation, fix, test, and root-cause analysis
 to workers and scouts. See
 [Installed agents](docs/INSTALL.md#installed-agents-and-design-routing).
+
+It also installs the fleet skills `fleet-testing`, `fleet-cqrs`, and
+`fleet-ui-design` under `$HOME/.local/share/oc-fleet/skills` and links them
+into global discovery as `skills/fleet-*/SKILL.md`. Roles receive the `skill`
+permission for `fleet-*` only where restricted; skill discovery precedence is
+project `.opencode/skills`, then global config skills, then `.agents/` and
+`.claude/`, then built-ins. Run `./install.sh`, verify with
+`./install.sh --verify`, then reload OpenCode (`/reload`) or restart the
+OpenCode service. Rollback reinstalls a previous release or runs
+`./uninstall.sh`; uninstall removes only managed links and preserves user skills
+and configuration. See [`docs/SKILLS.md`](docs/SKILLS.md).
 
 ### Model configuration
 
@@ -795,6 +808,7 @@ loop state are preserved unless the archive includes them. To restore:
 
 ```
 agents/                 fleet, fleet-loop, fleet-architect, fleet-worker, fleet-reviewer, fleet-verifier, fleet-scout
+skills/                 fleet-testing, fleet-cqrs, fleet-ui-design SKILL.md skills
 plugin/                 OpenCode server/TUI/GUI plugin (TypeScript/TSX)
 src/OcFleet.Core/       EF Core board, task lifecycle, integration, quota, renderer
 src/OcFleet.Engine/     stdio engine process used by the plugin

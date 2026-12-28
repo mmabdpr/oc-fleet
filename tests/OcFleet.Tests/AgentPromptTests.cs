@@ -1480,7 +1480,7 @@ public sealed partial class AgentPromptTests
             int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture));
     }
 
-    private static string CreateInstallCheckout(string missingAgent)
+    private static string CreateInstallCheckout(string missingAgent, string missingSkill = "")
     {
         var source = RepositoryRoot();
         var repository = Path.Combine(
@@ -1491,6 +1491,7 @@ public sealed partial class AgentPromptTests
         {
             Directory.CreateDirectory(Path.Combine(repository, "agents"));
             Directory.CreateDirectory(Path.Combine(repository, "plugin"));
+            Directory.CreateDirectory(Path.Combine(repository, "skills"));
             File.Copy(Path.Combine(source, "install.sh"), Path.Combine(repository, "install.sh"));
             foreach (var file in new[] { "package.json", "package-lock.json", "boundary-manifest.json" })
             {
@@ -1515,6 +1516,17 @@ public sealed partial class AgentPromptTests
                 }
 
                 File.Copy(prompt, Path.Combine(repository, "agents", name));
+            }
+
+            foreach (var skillDirectory in Directory.GetDirectories(Path.Combine(source, "skills")))
+            {
+                var name = Path.GetFileName(skillDirectory);
+                if (string.Equals(name, missingSkill, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                CopyDirectory(skillDirectory, Path.Combine(repository, "skills", name));
             }
 
             completed = true;
@@ -1760,6 +1772,18 @@ public sealed partial class AgentPromptTests
             }
         }
 
+        var installedSkills = Path.Combine(directory, ".config", "opencode", "skills");
+        if (Directory.Exists(installedSkills))
+        {
+            foreach (var entry in Directory.EnumerateFiles(installedSkills, "*", SearchOption.AllDirectories))
+            {
+                if (new FileInfo(entry).LinkTarget is not null)
+                {
+                    File.Delete(entry);
+                }
+            }
+        }
+
         Directory.Delete(directory, recursive: true);
     }
 
@@ -1791,7 +1815,22 @@ public sealed partial class AgentPromptTests
 
         public string BashEnv { get; }
 
-        public ProcessResult RunInstall(string repositoryRoot, string? buildStamp = null)
+        public ProcessResult RunInstall(string repositoryRoot, string? buildStamp = null) =>
+            RunScript(repositoryRoot, "install.sh", [], buildStamp);
+
+        public ProcessResult RunVerify(string repositoryRoot) =>
+            RunScript(repositoryRoot, "install.sh", ["--verify"], buildStamp: null);
+
+        public ProcessResult RunUninstall(string repositoryRoot) =>
+            RunScript(repositoryRoot, "uninstall.sh", [], buildStamp: null);
+
+        public void Dispose() => DeleteTree(Home);
+
+        private ProcessResult RunScript(
+            string repositoryRoot,
+            string script,
+            string[] args,
+            string? buildStamp)
         {
             var environment = new Dictionary<string, string?>
             {
@@ -1808,10 +1847,10 @@ public sealed partial class AgentPromptTests
                 environment["OC_FLEET_BUILD_STAMP"] = buildStamp;
             }
 
-            return ProcessRunner.Run("/bin/bash", ["install.sh"], repositoryRoot, 60_000, environment);
+            var arguments = new List<string> { script };
+            arguments.AddRange(args);
+            return ProcessRunner.Run("/bin/bash", arguments, repositoryRoot, 60_000, environment);
         }
-
-        public void Dispose() => DeleteTree(Home);
 
         private void WriteFakeTools(bool failPluginCopy, bool failPluginSwap)
         {
