@@ -1,7 +1,205 @@
-/* eslint-disable @typescript-eslint/no-require-imports -- Psychoscript modules are zero-build CommonJS */
-/* global module, require */
+/**
+ * @typedef {object} Disposable
+ * @property {() => void} Disconnect
+ */
 
-const { renderBoard, renderTaskDetail, renderTextDialog } = require("./view")
+/**
+ * @typedef {object} SignalPort
+ * @property {() => void} Fire
+ * @property {() => number} Version
+ */
+
+/**
+ * @typedef {object} HostContext
+ * @property {(name: string) => unknown} GetService
+ * @property {() => SignalPort} CreateSignal
+ * @property {{ Connect: (listener: (reason: string) => void) => Disposable }} Disposing
+ * @property {(spec: unknown) => unknown} AddPanel
+ * @property {(spec: unknown) => unknown} AddCommand
+ * @property {(spec: unknown) => unknown} AddDialog
+ */
+
+/**
+ * @typedef {object} RpcRequest
+ * @property {string} rpcId
+ * @property {string} method
+ * @property {Record<string, unknown>} input
+ * @property {string} directory
+ */
+
+/**
+ * @typedef {object} HostResponse
+ * @property {boolean} ok
+ * @property {number} status
+ * @property {unknown} [json]
+ * @property {string} text
+ * @property {string} [error]
+ */
+
+/**
+ * @typedef {object} RpcTransport
+ * @property {(request: RpcRequest) => Promise<HostResponse>} send
+ */
+
+/**
+ * @typedef {object} ServerService
+ * @property {(rpcId: string, method: string, input: Record<string, unknown>, options: { directory: string }) => Promise<HostResponse>} RpcAsync
+ */
+
+/**
+ * @typedef {object} LayoutService
+ * @property {(panelId: string, options: { transition: string }) => void} TogglePanel
+ * @property {(panelId: string, options: { sessionId: string, transition: string }) => void} OpenPanel
+ * @property {() => boolean} Narrow
+ */
+
+/**
+ * @typedef {object} RoutedSession
+ * @property {string} id
+ * @property {string} directory
+ */
+
+/**
+ * @typedef {object} SessionsService
+ * @property {() => RoutedSession | null} Routed
+ * @property {{ Connect: (listener: (session: RoutedSession | null) => void) => Disposable }} RoutedChanged
+ */
+
+/**
+ * @typedef {object} TabRecord
+ * @property {string} [id]
+ * @property {string} [sessionId]
+ */
+
+/**
+ * @typedef {object} TabsService
+ * @property {() => TabRecord[]} List
+ * @property {(spec: { sessionId: string, focus: boolean }) => unknown} Open
+ */
+
+/**
+ * @typedef {object} PromptDialogOptions
+ * @property {string} title
+ * @property {string} [placeholder]
+ * @property {string} [initial]
+ */
+
+/**
+ * @typedef {object} SelectDialogOptions
+ * @property {string} title
+ * @property {Array<{ value: string, label: string }>} options
+ * @property {string} [value]
+ */
+
+/**
+ * @typedef {object} ConfirmDialogOptions
+ * @property {string} title
+ * @property {string} [body]
+ * @property {string} [confirmLabel]
+ * @property {boolean} [destructive]
+ */
+
+/**
+ * @typedef {object} AlertDialogOptions
+ * @property {string} title
+ * @property {string} [body]
+ */
+
+/**
+ * @typedef {object} DialogService
+ * @property {(id: string, data?: unknown) => void} Open
+ * @property {() => void} Close
+ * @property {(options: PromptDialogOptions) => Promise<string | null | undefined>} PromptAsync
+ * @property {(options: SelectDialogOptions) => Promise<string | null | undefined>} SelectAsync
+ * @property {(options: ConfirmDialogOptions) => Promise<boolean>} ConfirmAsync
+ * @property {(options: AlertDialogOptions) => Promise<void>} AlertAsync
+ */
+
+/**
+ * @typedef {object} ToastService
+ * @property {(spec: { title: string, variant?: string }) => unknown} Show
+ */
+
+/**
+ * @typedef {object} TaskHandle
+ * @property {() => void} cancel
+ */
+
+/**
+ * @typedef {object} TaskPort
+ * @property {(callback: () => unknown) => unknown} spawn
+ * @property {(seconds: number, callback: () => unknown) => TaskHandle} delay
+ * @property {(handle: TaskHandle) => void} cancel
+ */
+
+/**
+ * @typedef {object} Timer
+ * @property {() => void} clear
+ */
+
+/**
+ * @typedef {object} ViewModule
+ * @property {(ui: unknown, view: unknown, model: unknown, handlers: unknown) => unknown} renderBoard
+ * @property {(ui: unknown, view: unknown, model: unknown, handlers: unknown) => unknown} renderTaskDetail
+ * @property {(ui: unknown, view: unknown, data: unknown, handlers: unknown) => unknown} renderTextDialog
+ */
+
+/**
+ * @typedef {object} OpenDialog
+ * @property {string} id
+ * @property {unknown} data
+ */
+
+/**
+ * @typedef {object} PendingText
+ * @property {(value?: void | PromiseLike<void>) => void} resolve
+ * @property {OpenDialog | null} previous
+ */
+
+/**
+ * @typedef {object} OpenSessionData
+ * @property {string} sessionId
+ * @property {string} directory
+ */
+
+/**
+ * @typedef {object} HostApi
+ * @property {RpcTransport} transport
+ * @property {{
+ *   prompt: (options: PromptDialogOptions) => Promise<string | null | undefined>,
+ *   select: (options: SelectDialogOptions) => Promise<string | null | undefined>,
+ *   confirm: (options: ConfirmDialogOptions) => Promise<boolean>,
+ *   alert: (options: AlertDialogOptions) => Promise<void>,
+ * }} dialogs
+ * @property {{ fire: () => void, version: () => number }} signal
+ * @property {(callback: () => unknown) => void} spawn
+ * @property {{
+ *   every: (callback: () => void, ms: number) => Timer,
+ *   once: (callback: () => void, ms: number) => Timer,
+ * }} timers
+ * @property {(text: string, variant?: string) => void} notify
+ * @property {() => RoutedSession | null} routedSession
+ * @property {() => void} togglePanel
+ * @property {(data: OpenSessionData) => void} openSide
+ * @property {() => boolean} panelOpen
+ * @property {() => void} panelShown
+ * @property {(data: OpenSessionData) => void} openPopup
+ * @property {() => void} closePopup
+ * @property {() => void} dialogDismissed
+ * @property {{ open: (data: OpenSessionData) => void, close: () => void }} taskDialog
+ * @property {{ close: () => void, dismiss: () => void }} textDialog
+ * @property {(sessionId: string) => { narrow: boolean, hasShellTab: boolean }} availability
+ * @property {(sessionId: string) => void} openSession
+ * @property {(listener: (session: RoutedSession | null) => void) => void} onRoutedChanged
+ * @property {(spec: unknown) => unknown} addPanel
+ * @property {(spec: unknown) => unknown} addCommand
+ * @property {(spec: unknown) => unknown} addDialog
+ * @property {(view: unknown, model: unknown, handlers: unknown) => unknown} renderBoard
+ * @property {(view: unknown, model: unknown, handlers: unknown) => unknown} renderTaskDetail
+ * @property {(view: unknown, data: unknown, handlers: unknown) => unknown} renderTextDialog
+ */
+
+const { renderBoard, renderTaskDetail, renderTextDialog } = /** @type {ViewModule} */ (require("./view"))
 
 const PANEL_ID = "fleet"
 const COMMAND_ID = "open"
@@ -14,11 +212,19 @@ const TEXT_DIALOG_ID = "text"
 const LONG_TEXT_LINES = 6
 const LONG_TEXT_CHARS = 400
 
+/**
+ * @param {unknown} body
+ * @returns {boolean}
+ */
 function isLongText(body) {
     if (typeof body !== "string") return false
     return body.length > LONG_TEXT_CHARS || body.split("\n").length > LONG_TEXT_LINES
 }
 
+/**
+ * @param {HostResponse} response
+ * @returns {HostResponse}
+ */
 function mapResponse(response) {
     return {
         ok: response.ok,
@@ -29,25 +235,38 @@ function mapResponse(response) {
     }
 }
 
+/**
+ * @param {HostContext} ctx
+ * @param {unknown} ui
+ * @param {TaskPort} task
+ * @returns {HostApi}
+ */
 function createPsychoscriptHost(ctx, ui, task) {
-    const Server = ctx.GetService("Server")
-    const Layout = ctx.GetService("Layout")
-    const Sessions = ctx.GetService("Sessions")
-    const Tabs = ctx.GetService("Tabs")
-    const Dialog = ctx.GetService("Dialog")
-    const Toast = ctx.GetService("Toast")
+    const Server = /** @type {ServerService} */ (ctx.GetService("Server"))
+    const Layout = /** @type {LayoutService} */ (ctx.GetService("Layout"))
+    const Sessions = /** @type {SessionsService} */ (ctx.GetService("Sessions"))
+    const Tabs = /** @type {TabsService} */ (ctx.GetService("Tabs"))
+    const Dialog = /** @type {DialogService} */ (ctx.GetService("Dialog"))
+    const Toast = /** @type {ToastService} */ (ctx.GetService("Toast"))
     const changed = ctx.CreateSignal()
+    /** @type {Set<Timer>} */
     const activeTimers = new Set()
     let panelShown = false
     ctx.Disposing.Connect(() => {
-        for (const timer of [...activeTimers]) timer.clear()
+        for (const timer of activeTimers) timer.clear()
     })
 
     // The plugin-owned dialog that is open (board popup or task detail), so a text
     // page that replaces it can restore it when the page closes.
+    /** @type {OpenDialog | null} */
     let current = null
+    /** @type {PendingText | null} */
     let pendingText = null
 
+    /**
+     * @param {string} id
+     * @param {unknown} data
+     */
     function openDialog(id, data) {
         current = { id, data }
         Dialog.Open(id, data)
@@ -64,6 +283,9 @@ function createPsychoscriptHost(ctx, ui, task) {
         current = null
     }
 
+    /**
+     * @param {PendingText} pending
+     */
     function restore(pending) {
         if (pending.previous) {
             current = pending.previous
@@ -99,6 +321,10 @@ function createPsychoscriptHost(ctx, ui, task) {
     }
 
     const dialogs = {
+        /**
+         * @param {PromptDialogOptions} options
+         * @returns {Promise<string | null | undefined>}
+         */
         prompt(options) {
             return Dialog.PromptAsync({
                 title: options.title,
@@ -106,6 +332,10 @@ function createPsychoscriptHost(ctx, ui, task) {
                 initial: options.initial,
             })
         },
+        /**
+         * @param {SelectDialogOptions} options
+         * @returns {Promise<string | null | undefined>}
+         */
         select(options) {
             return Dialog.SelectAsync({
                 title: options.title,
@@ -113,6 +343,10 @@ function createPsychoscriptHost(ctx, ui, task) {
                 value: options.value,
             })
         },
+        /**
+         * @param {ConfirmDialogOptions} options
+         * @returns {Promise<boolean>}
+         */
         confirm(options) {
             return Dialog.ConfirmAsync({
                 title: options.title,
@@ -121,20 +355,30 @@ function createPsychoscriptHost(ctx, ui, task) {
                 destructive: options.destructive,
             })
         },
+        /**
+         * @param {AlertDialogOptions} options
+         * @returns {Promise<void>}
+         */
         alert(options) {
             if (!isLongText(options.body)) return Dialog.AlertAsync({ title: options.title, body: options.body })
-            return new Promise((resolve) => {
-                const replaced = pendingText
-                pendingText = null
-                if (replaced) replaced.resolve()
-                pendingText = { resolve, previous: replaced ? replaced.previous : current }
-                Dialog.Open(TEXT_DIALOG_ID, { title: options.title, body: options.body })
-            })
+            return /** @type {Promise<void>} */ (
+                new Promise((resolve) => {
+                    const replaced = pendingText
+                    pendingText = null
+                    if (replaced) replaced.resolve()
+                    pendingText = { resolve, previous: replaced ? replaced.previous : current }
+                    Dialog.Open(TEXT_DIALOG_ID, { title: options.title, body: options.body })
+                })
+            )
         },
     }
 
     return {
         transport: {
+            /**
+             * @param {RpcRequest} request
+             * @returns {Promise<HostResponse>}
+             */
             send(request) {
                 return Server.RpcAsync(request.rpcId, request.method, request.input, {
                     directory: request.directory,
@@ -150,12 +394,21 @@ function createPsychoscriptHost(ctx, ui, task) {
                 return changed.Version()
             },
         },
+        /**
+         * @param {() => unknown} callback
+         */
         spawn(callback) {
             task.spawn(callback)
         },
         timers: {
+            /**
+             * @param {() => void} callback
+             * @param {number} ms
+             * @returns {Timer}
+             */
             every(callback, ms) {
                 let active = true
+                /** @type {TaskHandle | null} */
                 let handle = null
                 const clear = () => {
                     active = false
@@ -173,13 +426,21 @@ function createPsychoscriptHost(ctx, ui, task) {
                         if (active) schedule()
                     })
                 }
+                /** @type {Timer} */
                 const timer = { clear }
                 activeTimers.add(timer)
                 schedule()
                 return timer
             },
+            /**
+             * @param {() => void} callback
+             * @param {number} ms
+             * @returns {Timer}
+             */
             once(callback, ms) {
+                /** @type {TaskHandle | null} */
                 let handle = null
+                /** @type {Timer} */
                 const timer = {
                     clear() {
                         activeTimers.delete(timer)
@@ -199,6 +460,10 @@ function createPsychoscriptHost(ctx, ui, task) {
                 return timer
             },
         },
+        /**
+         * @param {string} text
+         * @param {string} [variant]
+         */
         notify(text, variant) {
             Toast.Show({ title: text, variant })
         },
@@ -210,6 +475,9 @@ function createPsychoscriptHost(ctx, ui, task) {
             panelShown = !panelShown
             Layout.TogglePanel(PANEL_ID, { transition: "default" })
         },
+        /**
+         * @param {OpenSessionData} data
+         */
         openSide(data) {
             panelShown = true
             Layout.OpenPanel(PANEL_ID, { sessionId: data.sessionId, transition: "default" })
@@ -224,6 +492,9 @@ function createPsychoscriptHost(ctx, ui, task) {
         panelShown() {
             panelShown = true
         },
+        /**
+         * @param {OpenSessionData} data
+         */
         openPopup(data) {
             panelShown = false
             openDialog(DIALOG_ID, { sessionId: data.sessionId, directory: data.directory })
@@ -233,6 +504,9 @@ function createPsychoscriptHost(ctx, ui, task) {
         },
         dialogDismissed,
         taskDialog: {
+            /**
+             * @param {OpenSessionData} data
+             */
             open(data) {
                 openDialog(TASK_DIALOG_ID, { sessionId: data.sessionId, directory: data.directory })
             },
@@ -241,32 +515,72 @@ function createPsychoscriptHost(ctx, ui, task) {
             },
         },
         textDialog,
+        /**
+         * @param {string} sessionId
+         * @returns {{ narrow: boolean, hasShellTab: boolean }}
+         */
         availability(sessionId) {
             const tabs = Tabs.List()
             const hasShellTab = Boolean(sessionId) && tabs.some((tab) => tab.sessionId === sessionId)
             return { narrow: Layout.Narrow(), hasShellTab }
         },
+        /**
+         * @param {string} sessionId
+         */
         openSession(sessionId) {
             Tabs.Open({ sessionId, focus: true })
         },
+        /**
+         * @param {(session: RoutedSession | null) => void} listener
+         */
         onRoutedChanged(listener) {
             Sessions.RoutedChanged.Connect(listener)
         },
+        /**
+         * @param {unknown} spec
+         * @returns {unknown}
+         */
         addPanel(spec) {
             return ctx.AddPanel(spec)
         },
+        /**
+         * @param {unknown} spec
+         * @returns {unknown}
+         */
         addCommand(spec) {
             return ctx.AddCommand(spec)
         },
+        /**
+         * @param {unknown} spec
+         * @returns {unknown}
+         */
         addDialog(spec) {
             return ctx.AddDialog(spec)
         },
+        /**
+         * @param {unknown} view
+         * @param {unknown} model
+         * @param {unknown} handlers
+         * @returns {unknown}
+         */
         renderBoard(view, model, handlers) {
             return renderBoard(ui, view, model, handlers)
         },
+        /**
+         * @param {unknown} view
+         * @param {unknown} model
+         * @param {unknown} handlers
+         * @returns {unknown}
+         */
         renderTaskDetail(view, model, handlers) {
             return renderTaskDetail(ui, view, model, handlers)
         },
+        /**
+         * @param {unknown} view
+         * @param {unknown} data
+         * @param {unknown} handlers
+         * @returns {unknown}
+         */
         renderTextDialog(view, data, handlers) {
             return renderTextDialog(ui, view, data, handlers)
         },
