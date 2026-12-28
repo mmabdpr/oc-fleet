@@ -5,8 +5,9 @@ design principle groups in [UI-DESIGN-PRINCIPLES.md](UI-DESIGN-PRINCIPLES.md).
 It covers the three authoritative OpenPencil sources and their 1× previews:
 
 - [`docs/design/fleet-board.fig`](design/fleet-board.fig) — Fleet board for the
-  OpenCode Desktop host and in-host GUI, with side-panel, popup, narrow-popup,
-  and component sheets plus four previews.
+  OpenCode Desktop host and in-host GUI, rebuilt as dense mockup-derived
+  list/board surfaces with side-panel, popup, narrow-popup, and component
+  frames plus four previews.
 - [`docs/design/fleet-tui.fig`](design/fleet-tui.fig) — Fleet terminal TUI,
   with panel, popup, narrow, and component sheets plus four previews.
 - [`docs/design/fleet-board-app.fig`](design/fleet-board-app.fig) — read-only
@@ -16,11 +17,15 @@ It covers the three authoritative OpenPencil sources and their 1× previews:
 The reference HTML and script mockups in `docs/design/` remain reference-only
 inputs and are not authoritative design contracts, runtime code, build inputs,
 or acceptance requirements. The editable `.fig` sources and their previews are
-the reviewed artifacts product implementation derives from. This revision is
-design-only: it changes no product code, tests, runtime, or persistence, and
-reverting it has no runtime effect. Product GUI, TUI, and standalone app code and
-their existing visual baselines predate this pass; adopting the reviewed tokens,
-targets, and states is follow-up board work.
+the reviewed artifacts product implementation derives from. The Fleet board
+frames were rebuilt from the GUI reference mockup topology using only mapped
+reviewed tokens; the TUI and standalone app sources and previews are unchanged.
+This revision is design-only: it changes no product code, tests, runtime, or
+persistence, and reverting it has no runtime effect. Product GUI, TUI, and
+standalone app code and their existing visual baselines predate this pass;
+adopting the reviewed tokens, targets, and states is follow-up board work. The
+separate visual regression testing documentation still describes mockups as
+reference-only; that wording is not changed by this board design revision.
 
 ## Reviewed invariants
 
@@ -28,9 +33,10 @@ targets, and states is follow-up board work.
 
 - **Spacing:** `4 / 8 / 12 / 16 / 24 / 32 / 48 / 64 px`, with an 8 px grid and
   4 px reserved for tight micro-adjustments.
-- **Typography scale:** `12 / 14 / 16 / 20 / 25 / 31 px`; two families only:
-  `Inter` for UI and `JetBrainsMono Nerd Font Mono` for terminal cells, task
-  references, and tabular IDs.
+- **Typography scale:** `12 / 14 / 16 / 20 / 25 / 31 px`; `Inter` for UI (the
+  Fleet board uses Inter only); the TUI and standalone app add
+  `JetBrainsMono Nerd Font Mono` for terminal cells, task references, and
+  tabular IDs.
 - **Weights:** `400 / 600 / 700` only. No `500` weight or intermediate
   half-pixel scale remains in any artifact text node.
 - **Line height:** `18 / 20 / 24 / 24 / 30 / 36 px` for the six sizes in order,
@@ -143,10 +149,16 @@ states.
 Layout coverage is preserved across the supported surfaces:
 
 - **Fleet board** — `fleet-board-side-panel`, `fleet-board-popup`,
-  `fleet-board-narrow-popup`, and `fleet-board-components`: populated, loading,
-  empty, no matches, error with retry, paused with reason, blocked, filters,
-  tags, diagnostics, task detail modal, actions menu, sort dialog, settings,
-  command palette, and rules/glossary overlays.
+  `fleet-board-narrow-popup`, and `fleet-board-components`: dense host shell and
+  side-panel list with loop state, capacity load, notice bar, lane strip
+  including Archived, search/filter/sort, list/board toggle, grouped rows,
+  board columns, footer sync, detail drawer with Work/CI/Review/Merge stages and
+  next-action panel, Overview/Reviews/Activity/Files tabs, and loop, filter,
+  task, capacity, sort, and lane-sort popovers; popup compact list/detail,
+  command palette, add-task validation, restart loop, shortcuts, toasts with
+  Undo; narrow collapse, loading, empty, error with Retry, paused reason, and
+  no-matches states; tokens, light/dark specimens, contrast, targets, elevation,
+  six-item navigation, and the eight-state contract on the components frame.
 - **Fleet TUI** — `fleet-tui-panel`, `fleet-tui-popup`, `fleet-tui-narrow`, and
   `fleet-tui-components`: populated, loading, empty, no matches, filters and
   tags, error and retry, paused, blocked, statuses, detail, help, prompts,
@@ -159,21 +171,44 @@ Layout coverage is preserved across the supported surfaces:
   recovery), and `fleet-board-app-components` (tokens, states, targets,
   contrast, and read-only guarantee). App frames expose no write actions.
 
+### Fleet board mockup reconciliation
+
+The board artifact derives its dense information architecture from the GUI
+reference mockup while using only the reviewed system. Demo scripts, sample
+data, provider references, branches, task identifiers, and network calls from
+the mockup are not copied.
+
+- **Replaced:** raw 13 / 11.5 / 17 px type maps to 12 / 14 / 16 / 20 / 25 / 31 px;
+  weight 500 maps to 400 or 600; 28 px mockup controls map to 40 px desktop
+  controls and 44 × 44 px touch targets; 6–10 px mockup radii map to 4 / 8 / 12 px;
+  header and footer spacing maps to the 4–64 px scale; the mockup hex palette maps
+  to the 51 bound OKLCH theme roles; modal and annotation-sheet presentation is
+  replaced by dense list/board, detail drawer, popover, and dialog surfaces.
+- **Preserved:** dense host/side-panel hierarchy, header/notice/lane strip/
+  toolbar/footer order, list and board views, detail stages and tabs, popovers
+  and dialogs, narrow collapse, footer sync, Archived lane, current layout and
+  state coverage, WCAG contrast pairs, and accessibility target rules. No
+  retired or legacy view is present.
+- **Untouched:** the TUI and standalone board app artifacts and previews remain
+  as committed; product code, tests, runtime, and persistence are unchanged.
+
 ## Mapping the seven UI design principle groups
 
 | Principle group | Reviewed tokens and specimens | Frames and evidence | Evaluation result |
 | --- | --- | --- | --- |
-| 1. Quantized design tokens | Every artifact has `design-principles-specimen` covering spacing 4/8/12/16/24/32/48/64, type 12/14/16/20/25/31, weights 400/600/700, radii 4/8/12, and two elevations; Theme variables hold all semantic roles. | Board components, TUI components, and app components sheets; `60-30-10-bar`, `elevation-1`, `elevation-2`, `radius-*`, `spacing-*`, `type-samples`, and `swatch-*` specimens. | 0 off-scale text nodes, 0 non-token radii, 0 off-scale padding/gaps, 51/51 OKLCH variable descriptions, 0 raw fills/strokes. |
-| 2. Layout and spacing | 8 px grid with 4 px micro-adjustments; proximity notes pair internal 4–8 px gaps against external 24–32 px groups; left alignment and whitespace over dividers. | Board sheet layouts keep board lanes in one horizontal row; TUI 8 × 18 cell grid; app eight-lane row, toolbar, modal overlay, and `sheet-notes`; spacing specimens. | Spacing audit passes with only 4/8/12/16/24/32/48/64 values; line-length notes and 45–75 ch paragraph specimens present. |
-| 3. Visual hierarchy | Primary/secondary/tertiary order through size, 400 vs 600–700 weight, and contrast; de-emphasize secondary detail; grayscale specimen before color. | Board/TUI/app `grayscale-hierarchy` specimens; headings and body styles; status labels with tonal color; board/app task hierarchy and TUI status hierarchy. | Weight audit: 400/600/700 only; 0 weight-500 nodes; grayscale notes and specimen present in all three artifacts. |
-| 4. Typography | Inter 12/14/16/20/25/31; JetBrains Mono 12/18 on 8 × 18 cells with 0.8 px tracking; body leading 1.4–1.6, heading leading 1.1–1.25; 45–75 ch body copy. | `type-samples` and `terminal-cell-sample` specimens; TUI cell grid rows; board/app text hierarchy; component notes. | 0 off-scale sizes/families/line heights; 0 mixed family/weight text nodes; mono cells 12/18; line-length specimens 520 px wide with 14 px body copy. |
-| 5. Color | 51 OKLCH dark/light semantic roles; 60/30/10 balance; fixed status green/amber/red/info; WCAG 4.5:1 body and 3:1 large/UI. | Dark and light `swatch-*` grids, `60-30-10-bar`, `grayscale-hierarchy`, contrast notes, and variable-bound layers in all three `.fig` sources. | 47 old palette values corrected; 0 raw fills/strokes; 0 raw-hex text; all contrast pairs meet thresholds; 60/30/10 specimen present. |
-| 6. Interaction and state machines | Targets 40 px desktop and 44 × 44 px touch; navigation ≤ 7 items with progressive disclosure; complete eight-state contract with error recovery; sole TUI cell/full-row target exception. | `touch-target-44`, `btn-specimen-40`, `nav-item-*`, `Interaction state contract` in board/TUI/app; app read-only default/filter/error frames; board/TUI state tiles and overlays. | 0 controls under 40 px in board/app; touch 44 × 44 specimen present; state contract and error recovery present; all layout states present; TUI exception note present. |
-| 7. Deterministic workflow | Ranked information architecture (priority 1/2/3), grayscale first, locked spacing/type, single accent and status colors only, then contrast/focus/non-happy verification. | `Ranked information architecture` notes and specimens in all three components sheets; grayscale, scale, accent, contrast, and state evidence in order. | Ranked IA, grayscale, locked scales, accent/status, contrast, focus, and state markers all present; deterministic read-only app states verified. |
+| 1. Quantized design tokens | Every artifact documents spacing 4/8/12/16/24/32/48/64, type 12/14/16/20/25/31, weights 400/600/700, radii 4/8/12, and two elevations; Theme variables hold all semantic roles. | Board components, TUI components, and app components sheets; board `Token / …`, `Spacing scale row`, `Elevation 1`, `Elevation 2`, `Theme specimen / …`, type/radius specimens, and TUI/app design-principles specimens. | 0 off-scale text nodes, 0 non-token radii, 0 off-scale padding/gaps, 51/51 OKLCH variable descriptions, 0 raw fills/strokes. |
+| 2. Layout and spacing | 8 px grid with 4 px micro-adjustments; proximity notes pair internal 4–8 px gaps against external 24–32 px groups; left alignment and whitespace over dividers. | Board lane strip stays one horizontal row with dense stacked list groups and board columns, detail drawer, overlays, and footer; TUI 8 × 18 cell grid; app eight-lane row, toolbar, modal overlay, and spacing specimens. | Spacing audit passes with only 4/8/12/16/24/32/48/64 values; line-length notes and 45–75 ch paragraph specimens present. |
+| 3. Visual hierarchy | Primary/secondary/tertiary order through size, 400 vs 600–700 weight, and contrast; de-emphasize secondary detail; grayscale specimen before color. | Board/TUI/app `Grayscale-first` specimens; headings and body styles; status labels with tonal color; board dense row hierarchy, stage rail, and TUI status hierarchy. | Weight audit: 400/600/700 only; 0 weight-500 nodes; grayscale notes and specimen present in all three artifacts. |
+| 4. Typography | Inter 12/14/16/20/25/31; board uses Inter only; TUI and app add JetBrains Mono 12/18 on 8 × 18 cells with 0.8 px tracking; body leading 1.4–1.6, heading leading 1.1–1.25; 45–75 ch body copy. | Board Inter type hierarchy in rows, drawer, dialogs, and components; TUI cell grid rows; `terminal-cell-sample` on TUI; component notes. | 0 off-scale sizes/families/line heights; 0 mixed family/weight text nodes; mono cells 12/18; line-length specimens 520 px wide with 14 px body copy. |
+| 5. Color | 51 OKLCH dark/light semantic roles; 60/30/10 balance; fixed status green/amber/red/info; WCAG 4.5:1 body and 3:1 large/UI. | Dark and light swatch grids and theme specimens, `Proportion 60-30-10 bar`, `Grayscale-first`, contrast notes, and variable-bound layers in all three `.fig` sources. | 47 old palette values corrected; 0 raw fills/strokes; 0 raw-hex text; all contrast pairs meet thresholds; 60/30/10 specimen present. |
+| 6. Interaction and state machines | Targets 40 px desktop and 44 × 44 px touch; navigation ≤ 7 items with progressive disclosure; complete eight-state contract with error recovery; sole TUI cell/full-row target exception. | `Touch target 44x44 / Add`, `Button / Desktop 40px target`, `Navigation specimen` six top-level items, `Interaction state contract` in board/TUI/app; app read-only default/filter/error frames; board/TUI state tiles and overlays. | 0 controls under 40 px in board/app; touch 44 × 44 specimen present; state contract and error recovery present; all layout states present; TUI exception note present. |
+| 7. Deterministic workflow | Ranked information architecture (priority 1/2/3), grayscale first, locked spacing/type, single accent and status colors only, then contrast/focus/non-happy verification. | `Ranked IA` notes and specimens in the components sheets; grayscale, scale, accent, contrast, and state evidence in order. | Ranked IA, grayscale, locked scales, accent/status, contrast, focus, and state markers all present; deterministic read-only app states verified. |
 
 ## Pre-edit red evidence
 
-Before editing the design sources, the new OpenPencil evaluation assertions were
+### Earlier full-system design pass
+
+Before the earlier design revision, new OpenPencil evaluation assertions were
 run via stdin against the previous committed `.fig` artifacts and the absent app
 artifact. They failed as expected:
 
@@ -194,12 +229,33 @@ artifact. They failed as expected:
   guard passed with 0 matches.
 - **Fleet board app — artifact absent:** `docs/design/fleet-board-app.fig` and
   its four previews did not exist, so the app page, four 1536-wide frames,
-  1440 × 900 surfaces, eight-lane read-only boards, filtered detail modal,
-  error/last-good recovery, and component sheet were all missing.
+  1440 × 900 surfaces, eight-lane boards, filtered detail modal, error/last-good
+  recovery, and component sheet were all missing.
 
-The same assertions passed after the revision, and the red/green evidence is
-reproducible with `openpencil eval <file> --stdin --json` on the committed
-sources (design-only, no product tests or Python).
+### Fleet board mockup rebuild pass
+
+Before replacing the Fleet board frames, the 48-assertion evaluation suite was
+run via stdin (`openpencil eval docs/design/fleet-board.fig --stdin --json`,
+exit 0 for the eval wrapper) against the previous committed board artifact. The
+result was **48 total, 18 passed, 30 failed** (nodes 3989, texts 1395, frames
+2594, component sets 12, bound paints 3089, raw paints 0, color variables 51).
+The 30 failing checks were:
+
+`header-loop-running`, `header-capacity-load`, `notice-ready`, `notice-paused`,
+`list-board-toggle`, `detail-drawer`, `detail-next-action`, `detail-tabs`,
+`command-palette`, `add-task-dialog`, `restart-dialog`, `shortcuts-dialog`,
+`toast-undo`, `footer-sync`, `narrow-collapse`, `popover-capacity`,
+`popover-sort`, `popover-filter`, `detail-properties`, `grayscale-first`,
+`proportion-60-30-10`, `light-dark`, `dashboard-density`,
+`no-demo-identifiers`, `narrow-responsive-frame`, `component-catalog`,
+`spacing-scale`, `eight-interaction-states`, `touch-44-specimen`, and
+`ranked-ia`.
+
+After the rebuild, the same suite reported **48 total, 0 failed** (48 passed;
+nodes 3195, texts 1354, frames 1217, component sets 20, bound paints 2856, raw
+paints 0, color variables 51). The red/green evidence is reproducible with
+`openpencil eval <file> --stdin --json` on the committed sources (design-only,
+no product tests or Python).
 
 ## Post-edit verification results
 
@@ -212,8 +268,8 @@ All commands were run from the repository root with OpenPencil 0.19.0.
 | Text sizes observed | 12, 14, 16, 20, 25, 31 | 12, 14, 16, 25, 31 | 12, 14, 16, 20, 25, 31 |
 | Weights observed | 400, 600, 700 | 400, 600, 700 | 400, 600, 700 |
 | Families observed | Inter | Inter, JetBrainsMono Nerd Font Mono | Inter, JetBrainsMono Nerd Font Mono |
-| Lint | 0 errors, 0 warnings, 1000 info | 0 errors, 0 warnings, 1443 info | 0 errors, 0 warnings, 296 info |
-| Info | 3989 nodes; 1 page `Fleet board`; 12 component sets | 3425 nodes; 1 page `Fleet TUI`; 10 component sets | 958 nodes; 1 page `Fleet board app`; 1 component set (8 states) |
+| Lint | 0 errors, 0 warnings, 700 info | 0 errors, 0 warnings, 1443 info | 0 errors, 0 warnings, 296 info |
+| Info | 3195 nodes; 1 page `Fleet board`; 20 component sets | 3425 nodes; 1 page `Fleet TUI`; 10 component sets | 958 nodes; 1 page `Fleet board app`; 1 component set (8 states) |
 | Variables | 51 Theme roles, variable-bound | 51 Theme roles, variable-bound | 51 Theme roles, variable-bound |
 | Fonts | Inter bundled; faithful: yes | Inter bundled + JetBrainsMono Nerd Font Mono local; faithful: yes | Inter bundled + JetBrainsMono Nerd Font Mono local; faithful: yes |
 | Top-level 1536-wide frames | 4 | 4 | 4 |
@@ -222,10 +278,10 @@ Preview export and comparison (`openpencil export ... -f png -s 1`):
 
 | Preview | Dimensions | Fresh re-export |
 | --- | --- | --- |
-| `fleet-board-side-panel.png` | 1536 × 3810 | byte-identical |
-| `fleet-board-popup.png` | 1536 × 3762 | byte-identical |
-| `fleet-board-narrow-popup.png` | 1536 × 4502 | byte-identical |
-| `fleet-board-components.png` | 1536 × 7235 | byte-identical |
+| `fleet-board-side-panel.png` | 1536 × 2532 | byte-identical |
+| `fleet-board-popup.png` | 1536 × 2056 | byte-identical |
+| `fleet-board-narrow-popup.png` | 1536 × 1312 | byte-identical |
+| `fleet-board-components.png` | 1536 × 4350 | byte-identical |
 | `fleet-tui-panel.png` | 1536 × 6156 | byte-identical |
 | `fleet-tui-popup.png` | 1536 × 6295 | byte-identical |
 | `fleet-tui-narrow.png` | 1536 × 6223 | byte-identical |
@@ -245,17 +301,21 @@ its committed preview byte-for-byte with `cmp`.
   text and 0.8 px tracking; full-row task/cell hit targets remain cell-based.
   All other surfaces use at least 40 px desktop controls and 44 × 44 px touch
   targets.
-- **No other exceptions:** reference mockups remain reference-only; annotation
-  notes wider than 75 ch are design-review commentary, not product body copy;
-  all product-surface body copy is left aligned and held to 45–75 ch.
-- **Rollout:** this design-only change replaces the editable sources, previews,
-  and evidence documentation together. Product GUI, TUI, and standalone app
+- **No other exceptions:** reference mockups remain reference-only; TUI and
+  app annotation notes wider than 75 ch are design-review commentary, not
+  product body copy; all product-surface body copy is left aligned and held to
+  45–75 ch; the board artifact maps all mockup raw type, control, radius, weight,
+  and hex values to the reviewed system.
+- **Rollout:** this design-only change replaces the Fleet board source, its four
+  previews, and the board design documentation together; the TUI and standalone
+  app sources and previews are untouched. Product GUI, TUI, and standalone app
   implementation and baseline updates follow from these reviewed artifacts in
   separate implementation work; the TUI cell/full-row exception requires no
   further approval.
 - **Review method:** all twelve 1× previews were exported from the committed
   sources and reviewed for hierarchy, spacing, alignment, contrast, wrapping,
-  clipping, overflow, and state coverage. Interactive OpenPencil Desktop window
+  clipping, overflow, and state coverage; the four rebuilt board previews were
+  inspected as rendered at scale 1. Interactive OpenPencil Desktop window
   inspection was not used in this environment; the CLI inspect, lint, eval,
   export, and byte-identical compare results above are the reproducible
   evidence. On an unlocked console, open the three `.fig` files in OpenPencil

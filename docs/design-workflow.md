@@ -75,6 +75,16 @@ Editable design sources and their rendered previews live together under
   local workflow. It is not an approved product screen or a product redesign.
 - `docs/design/workflow-sample.png`: PNG preview exported from that source.
 
+The reviewed Fleet product designs live under `docs/design/` and are indexed in
+[`docs/design/README.md`](design/README.md): the Fleet board for the OpenCode
+Desktop host and in-host GUI, the Fleet terminal TUI, and the read-only
+standalone board app. The HTML and script mockups in that directory are
+read-only reference inputs, never runtime code or build inputs. When a reviewed
+artifact is rebuilt from a reference mockup, map the mockup's raw type, control,
+radius, weight, spacing, and color values onto the reviewed tokens instead of
+copying them, keep supported layouts such as the Archived lane, omit retired
+layouts, and regenerate the matching previews from the edited source.
+
 Add or update both files together in the same change. A design change for a
 product interface should include:
 

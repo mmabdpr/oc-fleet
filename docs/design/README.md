@@ -54,7 +54,7 @@ annotations. Variable descriptions record the OKLCH coordinates.
 | Type sizes | `12 / 14 / 16 / 20 / 25 / 31 px` |
 | Weights | `400 / 600 / 700` only |
 | Line height | `18 / 20 / 24 / 24 / 30 / 36 px` for the six sizes in order (1.4–1.6 body, 1.1–1.25 headings) |
-| Families | `Inter` for UI; `JetBrainsMono Nerd Font Mono` for terminal cells, task references, and tabular IDs |
+| Families | `Inter` for UI; the Fleet GUI uses Inter only, while the TUI and standalone app add `JetBrainsMono Nerd Font Mono` for terminal cells, task references, and tabular IDs |
 | Body measure | Left aligned, 45–75 ch; annotation notes are review commentary rather than product copy |
 | TUI cell grid | 12 / 18 monospace on 8 × 18 cells with 0.8 px tracking (8 px advance) |
 | Radii | `4 / 8 / 12 px`; focus rings use a 2 px stroke |
@@ -111,31 +111,64 @@ focus ring on raised 8.3:1, status pairs 6.7:1–9.2:1; light base text on panel
 ## Fleet board design artifact
 
 [`fleet-board.fig`](fleet-board.fig) has one page, `Fleet board`, with four
-1536-wide annotation sheets and four matching 1× previews. Each sheet preserves
-the current supported layouts and states as evidence while using the shared
-reviewed tokens.
+1536-wide frames and four matching 1× previews. The board is rebuilt from the
+GUI reference mockup as a dense list and board workspace using only the shared
+reviewed tokens and components. It keeps the supported Archived lane and has no
+retired view.
 
 | Frame name | Preview | Dimensions | Purpose |
 | --- | --- | --- | --- |
-| `fleet-board-side-panel` | [`fleet-board-side-panel.png`](fleet-board-side-panel.png) | 1536 × 3810 | Side-panel layout, annotation callouts, state tiles (populated, loading, empty, no matches, error/retry, paused, diagnostics, overlays), and interaction notes |
-| `fleet-board-popup` | [`fleet-board-popup.png`](fleet-board-popup.png) | 1536 × 3762 | Popup layout with current supported states, overlays, and action inventory |
-| `fleet-board-narrow-popup` | [`fleet-board-narrow-popup.png`](fleet-board-narrow-popup.png) | 1536 × 4502 | Narrow-popup layout with same state coverage and compact note tokens |
-| `fleet-board-components` | [`fleet-board-components.png`](fleet-board-components.png) | 1536 × 7235 | Shared component catalog, OKLCH tokens, type scale, spacing/radius/elevation, target/contrast notes, and the reviewed design-principles specimen with the eight-state interaction contract |
+| `fleet-board-side-panel` | [`fleet-board-side-panel.png`](fleet-board-side-panel.png) | 1536 × 2532 | Host shell, dense list panel with header, loop and capacity controls, notice bar, lane strip including Archived, search and view toolbar, grouped task rows, footer sync, board view, and task detail drawer with stages, next action, and tabs |
+| `fleet-board-popup` | [`fleet-board-popup.png`](fleet-board-popup.png) | 1536 × 2056 | Compact popup list and detail panels, anchored loop/filter/task/capacity/sort/lane-sort popovers, toasts with Undo, command palette, add-task validation, restart loop, and keyboard shortcuts dialogs |
+| `fleet-board-narrow-popup` | [`fleet-board-narrow-popup.png`](fleet-board-narrow-popup.png) | 1536 × 1312 | Narrow popup list with collapsed secondary labels and icon-only Add task, narrow detail overlay, and loading, empty, error with Retry, paused, and no-matches states |
+| `fleet-board-components` | [`fleet-board-components.png`](fleet-board-components.png) | 1536 × 4350 | 51 OKLCH swatches, spacing scale, light and dark theme specimens, 60/30/10 proportion, grayscale-first hierarchy, ranked information architecture, 40 px and 44 × 44 targets, two elevation levels, six-item navigation specimen, eight-state interaction contract, and 20 component sets |
 
 ### Board layout behavior
 
-- Lanes stay in one horizontally scrollable row and never wrap or stack; lane
-  headers stay pinned above independently scrolling card lists.
-- Task detail is a modal overlay with a pinned header and single scrolling body;
-  dialogs, menus, and popovers remain host-owned but are shown as reviewed
-  examples.
-- Actions stay near affected data: the primary action is the single accent
-  action, utility controls are grouped quietly, and desktop controls are at
-  least 40 px tall with 44 × 44 touch specimens.
-- Every status, risk, severity, size, and rule-severity token pairs its color
-  with a text label and dot/icon; labels never truncate. System states include
-  populated, loading, empty, no matches, error/retry, paused with reason,
-  diagnostics, and modal/menu/overlay routes.
+- The list view stacks lane groups with dense rows that expose task reference,
+  stage rail, change request status, dependencies, risk, and tags; the board
+  view arranges the same lanes in a horizontal row of columns. The view toggle
+  switches between them, and the lane strip remains one horizontally scrollable
+  row with Archived included.
+- Header controls cover loop state, capacity and load, refresh, full-width
+  expansion, command palette, and Add task. The notice bar pairs ready-task
+  counts with the primary Run tick action or the paused explanation with
+  Resume.
+- Task detail is an overlay drawer with a pinned top bar, stage grid for Work,
+  CI, Review, and Merge, a next-action panel with its primary action, and
+  Overview, Reviews, Activity, and Files tabs. Popovers and dialogs remain
+  host-owned overlays shown as reviewed examples.
+- Actions stay near affected data: the accent color marks the single primary
+  action, utility controls stay quiet, desktop controls are at least 40 px tall,
+  and touch specimens are 44 × 44 px. Every status, risk, severity, size, and
+  rule-severity token pairs its color with a text label and glyph.
+- Narrow widths collapse secondary labels, footer diagnostics, load bars, and
+  priority suffixes, replace Add task with its icon, and keep the board usable
+  at popup and narrow-popup sizes. System states cover populated, loading,
+  empty, no matches with Clear filters, error with Retry, paused with reason,
+  command palette, add-task validation, restart confirmation, shortcuts, and
+  toasts with Undo.
+
+### Mockup reconciliation
+
+The reference mockup is read-only input; its demo scripts, sample data, provider
+references, and network calls are never copied into the artifact. The board
+artifact maps the mockup onto the reviewed system as follows:
+
+- **Replaced:** raw 13 / 11.5 / 17 px type maps to the 12 / 14 / 16 / 20 / 25 / 31
+  scale; weight 500 maps to 400 or 600; 28 px controls map to 40 px desktop
+  controls and 44 × 44 px touch targets; 6–10 px radii map to 4 / 8 / 12 px;
+  header and footer spacing maps to the 4–64 px spacing scale; the mockup hex
+  palette maps to the 51 bound OKLCH theme roles; mockup modal and annotation
+  sheets are replaced by dense list, board, drawer, popover, and dialog
+  surfaces.
+- **Preserved:** the dense host/side-panel information architecture, header and
+  notice hierarchy, lane strip, list/board toggle, detail stages and tabs,
+  popover and dialog coverage, footer sync, narrow collapse, Archived lane,
+  current layout/state coverage, contrast pairs, and accessibility targets.
+- **Untouched:** the TUI and standalone board app artifacts keep their existing
+  sources and previews; this board revision changes design artifacts and their
+  documentation only.
 
 ## Fleet TUI design artifact
 
@@ -208,11 +241,12 @@ with eight variants: `Default`, `Hover`, `Focus`, `Active`, `Disabled`,
 `Loading`, `Empty`, and `Error`. Error includes inline explanation and a
 recovery action (`Retry` on board/TUI, `Refresh` on the app). Board component
 sets also cover buttons, status/risk/severity/size/rule-severity badges, task
-cards, columns, shell header, toolbar, and dialogs. TUI sets cover dialog
-headers, feedback banners, inputs, key hints, lane headers, progress bars,
-status badges, task cards, terminal buttons, and the state contract. The board
-app shows app controls, feedback banners, lane/task specimens, targets, and the
-state contract.
+cards, columns, shell header, toolbar, dialogs, stage rail, toast, lane tab,
+list row, detail drawer, search field, notice bar, and capacity load. TUI sets
+cover dialog headers, feedback banners, inputs, key hints, lane headers,
+progress bars, status badges, task cards, terminal buttons, and the state
+contract. The board app shows app controls, feedback banners, lane/task
+specimens, targets, and the state contract.
 
 ## Inspect and verify
 
@@ -235,22 +269,24 @@ openpencil lint docs/design/fleet-board-app.fig
 ```
 
 Observed results: OpenPencil `0.19.0`. `fleet-board.fig` reports 1 page,
-3989 nodes (2529 FRAME, 1395 TEXT, 12 COMPONENT_SET, 53 COMPONENT) and Inter
-only; `fleet-tui.fig` reports 1 page, 3425 nodes (1064 FRAME, 2303 TEXT, 10
-COMPONENT_SET, 48 COMPONENT) and Inter plus JetBrainsMono Nerd Font Mono;
-`fleet-board-app.fig` reports 1 page, 958 nodes (445 FRAME, 504 TEXT,
-1 COMPONENT_SET, 8 COMPONENT) and Inter plus JetBrainsMono Nerd Font Mono.
-`fonts` reports `Faithful: yes` for all three files. `lint` reports 0 errors and
-0 warnings for every file (informational layout/style hints only: 1000 board,
-1443 TUI, 296 app).
+3195 nodes (1125 FRAME, 1354 TEXT, 624 RECTANGLE, 20 COMPONENT_SET,
+72 COMPONENT) and Inter only; `fleet-tui.fig` reports 1 page, 3425 nodes (1064
+FRAME, 2303 TEXT, 10 COMPONENT_SET, 48 COMPONENT) and Inter plus JetBrainsMono
+Nerd Font Mono; `fleet-board-app.fig` reports 1 page, 958 nodes (445 FRAME, 504
+TEXT, 1 COMPONENT_SET, 8 COMPONENT) and Inter plus JetBrainsMono Nerd Font
+Mono. `fonts` reports `Faithful: yes` for all three files. `lint` reports 0
+errors and 0 warnings for every file (informational layout/style hints only: 700
+board, 1443 TUI, 296 app).
 
 The reviewed checks reject off-scale type/spacing/radii, raw or unbound fills
 and strokes, raw hex annotations, missing OKLCH variable descriptions or wrong
-palette values, missing state/error recovery, missing specimen markers, missing
-layout states, controls under 40 px, missing 44 × 44 touch specimen,
-forbidden-view references, and absent or malformed app frames. Run `openpencil eval FILE
+palette values, missing state/error recovery, missing board regions and
+overlays, missing layout states, controls under 40 px, missing 44 × 44 touch
+specimen, legacy or forbidden-view references, demo identifiers or
+provider names, and absent or malformed app frames. Run `openpencil eval FILE
 --stdin --json` with the assertion code; the pre-edit red failures and
-post-edit green results are recorded in
+post-edit green results, including the Fleet board mockup reconciliation
+assertions, are recorded in
 [`docs/UI-DESIGN-EVIDENCE.md`](../UI-DESIGN-EVIDENCE.md).
 
 ### Re-export every preview and compare bytes
@@ -287,6 +323,9 @@ with source changes and never hand-edited.
 
 - Confirm every frame uses the locked spacing, type, radius, elevation, and
   target tokens and that all paints/text bind to Theme roles.
+- Confirm the board frames match the reviewed mockup reconciliation: dense
+  list/board regions, Archived lane, no retired views, mapped raw type/radius/
+  weight/color values, and unchanged TUI and standalone app artifacts.
 - Inspect hierarchy, alignment, contrast, wrapping, clipping, overflow, overlap,
   and affordance clarity in every preview; confirm 60/30/10 balance, grayscale
   hierarchy, single accent/status usage, and full state coverage.
