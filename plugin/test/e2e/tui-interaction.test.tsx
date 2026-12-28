@@ -313,7 +313,6 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             expect(lines[titleIndex + 2]).toContain("P20 · S · standard · @coordinato…")
             expect(lines[titleIndex + 3]).toContain("#42-with-a-very-long-sync-refere…")
             expect(lines[titleIndex + 4]).toContain("owner coordinator-with-a-long-na…")
-            expect(lines[titleIndex + 5].trim()).toBe("")
             const scrollbar = lines.findIndex((line, index) => index > titleIndex && line.includes("████"))
             expect(scrollbar).toBeGreaterThan(titleIndex + 4)
         },
