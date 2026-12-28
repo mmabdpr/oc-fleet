@@ -2,7 +2,7 @@ import { ListOrdersHandler } from "./query-handler.ts"
 import { PlaceOrderHandler } from "./command-handler.ts"
 import { InMemoryOrderStore } from "./in-memory-order-store.ts"
 
-export type OrderModule = {
+export interface OrderModule {
     readonly placeOrder: PlaceOrderHandler
     readonly listOrders: ListOrdersHandler
 }

@@ -1,16 +1,26 @@
 {
-  "name": "cqrs-skeleton-typescript",
-  "version": "0.0.0",
-  "private": true,
-  "type": "module",
-  "description": "Standalone CQRS reference skeleton and architecture guard for TypeScript",
-  "scripts": {
-    "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-exclude='test/**' --test test/*.test.ts",
-    "check": "npm run typecheck && npm test"
-  },
-  "devDependencies": {
-    "@types/node": "^25.0.0",
-    "typescript": "^6.0.0"
-  }
+    "name": "cqrs-skeleton-typescript",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "description": "Standalone CQRS reference skeleton and architecture guard for TypeScript",
+    "scripts": {
+        "lint": "eslint --no-inline-config --max-warnings 0 src test eslint.config.js",
+        "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\" \"eslint.config.js\" \"package.json\" \".prettierrc.json\"",
+        "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\" \"eslint.config.js\" \"package.json\" \".prettierrc.json\"",
+        "typecheck": "tsc --noEmit",
+        "test": "node --experimental-strip-types --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-exclude='test/**' --test test/*.test.ts",
+        "check": "npm run lint && npm run format:check && npm run typecheck && npm test"
+    },
+    "devDependencies": {
+        "@eslint/js": "10.0.1",
+        "@types/node": "25.9.13",
+        "eslint": "10.16.0",
+        "eslint-plugin-security": "3.0.1",
+        "eslint-plugin-unicorn": "62.0.0",
+        "globals": "17.15.0",
+        "prettier": "3.10.2",
+        "typescript": "6.0.3",
+        "typescript-eslint": "8.75.0"
+    }
 }

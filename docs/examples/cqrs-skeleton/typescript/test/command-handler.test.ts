@@ -12,8 +12,8 @@ class RecordingWriteStore implements OrderWriteStore {
     }
 }
 
-describe("PlaceOrderHandler", () => {
-    it("delegates a place-order command to the write store", () => {
+void describe("PlaceOrderHandler", () => {
+    void it("delegates a place-order command to the write store", () => {
         // Arrange
         const writeStore = new RecordingWriteStore()
         const handler = new PlaceOrderHandler(writeStore)

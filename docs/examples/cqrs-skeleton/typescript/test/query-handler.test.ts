@@ -16,8 +16,8 @@ class FixedReadStore implements OrderReadStore {
     }
 }
 
-describe("ListOrdersHandler", () => {
-    it("returns the read model from the read store", () => {
+void describe("ListOrdersHandler", () => {
+    void it("returns the read model from the read store", () => {
         // Arrange
         const expected: readonly OrderSummary[] = [{ orderId: "o-1", customer: "Ada" }]
         const handler = new ListOrdersHandler(new FixedReadStore(expected))

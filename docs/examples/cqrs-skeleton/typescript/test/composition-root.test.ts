@@ -2,8 +2,8 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { compose } from "../src/composition-root.ts"
 
-describe("compose", () => {
-    it("wires the command and query handlers to the same storage", () => {
+void describe("compose", () => {
+    void it("wires the command and query handlers to the same storage", () => {
         // Arrange
         const module = compose()
 
