@@ -39,6 +39,19 @@ public sealed class ActiveEntryConfig
     public List<string> ShippedPatterns { get; set; } = [.. ActiveEntryPolicy.DefaultShippedPatterns];
 
     public int ProofTimeoutSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// Project-defined proof commands keyed by proof identifier. A task body
+    /// may propose one of these identifiers or an exact command; only entries
+    /// listed in <see cref="ApprovedProofs"/> can execute.
+    /// </summary>
+    public Dictionary<string, string> Proofs { get; set; } = [];
+
+    /// <summary>Proof identifiers in <see cref="Proofs"/> locally approved to execute.</summary>
+    public List<string> ApprovedProofs { get; set; } = [];
+
+    /// <summary>Repository-relative package manifests used to resolve exported entries.</summary>
+    public List<string> PackageManifests { get; set; } = [];
 }
 
 /// <summary>
@@ -54,8 +67,11 @@ public static class ActiveEntryPolicy
     public const string ErrorProofMismatch = "active_entry_proof_mismatch";
     public const string ErrorEvidenceMissing = "active_entry_evidence_missing";
     public const string ErrorProofFailed = "active_entry_proof_failed";
+    public const string ErrorProofUnapproved = "active_entry_proof_unapproved";
+    public const string ErrorArtifactMissing = "active_entry_artifact_missing";
     public const string ErrorDiffUnavailable = "active_entry_diff_unavailable";
     public const string ErrorWorktreeMissing = "active_entry_worktree_missing";
+    public const string ErrorWorktreeMismatch = "active_entry_worktree_mismatch";
 
     /// <summary>
     /// Default runtime paths: source, package, service, and plugin surfaces.
@@ -168,6 +184,32 @@ public static class ActiveEntryPolicy
         return MatchesAny(NormalizePath(entry), patterns);
     }
 
+    /// <summary>
+    /// Resolves a task-body proof proposal against locally configured proofs.
+    /// The proposal may name an approved proof identifier or the exact approved
+    /// command. Anything else returns null and the gate fails closed.
+    /// </summary>
+    public static string? ApprovedProofCommand(ActiveEntryConfig config, string declaredProof)
+    {
+        if (string.IsNullOrWhiteSpace(declaredProof))
+        {
+            return null;
+        }
+
+        var candidate = declaredProof.Trim();
+        foreach (var id in config.ApprovedProofs)
+        {
+            var command = config.Proofs[id].Trim();
+            if (string.Equals(id, candidate, StringComparison.Ordinal)
+                || string.Equals(command, candidate, StringComparison.Ordinal))
+            {
+                return command;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>The proof command must reference the declared shipped entry.</summary>
     public static bool ProofReferencesEntry(string proof, string entry)
     {
@@ -193,6 +235,24 @@ public static class ActiveEntryPolicy
     }
 
     /// <summary>
+    /// True when passing verification evidence or submitted evidence read
+    /// directly from the event store records the exact proof command.
+    /// </summary>
+    public static bool HasRecordedProof(
+        IReadOnlyList<string> submittedEvidence,
+        IReadOnlyList<VerificationRecord>? verifications,
+        string proof)
+    {
+        if (submittedEvidence.Any(evidence => ContainsProof(evidence, proof)))
+        {
+            return true;
+        }
+
+        return verifications is not null
+            && verifications.Any(verification => IsPassingProof(verification, proof));
+    }
+
+    /// <summary>
     /// True when a passing verification or a submitted event records the exact
     /// proof command. Finish and Deliver use this recorded evidence.
     /// </summary>
@@ -205,6 +265,32 @@ public static class ActiveEntryPolicy
 
         return task.Verifications is not null
             && task.Verifications.Any(verification => IsPassingProof(verification, proof));
+    }
+
+    /// <summary>Reads the evidence string from a submitted event's JSON payload.</summary>
+    public static string? SubmittedEvidence(string? dataJson)
+    {
+        if (string.IsNullOrWhiteSpace(dataJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(dataJson);
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("evidence", out JsonElement evidence))
+            {
+                return null;
+            }
+
+            return evidence.ValueKind == JsonValueKind.String ? evidence.GetString() : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static bool IsSubmittedProof(TaskEventRecord record, string proof)
@@ -248,6 +334,77 @@ public static class ActiveEntryPolicy
 
         _ = CompilePatterns(config.RuntimePatterns, "active_entry.runtime_patterns");
         _ = CompilePatterns(config.ShippedPatterns, "active_entry.shipped_patterns");
+        ValidateProofs(config);
+        ValidateManifests(config);
+    }
+
+    private static void ValidateProofs(ActiveEntryConfig config)
+    {
+        var proofIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach ((var id, var command) in config.Proofs)
+        {
+            if (string.IsNullOrWhiteSpace(id) || !string.Equals(id, id.Trim(), StringComparison.Ordinal))
+            {
+                throw new FleetException(
+                    "active_entry.proofs identifiers must be non-empty without surrounding whitespace",
+                    "invalid_config");
+            }
+
+            if (string.IsNullOrWhiteSpace(command))
+            {
+                throw new FleetException(
+                    $"active_entry.proofs['{id}'] must provide a non-empty command",
+                    "invalid_config");
+            }
+
+            _ = proofIds.Add(id);
+        }
+
+        var approvedIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in config.ApprovedProofs)
+        {
+            if (string.IsNullOrWhiteSpace(id) || !string.Equals(id, id.Trim(), StringComparison.Ordinal))
+            {
+                throw new FleetException(
+                    "active_entry.approved_proofs identifiers must be non-empty without surrounding whitespace",
+                    "invalid_config");
+            }
+
+            if (!approvedIds.Add(id))
+            {
+                throw new FleetException(
+                    $"active_entry.approved_proofs contains duplicate proof '{id}'",
+                    "invalid_config");
+            }
+
+            if (!proofIds.Contains(id))
+            {
+                throw new FleetException(
+                    $"active_entry.approved_proofs references proof '{id}' that is not defined in active_entry.proofs",
+                    "invalid_config");
+            }
+        }
+    }
+
+    private static void ValidateManifests(ActiveEntryConfig config)
+    {
+        var manifests = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var manifest in config.PackageManifests)
+        {
+            if (!IsValidEntryPath(manifest, out var manifestProblem))
+            {
+                throw new FleetException(
+                    $"active_entry.package_manifests contains an invalid path '{manifest}': {manifestProblem}",
+                    "invalid_config");
+            }
+
+            if (!manifests.Add(NormalizePath(manifest)))
+            {
+                throw new FleetException(
+                    $"active_entry.package_manifests contains duplicate manifest '{manifest}'",
+                    "invalid_config");
+            }
+        }
     }
 
     private static List<Regex> CompilePatterns(List<string> patterns, string field)

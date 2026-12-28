@@ -1636,7 +1636,15 @@ public sealed partial class AgentPromptTests
         Assert.Contains("active_entry_declaration_missing", playbook, StringComparison.Ordinal);
         Assert.Contains("active_entry_unexported", playbook, StringComparison.Ordinal);
         Assert.Contains("active_entry_proof_failed", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_proof_unapproved", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_artifact_missing", playbook, StringComparison.Ordinal);
+        Assert.Contains("active_entry_worktree_mismatch", playbook, StringComparison.Ordinal);
+        Assert.Contains("approved_proofs", playbook, StringComparison.Ordinal);
+        Assert.Contains("package_manifests", playbook, StringComparison.Ordinal);
+        Assert.Contains("board-ui-contract", playbook, StringComparison.Ordinal);
+        Assert.Contains("psychoscript-package", playbook, StringComparison.Ordinal);
         Assert.Contains("not applicable", playbook, StringComparison.Ordinal);
+        Assert.DoesNotContain("gui.test.mjs", playbook, StringComparison.Ordinal);
         Assert.DoesNotMatch(@"T-\d{4}|fleet/|/Users/|\.fleet|coordinator", playbook);
     }
 

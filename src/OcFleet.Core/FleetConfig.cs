@@ -166,6 +166,9 @@ public sealed class FleetConfig
             config.ActiveEntry ??= new ActiveEntryConfig();
             config.ActiveEntry.RuntimePatterns ??= [.. ActiveEntryPolicy.DefaultRuntimePatterns];
             config.ActiveEntry.ShippedPatterns ??= [.. ActiveEntryPolicy.DefaultShippedPatterns];
+            config.ActiveEntry.Proofs ??= [];
+            config.ActiveEntry.ApprovedProofs ??= [];
+            config.ActiveEntry.PackageManifests ??= [];
             ActiveEntryPolicy.ValidateConfig(config.ActiveEntry);
             config.DeliveryBody ??= new DeliveryBodyConfig();
             config.DeliveryBody.PlaceholderPatterns ??= [];

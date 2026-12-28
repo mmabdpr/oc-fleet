@@ -3610,8 +3610,9 @@ internal sealed class FleetBoardSource : IEngineBoardSource
             new MutationGateReportLines(Console.Error.WriteLine),
             _clock);
         var activeEntryGate = new ActiveEntryGate(
-            new FleetBoardActiveEntrySource(board),
+            new FleetBoardActiveEntrySource(board, _git, _files),
             new GitActiveEntryDiffSource(_git, root, board.ResolveBaseRef),
+            new FleetFileSystemActiveEntryArtifactSource(_files),
             _processRunner);
         var commands = new BoardCommandHandler(
             new ActiveEntryBoardWritePort(

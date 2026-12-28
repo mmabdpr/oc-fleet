@@ -1022,7 +1022,8 @@ internal sealed class FleetBoardSource(
     IRootLocator roots,
     OcFleet.Core.IBoardSource boards,
     IGit? git = null,
-    IProcessRunner? processRunner = null) : IBoardSource
+    IProcessRunner? processRunner = null,
+    IFleetFileSystem? files = null) : IBoardSource
 {
     public IBoard Open(string? explicitRoot)
     {
@@ -1030,10 +1031,12 @@ internal sealed class FleetBoardSource(
         FleetBoard board = boards.Open(root);
         var gitPort = git ?? new SystemGitProbe();
         var processPort = processRunner ?? new SystemProcessRunner();
+        var filePort = files ?? new SystemFleetFileSystem();
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
         var activeEntryGate = new ActiveEntryGate(
-            new FleetBoardActiveEntrySource(board),
+            new FleetBoardActiveEntrySource(board, gitPort, filePort),
             new GitActiveEntryDiffSource(gitPort, root, board.ResolveBaseRef),
+            new FleetFileSystemActiveEntryArtifactSource(filePort),
             processPort);
         var commands = new BoardCommandHandler(
             new ActiveEntryBoardWritePort(

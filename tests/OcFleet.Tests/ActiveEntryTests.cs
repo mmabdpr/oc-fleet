@@ -371,6 +371,206 @@ public sealed class ActiveEntryTests
     }
 
     // Test kind: state-based unit test.
+    [Fact]
+    public void ConfigParsesApprovedProofsAndPackageManifests()
+    {
+        // Arrange
+        const string json =
+            "{\"active_entry\":{\"proofs\":{\"gui-proof\":\"node plugin/gui/init.js\"},"
+            + "\"approved_proofs\":[\"gui-proof\"],"
+            + "\"package_manifests\":[\"plugin/package.json\"]}}";
+
+        // Act
+        FleetConfig parsed = FleetConfig.Parse(json, "config.json", TestFiles.FileSystem);
+
+        // Assert
+        Assert.Equal("node plugin/gui/init.js", parsed.ActiveEntry.Proofs["gui-proof"]);
+        Assert.Equal(["gui-proof"], parsed.ActiveEntry.ApprovedProofs);
+        Assert.Equal(["plugin/package.json"], parsed.ActiveEntry.PackageManifests);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ConfigRestoresDefaultProofAndManifestListsFromExplicitNulls()
+    {
+        // Arrange
+        const string json =
+            "{\"active_entry\":{\"proofs\":null,\"approved_proofs\":null,\"package_manifests\":null}}";
+
+        // Act
+        FleetConfig parsed = FleetConfig.Parse(json, "config.json", TestFiles.FileSystem);
+
+        // Assert
+        Assert.Empty(parsed.ActiveEntry.Proofs);
+        Assert.Empty(parsed.ActiveEntry.ApprovedProofs);
+        Assert.Empty(parsed.ActiveEntry.PackageManifests);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("{\"active_entry\":{\"proofs\":{\"\":\"echo x\"}}}", "identifiers")]
+    [InlineData("{\"active_entry\":{\"proofs\":{\" gui\":\"echo x\"}}}", "identifiers")]
+    [InlineData("{\"active_entry\":{\"proofs\":{\"gui\":\" \"}}}", "command")]
+    [InlineData("{\"active_entry\":{\"proofs\":{\"gui\":\"echo gui\"},\"approved_proofs\":[\"\"]}}", "approved_proofs")]
+    [InlineData("{\"active_entry\":{\"proofs\":{\"gui\":\"echo gui\"},\"approved_proofs\":[\" gui\"]}}", "approved_proofs")]
+    [InlineData("{\"active_entry\":{\"proofs\":{\"gui\":\"echo gui\"},\"approved_proofs\":[\"gui\",\"gui\"]}}", "duplicate")]
+    [InlineData("{\"active_entry\":{\"proofs\":{\"gui\":\"echo gui\"},\"approved_proofs\":[\"missing\"]}}", "not defined")]
+    [InlineData("{\"active_entry\":{\"package_manifests\":[\"../package.json\"]}}", "package_manifests")]
+    [InlineData("{\"active_entry\":{\"package_manifests\":[\"plugin/package.json\",\"./plugin/package.json\"]}}", "duplicate")]
+    public void ConfigRejectsInvalidProofAndManifestSettings(string json, string expectedText)
+    {
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => FleetConfig.Parse(json, "config.json", TestFiles.FileSystem));
+
+        // Assert
+        Assert.Equal("invalid_config", error.Code);
+        Assert.Contains(expectedText, error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ApprovedProofCommandResolvesApprovedProofId()
+    {
+        // Arrange
+        var config = new ActiveEntryConfig();
+        config.Proofs["gui-proof"] = "  node plugin/gui/init.js  ";
+        config.ApprovedProofs.Add("gui-proof");
+
+        // Act
+        string? resolved = ActiveEntryPolicy.ApprovedProofCommand(config, "gui-proof");
+
+        // Assert
+        Assert.Equal("node plugin/gui/init.js", resolved);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ApprovedProofCommandResolvesExactApprovedCommand()
+    {
+        // Arrange
+        var config = new ActiveEntryConfig();
+        config.Proofs["gui-proof"] = "node plugin/gui/init.js";
+        config.ApprovedProofs.Add("gui-proof");
+
+        // Act
+        string? resolved = ActiveEntryPolicy.ApprovedProofCommand(config, "node plugin/gui/init.js");
+
+        // Assert
+        Assert.Equal("node plugin/gui/init.js", resolved);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("   ")]
+    [InlineData("node other.js")]
+    public void ApprovedProofCommandRejectsBlankOrUnapprovedProposals(string proposal)
+    {
+        // Arrange
+        var config = new ActiveEntryConfig();
+        config.Proofs["gui-proof"] = "node plugin/gui/init.js";
+        config.ApprovedProofs.Add("gui-proof");
+
+        // Act
+        string? resolved = ActiveEntryPolicy.ApprovedProofCommand(config, proposal);
+
+        // Assert
+        Assert.Null(resolved);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ApprovedProofCommandReturnsNullWhenNothingIsApproved()
+    {
+        // Arrange
+        var config = new ActiveEntryConfig();
+        config.Proofs["gui-proof"] = "node plugin/gui/init.js";
+
+        // Act
+        string? resolved = ActiveEntryPolicy.ApprovedProofCommand(config, "gui-proof");
+
+        // Assert
+        Assert.Null(resolved);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("{bad", null)]
+    [InlineData("\"text\"", null)]
+    [InlineData("{}", null)]
+    [InlineData("{\"evidence\":42}", null)]
+    [InlineData("{\"evidence\":\"ok\"}", "ok")]
+    public void SubmittedEvidenceParsesEventPayloadEvidence(string? dataJson, string? expected)
+    {
+        // Act
+        string? evidence = ActiveEntryPolicy.SubmittedEvidence(dataJson);
+
+        // Assert
+        Assert.Equal(expected, evidence);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void RecordedProofAcceptsDirectSubmittedEvidence()
+    {
+        // Arrange
+        const string proof = "node plugin/gui/init.js";
+        string[] submitted = ["ran " + proof];
+
+        // Act
+        bool recorded = ActiveEntryPolicy.HasRecordedProof(submitted, null, proof);
+
+        // Assert
+        Assert.True(recorded);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void RecordedProofAcceptsPassingVerificationEvidence()
+    {
+        // Arrange
+        const string proof = "node plugin/gui/init.js";
+        VerificationRecord[] passing = [Verification("ran " + proof)];
+
+        // Act
+        bool recorded = ActiveEntryPolicy.HasRecordedProof([], passing, proof);
+
+        // Assert
+        Assert.True(recorded);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void RecordedProofRejectsFailedVerificationEvidence()
+    {
+        // Arrange
+        const string proof = "node plugin/gui/init.js";
+        VerificationRecord[] failing = [Verification("ran " + proof, VerificationStatus.Fail)];
+
+        // Act
+        bool recorded = ActiveEntryPolicy.HasRecordedProof([], failing, proof);
+
+        // Assert
+        Assert.False(recorded);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void RecordedProofRejectsMissingEvidence()
+    {
+        // Arrange
+        const string proof = "node plugin/gui/init.js";
+
+        // Act
+        bool recorded = ActiveEntryPolicy.HasRecordedProof([], null, proof);
+
+        // Assert
+        Assert.False(recorded);
+    }
+
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("{\"active_entry\":{\"proof_timeout_seconds\":0}}", "proof_timeout_seconds")]
     [InlineData("{\"active_entry\":{\"proof_timeout_seconds\":3601}}", "proof_timeout_seconds")]
@@ -481,7 +681,7 @@ public sealed class ActiveEntryTests
         // Arrange
         var diffs = new FakeDiffs(["src/App.cs"]);
         var runner = new RecordingProcessRunner();
-        var gate = new ActiveEntryGate(
+        var gate = Gate(
             new FakeSource(EntryTask("no declaration"), new ActiveEntryConfig { Enabled = false }),
             diffs,
             runner);
@@ -501,7 +701,7 @@ public sealed class ActiveEntryTests
     {
         // Arrange
         var runner = new RecordingProcessRunner();
-        var gate = new ActiveEntryGate(
+        var gate = Gate(
             new FakeSource(EntryTask("docs only")),
             new FakeDiffs(["docs/ACTIVE-ENTRY-PLAYBOOK.md"]),
             runner);
@@ -514,12 +714,258 @@ public sealed class ActiveEntryTests
         Assert.Empty(runner.ShellCalls);
     }
 
+    // Test kind: collaboration test. Red-first target: a declared entry that
+    // merely matches a shipped directory pattern is rejected when the resolved
+    // artifact does not exist after the proof runs.
+    [Fact]
+    public void GateRejectsProofWhenDeclaredArtifactIsMissingAfterProof()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        const string json =
+            "{\"active_entry\":{\"proofs\":{\"gui-proof\":\"node plugin/gui/init.js\"},"
+            + "\"approved_proofs\":[\"gui-proof\"]}}";
+        ActiveEntryConfig config = FleetConfig.Parse(json, "config.json", TestFiles.FileSystem)
+            .ActiveEntry;
+        var runner = new RecordingProcessRunner();
+        var gate = Gate(
+            new FakeSource(EntryTask(ValidBody, worktree: worktree.Path), config),
+            new FakeDiffs(["plugin/gui/init.js"]),
+            runner,
+            new FakeArtifacts { ExistsResult = false });
+
+        // Act
+        FleetException? error = Record.Exception(
+            () => gate.Check("T-0001", "submit", "abc", "node plugin/gui/init.js")) as FleetException;
+
+        // Assert
+        Assert.NotNull(error);
+        Assert.Equal("active_entry_artifact_missing", error.Code);
+        Assert.Single(runner.ShellCalls);
+    }
+
+    // Test kind: collaboration test. Red-first target: mutable task-body proof
+    // text is only a proposal and cannot run without local config approval.
+    [Fact]
+    public void GateRejectsUnapprovedBodyProofBeforeRunningShell()
+    {
+        // Arrange
+        var runner = new RecordingProcessRunner();
+        var gate = Gate(
+            new FakeSource(EntryTask(ValidBody)),
+            new FakeDiffs(["plugin/gui/init.js"]),
+            runner);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => gate.Check("T-0001", "submit", "abc", "node plugin/gui/init.js"));
+
+        // Assert
+        Assert.Equal("active_entry_proof_unapproved", error.Code);
+        Assert.Contains("approved", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(runner.ShellCalls);
+    }
+
+    // Test kind: collaboration test. Red-first target: a task body names an
+    // approved proof identifier, and the gate runs the configured command.
+    [Fact]
+    public void GateRunsApprovedProofIdFromWorkspaceConfig()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write(
+            "plugin/gui/init.js",
+            "export const entry = true;\n");
+        const string json =
+            "{\"active_entry\":{\"proofs\":{\"gui-proof\":\"node plugin/gui/init.js\"},"
+            + "\"approved_proofs\":[\"gui-proof\"]}}";
+        ActiveEntryConfig config = FleetConfig.Parse(json, "config.json", TestFiles.FileSystem)
+            .ActiveEntry;
+        var runner = new RecordingProcessRunner();
+        var body = "Active-entry:\nEntry: plugin/gui/init.js\nProof: gui-proof";
+        var gate = Gate(
+            new FakeSource(EntryTask(body, worktree: worktree.Path), config),
+            new FakeDiffs(["plugin/gui/init.js"]),
+            runner);
+
+        // Act
+        Exception? exception = Record.Exception(
+            () => gate.Check("T-0001", "submit", "abc", "ran node plugin/gui/init.js => exit 0"));
+
+        // Assert
+        Assert.Null(exception);
+        ShellRunCall call = Assert.Single(runner.ShellCalls);
+        Assert.Equal("node plugin/gui/init.js", call.Command);
+    }
+
+    // Test kind: collaboration test. Red-first target: a package entry must be
+    // exported by a configured package manifest before proof execution.
+    [Fact]
+    public void GateRejectsEntryNotExportedByConfiguredPackageManifestBeforeProof()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write(
+            "plugin/gui/init.js",
+            "export const entry = true;\n");
+        worktree.Write(
+            "plugin/package.json",
+            "{\"name\":\"fixture\",\"exports\":{\".\":\"./src/server.js\"}}\n");
+        const string json =
+            "{\"active_entry\":{\"package_manifests\":[\"plugin/package.json\"],"
+            + "\"proofs\":{\"gui-proof\":\"node plugin/gui/init.js\"},"
+            + "\"approved_proofs\":[\"gui-proof\"]}}";
+        ActiveEntryConfig config = FleetConfig.Parse(json, "config.json", TestFiles.FileSystem)
+            .ActiveEntry;
+        var runner = new RecordingProcessRunner();
+        var gate = Gate(
+            new FakeSource(EntryTask(ValidBody, worktree: worktree.Path), config),
+            new FakeDiffs(["plugin/gui/init.js"]),
+            runner,
+            new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem));
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => gate.Check("T-0001", "submit", "abc", "node plugin/gui/init.js"));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorUnexported, error.Code);
+        Assert.Contains("plugin/package.json", error.Message, StringComparison.Ordinal);
+        Assert.Empty(runner.ShellCalls);
+    }
+
+    // Test kind: collaboration test. Red-first target: Submit without a head
+    // diffs the pinned commit from the worktree preparation, not a branch name.
+    [Fact]
+    public void GateSubmitWithoutHeadDiffsThePinnedPreparedHead()
+    {
+        // Arrange
+        var diffs = new HeadDependentDiffs(
+            staleHead: "stale-sha",
+            stalePaths: ["docs/ACTIVE-ENTRY-PLAYBOOK.md"],
+            branchPaths: ["src/OcFleet.Core/ActiveEntryGate.cs"]);
+        var gate = Gate(
+            new FakeSource(EntryTask("Runtime change after rework.", headSha: "pinned-head")),
+            diffs,
+            new RecordingProcessRunner());
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => gate.Check("T-0001", "submit", null, "tests passed"));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorMissingDeclaration, error.Code);
+        Assert.Equal(("T-0001", (string?)"pinned-head"), Assert.Single(diffs.Calls));
+    }
+
+    // Test kind: collaboration test. Red-first target: Submit passes the pinned
+    // head returned by the gate to the inner write port.
+    [Fact]
+    public void BoardWritePortPinsPreparedHeadIntoSubmit()
+    {
+        // Arrange
+        var inner = new RecordingWritePort();
+        var gate = new RecordingGate { Result = "pinned-head" };
+        var port = new ActiveEntryBoardWritePort(inner, gate);
+
+        // Act
+        _ = port.Submit("T-0001", "summary", null, "evidence", ["test => ok"]);
+
+        // Assert
+        Assert.Equal(
+            ["submit:T-0001:summary:pinned-head:evidence:test => ok"],
+            inner.Calls);
+    }
+
+    // Test kind: contract test over the real SQLite store and source adapter.
+    // Red-first target: revalidation reads submitted proof evidence from the
+    // event store directly so later delivery events cannot evict it.
+    [Fact]
+    public void FinishReadsSubmittedEvidenceBeyondProjectionWindow()
+    {
+        // Arrange
+        var root = Path.Combine(Path.GetTempPath(), "oc-fleet-active-entry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        using var worktree = new TempDirectory();
+        worktree.Write("plugin/gui/init.js", "export const entry = true;\n");
+        try
+        {
+            new FleetDbContextFactory(root, create: true).EnsureCreated();
+            FleetBoard board = TestBoards.Open(root);
+            const string json =
+                "{\"active_entry\":{\"proofs\":{\"gui-proof\":\"node plugin/gui/init.js\"},"
+                + "\"approved_proofs\":[\"gui-proof\"]}}";
+            board.BindConfig(FleetConfig.Parse(json, "config.json", TestFiles.FileSystem));
+            FleetTask created = board.AddTask(new AddTaskRequest
+            {
+                Title = "runtime change",
+                Body = ValidBody,
+            });
+            using (FleetDbContext database = board.NewContext())
+            {
+                TaskEntity entity = database.Tasks.Single(item => item.Id == created.Id);
+                entity.Status = TaskStatus.Review;
+                entity.HeadSha = "def456";
+                entity.Worktree = worktree.Path;
+                entity.Branch = "fleet/T-0001";
+                database.LogEvent(
+                    TestClocks.Real(),
+                    created.Id,
+                    "submitted",
+                    "worker",
+                    new { evidence = 42 });
+                database.LogEvent(
+                    TestClocks.Real(),
+                    created.Id,
+                    "submitted",
+                    "worker",
+                    new { evidence = "ran node plugin/gui/init.js => exit 0" });
+                for (var index = 0; index < 40; index++)
+                {
+                    database.LogEvent(
+                        TestClocks.Real(),
+                        created.Id,
+                        "delivery_event",
+                        "fleet",
+                        new { index });
+                }
+
+                database.SaveChanges();
+            }
+
+            var runner = new RecordingProcessRunner();
+            var source = new FleetBoardActiveEntrySource(
+                board,
+                new SystemGitProbe(),
+                TestFiles.FileSystem);
+            var gate = Gate(
+                source,
+                new FakeDiffs(["plugin/gui/init.js"]),
+                runner,
+                new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem));
+
+            // Act
+            Exception? exception = Record.Exception(
+                () => gate.Check(created.Id, "finish", null, null));
+
+            // Assert
+            Assert.Null(exception);
+            ShellRunCall call = Assert.Single(runner.ShellCalls);
+            Assert.Equal("node plugin/gui/init.js", call.Command);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     // Test kind: collaboration test.
     [Fact]
     public void GateRejectsRuntimeChangeWithoutDeclaration()
     {
         // Arrange
-        var gate = new ActiveEntryGate(
+        var gate = Gate(
             new FakeSource(EntryTask("Change the GUI action.")),
             new FakeDiffs(["plugin/src/gui.tsx"]),
             new RecordingProcessRunner());
@@ -539,7 +985,7 @@ public sealed class ActiveEntryTests
     public void GateRejectsNotApplicableDeclarationForRuntimeChange()
     {
         // Arrange
-        var gate = new ActiveEntryGate(
+        var gate = Gate(
             new FakeSource(EntryTask("Active-entry: not applicable — thought it was docs")),
             new FakeDiffs(["src/App.cs"]),
             new RecordingProcessRunner());
@@ -558,7 +1004,7 @@ public sealed class ActiveEntryTests
     public void GateRejectsInvalidDeclarationForRuntimeChange()
     {
         // Arrange
-        var gate = new ActiveEntryGate(
+        var gate = Gate(
             new FakeSource(EntryTask("Active-entry:\nEntry: plugin/gui/init.js")),
             new FakeDiffs(["plugin/gui/init.js"]),
             new RecordingProcessRunner());
@@ -577,7 +1023,7 @@ public sealed class ActiveEntryTests
     public void GateRejectsUnsafeEntryPath()
     {
         // Arrange
-        var gate = new ActiveEntryGate(
+        var gate = Gate(
             new FakeSource(EntryTask(
                 "Active-entry:\nEntry: ../plugin/gui/init.js\nProof: node ../plugin/gui/init.js")),
             new FakeDiffs(["plugin/gui/init.js"]),
@@ -597,7 +1043,7 @@ public sealed class ActiveEntryTests
     public void GateRejectsUnexportedGuiSource()
     {
         // Arrange
-        var gate = new ActiveEntryGate(
+        var gate = Gate(
             new FakeSource(EntryTask(
                 "Active-entry:\nEntry: plugin/src/gui.tsx\nProof: node plugin/src/gui.tsx")),
             new FakeDiffs(["plugin/src/gui.tsx"]),
@@ -614,36 +1060,14 @@ public sealed class ActiveEntryTests
 
     // Test kind: collaboration test.
     [Fact]
-    public void GateSubmitWithoutHeadDiffsTheTaskBranchInsteadOfStaleStoredHead()
-    {
-        // Arrange
-        var diffs = new HeadDependentDiffs(
-            staleHead: "stale-sha",
-            stalePaths: ["docs/ACTIVE-ENTRY-PLAYBOOK.md"],
-            branchPaths: ["src/OcFleet.Core/ActiveEntryGate.cs"]);
-        var gate = new ActiveEntryGate(
-            new FakeSource(EntryTask("Runtime change after rework.", headSha: "stale-sha")),
-            diffs,
-            new RecordingProcessRunner());
-
-        // Act
-        FleetException error = Assert.Throws<FleetException>(
-            () => gate.Check("T-0001", "submit", null, "tests passed"));
-
-        // Assert
-        Assert.Equal(ActiveEntryPolicy.ErrorMissingDeclaration, error.Code);
-        Assert.Contains("src/OcFleet.Core/ActiveEntryGate.cs", error.Message, StringComparison.Ordinal);
-        Assert.Equal(("T-0001", (string?)null), Assert.Single(diffs.Calls));
-    }
-
-    // Test kind: collaboration test.
-    [Fact]
     public void GateRejectsProofThatDoesNotResolveDeclaredEntry()
     {
         // Arrange
-        var gate = new ActiveEntryGate(
-            new FakeSource(EntryTask(
-                "Active-entry:\nEntry: plugin/gui/init.js\nProof: node --test plugin/test/other.test.mjs")),
+        var gate = Gate(
+            new FakeSource(
+                EntryTask(
+                    "Active-entry:\nEntry: plugin/gui/init.js\nProof: node --test plugin/test/other.test.mjs"),
+                ApprovedConfig(command: "node --test plugin/test/other.test.mjs")),
             new FakeDiffs(["plugin/gui/init.js"]),
             new RecordingProcessRunner());
 
@@ -661,7 +1085,7 @@ public sealed class ActiveEntryTests
     public void GateFailsClosedWhenDiffCannotBeRead()
     {
         // Arrange
-        var gate = new ActiveEntryGate(
+        var gate = Gate(
             new FakeSource(EntryTask(
                 "Active-entry:\nEntry: plugin/gui/init.js\nProof: node plugin/gui/init.js")),
             new FakeDiffs(null),
@@ -702,8 +1126,8 @@ public sealed class ActiveEntryTests
         // Arrange
         var runner = new RecordingProcessRunner();
         var diffs = new FakeDiffs(["plugin/gui/init.js"]);
-        var gate = new ActiveEntryGate(
-            new FakeSource(EntryTask(ValidBody), new ActiveEntryConfig { ProofTimeoutSeconds = 45 }),
+        var gate = Gate(
+            new FakeSource(EntryTask(ValidBody), ApprovedConfig(45)),
             diffs,
             runner);
 
@@ -765,8 +1189,8 @@ public sealed class ActiveEntryTests
     {
         // Arrange
         var runner = new RecordingProcessRunner();
-        var gate = new ActiveEntryGate(
-            new FakeSource(EntryTask(ValidBody, worktree: "")),
+        var gate = Gate(
+            new FakeSource(EntryTask(ValidBody, worktree: ""), ApprovedConfig()),
             new FakeDiffs(["plugin/gui/init.js"]),
             runner);
 
@@ -808,7 +1232,7 @@ public sealed class ActiveEntryTests
             ValidBody,
             headSha: "def456",
             events: [SubmittedEvent("node plugin/gui/init.js => exit 0")]);
-        var gate = new ActiveEntryGate(new FakeSource(task), diffs, runner);
+        var gate = Gate(new FakeSource(task, ApprovedConfig()), diffs, runner);
 
         // Act
         Exception? exception = Record.Exception(
@@ -829,7 +1253,10 @@ public sealed class ActiveEntryTests
         FleetTask task = EntryTask(
             ValidBody,
             events: [SubmittedEvent("node plugin/gui/init.js")]);
-        var gate = new ActiveEntryGate(new FakeSource(task), new FakeDiffs(["plugin/gui/init.js"]), runner);
+        var gate = Gate(
+            new FakeSource(task, ApprovedConfig()),
+            new FakeDiffs(["plugin/gui/init.js"]),
+            runner);
 
         // Act
         FleetException error = Assert.Throws<FleetException>(
@@ -867,7 +1294,10 @@ public sealed class ActiveEntryTests
             ValidBody,
             headSha: "def456",
             verifications: [Verification("node plugin/gui/init.js => exit 0")]);
-        var gate = new ActiveEntryGate(new FakeSource(task), new FakeDiffs(["plugin/gui/init.js"]), runner);
+        var gate = Gate(
+            new FakeSource(task, ApprovedConfig()),
+            new FakeDiffs(["plugin/gui/init.js"]),
+            runner);
 
         // Act
         Exception? exception = Record.Exception(
@@ -888,7 +1318,7 @@ public sealed class ActiveEntryTests
         // Arrange
         var inner = new RecordingWritePort();
         var runner = new RecordingProcessRunner();
-        var gate = new ActiveEntryGate(
+        var gate = Gate(
             new FakeSource(EntryTask("Change the shipped GUI behavior.")),
             new FakeDiffs(["plugin/gui/init.js"]),
             runner);
@@ -1075,6 +1505,592 @@ public sealed class ActiveEntryTests
         Assert.Empty(gate.Calls);
     }
 
+    // ------------------------------------------------------------ artifacts
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceResolvesPlainEntryAtItsRepositoryPath()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        ActiveEntryArtifact artifact = source.Resolve(
+            worktree.Path,
+            "./plugin/gui/init.js",
+            new ActiveEntryConfig());
+
+        // Assert
+        Assert.Equal("plugin/gui/init.js", artifact.Entry);
+        Assert.Equal("plugin/gui/init.js", artifact.Path);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceReportsMissingArtifact()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        bool exists = source.Exists(worktree.Path, "plugin/gui/init.js");
+
+        // Assert
+        Assert.False(exists);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceReportsExistingArtifact()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write("plugin/gui/init.js", "export const entry = true;\n");
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        bool exists = source.Exists(worktree.Path, "plugin/gui/init.js");
+
+        // Assert
+        Assert.True(exists);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceResolvesEntryExportedThroughNestedPluginManifest()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write(
+            "plugin/package.json",
+            "{\"name\":\"fixture\",\"exports\":{\".\":\"./src/server.js\",\"./gui-experimental\":\"./gui/plugin.toml\"}}\n");
+        worktree.Write("plugin/gui/plugin.toml", "id = \"fixture\"\nentry = \"init.js\"\n");
+        worktree.Write("plugin/gui/init.js", "export const entry = true;\n");
+        var config = new ActiveEntryConfig { PackageManifests = ["plugin/package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        ActiveEntryArtifact artifact = source.Resolve(worktree.Path, "plugin/gui/init.js", config);
+
+        // Assert
+        Assert.Equal("plugin/gui/init.js", artifact.Path);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceResolvesRootManifestConditionalArrayExport()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write(
+            "package.json",
+            "{\"name\":\"fixture\",\"exports\":{\".\":[{\"browser\":\"./dist/cli.js\"},4]}}\n");
+        worktree.Write("dist/cli.js", "console.log('ok');\n");
+        var config = new ActiveEntryConfig { PackageManifests = ["package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        ActiveEntryArtifact artifact = source.Resolve(worktree.Path, "dist/cli.js", config);
+
+        // Assert
+        Assert.Equal("dist/cli.js", artifact.Path);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceChoosesDeepestCoveringConfiguredManifest()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write(
+            "plugin/package.json",
+            "{\"name\":\"fixture\",\"exports\":{\"./gui-experimental\":\"./gui/init.js\"}}\n");
+        worktree.Write("plugin/gui/init.js", "export const entry = true;\n");
+        var config = new ActiveEntryConfig
+        {
+            PackageManifests = ["tools/package.json", "plugin/package.json", "package.json"],
+        };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        ActiveEntryArtifact artifact = source.Resolve(worktree.Path, "plugin/gui/init.js", config);
+
+        // Assert
+        Assert.Equal("plugin/gui/init.js", artifact.Path);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceRejectsEntryNotExportedByCoveringManifest()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write(
+            "plugin/package.json",
+            "{\"name\":\"fixture\",\"exports\":{\".\":\"./src/server.js\"}}\n");
+        worktree.Write("plugin/gui/init.js", "export const entry = true;\n");
+        var config = new ActiveEntryConfig { PackageManifests = ["plugin/package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Resolve(worktree.Path, "plugin/gui/init.js", config));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorUnexported, error.Code);
+        Assert.Contains("not exported", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceRejectsMissingConfiguredManifest()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        var config = new ActiveEntryConfig { PackageManifests = ["plugin/package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Resolve(worktree.Path, "plugin/gui/init.js", config));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorUnexported, error.Code);
+        Assert.Contains("does not exist", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceRejectsMalformedJsonManifest()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write("plugin/package.json", "{not json");
+        var config = new ActiveEntryConfig { PackageManifests = ["plugin/package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Resolve(worktree.Path, "plugin/gui/init.js", config));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorUnexported, error.Code);
+        Assert.Contains("not valid JSON", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceRejectsNonObjectJsonManifest()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write("plugin/package.json", "[]");
+        var config = new ActiveEntryConfig { PackageManifests = ["plugin/package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Resolve(worktree.Path, "plugin/gui/init.js", config));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorUnexported, error.Code);
+        Assert.Contains("JSON object", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceRejectsManifestWithoutExports()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write("plugin/package.json", "{\"name\":\"fixture\"}\n");
+        var config = new ActiveEntryConfig { PackageManifests = ["plugin/package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Resolve(worktree.Path, "plugin/gui/init.js", config));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorUnexported, error.Code);
+        Assert.Contains("not exported", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceRejectsInvalidExportTarget()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write("plugin/package.json", "{\"exports\":{\"./gui\":\"../escape.js\"}}\n");
+        var config = new ActiveEntryConfig { PackageManifests = ["plugin/package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Resolve(worktree.Path, "plugin/gui/init.js", config));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorUnexported, error.Code);
+        Assert.Contains("invalid target", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceRejectsTomlManifestWithoutEntry()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write(
+            "plugin/package.json",
+            "{\"exports\":{\"./gui\":\"./gui/plugin.toml\"}}\n");
+        worktree.Write("plugin/gui/plugin.toml", "id = \"fixture\"\n");
+        var config = new ActiveEntryConfig { PackageManifests = ["plugin/package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Resolve(worktree.Path, "plugin/gui/init.js", config));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorUnexported, error.Code);
+        Assert.Contains("not exported", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceFollowsExistingManifestExportsOnly()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write(
+            "plugin/package.json",
+            "{\"exports\":{\"./gui\":\"./gui/plugin.toml\"}}\n");
+        var config = new ActiveEntryConfig { PackageManifests = ["plugin/package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        ActiveEntryArtifact artifact = source.Resolve(worktree.Path, "plugin/gui/plugin.toml", config);
+
+        // Assert
+        Assert.Equal("plugin/gui/plugin.toml", artifact.Path);
+    }
+
+    // Test kind: contract test of the filesystem artifact adapter over a real temporary directory.
+    [Fact]
+    public void ArtifactSourceStopsAtRevisitedManifestExport()
+    {
+        // Arrange
+        using var worktree = new TempDirectory();
+        worktree.Write("plugin/package.json", "{\"exports\":{\".\":\"./package.json\"}}\n");
+        var config = new ActiveEntryConfig { PackageManifests = ["plugin/package.json"] };
+        var source = new FleetFileSystemActiveEntryArtifactSource(TestFiles.FileSystem);
+
+        // Act
+        ActiveEntryArtifact artifact = source.Resolve(worktree.Path, "plugin/package.json", config);
+
+        // Assert
+        Assert.Equal("plugin/package.json", artifact.Path);
+    }
+
+    // ------------------------------------------------------------ preparation source
+
+    // Test kind: contract test over the real SQLite board and temporary git repository.
+    [Fact]
+    public void SubmitSourceRejectsTaskNotInProgress()
+    {
+        // Arrange
+        using var directory = new BoardDirectory();
+        FleetTask created = directory.Board.AddTask(new AddTaskRequest
+        {
+            Title = "runtime change",
+            Acceptance = "done",
+            Body = ValidBody,
+            Ready = true,
+        });
+        var source = new FleetBoardActiveEntrySource(
+            directory.Board,
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Prepare(created.Id, "submit", "abc"));
+
+        // Assert
+        Assert.Equal("not_in_progress", error.Code);
+    }
+
+    // Test kind: contract test over the real SQLite board and temporary git repository.
+    [Fact]
+    public void SubmitSourcePinsActualWorktreeHeadUsingDefaultBranchName()
+    {
+        // Arrange
+        using var directory = new BoardDirectory();
+        FleetTask created = directory.Board.AddTask(new AddTaskRequest
+        {
+            Title = "runtime change",
+            Body = ValidBody,
+        });
+        using var git = new GitWorktree(FleetBoard.BranchName(created.Id));
+        SetTask(directory.Board, created.Id, TaskStatus.Doing, git.Path, branch: null);
+        var source = new FleetBoardActiveEntrySource(
+            directory.Board,
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
+
+        // Act
+        ActiveEntryPreparation prepared = source.Prepare(created.Id, "submit", null);
+
+        // Assert
+        Assert.Equal(git.Head, prepared.EffectiveHead);
+        Assert.Empty(prepared.SubmittedEvidence);
+    }
+
+    // Test kind: contract test over the real SQLite board and temporary git repository.
+    [Fact]
+    public void SubmitSourceAcceptsRecordedTaskBranchAndMatchingHead()
+    {
+        // Arrange
+        using var directory = new BoardDirectory();
+        FleetTask created = directory.Board.AddTask(new AddTaskRequest
+        {
+            Title = "runtime change",
+            Body = ValidBody,
+        });
+        var branch = FleetBoard.BranchName(created.Id);
+        using var git = new GitWorktree(branch);
+        SetTask(directory.Board, created.Id, TaskStatus.Doing, git.Path, branch);
+        var source = new FleetBoardActiveEntrySource(
+            directory.Board,
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
+
+        // Act
+        ActiveEntryPreparation prepared = source.Prepare(created.Id, "submit", git.Head);
+
+        // Assert
+        Assert.Equal(git.Head, prepared.EffectiveHead);
+    }
+
+    // Test kind: contract test over the real SQLite board and temporary git repository.
+    [Fact]
+    public void SubmitSourceWithoutWorktreeUsesSuppliedHead()
+    {
+        // Arrange
+        using var directory = new BoardDirectory();
+        FleetTask created = directory.Board.AddTask(new AddTaskRequest
+        {
+            Title = "runtime change",
+            Body = ValidBody,
+        });
+        SetTask(directory.Board, created.Id, TaskStatus.Doing, worktree: null, branch: null);
+        var source = new FleetBoardActiveEntrySource(
+            directory.Board,
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
+
+        // Act
+        ActiveEntryPreparation prepared = source.Prepare(created.Id, "submit", "abc");
+
+        // Assert
+        Assert.Equal("abc", prepared.EffectiveHead);
+        Assert.Empty(prepared.SubmittedEvidence);
+    }
+
+    // Test kind: contract test over the real SQLite board and temporary git repository.
+    [Fact]
+    public void SubmitSourceRejectsMissingWorktreeDirectory()
+    {
+        // Arrange
+        using var directory = new BoardDirectory();
+        FleetTask created = directory.Board.AddTask(new AddTaskRequest
+        {
+            Title = "runtime change",
+            Body = ValidBody,
+        });
+        SetTask(
+            directory.Board,
+            created.Id,
+            TaskStatus.Doing,
+            Path.Combine(directory.Root, "missing-worktree"),
+            branch: null);
+        var source = new FleetBoardActiveEntrySource(
+            directory.Board,
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Prepare(created.Id, "submit", "abc"));
+
+        // Assert
+        Assert.Equal("worktree_error", error.Code);
+        Assert.Contains("missing", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test over the real SQLite board and temporary git repository.
+    [Fact]
+    public void SubmitSourceRejectsDirtyWorktree()
+    {
+        // Arrange
+        using var directory = new BoardDirectory();
+        FleetTask created = directory.Board.AddTask(new AddTaskRequest
+        {
+            Title = "runtime change",
+            Body = ValidBody,
+        });
+        var branch = FleetBoard.BranchName(created.Id);
+        using var git = new GitWorktree(branch);
+        SetTask(directory.Board, created.Id, TaskStatus.Doing, git.Path, branch);
+        File.WriteAllText(Path.Combine(git.Path, "README.md"), "dirty\n");
+        var source = new FleetBoardActiveEntrySource(
+            directory.Board,
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Prepare(created.Id, "submit", null));
+
+        // Assert
+        Assert.Equal("dirty_worktree", error.Code);
+    }
+
+    // Test kind: contract test over the real SQLite board and temporary git repository.
+    [Fact]
+    public void SubmitSourceRejectsSwitchedWorktreeBranch()
+    {
+        // Arrange
+        using var directory = new BoardDirectory();
+        FleetTask created = directory.Board.AddTask(new AddTaskRequest
+        {
+            Title = "runtime change",
+            Body = ValidBody,
+        });
+        using var git = new GitWorktree("main");
+        var expected = FleetBoard.BranchName(created.Id);
+        SetTask(directory.Board, created.Id, TaskStatus.Doing, git.Path, expected);
+        var source = new FleetBoardActiveEntrySource(
+            directory.Board,
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Prepare(created.Id, "submit", null));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorWorktreeMismatch, error.Code);
+        Assert.Contains("main", error.Message, StringComparison.Ordinal);
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test over the real SQLite board and temporary git repository.
+    [Fact]
+    public void SubmitSourceRejectsDetachedWorktreeHead()
+    {
+        // Arrange
+        using var directory = new BoardDirectory();
+        FleetTask created = directory.Board.AddTask(new AddTaskRequest
+        {
+            Title = "runtime change",
+            Body = ValidBody,
+        });
+        var branch = FleetBoard.BranchName(created.Id);
+        using var git = new GitWorktree(branch);
+        git.Run("checkout", "-q", "--detach", "HEAD");
+        SetTask(directory.Board, created.Id, TaskStatus.Doing, git.Path, branch);
+        var source = new FleetBoardActiveEntrySource(
+            directory.Board,
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Prepare(created.Id, "submit", null));
+
+        // Assert
+        Assert.Equal(ActiveEntryPolicy.ErrorWorktreeMismatch, error.Code);
+        Assert.Contains("(detached)", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test over the real SQLite board and temporary git repository.
+    [Fact]
+    public void SubmitSourceRejectsSuppliedHeadThatDoesNotMatchWorktreeHead()
+    {
+        // Arrange
+        using var directory = new BoardDirectory();
+        FleetTask created = directory.Board.AddTask(new AddTaskRequest
+        {
+            Title = "runtime change",
+            Body = ValidBody,
+        });
+        var branch = FleetBoard.BranchName(created.Id);
+        using var git = new GitWorktree(branch);
+        SetTask(directory.Board, created.Id, TaskStatus.Doing, git.Path, branch);
+        var source = new FleetBoardActiveEntrySource(
+            directory.Board,
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Prepare(created.Id, "submit", "different-head"));
+
+        // Assert
+        Assert.Equal("head_mismatch", error.Code);
+    }
+
+    // Test kind: contract test over the real SQLite board and event store.
+    [Fact]
+    public void RevalidationSourceReadsSubmittedEvidenceDirectly()
+    {
+        // Arrange
+        using var directory = new BoardDirectory();
+        FleetTask created = directory.Board.AddTask(new AddTaskRequest
+        {
+            Title = "runtime change",
+            Body = ValidBody,
+        });
+        SetTask(directory.Board, created.Id, TaskStatus.Review, "worktree", "branch", headSha: "head");
+        using (FleetDbContext database = directory.Board.NewContext())
+        {
+            database.LogEvent(TestClocks.Real(), created.Id, "submitted", "worker", new { evidence = 42 });
+            database.LogEvent(
+                TestClocks.Real(),
+                created.Id,
+                "submitted",
+                "worker",
+                new { evidence = "ran node plugin/gui/init.js => exit 0" });
+            for (var index = 0; index < 40; index++)
+            {
+                database.LogEvent(
+                    TestClocks.Real(),
+                    created.Id,
+                    "delivery",
+                    "fleet",
+                    new { index });
+            }
+
+            database.SaveChanges();
+        }
+
+        var source = new FleetBoardActiveEntrySource(
+            directory.Board,
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
+
+        // Act
+        ActiveEntryPreparation prepared = source.Prepare(created.Id, "finish", null);
+
+        // Assert
+        Assert.Equal("head", prepared.EffectiveHead);
+        Assert.Equal(["ran node plugin/gui/init.js => exit 0"], prepared.SubmittedEvidence);
+    }
+
     // ------------------------------------------------------------ board source
 
     // Test kind: contract test over the real SQLite board source.
@@ -1097,14 +2113,17 @@ public sealed class ActiveEntryTests
                 Title = "runtime change",
                 Body = ValidBody,
             });
-            var source = new FleetBoardActiveEntrySource(board);
+            var source = new FleetBoardActiveEntrySource(
+                board,
+                new SystemGitProbe(),
+                TestFiles.FileSystem);
 
             // Act
-            FleetTask task = source.Task(created.Id);
+            ActiveEntryPreparation prepared = source.Prepare(created.Id, "finish", null);
             ActiveEntryConfig config = source.Config();
 
             // Assert
-            Assert.Equal(ValidBody, task.Body);
+            Assert.Equal(ValidBody, prepared.Task.Body);
             Assert.Equal(45, config.ProofTimeoutSeconds);
             Assert.False(config.Enabled);
         }
@@ -1131,11 +2150,28 @@ public sealed class ActiveEntryTests
         return directory?.FullName ?? throw new InvalidOperationException("repository root not found");
     }
 
+    private static ActiveEntryGate Gate(
+        IActiveEntrySource source,
+        IActiveEntryDiffSource diffs,
+        IProcessRunner runner,
+        IActiveEntryArtifactSource? artifacts = null) =>
+        new(source, diffs, artifacts ?? new FakeArtifacts(), runner);
+
+    private static ActiveEntryConfig ApprovedConfig(
+        int timeoutSeconds = 120,
+        string command = "node plugin/gui/init.js")
+    {
+        var config = new ActiveEntryConfig { ProofTimeoutSeconds = timeoutSeconds };
+        config.Proofs["fixture-proof"] = command;
+        config.ApprovedProofs.Add("fixture-proof");
+        return config;
+    }
+
     private static ActiveEntryGate GateForValidDeclaration(
         RecordingProcessRunner runner,
         FleetTask evidenceTask) =>
-        new(
-            new FakeSource(evidenceTask),
+        Gate(
+            new FakeSource(evidenceTask, ApprovedConfig()),
             new FakeDiffs(["plugin/gui/init.js"]),
             runner);
 
@@ -1219,9 +2255,175 @@ public sealed class ActiveEntryTests
 
     private sealed class FakeSource(FleetTask task, ActiveEntryConfig? config = null) : IActiveEntrySource
     {
-        public FleetTask Task(string taskId) => task;
-
         public ActiveEntryConfig Config() => config ?? new ActiveEntryConfig();
+
+        public ActiveEntryPreparation Prepare(string taskId, string command, string? head)
+        {
+            IReadOnlyList<string> submitted =
+            [
+                .. (task.Events ?? [])
+                    .Where(record => record.Kind == "submitted")
+                    .Select(record => ActiveEntryPolicy.SubmittedEvidence(record.Data.GetRawText()))
+                    .OfType<string>(),
+            ];
+            var effectiveHead = command.Equals("submit", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(head)
+                    ? head
+                    : task.HeadSha;
+            return new ActiveEntryPreparation(task, effectiveHead, submitted);
+        }
+    }
+
+    private sealed class FakeArtifacts : IActiveEntryArtifactSource
+    {
+        public bool ExistsResult { get; init; } = true;
+
+        public List<(string Worktree, string Entry)> ResolveCalls { get; } = [];
+
+        public List<string> ExistsCalls { get; } = [];
+
+        public ActiveEntryArtifact Resolve(string worktree, string entry, ActiveEntryConfig config)
+        {
+            ResolveCalls.Add((worktree, entry));
+            return new ActiveEntryArtifact(entry, entry);
+        }
+
+        public bool Exists(string worktree, string artifactPath)
+        {
+            ExistsCalls.Add(artifactPath);
+            return ExistsResult;
+        }
+    }
+
+    private static void SetTask(
+        FleetBoard board,
+        string taskId,
+        TaskStatus status,
+        string? worktree,
+        string? branch,
+        string? headSha = null)
+    {
+        using FleetDbContext database = board.NewContext();
+        TaskEntity entity = database.Tasks.Single(item => item.Id == taskId);
+        entity.Status = status;
+        entity.Worktree = worktree;
+        entity.Branch = branch;
+        entity.HeadSha = headSha;
+        database.SaveChanges();
+    }
+
+    private sealed class BoardDirectory : IDisposable
+    {
+        public BoardDirectory()
+        {
+            Root = Path.Combine(
+                Path.GetTempPath(),
+                "oc-fleet-active-entry-board-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            new FleetDbContextFactory(Root, create: true).EnsureCreated();
+            Board = TestBoards.Open(Root);
+        }
+
+        public string Root { get; }
+
+        public FleetBoard Board { get; }
+
+        public void Dispose()
+        {
+            SqliteConnection.ClearAllPools();
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort cleanup.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Best effort cleanup.
+            }
+        }
+    }
+
+    private sealed class GitWorktree : IDisposable
+    {
+        public GitWorktree(string branch)
+        {
+            Path = System.IO.Path.Combine(
+                System.IO.Path.GetTempPath(),
+                "oc-fleet-active-entry-git-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path);
+            GitRunner.Ensure(Path, "init", "-q", "--initial-branch=" + branch);
+            GitRunner.Ensure(Path, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Path, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Path, "config", "commit.gpgsign", "false");
+            File.WriteAllText(System.IO.Path.Combine(Path, "README.md"), "test\n");
+            GitRunner.Ensure(Path, "add", "README.md");
+            GitRunner.Ensure(Path, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
+            Head = GitRunner.Out(Path, ["rev-parse", "HEAD"])
+                ?? throw new InvalidOperationException("initial commit head is missing");
+        }
+
+        public string Path { get; }
+
+        public string Head { get; }
+
+        public void Run(params string[] arguments) => GitRunner.Ensure(Path, arguments);
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Path, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort cleanup.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Best effort cleanup.
+            }
+        }
+    }
+
+    private sealed class TempDirectory : IDisposable
+    {
+        public TempDirectory()
+        {
+            Path = System.IO.Path.Combine(
+                System.IO.Path.GetTempPath(),
+                "oc-fleet-active-entry-worktree-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path);
+        }
+
+        public string Path { get; }
+
+        public void Write(string relativePath, string content)
+        {
+            var file = System.IO.Path.Combine(
+                Path,
+                relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, content);
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Path, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort cleanup.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Best effort cleanup.
+            }
+        }
     }
 
     private sealed class FakeDiffs(IReadOnlyList<string>? paths) : IActiveEntryDiffSource
@@ -1253,15 +2455,19 @@ public sealed class ActiveEntryTests
     {
         public FleetException? Error { get; init; }
 
+        public string? Result { get; init; }
+
         public List<(string TaskId, string Command, string? Head, string? Evidence)> Calls { get; } = [];
 
-        public void Check(string taskId, string command, string? head, string? evidence = null)
+        public string? Check(string taskId, string command, string? head, string? evidence = null)
         {
             Calls.Add((taskId, command, head, evidence));
             if (Error is not null)
             {
                 throw Error;
             }
+
+            return Result;
         }
     }
 

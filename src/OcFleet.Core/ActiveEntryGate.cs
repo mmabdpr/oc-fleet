@@ -1,22 +1,15 @@
 namespace OcFleet.Core;
 
 /// <summary>
-/// Narrow read port for the Active-entry gate: the task body/events/verification
-/// evidence and the active-entry configuration. It performs no writes.
+/// Narrow read port for the Active-entry gate: the read-only lifecycle
+/// preparation (task, pinned commit, submitted evidence from the event store)
+/// and the active-entry configuration. It performs no writes.
 /// </summary>
 public interface IActiveEntrySource
 {
-    FleetTask Task(string taskId);
-
     ActiveEntryConfig Config();
-}
 
-/// <summary>Read adapter exposing task declarations and active-entry config from the board.</summary>
-public sealed class FleetBoardActiveEntrySource(FleetBoard board) : IActiveEntrySource
-{
-    public FleetTask Task(string taskId) => board.GetTask(taskId, includeReviews: true);
-
-    public ActiveEntryConfig Config() => board.Config.ActiveEntry;
+    ActiveEntryPreparation Prepare(string taskId, string command, string? head);
 }
 
 /// <summary>
@@ -80,7 +73,12 @@ public sealed class GitActiveEntryDiffSource : IActiveEntryDiffSource
 /// <summary>Port the write-side decorators call before a gated command runs.</summary>
 public interface IActiveEntryGate
 {
-    void Check(string taskId, string command, string? head, string? evidence = null);
+    /// <summary>
+    /// Validates the gated command and returns the pinned submit head, or null
+    /// when the gate is disabled. Submit passes the returned head to the inner
+    /// write so the gate and the recorded submission see the same commit.
+    /// </summary>
+    string? Check(string taskId, string command, string? head, string? evidence = null);
 }
 
 /// <summary>
@@ -93,33 +91,36 @@ public sealed class ActiveEntryGate : IActiveEntryGate
 {
     private readonly IActiveEntrySource _source;
     private readonly IActiveEntryDiffSource _diffs;
+    private readonly IActiveEntryArtifactSource _artifacts;
     private readonly IProcessRunner _processes;
 
     public ActiveEntryGate(
         IActiveEntrySource source,
         IActiveEntryDiffSource diffs,
+        IActiveEntryArtifactSource artifacts,
         IProcessRunner processes)
     {
         _source = source;
         _diffs = diffs;
+        _artifacts = artifacts;
         _processes = processes;
     }
 
-    public void Check(string taskId, string command, string? head, string? evidence = null)
+    public string? Check(string taskId, string command, string? head, string? evidence = null)
     {
         ActiveEntryConfig config = _source.Config();
         if (!config.Enabled)
         {
-            return;
+            return null;
         }
 
         ActiveEntryPolicy.ValidateConfig(config);
-        FleetTask task = _source.Task(taskId);
-        // Submit may omit the head and rely on the task branch; never diff the
-        // stale stored head there. Finish, Deliver, and Merge validate the
-        // recorded submitted head.
+        ActiveEntryPreparation prepared = _source.Prepare(taskId, command, head);
+        FleetTask task = prepared.Task;
+        // Submit diffs the pinned head returned by the read-only lifecycle
+        // preflight. Finish, Deliver, and Merge validate the recorded head.
         string? diffHead = command.Equals("submit", StringComparison.OrdinalIgnoreCase)
-            ? head
+            ? prepared.EffectiveHead
             : task.HeadSha;
         IReadOnlyList<string>? changed = _diffs.ChangedPaths(taskId, diffHead);
         if (changed is null)
@@ -133,17 +134,35 @@ public sealed class ActiveEntryGate : IActiveEntryGate
         IReadOnlyList<string> runtime = ActiveEntryPolicy.RuntimeChanges(changed, config);
         if (runtime.Count == 0)
         {
-            return;
+            return prepared.EffectiveHead;
         }
 
         ActiveEntryDeclaration declaration = RequireDeclaration(task, taskId, runtime);
         var entry = declaration.Entry!;
-        var proof = declaration.Proof!;
         ValidateEntry(taskId, entry, config);
-        ValidateProof(taskId, entry, proof);
-        RequireEvidence(task, taskId, command, proof, evidence);
+        var approvedProof = ActiveEntryPolicy.ApprovedProofCommand(config, declaration.Proof!);
+        if (approvedProof is null)
+        {
+            throw new FleetException(
+                $"task {taskId} Active-entry Proof '{declaration.Proof!}' is not approved in workspace "
+                + "configuration; define it under active_entry.proofs and list its id in "
+                + "active_entry.approved_proofs (or declare the exact approved command)",
+                ActiveEntryPolicy.ErrorProofUnapproved);
+        }
+
+        ValidateProof(taskId, entry, approvedProof);
+        RequireEvidence(
+            task,
+            prepared.SubmittedEvidence,
+            taskId,
+            command,
+            approvedProof,
+            evidence);
         RequireWorktree(task, taskId);
-        RunProof(task, proof, config);
+        ActiveEntryArtifact artifact = _artifacts.Resolve(task.Worktree!, entry, config);
+        RunProof(task, approvedProof, config);
+        RequireArtifact(task, taskId, artifact);
+        return prepared.EffectiveHead;
     }
 
     private static ActiveEntryDeclaration RequireDeclaration(
@@ -212,6 +231,7 @@ public sealed class ActiveEntryGate : IActiveEntryGate
 
     private static void RequireEvidence(
         FleetTask task,
+        IReadOnlyList<string> submittedEvidence,
         string taskId,
         string command,
         string proof,
@@ -230,12 +250,23 @@ public sealed class ActiveEntryGate : IActiveEntryGate
             return;
         }
 
-        if (!ActiveEntryPolicy.HasRecordedProof(task, proof))
+        if (!ActiveEntryPolicy.HasRecordedProof(submittedEvidence, task.Verifications, proof))
         {
             throw new FleetException(
                 $"task {taskId} has runtime changes but no recorded Active-entry proof evidence for '{proof}'; "
                 + "Submit must include the exact proof command before Finish or Deliver accepts the task",
                 ActiveEntryPolicy.ErrorEvidenceMissing);
+        }
+    }
+
+    private void RequireArtifact(FleetTask task, string taskId, ActiveEntryArtifact artifact)
+    {
+        if (!_artifacts.Exists(task.Worktree!, artifact.Path))
+        {
+            throw new FleetException(
+                $"task {taskId} Active-entry Entry '{artifact.Entry}' did not resolve to an existing shipped "
+                + $"artifact at '{artifact.Path}' after the proof ran; build or export the declared artifact first",
+                ActiveEntryPolicy.ErrorArtifactMissing);
         }
     }
 
@@ -301,8 +332,8 @@ public sealed class ActiveEntryBoardWritePort(IBoardWritePort inner, IActiveEntr
         string evidence,
         IReadOnlyList<string> tests)
     {
-        gate.Check(taskId, "submit", head, evidence);
-        return inner.Submit(taskId, summary, head, evidence, tests);
+        var pinnedHead = gate.Check(taskId, "submit", head, evidence);
+        return inner.Submit(taskId, summary, pinnedHead ?? head, evidence, tests);
     }
 
     public FleetTask Finish(string taskId, string summary, string? degradedReview, bool force)

@@ -341,6 +341,8 @@ public sealed class MutationGateIntegrationTests
         config.MutationGate = "fail";
         config.TddEnabled = false;
         config.Wip.Doing = 4;
+        config.ActiveEntry.Proofs["fixture-proof"] = ActiveEntryProof;
+        config.ActiveEntry.ApprovedProofs.Add("fixture-proof");
         board.BindConfig(config);
         return board;
     }
@@ -394,7 +396,9 @@ public sealed class MutationGateIntegrationTests
             GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
             GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
             File.WriteAllText(Path.Combine(Root, "README.md"), "base\n");
-            GitRunner.Ensure(Root, "add", "README.md");
+            Directory.CreateDirectory(Path.Combine(Root, "plugin", "gui"));
+            File.WriteAllText(Path.Combine(Root, "plugin", "gui", "init.js"), "export const entry = true;\n");
+            GitRunner.Ensure(Root, "add", "README.md", "plugin/gui/init.js");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
         }
 
