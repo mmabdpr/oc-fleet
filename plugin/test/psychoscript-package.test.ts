@@ -92,14 +92,31 @@ test("package metadata retires the duplicate GUI build and exposes one GUI expor
     const guiExports = Object.entries(metadata.exports)
         .filter(([key, value]) => key.toLowerCase().includes("gui") || value.toLowerCase().includes("gui"))
         .sort(([left], [right]) => left.localeCompare(right))
+    const duplicateBuilds = Object.entries(scripts)
+        .filter(([, command]) => /\bvite\s+build\b|\bdist\//.test(command))
+        .map(([name]) => name)
     const retiredBuild = {
-        buildScript: Object.hasOwn(scripts, "build:gui"),
+        duplicateBuilds,
         distPackaged: metadata.files.includes("dist"),
     }
 
     // Assert
     assert.deepEqual(guiExports, [["./gui-experimental", "./gui/plugin.toml"]])
-    assert.deepEqual(retiredBuild, { buildScript: false, distPackaged: false })
+    assert.deepEqual(retiredBuild, { duplicateBuilds: [], distPackaged: false })
+})
+
+test("Settings generator scripts check the checked-in module without building a duplicate bundle", () => {
+    // Arrange
+    const scripts = readPackageJson().scripts ?? {}
+
+    // Act
+    const generate = scripts["generate:gui"] ?? ""
+    const check = scripts["build:gui"] ?? ""
+
+    // Assert
+    assert.match(generate, /scripts\/generate-psychoscript-settings\.ts$/)
+    assert.match(check, /scripts\/generate-psychoscript-settings\.ts --check$/)
+    assert.equal(/\bvite\b/.test(check), false)
 })
 
 test("the plugin source tree contains no retired desktop GUI implementation or bundle", () => {
