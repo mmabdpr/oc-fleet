@@ -95,9 +95,9 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
 - GUI: side panel (~623px) populated, empty, loading, error, blocked, and open
   sort dialog; narrow 360px side panel, 500px mobile placement, wide popup dialog
   (~623px), and narrow popup (~360px), each populated.
-  Mobile asserts `mobile` placement at 500px and columns in one fixed-width row:
-  230px each, same vertical position, left to right, `overflowX: auto` with
-  `scrollWidth > clientWidth`, no wrap.
+  Mobile asserts `mobile` placement at 500px and whole columns in one row: one
+  476px column from the responsive formula, same vertical position, left to
+  right, `overflowX: auto` with `scrollWidth > clientWidth`, no wrap.
 - Long-list toolbar: a populated fixture with 18 long-title Done tasks is checked
   at 360px, 500px, and 623px. The analyzer reports no layout violations, the
   `Restart loop` control stays inside the toolbar row (wrapping at 360px and
@@ -143,8 +143,10 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
 - **Board columns stay in one horizontally scrollable row.** The analyzer rejects
   a column row that is not a horizontal `auto`/`scroll` scroller (`column-layout`),
   a wrapped row or columns at different vertical positions (`column-wrap`), and
-  columns out of left-to-right order (`column-layout`). Browser tests assert 230px
-  fixed-width columns, one row, increasing positions, `overflowX: auto`, no wrap,
+  columns out of left-to-right order (`column-layout`). Browser tests assert
+  whole-column sizing (289px each at the 623px side width, 336px at 360px, and a
+  non-shrinking full-width column when the surface width is absent for the popup
+  and narrow popup), one row, increasing positions, `overflowX: auto`, no wrap,
   `flexWrap: nowrap`, and `scrollWidth > clientWidth`, probing all seven columns.
 - **Each column scrolls its own cards vertically.** The row is bounded to the
   viewport and scrolls horizontally only (`overflow-y` not `auto`/`scroll`); every
@@ -182,13 +184,66 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),
   trivial to `status-success` (`rgb(152, 195, 121)`), and unclassified to
   `text-weak` (`rgb(154, 160, 166)`); the `gui-tokens` baseline records these
-  resolved host colors. Browser-rendered badges keep CSS variable fallbacks
-  (`var(--text-link, #4da3ff)`, `var(--text-danger, #e06c75)`,
-  `var(--text-success, #98c379)`, `var(--text-weak, #888)`) for hosts without
-  those variables. Risk badges render a visible border; metadata is 10px, with
-  bordered, rounded, padded badge rows, size text in the weak text token, and
-  priority text in the base text token. State-based view tests assert the
-  semantic host risk roles and the CSS token fallbacks.
+  resolved host colors. Browser-rendered badges keep CSS variable fallbacks from
+  the mockup dark palette (`var(--text-link, #829ff2)`,
+  `var(--text-danger, #e4716c)`, `var(--text-success, #69b582)`,
+  `var(--text-weak, #737373)`) for hosts without those variables. Risk badges
+  render a visible border; badge text stays 10px in bordered, rounded, padded
+  rows, while the rest of the card metadata is 12px, with size text in the weak
+  text token and priority text in the base text token. State-based view tests
+  assert the semantic host risk roles and the CSS token fallbacks.
+- **The mockup visual language is asserted directly.** State-based tests check
+  the exported panel design tokens (dark and light palettes, 13/1.45 body,
+  14/600 board header, 17/600 detail title, 13/600 column titles, 13/500 card
+  titles, 12 metadata, 6/8/10/12/16 spacing, 8px cards, 6px control corners,
+  hairline border, and 272/12/16/12 column math). Contract tests check the view
+  props for the same scale, title-first cards, one grouped diagnostics row, and
+  preserved controls. Real-browser tests in
+  `gui-presentation-regression.test.tsx` assert the computed typography, card
+  surface, spacing, toolbar hierarchy, and detail hierarchy after opening the
+  packaged GUI in the isolated browser fixture.
+
+### Mockup design contract and reconciliation
+
+`docs/design/fleet-panel-mockup.html` is the authoritative visual and layout
+reference for the current supported layouts. It stays a documentation-only
+reference copied byte-for-byte; its demo scripts, sample data, network calls,
+icons, drawer, command palette, list/board toggle, keyboard shortcuts, resize
+affordance, 1px four-up lane grid, shadows, and motion are not product runtime
+or acceptance requirements. No runtime file imports or executes the mockup.
+
+The product view maps the mockup to the host's supported semantic props:
+
+- **Palette:** dark `#0c0c0c`/`#161616`/`#1d1d1d`, `#ececec`/`#a3a3a3`/`#737373`,
+  `#d6a04c`/`#829ff2`/`#e4716c`/`#69b582`; light `#e9e9e9`/`#fcfcfc`/`#f3f3f3`,
+  `#191919`/`#575757`/`#808080`, `#9a6a12`/`#3b5fc4`/`#b8433f`/`#2f7d4a`. Host
+  text keeps semantic tokens (`text-base`, `text-weak`, `status-info`,
+  `status-success`, `status-danger`) so it follows the active host theme; the
+  exact palette values are exported as the design-token contract and used as the
+  CSS variable fallbacks.
+- **Typography and spacing:** 13px/1.45 body, 14px/600 board header, 17px/600
+  detail and missing-state titles, 13px/600 column/rule/glossary titles,
+  13px/500 card titles, 12px metadata and section headings (12px/500), 6-12px
+  content spacing rhythm (with 16px panel padding and 12px compact padding), a
+  compact 3px gap in the dense eight-control toolbar so it keeps one row at the
+  623px side width, hairline card borders, 8px card corners, and 6px chip/control
+  corners. Host buttons, inputs, selects, popovers, focus traversal, and
+  destructive confirmations remain host-owned.
+- **Layout:** whole columns use the existing 272px minimum, 12px gap, and
+  16px/12px panel padding formula; columns stay in one horizontal row with each
+  card list scrolling vertically, pinned lane headers, and a visible sideways
+  cue outside the scroller. Task detail remains a host modal with a pinned
+  header and one scrolling body; rules and glossary reuse the same panel
+  structure.
+- **Reconciled differences from earlier directions:** the earlier synthesized
+  direction and OpenPencil sheet established whole-lane fit, one primary Run tick
+  action, title-first cards, semantic status tones, and simplified dialogs. The
+  mockup's compact 14/17/13/12 type scale, dark/light palette, hairline cards,
+  and tighter spacing replace the earlier 18/16/13/12 scale. The mockup header
+  copy `oc-fleet` and proposed collapsed navigation are not adopted because the
+  installed Desktop harness and existing product copy expect the shipped
+  `Fleet board` title and all existing controls; no legacy layout support is
+  retained.
 
 The earlier gates missed wrapped columns, inline detail, and restyled badges
 because baselines recorded no row positions, no overlay ancestry, and no computed
@@ -205,12 +260,43 @@ height chain close both test-fixture gaps without changing shipped layout
 props, default visual fixtures, or wheel dispatch. The opt-in CDP viewport
 branch in `harness/chrome-host.ts` has 100% harness coverage, and the four
 short-window regressions cover the row and wheel behavior in the side and
-popup layouts. The remaining coverage gap: the plugin
-suite cannot launch the real OpenCode Desktop host. It loads the actual packaged
-GUI modules in real Chromium through the isolated fixture host, and screenshots
-are browser-fixture renders, not Desktop application captures; direct Desktop
-host verification runs only inside the isolated VM described in
+popup layouts. The browser fixture suite loads the actual packaged GUI modules
+in real Chromium and screenshots remain browser-fixture renders; installed
+Desktop renderer verification runs only inside the selected VM through the
+installed-panel harness described in
 [Installed-panel operator verification](testing-tui-harness.md#installed-panel-operator-verification).
+
+### Red-first and selected-VM Desktop verification
+
+Mockup design changes are developed red-first. Before the view update, the
+selected VM command `bash scripts/oc-fleet-vm.sh run --guest-root
+/var/tmp/oc-fleet-ui --suite e2e` failed in
+`gui-presentation-regression.test.tsx`:
+
+- `applies the mockup type scale, spacing, card surface, and toolbar hierarchy
+  in the rendered panel` failed with expected `{ size: "14px", weight: "600" }`
+  and received `{ size: "18px", weight: "600" }`.
+- `applies the mockup detail title, metadata, and section hierarchy in the task
+  dialog` failed with expected size `17px` and received `16px`.
+- Local state/contract tests failed on the old 18/600 header, old risk color
+  fallbacks, missing design-token export, and old view spacing before the
+  implementation; the same suites passed after the mockup view and token
+  changes.
+
+The same selected VM command runs the installed-panel suite for the actual
+OpenCode Desktop 2.6.1 renderer:
+
+```sh
+bash scripts/oc-fleet-vm.sh run --guest-root /var/tmp/oc-fleet-ui --suite installed-panel
+```
+
+That harness installs the built plugin into a fresh profile, verifies the
+installed package, opens the board in the Desktop Tabs/Sidebar and
+popup/narrow-popup layouts, and records scroll, focus, detail-overlay, and
+layout observations with screenshots under `artifacts/installed-panel`. The
+browser fixture tests remain a supplement for computed typography, token, and
+spacing assertions; installed Desktop captures and focus observations are the
+real-renderer evidence for the current supported layouts.
 
 Message-only variants are covered by the real Desktop interaction suite rather
 than dedicated screenshot baselines. The long deadline text uses the same
@@ -303,12 +389,12 @@ guest; TUI scenarios need macOS or Linux via `supportsRealTerminalHost` and skip
 elsewhere while analyzer unit/contract tests still run.
 
 For an intentional layout, design, or visual change, update the baselines with an
-explicit review note:
+explicit review note that explains the design change, for example:
 
 ```sh
 bash scripts/oc-fleet-vm.sh run \
   --update-baselines \
-  --review-note "Reviewed refreshed GUI/TUI screenshots and card badge tokens"
+  --review-note "Mockup-driven fleet panel visual language and responsive columns"
 ```
 
 The runner executes `plugin/test/e2e/run-visual-regression.mjs --update` with the

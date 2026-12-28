@@ -183,6 +183,63 @@ const COMPACT_MAX_WIDTH = 488
 const COMPACT_PANEL_PAD = 12
 const PANEL_PAD = 16
 
+// Visual language derived from the reference panel mockup: a dark/light
+// palette, one compact type scale, a 6-12px spacing rhythm, hairline borders,
+// 8px cards, and 6px control corners. Host text uses semantic tokens so it
+// follows the active theme; these exact palette values define the contract and
+// the CSS fallbacks for browsers without host variables.
+const PANEL_DESIGN_TOKENS = Object.freeze({
+    palette: Object.freeze({
+        dark: Object.freeze({
+            bg: "#0c0c0c",
+            panel: "#161616",
+            raise: "#1d1d1d",
+            pop: "#222222",
+            line: "#ffffff12",
+            lineStrong: "#ffffff22",
+            text: "#ececec",
+            textMuted: "#a3a3a3",
+            textWeak: "#737373",
+            run: "#d6a04c",
+            review: "#829ff2",
+            danger: "#e4716c",
+            success: "#69b582",
+            solid: "#ececec",
+            onSolid: "#141414",
+        }),
+        light: Object.freeze({
+            bg: "#e9e9e9",
+            panel: "#fcfcfc",
+            raise: "#f3f3f3",
+            pop: "#ffffff",
+            line: "#00000014",
+            lineStrong: "#00000026",
+            text: "#191919",
+            textMuted: "#575757",
+            textWeak: "#808080",
+            run: "#9a6a12",
+            review: "#3b5fc4",
+            danger: "#b8433f",
+            success: "#2f7d4a",
+            solid: "#1a1a1a",
+            onSolid: "#ffffff",
+        }),
+    }),
+    typography: Object.freeze({
+        body: Object.freeze({ size: 13, lineHeight: 1.45 }),
+        header: Object.freeze({ size: 14, weight: 600 }),
+        detailTitle: Object.freeze({ size: 17, weight: 600 }),
+        columnTitle: Object.freeze({ size: 13, weight: 600 }),
+        cardTitle: Object.freeze({ size: 13, weight: 500 }),
+        meta: Object.freeze({ size: 12 }),
+        sectionTitle: Object.freeze({ size: 12, weight: 500 }),
+    }),
+    spacing: Object.freeze({ xs: 6, sm: 8, md: 10, lg: 12, xl: 16 }),
+    radius: Object.freeze({ card: 8, control: 6, chip: 3 }),
+    border: Object.freeze({ hairline: 1 }),
+    column: Object.freeze({ minWidth: COLUMN_WIDTH, gap: COLUMN_GAP, pad: PANEL_PAD, compactPad: COMPACT_PANEL_PAD }),
+})
+
 const TASK_ACTION_LABELS = Object.freeze({
     show: "Show detail",
     claim: "Claim task",
@@ -425,19 +482,20 @@ function riskTone(risk) {
     }
 }
 
-// Semantic risk tokens match the pre-rewrite GUI palette: danger, info,
-// success, and neutral each keep a distinct color, with CSS variable fallbacks
-// and fixed fallback values for hosts that resolve raw colors directly.
+// Semantic risk tokens follow the mockup palette: danger, info, success, and
+// neutral each keep a distinct color, with CSS variable fallbacks from the
+// dark mockup theme for browsers without host variables.
 function riskColor(risk) {
+    const palette = PANEL_DESIGN_TOKENS.palette.dark
     switch (riskRole(risk)) {
         case "danger":
-            return "var(--text-danger, #e06c75)"
+            return `var(--text-danger, ${palette.danger})`
         case "info":
-            return "var(--text-link, #4da3ff)"
+            return `var(--text-link, ${palette.review})`
         case "success":
-            return "var(--text-success, #98c379)"
+            return `var(--text-success, ${palette.success})`
         default:
-            return "var(--text-weak, #888)"
+            return `var(--text-weak, ${palette.textWeak})`
     }
 }
 
@@ -1199,6 +1257,7 @@ module.exports = {
     loopRestartToast,
     message,
     otherDirection,
+    PANEL_DESIGN_TOKENS,
     preferredView,
     riskColor,
     riskTone,

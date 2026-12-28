@@ -333,6 +333,169 @@ describe(
             expect(analyzeGuiLayout(probe.layout)).toEqual([])
         })
 
+        it("applies the mockup type scale, spacing, card surface, and toolbar hierarchy in the rendered panel", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+
+            // Act
+            const probe = await host.evaluate<{
+                title: { size: string; weight: string }
+                directory: { size: string }
+                counts: { size: string }
+                actions: { gap: string; keys: string[]; labels: string[] }
+                diagnostics: { count: number; gap: string; sizes: string[]; insideColumns: boolean }
+                columns: { gap: string; headerGap: string }
+                list: { gap: string; padding: string }
+                column: { gap: string }
+                card: { gap: string; padding: string; radius: string; borderWidth: string; borderStyle: string }
+                cardTitle: { size: string; weight: string }
+                cardId: { size: string }
+                cardTop: { gap: string }
+            }>(
+                `(() => {
+                  const byKey = (key) => document.querySelector('[data-key="' + key + '"]')
+                  const style = (el) => (el ? getComputedStyle(el) : null)
+                  const font = (el) => ({ size: style(el)?.fontSize || "", weight: style(el)?.fontWeight || "" })
+                  const actions = byKey("fleet-actions")
+                  const buttons = actions ? Array.from(actions.querySelectorAll("button")) : []
+                  const diagnostics = byKey("fleet-diagnostics")
+                  const diagnosticsTexts = diagnostics ? Array.from(diagnostics.querySelectorAll('[data-role="text"]')) : []
+                  const card = byKey("fleet-card-T-0101")
+                  const cardStyle = style(card)
+                  const cardTitle = byKey("fleet-card-title-T-0101")
+                  const directChildren = diagnostics ? Array.from(diagnostics.children).map((el) => el.dataset.key || el.tagName) : []
+                  return {
+                    title: font(byKey("fleet-title")),
+                    directory: font(byKey("fleet-directory")),
+                    counts: font(byKey("fleet-counts")),
+                    actions: {
+                      gap: style(actions)?.gap || "",
+                      keys: buttons.map((el) => el.dataset.key || ""),
+                      labels: buttons.map((el) => (el.textContent || "").trim()),
+                    },
+                    diagnostics: {
+                      count: directChildren.length > 0 ? 1 : 0,
+                      gap: style(diagnostics)?.gap || "",
+                      sizes: diagnosticsTexts.map((el) => style(el)?.fontSize || ""),
+                      insideColumns: Boolean(byKey("fleet-columns")?.contains(diagnostics)),
+                    },
+                    columns: {
+                      gap: style(byKey("fleet-columns"))?.gap || "",
+                      headerGap: style(byKey("fleet-column-header-ready"))?.gap || "",
+                    },
+                    list: {
+                      gap: style(byKey("fleet-column-cards-ready"))?.gap || "",
+                      padding: style(byKey("fleet-column-cards-ready"))?.padding || "",
+                    },
+                    column: { gap: style(byKey("fleet-column-ready"))?.gap || "" },
+                    card: {
+                      gap: cardStyle?.gap || "",
+                      padding: cardStyle?.padding || "",
+                      radius: cardStyle?.borderRadius || "",
+                      borderWidth: cardStyle?.borderTopWidth || "",
+                      borderStyle: cardStyle?.borderTopStyle || "",
+                    },
+                    cardTitle: font(cardTitle),
+                    cardId: font(byKey("fleet-card-id-T-0101")),
+                    cardTop: { gap: style(byKey("fleet-card-top-T-0101"))?.gap || "" },
+                  }
+                })()`,
+            )
+
+            // Assert
+            expect(probe.title).toEqual({ size: "14px", weight: "600" })
+            expect(probe.directory.size).toBe("12px")
+            expect(probe.counts.size).toBe("12px")
+            expect(probe.actions.gap).toBe("3px")
+            expect(probe.actions.keys).toEqual([
+                "fleet-refresh",
+                "fleet-switch-view",
+                "fleet-run",
+                "fleet-pause",
+                "fleet-restart-loop",
+                "fleet-add",
+                "fleet-fleet-actions",
+                "fleet-search",
+            ])
+            expect(probe.actions.labels).toContain("Run tick")
+            expect(probe.actions.labels).toContain("Add task")
+            expect(probe.diagnostics.count).toBe(1)
+            expect(probe.diagnostics.gap).toBe("8px")
+            expect(probe.diagnostics.sizes.length).toBeGreaterThan(0)
+            expect(new Set(probe.diagnostics.sizes)).toEqual(new Set(["12px"]))
+            expect(probe.diagnostics.insideColumns).toBe(false)
+            expect(probe.columns.gap).toBe("12px")
+            expect(probe.columns.headerGap).toBe("6px")
+            expect(probe.list).toEqual({ gap: "6px", padding: "6px" })
+            expect(probe.column.gap).toBe("6px")
+            expect(probe.card).toEqual({
+                gap: "6px",
+                padding: "10px",
+                radius: "8px",
+                borderWidth: "1px",
+                borderStyle: "solid",
+            })
+            expect(probe.cardTitle).toEqual({ size: "13px", weight: "500" })
+            expect(probe.cardId.size).toBe("12px")
+            expect(probe.cardTop.gap).toBe("8px")
+        })
+
+        it("applies the mockup detail title, metadata, and section hierarchy in the task dialog", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+            await host.clickKey("fleet-card-T-0101")
+            await host.waitForKey("fleet-detail-title", 4000)
+
+            // Act
+            const probe = await host.evaluate<{
+                title: { size: string; weight: string }
+                status: { size: string }
+                statusBox: { radius: string; borderWidth: string }
+                metaLabel: { size: string; color: string }
+                sectionHeading: { size: string; weight: string; color: string }
+                description: { size: string }
+                dialogGap: string
+                bodyGap: string
+            }>(
+                `(() => {
+                  const byKey = (key) => document.querySelector('[data-key="' + key + '"]')
+                  const style = (el) => (el ? getComputedStyle(el) : null)
+                  const font = (el) => ({
+                    size: style(el)?.fontSize || "",
+                    weight: style(el)?.fontWeight || "",
+                    color: style(el)?.color || "",
+                  })
+                  return {
+                    title: font(byKey("fleet-detail-title")),
+                    status: font(byKey("fleet-detail-status")),
+                    statusBox: {
+                      radius: style(byKey("fleet-detail-chip-box-status"))?.borderRadius || "",
+                      borderWidth: style(byKey("fleet-detail-chip-box-status"))?.borderTopWidth || "",
+                    },
+                    metaLabel: font(byKey("fleet-detail-meta-label-0")),
+                    sectionHeading: font(byKey("fleet-detail-section-description")),
+                    description: font(byKey("fleet-detail-line-description-0")),
+                    dialogGap: style(byKey("fleet-detail"))?.gap || "",
+                    bodyGap: style(byKey("fleet-detail-body"))?.gap || "",
+                  }
+                })()`,
+            )
+
+            // Assert
+            expect(probe.title).toEqual({ size: "17px", weight: "600", color: "rgb(230, 230, 230)" })
+            expect(probe.status.size).toBe("12px")
+            expect(probe.statusBox).toEqual({ radius: "6px", borderWidth: "1px" })
+            expect(probe.metaLabel).toEqual({ size: "12px", weight: "400", color: "rgb(154, 160, 166)" })
+            expect(probe.sectionHeading).toEqual({
+                size: "12px",
+                weight: "500",
+                color: "rgb(154, 160, 166)",
+            })
+            expect(probe.description.size).toBe("13px")
+            expect(probe.dialogGap).toBe("12px")
+            expect(probe.bodyGap).toBe("12px")
+        })
+
         for (const mode of ["side", "popup"] as const) {
             it(`does not scroll the board row vertically in the ${mode} layout`, async () => {
                 // Arrange
