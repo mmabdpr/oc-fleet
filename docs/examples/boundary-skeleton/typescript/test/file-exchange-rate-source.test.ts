@@ -7,7 +7,7 @@ import { FileExchangeRateSource } from "../src/file-exchange-rate-source.ts"
 import type { ExchangeRateSource } from "../src/ports/exchange-rate-source.ts"
 import { FakeExchangeRateSource } from "./fakes.ts"
 
-type Arrangement = {
+interface Arrangement {
     readonly name: string
     readonly createWithTable: (path: string) => ExchangeRateSource
     readonly createWithoutTable: (path: string) => ExchangeRateSource
@@ -32,8 +32,7 @@ const arrangements: readonly Arrangement[] = [
     },
 ]
 
-const createTemporaryPath = (): string =>
-    join(mkdtempSync(join(tmpdir(), "boundary-skeleton-")), "rates.json")
+const createTemporaryPath = (): string => join(mkdtempSync(join(tmpdir(), "boundary-skeleton-")), "rates.json")
 
 /** Records the failure the acted-on call raised, so the assertion only inspects. */
 const captureError = (act: () => number): unknown => {
