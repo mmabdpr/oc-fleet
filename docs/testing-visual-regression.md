@@ -219,7 +219,8 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   keyboard sort/filter/view/refresh, attachment selection, logging, and dialogs
   through the owned host ports. External PTY interaction, workflow, and visual
   suites run only in the selected VM.
-- **The mockup visual language is asserted directly.** State-based tests check
+- **The current implementation visual language is pinned directly
+  (pre-adoption).** State-based tests check
   the exported panel design tokens (dark and light palettes, 13/1.45 body,
   14/600 board header, 17/600 detail title, 13/600 column titles, 13/500 card
   titles, 12 metadata, 6/8/10/12/16 spacing, 8px cards, 6px control corners,
@@ -230,83 +231,39 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   surface, spacing, toolbar hierarchy, and detail hierarchy after opening the
   packaged GUI in the isolated browser fixture.
 
-### Mockup design contract and reconciliation
+### Reference mockups and reviewed design artifacts
 
-`docs/design/fleet-panel-mockup.html` is the authoritative visual and layout
-reference for the current supported layouts. It stays a documentation-only
-reference copied byte-for-byte; its demo scripts, sample data, network calls,
-icons, drawer, command palette, list/board toggle, keyboard shortcuts, resize
-affordance, 1px four-up lane grid, shadows, and motion are not product runtime
-or acceptance requirements. No runtime file imports or executes the mockup.
+Three files supplied by the user are reference-only inputs to design discussion:
+`docs/design/fleet-panel-mockup.html`, `docs/design/fleet-tui-mockup.html`,
+and `docs/design/fleet-tui-mockup.mjs`. They are tracked verbatim for
+historical context; they are not authoritative design contracts, runtime code,
+build inputs, or acceptance requirements, and no runtime file imports or
+executes them.
 
-The product view maps the mockup to the host's supported semantic props:
+The authoritative reviewed design artifacts are the OpenPencil sources under
+`docs/design/`: `fleet-board.fig` (OpenCode Desktop host and in-host GUI),
+`fleet-tui.fig` (terminal TUI), and `fleet-board-app.fig` (read-only
+standalone board app), with their 1× PNG previews. `docs/design/README.md`
+describes their layouts and tokens, and `docs/UI-DESIGN-EVIDENCE.md` maps all
+seven UI design principle groups, tokens, specimens, assertions, contrast
+results, and the sole approved TUI cell/full-row target exception to reviewed
+evidence. Design changes must update these `.fig` artifacts and their previews
+before implementation code or visual baselines change.
 
-- **Palette:** dark `#0c0c0c`/`#161616`/`#1d1d1d`, `#ececec`/`#a3a3a3`/`#737373`,
-  `#d6a04c`/`#829ff2`/`#e4716c`/`#69b582`; light `#e9e9e9`/`#fcfcfc`/`#f3f3f3`,
-  `#191919`/`#575757`/`#808080`, `#9a6a12`/`#3b5fc4`/`#b8433f`/`#2f7d4a`. Host
-  text keeps semantic tokens (`text-base`, `text-weak`, `status-info`,
-  `status-success`, `status-danger`) so it follows the active host theme; the
-  exact palette values are exported as the design-token contract and used as the
-  CSS variable fallbacks.
-- **Typography and spacing:** 13px/1.45 body, 14px/600 board header, 17px/600
-  detail and missing-state titles, 13px/600 column/rule/glossary titles,
-  13px/500 card titles, 12px metadata and section headings (12px/500), 6-12px
-  content spacing rhythm (with 16px panel padding and 12px compact padding), a
-  compact 3px gap in the dense eight-control toolbar so it keeps one row at the
-  623px side width, hairline card borders, 8px card corners, and 6px chip/control
-  corners. Host buttons, inputs, selects, popovers, focus traversal, and
-  destructive confirmations remain host-owned.
-- **Layout:** whole columns use the existing 272px minimum, 12px gap, and
-  16px/12px panel padding formula; columns stay in one horizontal row with each
-  card list scrolling vertically, pinned lane headers, and a visible sideways
-  cue outside the scroller. Task detail remains a host modal with a pinned
-  header and one scrolling body; rules and glossary reuse the same panel
-  structure.
-- **Reconciled differences from earlier directions:** the earlier synthesized
-  direction and OpenPencil sheet established whole-lane fit, one primary Run tick
-  action, title-first cards, semantic status tones, and simplified dialogs. The
-  mockup's compact 14/17/13/12 type scale, dark/light palette, hairline cards,
-  and tighter spacing replace the earlier 18/16/13/12 scale. The mockup header
-  copy `oc-fleet` and proposed collapsed navigation are not adopted because the
-  installed Desktop harness and existing product copy expect the shipped
-  `Fleet board` title and all existing controls; no legacy layout support is
-  retained.
-
-The earlier gates missed wrapped columns, inline detail, and restyled badges
-because baselines recorded no row positions, no overlay ancestry, and no computed
-styles, and `--update` accepted any change silently; the analyzers, token probes,
-and review manifest above close each gap. The TUI reference is reconciled against
-the mockup and OpenPencil direction: the panel adopts the flat borderless lane and
-card hierarchy, bold titles, muted metadata, whole-lane sizing, selection gutter,
-status glyphs, wrapped titles, footer hints, and host-token AA fallback while
-keeping the current single horizontally scrollable lane row, `v` popup/panel
-toggle, full-panel detail with `[ ← back ]` and `[ actions ]`, host prompts and
-selects, and `/fleet` commands. The mockup's alternate list/split views, tabs,
-boxed filters, creation forms, command palette, and quiet-gray `#6e6e6e` text are
-not adopted; the latter falls back to an AA-valid muted token. Popup remains a
-bordered surface, marks and task identifiers stay synthetic, and the terminal
-baselines are monochrome cell captures rather than OpenPencil renders, so color
-and contrast are covered by the state-level role and contrast tests. The 330px short-window regression had
-two causes. A 330px `--window-size` window produced only a 243px CSS viewport,
-leaving a zero-height board row with 2025px of content. Setting a true 330 CSS
-pixel viewport through CDP alone produced a 71-79px row that still overflowed
-vertically and missed the wheel, because the fixture shell only set a
-`max-height` while the panel and board dialog stayed auto-height, leaving the
-shipped board, row, and columns without a definite containing height. The
-opt-in CDP viewport and the fixture's declarative `@media (max-height: 330px)`
-height chain close both test-fixture gaps without changing shipped layout
-props, default visual fixtures, or wheel dispatch. The opt-in CDP viewport
-branch in `harness/chrome-host.ts` has 100% harness coverage, and the four
-short-window regressions cover the row and wheel behavior in the side and
-popup layouts. The browser fixture suite loads the actual packaged GUI modules
-in real Chromium and screenshots remain browser-fixture renders; installed
-Desktop renderer verification runs only inside the selected VM through the
-installed-panel harness described in
-[Installed-panel operator verification](testing-tui-harness.md#installed-panel-operator-verification).
+The current product GUI, TUI, and standalone app code and the baseline tests
+listed above predate this reviewed design pass and are unchanged by the
+design-only revision; the existing mockup-based assertions in this document
+describe that current implementation baseline, not the reviewed design. Their
+adoption is tracked as follow-up board work. When it lands, update the affected
+real-host interaction, structural, and visual baseline tests through the
+reviewed update workflow below using the reviewed `.fig` artifacts, approved
+exceptions, and `docs/UI-DESIGN-EVIDENCE.md` as the source of truth; never
+silently normalize a regression or copy reference mockup values into the
+reviewed contract.
 
 ### Red-first and selected-VM Desktop verification
 
-Mockup design changes are developed red-first. Before the view update, the
+Earlier UI changes were developed red-first. Before that view update, the
 selected VM command `bash scripts/oc-fleet-vm.sh run --guest-root
 /var/tmp/oc-fleet-ui --suite e2e` failed in
 `gui-presentation-regression.test.tsx`:
@@ -320,6 +277,11 @@ selected VM command `bash scripts/oc-fleet-vm.sh run --guest-root
   fallbacks, missing design-token export, and old view spacing before the
   implementation; the same suites passed after the mockup view and token
   changes.
+
+The reviewed design pass added later is design-only; its red/green proof is the
+OpenPencil eval, lint, export, and compare evidence in
+`docs/UI-DESIGN-EVIDENCE.md`, not product test failures. Product code and
+baselines change only in follow-up implementation work.
 
 The same selected VM command runs the installed-panel suite for the actual
 OpenCode Desktop 2.6.1 renderer:
