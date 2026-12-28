@@ -4,33 +4,31 @@
 
  [ tick ]  [ pause ]  [ restart loop ]
 
+ WIP ░░░░░░░░░░ 0/3   load ░░░░░░░░░░ 0/4 (auto)
  distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Backlog   ██████░░░░░░ 3
    Ready     ██████░░░░░░ 3
+   In progress ░░░░░░░░░░░░ 0
    Review    ░░░░░░░░░░░░ 0
    Blocked   ░░░░░░░░░░░░ 0
+   Done      ░░░░░░░░░░░░ 0
    Cancelled ░░░░░░░░░░░░ 0
+ throughput 0/7d · cycle — · block 0% · assumptions 0
  quota healthy
+ sync not configured
  capacity unknown
  needs tick: no
+ loop idle · ticks 0 · next — · failures 0 · backoff 30s
 
  [ refresh ] [ actions ] [ filter ] [ tags: #docs ] [ fleet actions ] [ Link sorts: on ]
 
- ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌─────────────────────────────────
- │ Backlog     Desc ↓ Last changed 1 │ │ Ready       Desc ↓ Last changed 1 │ │ In progress Desc ↓ Last changed 0 │ │ Review      Desc ↓ Last changed
- │┌─────────────────────────────────┐│ │┌─────────────────────────────────┐│ │ —                                 │ │ —
- ││ T-0103  Backlog gamma with …    ││ ││ T-0203  Ready gamma             ││ │                                   │ │
- ││ P20 · S · standard · @coord…    ││ ││ P20 · S · standard              ││ │                                   │ │
- ││ #ui #core #docs #release +3     ││ ││ #docs #ui                       ││ │                                   │ │
- ││ #42-with-a-very-long-sync-r…    ││ ││ ready                           ││ │                                   │ │
- ││ owner coordinator-with-a-lo…    ││ │└─────────────────────────────────┘│ │                                   │ │
- │└─────────────────────────────────┘│ │                                   │ │                                   │ │
- └───────────────────────────────────┘ └───────────────────────────────────┘ └───────────────────────────────────┘ └─────────────────────────────────
-
-
-
-
-
-
+  Backlog       Desc ↓ Last changed 1   Ready         Desc ↓ Last changed 1   In progress   Desc ↓ Last changed 0   Review        Desc ↓ Last changed
+  ▌ ◌ T-0103  Backlog gamma with an       ○ T-0203  Ready gamma               —                                     —
+              intentionally long…         P20 · S · standard
+    P20 · S · standard · @coordinato…     #docs #ui
+    #ui #core #docs #release +3           ready
+    #42-with-a-very-long-sync-refere…
+    owner coordinator-with-a-long-na…
 
 
 
@@ -41,3 +39,6 @@
  ████████████████████████████████████████████████████████████████████████
 
  ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync
+
+
+ g/f tags · /fleet restart-loop  t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c orchestrator · click/wheel work  [ close ]

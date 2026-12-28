@@ -11,25 +11,25 @@
      │                                                                                                                                          │
      │ [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ] [ Link sorts: on ]                                                         │
      │                                                                                                                                          │
-     │ ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌───────────────────── │
-     │ │ Backlog     Desc ↓ Last changed 3 │ │ Ready       Desc ↓ Last changed 3 │ │ In progress Desc ↓ Last changed 0 │ │ Review      Desc ↓ L │
-     │ │┌─────────────────────────────────┐│ │┌─────────────────────────────────┐│ │ —                                 │ │ —                    │
-     │ ││ T-0102  Backlog beta            ││ ││ T-0202  Ready beta              ││ │                                   │ │                      │
-     │ ││ P30 · S · standard              ││ ││ P30 · S · standard              ││ │                                   │ │                      │
-     │ ││ backlog                         ││ ││ ready                           ││ │                                   │ │                      │
-     │ │└─────────────────────────────────┘│ │└─────────────────────────────────┘│ │                                   │ │                      │
-     │ │┌─────────────────────────────────┐│ │┌─────────────────────────────────┐│ │                                   │ │                      │
-     │ ││ T-0103  Backlog gamma with …    ││ ││ T-0203  Ready gamma             ││ │                                   │ │                      │
-     │ ││ P20 · S · standard · @coord…    ││ ││ P20 · S · standard              ││ │                                   │ │                      │
-     │ ││ #42-with-a-very-long-sync-r…    ││ ││ ready                           ││ │                                   │ │                      │
-     │ ││ owner coordinator-with-a-lo…    ││ │└─────────────────────────────────┘│ │                                   │ │                      │
-     │ │└─────────────────────────────────┘│ │┌─────────────────────────────────┐│ │                                   │ │                      │
-     │ │┌─────────────────────────────────┐│ ││ T-0201  Ready alpha             ││ │                                   │ │                      │
-     │ ││ T-0101  Backlog alpha           ││ ││ P10 · S · standard              ││ │                                   │ │                      │
-     │ ││ P10 · S · standard              ││ ││ ready                           ││ │                                   │ │                      │
-     │ ││ backlog                         ││ │└─────────────────────────────────┘│ │                                   │ │                      │
-     │ │└─────────────────────────────────┘│ │                                   │ │                                   │ │                      │
-     │ └───────────────────────────────────┘ └───────────────────────────────────┘ └───────────────────────────────────┘ └───────────────────── │
+     │  Backlog       Desc ↓ Last changed 3   Ready         Desc ↓ Last changed 3   In progress   Desc ↓ Last changed 0   Review        Desc ↓  │
+     │  ▌ ◌ T-0102  Backlog beta                ○ T-0202  Ready beta                —                                     —                     │
+     │    P30 · S · standard                    P30 · S · standard                                                                              │
+     │    backlog                               ready                                                                                           │
+     │                                                                                                                                          │
+     │    ◌ T-0103  Backlog gamma with an       ○ T-0203  Ready gamma                                                                           │
+     │              intentionally long…         P20 · S · standard                                                                              │
+     │    P20 · S · standard · @coordinato…     ready                                                                                           │
+     │    #42-with-a-very-long-sync-refere…                                                                                                     │
+     │    owner coordinator-with-a-long-na…     ○ T-0201  Ready alpha                                                                           │
+     │                                          P10 · S · standard                                                                              │
+     │    ◌ T-0101  Backlog alpha               ready                                                                                           │
+     │    P10 · S · standard                                                                                                                    │
+     │    backlog                                                                                                                               │
+     │                                                                                                                                          │
+     │                                                                                                                                          │
+     │                                                                                                                                          │
+     │                                                                                                                                          │
+     │                                                                                                                                          │
      │                                                                                                                                          │
      │                                                                                                                                          │
      │ █████████████████████████████████████████████████████████████                                                                            │
