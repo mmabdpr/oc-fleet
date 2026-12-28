@@ -186,7 +186,7 @@ export const HELP_TEXT = [
     "/fleet glossary      project glossary terms and aliases to avoid",
     "/fleet maintenance   reviews and postmortems",
     "/fleet settings      model and effort (alias: models)",
-    "/fleet sync          board sync plan/status/now",
+    "/fleet sync          board sync (alias: boardsync)",
     "/fleet refresh       refresh the board and status",
     "/fleet context       workspace context",
     "/fleet init          initialize Fleet",
