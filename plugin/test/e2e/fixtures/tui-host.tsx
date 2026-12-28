@@ -7,6 +7,7 @@ import { OpenCode } from "@opencode/client"
 import type { Context, Route, Storage } from "@opencode/plugin/tui/context"
 import { renameSync, writeFileSync } from "node:fs"
 import plugin from "../../../src/tui.tsx"
+import { resolveTuiTheme } from "../../../src/tui-format.ts"
 import {
     createBoardDataPort,
     createBoardFetch,
@@ -62,10 +63,18 @@ type ToastSnapshot = {
 
 function HarnessToast(props: { cols: number }) {
     const toast = useToast() as HostToast & ToastSnapshot
+    const themes = useThemes()
     return (
         <Show when={toast.currentToast}>
             {(current) => (
-                <box position="absolute" left={1} bottom={1} width={props.cols - 2}>
+                <box
+                    position="absolute"
+                    left={1}
+                    bottom={1}
+                    width={props.cols - 2}
+                    zIndex={10}
+                    backgroundColor={resolveTuiTheme(themes.current).background}
+                >
                     <text wrapMode="word">
                         {`${current().title ? `${current().title}: ` : ""}${current().message}`}
                     </text>
