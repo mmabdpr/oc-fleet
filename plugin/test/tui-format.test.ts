@@ -3,8 +3,12 @@ import test from "node:test"
 import type { BoardTask, Delivery } from "../src/tui-types.ts"
 import {
     LANES,
+    SELECTION_GUTTER,
+    STATUS_GLYPHS,
     bar,
     clamp,
+    colorToHex,
+    contrastRatio,
     deliveryBar,
     deliverySummary,
     effectiveTags,
@@ -15,8 +19,11 @@ import {
     parseMarkdown,
     parseTagInput,
     percent,
+    resolveTuiTheme,
     riskTone,
     sparkline,
+    statusGlyph,
+    statusRole,
     statusTone,
     taskFlags,
     taskMatches,
@@ -277,24 +284,186 @@ test("LANES labels the doing lane In progress while keeping its wire id", () => 
 })
 
 test("status tones cover every lane and the default", () => {
-    assert.equal(statusTone("doing"), "#61afef")
-    assert.equal(statusTone("review"), "#c678dd")
-    assert.equal(statusTone("done"), "#98c379")
-    assert.equal(statusTone("blocked"), "#e06c75")
-    assert.equal(statusTone("cancelled"), "#777777")
-    assert.equal(statusTone("ready"), "#e5c07b")
-    assert.equal(statusTone("backlog"), "#d19a66")
+    assert.equal(statusTone("doing"), "#d6a04c")
+    assert.equal(statusTone("review"), "#829ff2")
+    assert.equal(statusTone("done"), "#69b582")
+    assert.equal(statusTone("blocked"), "#e4716c")
+    assert.equal(statusTone("cancelled"), "#969696")
+    assert.equal(statusTone("ready"), "#a8a8a8")
+    assert.equal(statusTone("backlog"), "#969696")
+})
+
+test("status glyphs and roles cover every lane and fall back safely", () => {
+    assert.equal(SELECTION_GUTTER, "▌")
+    assert.deepEqual(Object.values(STATUS_GLYPHS), ["◌", "○", "◐", "◕", "⊘", "●", "✕", "◌"])
+    assert.equal(statusGlyph("backlog"), "◌")
+    assert.equal(statusGlyph("ready"), "○")
+    assert.equal(statusGlyph("doing"), "◐")
+    assert.equal(statusGlyph("review"), "◕")
+    assert.equal(statusGlyph("blocked"), "⊘")
+    assert.equal(statusGlyph("done"), "●")
+    assert.equal(statusGlyph("cancelled"), "✕")
+    assert.equal(statusGlyph("archived"), "◌")
+    assert.equal(statusGlyph("mystery"), "◌")
+
+    assert.equal(statusRole("backlog"), "muted")
+    assert.equal(statusRole("archived"), "muted")
+    assert.equal(statusRole("cancelled"), "muted")
+    assert.equal(statusRole("mystery"), "muted")
+    assert.equal(statusRole("ready"), "weak")
+    assert.equal(statusRole("doing"), "running")
+    assert.equal(statusRole("review"), "accent")
+    assert.equal(statusRole("blocked"), "danger")
+    assert.equal(statusRole("done"), "success")
+})
+
+test("color values normalize hex strings, RGBA objects, and channel objects", () => {
+    assert.equal(colorToHex(" #ABC "), "#aabbcc")
+    assert.equal(colorToHex("#a1B2c3dd"), "#a1b2c3")
+    assert.equal(colorToHex({ toInts: () => [10, 20, 30, 255] }), "#0a141e")
+    assert.equal(colorToHex({ r: 1, g: 0.5, b: 0 }), "#ff8000")
+    assert.equal(colorToHex({ r: 300, g: -5, b: 16 }), "#ff0010")
+    assert.equal(colorToHex("#12"), undefined)
+    assert.equal(colorToHex("red"), undefined)
+    assert.equal(colorToHex(undefined), undefined)
+    assert.equal(colorToHex(null), undefined)
+    assert.equal(colorToHex({}), undefined)
+    assert.equal(colorToHex({ toInts: () => [1, 2] }), undefined)
+    assert.equal(colorToHex({ toInts: () => ["x", 2, 3] }), undefined)
+    assert.equal(colorToHex({ r: Number.NaN, g: 1, b: 2 }), undefined)
+})
+
+test("contrast ratios measure WCAG luminance and are neutral for invalid colors", () => {
+    assert.equal(contrastRatio("#ffffff", "#000000"), 21)
+    assert.equal(contrastRatio("invalid", "#000000"), 1)
+    assert.equal(contrastRatio("#000000", "invalid"), 1)
+    assert.ok(contrastRatio("#969696", "#252a36") >= 4.5)
+    assert.ok(contrastRatio("#829ff2", "#0a0a0a") >= 4.5)
+})
+
+test("the default TUI theme resolves quiet dark tokens with AA contrast", () => {
+    const tokens = resolveTuiTheme()
+
+    assert.deepEqual(tokens, {
+        background: "#0a0a0a",
+        panel: "#141414",
+        raised: "#1e1e1e",
+        selection: "#252a36",
+        line: "#333333",
+        text: "#eeeeee",
+        weak: "#a8a8a8",
+        muted: "#969696",
+        accent: "#829ff2",
+        running: "#d6a04c",
+        danger: "#e4716c",
+        success: "#69b582",
+        inverse: "#111111",
+        onSelection: {
+            text: "#eeeeee",
+            weak: "#a8a8a8",
+            muted: "#969696",
+            accent: "#829ff2",
+            running: "#d6a04c",
+            danger: "#e4716c",
+            success: "#69b582",
+        },
+    })
+})
+
+test("host theme tokens are used when readable and fall back when contrast fails", () => {
+    const tokens = resolveTuiTheme({
+        background: {
+            base: "#101010",
+            selection: "#252a36",
+            raised: { base: "#141414", high: "#1e1e1e" },
+        },
+        border: { base: "#333333" },
+        text: {
+            base: "#ffffff",
+            muted: "#888888",
+            faint: "#666666",
+            feedback: {
+                info: { base: "#00ffff" },
+                warning: { base: "#ffff00" },
+                error: { base: "#ff0000" },
+                success: { base: "#00ff00" },
+            },
+        },
+    })
+
+    assert.deepEqual(tokens, {
+        background: "#101010",
+        panel: "#141414",
+        raised: "#1e1e1e",
+        selection: "#252a36",
+        line: "#333333",
+        text: "#ffffff",
+        weak: "#888888",
+        muted: "#969696",
+        accent: "#00ffff",
+        running: "#ffff00",
+        danger: "#ff0000",
+        success: "#00ff00",
+        inverse: "#101010",
+        onSelection: {
+            text: "#ffffff",
+            weak: "#a8a8a8",
+            muted: "#969696",
+            accent: "#00ffff",
+            running: "#ffff00",
+            danger: "#e4716c",
+            success: "#00ff00",
+        },
+    })
+})
+
+test("host RGBA theme objects resolve and a light background selects the light palette", () => {
+    const rgba = (r: number, g: number, b: number) => ({ toInts: () => [r, g, b, 255] })
+    const light = resolveTuiTheme({
+        background: { base: rgba(252, 252, 252), raised: { base: rgba(243, 243, 243) } },
+        text: { base: rgba(25, 25, 25), muted: rgba(64, 64, 64), faint: rgba(85, 85, 85) },
+    })
+    assert.equal(light.background, "#fcfcfc")
+    assert.equal(light.panel, "#f3f3f3")
+    assert.equal(light.raised, "#eef1f5")
+    assert.equal(light.selection, "#edf2fb")
+    assert.equal(light.line, "#cfcfcf")
+    assert.equal(light.text, "#191919")
+    assert.equal(light.weak, "#404040")
+    assert.equal(light.muted, "#555555")
+    assert.equal(light.accent, "#3457b8")
+    assert.equal(light.running, "#7f5208")
+    assert.equal(light.danger, "#ad3a36")
+    assert.equal(light.success, "#276b3d")
+    assert.equal(light.inverse, "#fcfcfc")
+    assert.equal(light.onSelection.text, "#191919")
+
+    const dark = resolveTuiTheme({ background: { base: rgba(10, 10, 10) } })
+    assert.equal(dark.background, "#0a0a0a")
+    assert.equal(dark.text, "#eeeeee")
+    assert.equal(dark.inverse, "#0a0a0a")
+
+    const invalid = resolveTuiTheme({
+        background: { base: "bogus", selection: "bogus" },
+        text: { base: "bogus", muted: "bogus", faint: undefined },
+    })
+    assert.equal(invalid.background, "#0a0a0a")
+    assert.equal(invalid.selection, "#252a36")
+    assert.equal(invalid.text, "#eeeeee")
+    assert.equal(invalid.weak, "#a8a8a8")
+    assert.equal(invalid.muted, "#969696")
 })
 
 test("risk and verdict tones map each severity to a colour", () => {
-    assert.equal(riskTone("risky"), "#e06c75")
-    assert.equal(riskTone("standard"), "#61afef")
-    assert.equal(riskTone("trivial"), "#98c379")
+    assert.equal(riskTone("risky"), "#e4716c")
+    assert.equal(riskTone("standard"), "#829ff2")
+    assert.equal(riskTone("trivial"), "#69b582")
+    assert.equal(riskTone("unclassified"), "#69b582")
 
-    assert.equal(verdictTone("APPROVE"), "#98c379")
-    assert.equal(verdictTone("APPROVE_WITH_NOTES"), "#98c379")
-    assert.equal(verdictTone("BLOCK"), "#e06c75")
-    assert.equal(verdictTone("INSUFFICIENT"), "#d19a66")
+    assert.equal(verdictTone("APPROVE"), "#69b582")
+    assert.equal(verdictTone("APPROVE_WITH_NOTES"), "#69b582")
+    assert.equal(verdictTone("BLOCK"), "#e4716c")
+    assert.equal(verdictTone("INSUFFICIENT"), "#d6a04c")
 })
 
 test("markdown parsing handles heading levels, bullets, fences, and text", () => {

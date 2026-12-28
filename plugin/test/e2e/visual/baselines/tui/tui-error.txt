@@ -2,14 +2,13 @@
  Fleet board  [ view: panel ]  [ close ]  /repo
 
  [ tick ]  [ pause ]  [ restart loop ]
+
  UnexpectedStatus: 503 [ retry ]
 
  [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ] [ Link sorts: on ]
 
- ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌─────────────────────────────────
- │ Backlog     Desc ↓ Last changed 0 │ │ Ready       Desc ↓ Last changed 0 │ │ In progress Desc ↓ Last changed 0 │ │ Review      Desc ↓ Last changed
- │ —                                 │ │ —                                 │ │ —                                 │ │ —
- └───────────────────────────────────┘ └───────────────────────────────────┘ └───────────────────────────────────┘ └─────────────────────────────────
+  Backlog       Desc ↓ Last changed 0   Ready         Desc ↓ Last changed 0   In progress   Desc ↓ Last changed 0   Review        Desc ↓ Last changed
+  —                                     —                                     —                                     —
 
 
 

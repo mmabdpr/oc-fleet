@@ -4,40 +4,41 @@
 
  [ tick ]  [ pause ]  [ restart loop ]
 
+ WIP ░░░░░░░░░░ 0/3   load ░░░░░░░░░░ 0/4 (auto)
  distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Backlog   ██████░░░░░░ 3
    Ready     ██████░░░░░░ 3
+   In progress ░░░░░░░░░░░░ 0
    Review    ░░░░░░░░░░░░ 0
    Blocked   ░░░░░░░░░░░░ 0
+   Done      ░░░░░░░░░░░░ 0
    Cancelled ░░░░░░░░░░░░ 0
+ throughput 0/7d · cycle — · block 0% · assumptions 0
  quota healthy
+ sync not configured
  capacity unknown
  needs tick: no
+ loop idle · ticks 0 · next — · failures 0 · backoff 30s
 
  [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ] [ Link sorts: on ]
 
- ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌─────────────────────────────────
- │ Backlog     Desc ↓ Last changed 3 │ │ Ready       Desc ↓ Last changed 3 │ │ In progress Desc ↓ Last changed 0 │ │ Review      Desc ↓ Last changed
- │┌─────────────────────────────────┐│ │┌─────────────────────────────────┐│ │ —                                 │ │ —
- ││ T-0102  Backlog beta            ││ ││ T-0202  Ready beta              ││ │                                   │ │
- ││ P30 · S · standard              ││ ││ P30 · S · standard              ││ │                                   │ │
- ││ #ui                             ││ ││ ready                           ││ │                                   │ │
- ││ backlog                         ││ │└─────────────────────────────────┘│ │                                   │ │
- │└─────────────────────────────────┘│ │┌─────────────────────────────────┐│ │                                   │ │
- │┌─────────────────────────────────┐│ ││ T-0203  Ready gamma             ││ │                                   │ │
- ││ T-0103  Backlog gamma with …    ││ ││ P20 · S · standard              ││ │                                   │ │
- ││ P20 · S · standard · @coord…    ││ ││ #docs #ui                       ││ │                                   │ │
- ││ #ui #core #docs #release +3     ││ ││ ready                           ││ │                                   │ │
- ││ #42-with-a-very-long-sync-r…    ││ │└─────────────────────────────────┘│ │                                   │ │
- ││ owner coordinator-with-a-lo…    ││ │┌─────────────────────────────────┐│ │                                   │ │
- │└─────────────────────────────────┘│ ││ T-0201  Ready alpha             ││ │                                   │ │
- │┌─────────────────────────────────┐│ ││ P10 · S · standard              ││ │                                   │ │
- ││ T-0101  Backlog alpha           ││ ││ #core                           ││ │                                   │ │
- ││ P10 · S · standard              ││ ││ ready                           ││ │                                   │ │
- ││ #ui #core                       ││ │└─────────────────────────────────┘│ │                                   │ │
- ││ backlog                         ││ │                                   │ │                                   │ │
- │└─────────────────────────────────┘│ │                                   │ │                                   │ │
- └───────────────────────────────────┘ └───────────────────────────────────┘ └───────────────────────────────────┘ └─────────────────────────────────
-
- ████████████████████████████████████████████████████████████████████████
+  Backlog       Desc ↓ Last changed 3   Ready         Desc ↓ Last changed 3   In progress   Desc ↓ Last changed 0   Review        Desc ↓ Last change█
+  ▌ ◌ T-0102  Backlog beta                ○ T-0202  Ready beta                —                                     —                               █
+    P30 · S · standard                    P30 · S · standard                                                                                        █
+    #ui                                   ready                                                                                                     █
+    backlog                                                                                                                                         █
+                                          ○ T-0203  Ready gamma                                                                                     █
+    ◌ T-0103  Backlog gamma with an       P20 · S · standard                                                                                        █
+              intentionally long…         #docs #ui                                                                                                 █
+    P20 · S · standard · @coordinato…     ready                                                                                                     █
+    #ui #core #docs #release +3                                                                                                                     █
+    #42-with-a-very-long-sync-refere…     ○ T-0201  Ready alpha                                                                                     █
+    owner coordinator-with-a-long-na…     P10 · S · standard
+                                          #core
+    ◌ T-0101  Backlog alpha               ready
+ ███████████████████████████████████████████████████████████████████████
 
  ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync
+
+
+ g/f tags · /fleet restart-loop  t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c orchestrator · click/wheel work  [ close ]

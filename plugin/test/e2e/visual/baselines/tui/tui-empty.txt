@@ -4,28 +4,26 @@
 
  [ tick ]  [ pause ]  [ restart loop ]
 
+ WIP ░░░░░░░░░░ 0/3   load ░░░░░░░░░░ 0/4 (auto)
  distribution ▄▄▄▄▄▄▄   ready 0 · review 0 · blocked 0
+   Backlog   ░░░░░░░░░░░░ 0
    Ready     ░░░░░░░░░░░░ 0
+   In progress ░░░░░░░░░░░░ 0
    Review    ░░░░░░░░░░░░ 0
    Blocked   ░░░░░░░░░░░░ 0
+   Done      ░░░░░░░░░░░░ 0
    Cancelled ░░░░░░░░░░░░ 0
+ throughput 0/7d · cycle — · block 0% · assumptions 0
  quota healthy
+ sync not configured
  capacity unknown
  needs tick: no
+ loop idle · ticks 0 · next — · failures 0 · backoff 30s
 
  [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ] [ Link sorts: on ]
 
- ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌─────────────────────────────────
- │ Backlog     Desc ↓ Last changed 0 │ │ Ready       Desc ↓ Last changed 0 │ │ In progress Desc ↓ Last changed 0 │ │ Review      Desc ↓ Last changed
- │ —                                 │ │ —                                 │ │ —                                 │ │ —
- └───────────────────────────────────┘ └───────────────────────────────────┘ └───────────────────────────────────┘ └─────────────────────────────────
-
-
-
-
-
-
-
+  Backlog       Desc ↓ Last changed 0   Ready         Desc ↓ Last changed 0   In progress   Desc ↓ Last changed 0   Review        Desc ↓ Last changed
+  —                                     —                                     —                                     —
 
 
 
@@ -41,3 +39,6 @@
  ████████████████████████████████████████████████████████████████████████
 
  ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync
+
+
+ g/f tags · /fleet restart-loop  t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c orchestrator · click/wheel work  [ close ]

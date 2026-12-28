@@ -307,13 +307,14 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             if (titleRow === undefined) throw new Error(`missing selected card.\n${host.text()}`)
             const lines = host.screen.lines()
             const titleIndex = titleRow - 1
-            expect(lines[titleIndex]).toContain("T-0103  Backlog gamma with …")
-            expect(lines[titleIndex - 1]).toContain("┌─────────────────────────────────┐")
-            expect(lines[titleIndex + 1]).toContain("P20 · S · standard · @coord…")
-            expect(lines[titleIndex + 2]).toContain("#42-with-a-very-long-sync-r…")
-            expect(lines[titleIndex + 3]).toContain("owner coordinator-with-a-lo…")
-            expect(lines[titleIndex + 4]).toContain("└─────────────────────────────────┘")
-            expect(lines[titleIndex + 5]).toContain("████████")
+            expect(lines[titleIndex]).toContain("▌ ◌ T-0103  Backlog gamma with an")
+            expect(lines[titleIndex - 1].trim()).toBe("")
+            expect(lines[titleIndex + 1]).toContain("intentionally long…")
+            expect(lines[titleIndex + 2]).toContain("P20 · S · standard · @coordinato…")
+            expect(lines[titleIndex + 3]).toContain("#42-with-a-very-long-sync-refere…")
+            expect(lines[titleIndex + 4]).toContain("owner coordinator-with-a-long-na…")
+            const scrollbar = lines.findIndex((line, index) => index > titleIndex && line.includes("████"))
+            expect(scrollbar).toBeGreaterThan(titleIndex + 4)
         },
         TEST_TIMEOUT_MS,
     )
