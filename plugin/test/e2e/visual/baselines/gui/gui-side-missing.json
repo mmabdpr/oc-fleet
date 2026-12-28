@@ -9,6 +9,7 @@
     "fleet-directory",
     "fleet-fleet-actions",
     "fleet-header",
+    "fleet-loop-status",
     "fleet-missing",
     "fleet-missing-check",
     "fleet-missing-detail",

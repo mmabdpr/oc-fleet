@@ -1,124 +1,192 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Fleet GUI interaction host</title>
-    <style>
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-        font-family: system-ui, sans-serif;
-        background: #111;
-        color: #eee;
-      }
-      #host {
-        padding: 8px;
-      }
-      button {
-        margin: 0;
-        padding: 4px 8px;
-        font: inherit;
-      }
-      [data-key="host-shell"] {
-        display: flex;
-        flex-direction: column;
-        min-height: 0;
-        max-height: calc(100vh - 16px);
-      }
-      [data-key="host-commands"] {
-        flex: none;
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px;
-      }
-      [data-key="host-panel"],
-      [data-key="host-dialog-board"] {
-        margin-top: 8px;
-        padding: 8px;
-        border: 1px solid #444;
-        background: #161616;
-        /* Shrink to the viewport so overflowing content scrolls inside the
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Fleet GUI interaction host</title>
+        <style>
+            :root {
+                --surface-canvas: #080d16;
+                --surface-panel: #10161f;
+                --surface-raised: #19202a;
+                --surface-hover: #212935;
+                --surface-inset: #04070e;
+                --border-subtle: #353e4a;
+                --border-control: #708298;
+                --text-base: #eaeff5;
+                --text-weak: #b5bfcb;
+                --accent: #0061d8;
+                --accent-soft: #1a2e4c;
+                --focus-ring: #6abfff;
+                --status-info: #6fc8ff;
+            }
+            * {
+                box-sizing: border-box;
+            }
+            body {
+                margin: 0;
+                font-family:
+                    Inter,
+                    system-ui,
+                    -apple-system,
+                    BlinkMacSystemFont,
+                    "Segoe UI",
+                    sans-serif;
+                font-size: 14px;
+                line-height: 20px;
+                background: var(--surface-canvas);
+                color: var(--text-base);
+            }
+            #host {
+                padding: 8px;
+            }
+            button {
+                margin: 0;
+                min-height: 40px;
+                padding: 8px 12px;
+                font: inherit;
+                font-weight: 600;
+                color: var(--text-base);
+                background: var(--surface-raised);
+                border: 1px solid var(--border-control);
+                border-radius: 8px;
+            }
+            button:hover {
+                background: var(--surface-hover);
+            }
+            button:active {
+                background: var(--accent-soft);
+            }
+            button:focus-visible,
+            input:focus-visible,
+            [tabindex]:focus-visible {
+                outline: 2px solid var(--focus-ring);
+                outline-offset: 1px;
+            }
+            button:disabled {
+                opacity: 0.55;
+                cursor: not-allowed;
+            }
+            @media (prefers-reduced-motion: reduce) {
+                * {
+                    transition: none !important;
+                    animation: none !important;
+                }
+            }
+            [data-key="host-shell"] {
+                display: flex;
+                flex-direction: column;
+                min-height: 0;
+                max-height: calc(100vh - 16px);
+            }
+            [data-key="host-commands"] {
+                flex: none;
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px;
+            }
+            [data-key="host-panel"],
+            [data-key="host-dialog-board"] {
+                margin-top: 8px;
+                padding: 12px;
+                border: 1px solid var(--border-subtle);
+                border-radius: 8px;
+                background: var(--surface-panel);
+                /* Shrink to the viewport so overflowing content scrolls inside the
            board rather than growing the document. */
-        display: flex;
-        flex-direction: column;
-        flex: 0 1 auto;
-        min-height: 0;
-        overflow: hidden;
-      }
-      /* Matches SHORT_VIEWPORT_HEIGHT (330) in the presentation regression tests.
+                display: flex;
+                flex-direction: column;
+                flex: 0 1 auto;
+                min-height: 0;
+                overflow: hidden;
+            }
+            /* Matches SHORT_VIEWPORT_HEIGHT (330) in the presentation regression tests.
          A short window needs a definite height chain so the sidebar panel and
          board dialog flex into the space below the command bar instead of
          collapsing the board row. */
-      @media (max-height: 330px) {
-        [data-key="host-shell"] {
-          height: calc(100vh - 16px);
-        }
-        [data-key="host-panel"],
-        [data-key="host-dialog-board"] {
-          flex: 1 1 0;
-        }
-      }
-      [data-key="host-dialog-task"] {
-        position: fixed;
-        inset: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 24px;
-        background: rgba(0, 0, 0, 0.58);
-        z-index: 15;
-      }
-      [data-key="host-dialog-task-frame"] {
-        width: 820px;
-        max-width: 92vw;
-        max-height: 86vh;
-        overflow-y: auto;
-        padding: 16px;
-        background: #141414;
-        border: 1px solid #3a3a3a;
-        border-radius: 10px;
-        box-shadow: 0 24px 90px rgba(0, 0, 0, 0.62);
-      }
-      [data-key="host-select-dialog"],
-      [data-key="host-prompt-dialog"],
-      [data-key="host-confirm-dialog"],
-      [data-key="host-alert-dialog"] {
-        position: fixed;
-        top: 80px;
-        left: 80px;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        min-width: 200px;
-        max-width: calc(100vw - 32px);
-        padding: 12px;
-        background: #222;
-        border: 1px solid #888;
-        border-radius: 6px;
-        z-index: 10;
-      }
-      [data-key^="host-select-option-"] {
-        text-align: left;
-      }
-      [data-key="host-toast"] {
-        position: fixed;
-        right: 16px;
-        bottom: 16px;
-        padding: 8px 12px;
-        background: #263238;
-        border: 1px solid #607d8b;
-        z-index: 20;
-      }
-      [data-key="host-prompt-input"] {
-        min-width: 240px;
-      }
-    </style>
-  </head>
-  <body>
-    <div id="host"></div>
-    <script src="/fixture/plugin-host.js"></script>
-  </body>
+            @media (max-height: 330px) {
+                [data-key="host-shell"] {
+                    height: calc(100vh - 16px);
+                }
+                [data-key="host-panel"],
+                [data-key="host-dialog-board"] {
+                    flex: 1 1 0;
+                }
+                [data-key="fleet-lanes"],
+                [data-key="fleet-diagnostics"],
+                [data-key="fleet-footer"],
+                [data-key="fleet-sort-controls"],
+                [data-key="fleet-directory"],
+                [data-key="fleet-counts"] {
+                    display: none !important;
+                }
+            }
+            [data-key="host-dialog-task"] {
+                position: fixed;
+                inset: 0;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 24px;
+                background: rgba(1, 2, 4, 0.72);
+                z-index: 15;
+            }
+            [data-key="host-dialog-task-frame"] {
+                width: 820px;
+                max-width: 92vw;
+                max-height: 86vh;
+                overflow-y: auto;
+                padding: 16px;
+                background: var(--surface-panel);
+                border: 1px solid var(--border-subtle);
+                border-radius: 12px;
+                box-shadow: 0 24px 60px rgba(1, 2, 4, 0.72);
+            }
+            [data-key="host-select-dialog"],
+            [data-key="host-prompt-dialog"],
+            [data-key="host-confirm-dialog"],
+            [data-key="host-alert-dialog"] {
+                position: fixed;
+                top: 80px;
+                left: 80px;
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+                min-width: 200px;
+                max-width: calc(100vw - 32px);
+                padding: 12px;
+                background: var(--surface-raised);
+                border: 1px solid var(--border-control);
+                border-radius: 12px;
+                z-index: 10;
+            }
+            [data-key^="host-select-option-"] {
+                text-align: left;
+            }
+            [data-key="host-toast"] {
+                position: fixed;
+                right: 16px;
+                bottom: 16px;
+                padding: 12px;
+                background: var(--surface-raised);
+                border: 1px solid var(--border-control);
+                border-radius: 8px;
+                z-index: 20;
+            }
+            [data-key="host-prompt-input"] {
+                min-width: 240px;
+                min-height: 40px;
+                padding: 8px 12px;
+                font: inherit;
+                color: var(--text-base);
+                background: var(--surface-inset);
+                border: 1px solid var(--border-control);
+                border-radius: 8px;
+            }
+        </style>
+    </head>
+    <body>
+        <div id="host"></div>
+        <script src="/fixture/plugin-host.js"></script>
+    </body>
 </html>

@@ -345,7 +345,7 @@ describe(
                 title: { size: string; weight: string }
                 directory: { size: string }
                 counts: { size: string }
-                actions: { gap: string; keys: string[]; labels: string[] }
+                actions: { gap: string; keys: string[]; labels: string[]; minHeight: number }
                 diagnostics: { count: number; gap: string; sizes: string[]; insideColumns: boolean }
                 columns: { gap: string; headerGap: string }
                 list: { gap: string; padding: string }
@@ -375,6 +375,7 @@ describe(
                       gap: style(actions)?.gap || "",
                       keys: buttons.map((el) => el.dataset.key || ""),
                       labels: buttons.map((el) => (el.textContent || "").trim()),
+                      minHeight: buttons[0] ? buttons[0].getBoundingClientRect().height : 0,
                     },
                     diagnostics: {
                       count: directChildren.length > 0 ? 1 : 0,
@@ -406,10 +407,11 @@ describe(
             )
 
             // Assert
-            expect(probe.title).toEqual({ size: "14px", weight: "600" })
+            expect(probe.title).toEqual({ size: "20px", weight: "600" })
             expect(probe.directory.size).toBe("12px")
             expect(probe.counts.size).toBe("12px")
-            expect(probe.actions.gap).toBe("3px")
+            expect(probe.actions.gap).toBe("4px")
+            expect(probe.actions.minHeight).toBeGreaterThanOrEqual(40)
             expect(probe.actions.keys).toEqual([
                 "fleet-refresh",
                 "fleet-switch-view",
@@ -428,17 +430,17 @@ describe(
             expect(new Set(probe.diagnostics.sizes)).toEqual(new Set(["12px"]))
             expect(probe.diagnostics.insideColumns).toBe(false)
             expect(probe.columns.gap).toBe("12px")
-            expect(probe.columns.headerGap).toBe("6px")
-            expect(probe.list).toEqual({ gap: "6px", padding: "6px" })
-            expect(probe.column.gap).toBe("6px")
+            expect(probe.columns.headerGap).toBe("4px")
+            expect(probe.list).toEqual({ gap: "4px", padding: "4px" })
+            expect(probe.column.gap).toBe("4px")
             expect(probe.card).toEqual({
-                gap: "6px",
-                padding: "10px",
+                gap: "4px",
+                padding: "12px",
                 radius: "8px",
                 borderWidth: "1px",
                 borderStyle: "solid",
             })
-            expect(probe.cardTitle).toEqual({ size: "13px", weight: "500" })
+            expect(probe.cardTitle).toEqual({ size: "14px", weight: "600" })
             expect(probe.cardId.size).toBe("12px")
             expect(probe.cardTop.gap).toBe("8px")
         })
@@ -448,6 +450,7 @@ describe(
             await openPanel(host, `${richDetailServer.url}/?mode=side`)
             await host.clickKey("fleet-card-T-0102")
             await host.waitForKey("fleet-detail-title", 4000)
+            await host.waitForKey("fleet-detail-status", 4000)
 
             // Act
             const probe = await host.evaluate<{
@@ -485,18 +488,18 @@ describe(
             )
 
             // Assert
-            expect(probe.title).toEqual({ size: "17px", weight: "600", color: "rgb(230, 230, 230)" })
+            expect(probe.title).toEqual({ size: "25px", weight: "600", color: "rgb(234, 239, 245)" })
             expect(probe.status.size).toBe("12px")
-            expect(probe.statusBox).toEqual({ radius: "6px", borderWidth: "1px" })
-            expect(probe.metaLabel).toEqual({ size: "12px", weight: "400", color: "rgb(154, 160, 166)" })
+            expect(probe.statusBox).toEqual({ radius: "4px", borderWidth: "1px" })
+            expect(probe.metaLabel).toEqual({ size: "12px", weight: "400", color: "rgb(181, 191, 203)" })
             expect(probe.sectionHeading).toEqual({
-                size: "12px",
-                weight: "500",
-                color: "rgb(154, 160, 166)",
+                size: "14px",
+                weight: "600",
+                color: "rgb(181, 191, 203)",
             })
-            expect(probe.description.size).toBe("13px")
-            expect(probe.dialogGap).toBe("12px")
-            expect(probe.bodyGap).toBe("12px")
+            expect(probe.description.size).toBe("14px")
+            expect(probe.dialogGap).toBe("16px")
+            expect(probe.bodyGap).toBe("16px")
         })
 
         for (const mode of ["side", "popup"] as const) {
@@ -667,8 +670,8 @@ describe(
             )
 
             // Assert
-            expect(colors.standard).toBe("rgb(77, 163, 255)")
-            expect(colors.risky).toBe("rgb(248, 113, 113)")
+            expect(colors.standard).toBe("rgb(111, 200, 255)")
+            expect(colors.risky).toBe("rgb(255, 141, 143)")
             expect(colors.badge).toBe("1px")
         })
     },

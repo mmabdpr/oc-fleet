@@ -440,12 +440,29 @@ function bootFixtureHost(factoryTable, manifest) {
         }
 
         /** @type {Record<string, string>} */
-        const TEXT_COLORS = {
-            "text-base": "#e6e6e6",
-            "text-weak": "#9aa0a6",
-            "status-danger": "#f87171",
-            "status-info": "#4da3ff",
-            "status-success": "#98c379",
+        const TOKEN_COLORS = {
+            "surface-canvas": "#080d16",
+            "surface-panel": "#10161f",
+            "surface-raised": "#19202a",
+            "surface-hover": "#212935",
+            "surface-inset": "#04070e",
+            "border-subtle": "#353e4a",
+            "border-control": "#708298",
+            "border-strong": "#92a7bd",
+            "border-weak": "#353e4a",
+            "text-base": "#eaeff5",
+            "text-weak": "#b5bfcb",
+            "text-muted": "#94a0ae",
+            "text-inverse": "#fcfcfc",
+            accent: "#0061d8",
+            "accent-hover": "#0053c2",
+            "accent-soft": "#1a2e4c",
+            "focus-ring": "#6abfff",
+            "status-info": "#6fc8ff",
+            "status-success": "#7cdd93",
+            "status-danger": "#ff8d8f",
+            "status-warn": "#fac547",
+            "status-neutral": "#b5bfcb",
         }
 
         /**
@@ -464,8 +481,8 @@ function bootFixtureHost(factoryTable, manifest) {
          * @returns {string}
          */
         function textColor(color) {
-            if (typeof color !== "string") return "#d0d0d0"
-            return TEXT_COLORS[color] || color || "#d0d0d0"
+            if (typeof color !== "string") return TOKEN_COLORS["text-base"]
+            return TOKEN_COLORS[color] || color || TOKEN_COLORS["text-base"]
         }
 
         /**
@@ -508,7 +525,13 @@ function bootFixtureHost(factoryTable, manifest) {
             style.flexDirection = kind === "row" ? "row" : "column"
             if (typeof p.gap === "number") style.gap = `${p.gap}px`
             if (typeof p.pad === "number") style.padding = `${p.pad}px`
-            if (p.border) style.border = "1px solid #444"
+            if (p.border) {
+                const borderColor =
+                    typeof p.border === "string"
+                        ? TOKEN_COLORS[p.border] || TOKEN_COLORS["border-subtle"]
+                        : TOKEN_COLORS["border-subtle"]
+                style.border = `1px solid ${borderColor}`
+            }
             if (typeof p.radius === "number") style.borderRadius = `${p.radius}px`
             if (p.clip) style.overflow = "hidden"
             if (p.scrollY) style.overflowY = "auto"
@@ -527,6 +550,7 @@ function bootFixtureHost(factoryTable, manifest) {
             style.whiteSpace = p.wrap ? "normal" : "nowrap"
             style.overflowWrap = p.wrap ? "anywhere" : "normal"
             style.fontSize = `${typeof p.size === "number" ? p.size : 12}px`
+            style.lineHeight = typeof p.size === "number" ? `${Math.max(18, Math.round(p.size * 1.45))}px` : "18px"
             style.fontWeight = p.weight ? String(p.weight) : "400"
             style.color = textColor(p.color)
             if (typeof p.textAlign === "string") style.textAlign = p.textAlign
@@ -538,14 +562,24 @@ function bootFixtureHost(factoryTable, manifest) {
          * @returns {void}
          */
         function applyButtonLayout(style, p) {
-            style.fontSize = p.size === "small" ? "12px" : "13px"
-            style.padding = "4px 8px"
-            style.border = "1px solid #555"
-            style.borderRadius = "4px"
-            style.background = p.variant === "ghost" ? "transparent" : "#24364a"
-            style.color = "#e6e6e6"
+            style.fontSize = "12px"
+            style.lineHeight = "18px"
+            style.fontWeight = "600"
+            style.padding = "8px 4px"
+            style.minHeight = "40px"
+            style.border = `1px solid ${TOKEN_COLORS["border-control"]}`
+            style.borderRadius = "8px"
+            style.background =
+                p.variant === "ghost"
+                    ? "transparent"
+                    : p.variant === "contrast"
+                      ? TOKEN_COLORS.accent
+                      : TOKEN_COLORS["surface-raised"]
+            style.color = p.variant === "contrast" ? TOKEN_COLORS["text-inverse"] : TOKEN_COLORS["text-base"]
             style.fontFamily = "inherit"
-            if (p.pressed) style.background = "#2b4a6f"
+            style.cursor = p.disabled ? "not-allowed" : "pointer"
+            if (p.pressed) style.background = TOKEN_COLORS["accent-soft"]
+            if (p.disabled) style.opacity = "0.55"
             if (p.loading) style.opacity = "0.65"
         }
 
@@ -981,7 +1015,7 @@ function bootFixtureHost(factoryTable, manifest) {
                 overlay.style.alignItems = "center"
                 overlay.style.justifyContent = "center"
                 overlay.style.padding = "24px"
-                overlay.style.background = "rgba(0, 0, 0, 0.58)"
+                overlay.style.background = "rgba(1, 2, 4, 0.72)"
                 overlay.style.zIndex = "15"
                 const frame = document.createElement("div")
                 frame.dataset.key = `host-dialog-${dialog.id}-frame`
@@ -993,9 +1027,9 @@ function bootFixtureHost(factoryTable, manifest) {
                 frame.style.display = "flex"
                 frame.style.flexDirection = "column"
                 frame.style.overflow = "hidden"
-                frame.style.background = "#141414"
-                frame.style.border = "1px solid #3a3a3a"
-                frame.style.borderRadius = "10px"
+                frame.style.background = TOKEN_COLORS["surface-panel"]
+                frame.style.border = `1px solid ${TOKEN_COLORS["border-subtle"]}`
+                frame.style.borderRadius = "12px"
                 frame.style.padding = "16px"
                 frame.style.boxSizing = "border-box"
                 const node = dialogSpec.render(view, { data: dialog.data || {} })

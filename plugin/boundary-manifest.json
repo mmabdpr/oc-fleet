@@ -25,6 +25,7 @@
     "src/ui-model.ts",
     "src/version-label.ts",
     "gui/bridge.js",
+    "gui/design-tokens.js",
     "gui/shell.js",
     "gui/board-model.js",
     "gui/board-controller.js"

@@ -158,86 +158,103 @@ test("regression: board model uses one full-width column when the popup width is
     assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
 })
 
-test("mockup: board design tokens carry the dark and light palette, type scale, spacing, and radius", () => {
+test("mockup: board design tokens carry reviewed OKLCH roles, type scale, spacing, radius, targets, and states", () => {
     // Arrange
-    const tokens = regressionModel.PANEL_DESIGN_TOKENS
+    const tokens = regressionModel.PANEL_DESIGN_TOKENS as unknown as MockupDesignTokens & {
+        roles: { dark: Record<string, string>; light: Record<string, string> }
+        type: { scale: number[]; weights: number[]; lineHeights: Record<string, number> }
+        radiusScale: number[]
+        targets: { desktop: number; touch: number }
+        elevation: { card: number; overlay: number }
+        interaction: Record<string, Record<string, string | number>>
+    }
 
     // Act
     const contract = {
-        dark: {
-            bg: tokens.palette.dark.bg,
-            panel: tokens.palette.dark.panel,
-            raise: tokens.palette.dark.raise,
-            text: tokens.palette.dark.text,
-            textMuted: tokens.palette.dark.textMuted,
-            textWeak: tokens.palette.dark.textWeak,
-            run: tokens.palette.dark.run,
-            review: tokens.palette.dark.review,
-            danger: tokens.palette.dark.danger,
-            success: tokens.palette.dark.success,
-        },
-        light: {
-            bg: tokens.palette.light.bg,
-            panel: tokens.palette.light.panel,
-            raise: tokens.palette.light.raise,
-            text: tokens.palette.light.text,
-            textMuted: tokens.palette.light.textMuted,
-            textWeak: tokens.palette.light.textWeak,
-            run: tokens.palette.light.run,
-            review: tokens.palette.light.review,
-            danger: tokens.palette.light.danger,
-            success: tokens.palette.light.success,
-        },
+        dark: tokens.palette.dark,
+        light: tokens.palette.light,
+        rolesDarkCount: Object.keys(tokens.roles.dark).length,
+        rolesLightCount: Object.keys(tokens.roles.light).length,
+        typeScale: tokens.type.scale,
+        weights: tokens.type.weights,
+        lineHeights: tokens.type.lineHeights,
         body: tokens.typography.body,
         header: tokens.typography.header,
         detailTitle: tokens.typography.detailTitle,
+        columnTitle: tokens.typography.columnTitle,
         cardTitle: tokens.typography.cardTitle,
         meta: tokens.typography.meta,
+        sectionTitle: tokens.typography.sectionTitle,
         spacing: tokens.spacing,
         radius: tokens.radius,
+        radiusScale: tokens.radiusScale,
         hairline: tokens.border.hairline,
         column: tokens.column,
+        targets: tokens.targets,
+        elevation: tokens.elevation,
+        states: Object.keys(tokens.interaction),
     }
 
     // Assert
-    assert.deepEqual(contract, {
-        dark: {
-            bg: "#0c0c0c",
-            panel: "#161616",
-            raise: "#1d1d1d",
-            text: "#ececec",
-            textMuted: "#a3a3a3",
-            textWeak: "#737373",
-            run: "#d6a04c",
-            review: "#829ff2",
-            danger: "#e4716c",
-            success: "#69b582",
-        },
-        light: {
-            bg: "#e9e9e9",
-            panel: "#fcfcfc",
-            raise: "#f3f3f3",
-            text: "#191919",
-            textMuted: "#575757",
-            textWeak: "#808080",
-            run: "#9a6a12",
-            review: "#3b5fc4",
-            danger: "#b8433f",
-            success: "#2f7d4a",
-        },
-        body: { size: 13, lineHeight: 1.45 },
-        header: { size: 14, weight: 600 },
-        detailTitle: { size: 17, weight: 600 },
-        cardTitle: { size: 13, weight: 500 },
-        meta: { size: 12 },
-        spacing: { xs: 6, sm: 8, md: 10, lg: 12, xl: 16 },
-        radius: { card: 8, control: 6, chip: 3 },
-        hairline: 1,
-        column: { minWidth: 272, gap: 12, pad: 16, compactPad: 12 },
+    assert.deepEqual(contract.dark, {
+        bg: "oklch(0.16 0.02 258)",
+        panel: "oklch(0.20 0.02 258)",
+        raise: "oklch(0.24 0.022 258)",
+        pop: "oklch(0.24 0.022 258)",
+        line: "oklch(0.36 0.025 258)",
+        lineStrong: "oklch(0.60 0.04 255)",
+        text: "oklch(0.95 0.01 250)",
+        textMuted: "oklch(0.80 0.02 252)",
+        textWeak: "oklch(0.70 0.025 252)",
+        run: "oklch(0.52 0.20 258)",
+        review: "oklch(0.80 0.12 240)",
+        danger: "oklch(0.78 0.15 20)",
+        success: "oklch(0.82 0.14 150)",
+        solid: "oklch(0.52 0.20 258)",
+        onSolid: "oklch(0.99 0 0)",
     })
+    assert.deepEqual(contract.light, {
+        bg: "oklch(0.97 0.008 250)",
+        panel: "oklch(1 0 0)",
+        raise: "oklch(1 0 0)",
+        pop: "oklch(1 0 0)",
+        line: "oklch(0.88 0.015 250)",
+        lineStrong: "oklch(0.58 0.03 255)",
+        text: "oklch(0.22 0.03 258)",
+        textMuted: "oklch(0.42 0.03 255)",
+        textWeak: "oklch(0.50 0.03 255)",
+        run: "oklch(0.50 0.20 258)",
+        review: "oklch(0.48 0.15 250)",
+        danger: "oklch(0.47 0.15 25)",
+        success: "oklch(0.47 0.12 150)",
+        solid: "oklch(0.50 0.20 258)",
+        onSolid: "oklch(1 0 0)",
+    })
+    assert.equal(contract.rolesDarkCount, 26)
+    assert.equal(contract.rolesLightCount, 25)
+    assert.deepEqual(contract.typeScale, [12, 14, 16, 20, 25, 31])
+    assert.deepEqual(contract.weights, [400, 600, 700])
+    assert.deepEqual(contract.lineHeights, { 12: 18, 14: 20, 16: 24, 20: 24, 25: 30, 31: 36 })
+    assert.deepEqual(contract.body, { size: 14, lineHeight: 20 })
+    assert.deepEqual(contract.header, { size: 20, lineHeight: 24, weight: 600 })
+    assert.deepEqual(contract.detailTitle, { size: 25, lineHeight: 30, weight: 600 })
+    assert.deepEqual(contract.columnTitle, { size: 16, lineHeight: 24, weight: 600 })
+    assert.deepEqual(contract.cardTitle, { size: 14, lineHeight: 20, weight: 600 })
+    assert.deepEqual(contract.meta, { size: 12, lineHeight: 18 })
+    assert.deepEqual(contract.sectionTitle, { size: 14, lineHeight: 20, weight: 600 })
+    assert.deepEqual(contract.spacing, { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32, xxxl: 48, xxxxl: 64 })
+    assert.deepEqual(contract.radius, { card: 8, control: 8, chip: 4, overlay: 12 })
+    assert.deepEqual(contract.radiusScale, [4, 8, 12])
+    assert.equal(contract.hairline, 1)
+    assert.deepEqual(contract.column, { minWidth: 272, gap: 12, pad: 16, compactPad: 12 })
+    assert.deepEqual(contract.targets, { desktop: 40, touch: 44 })
+    assert.deepEqual(contract.elevation, { card: 1, overlay: 2 })
+    assert.deepEqual(contract.states, ["default", "hover", "focus", "active", "disabled", "loading", "empty", "error"])
+    for (const value of Object.values(tokens.spacing)) assert.ok([4, 8, 12, 16, 24, 32, 48, 64].includes(value))
+    for (const value of Object.values(tokens.radius)) assert.ok([4, 8, 12].includes(value))
 })
 
-test("mockup: board view applies the mockup type hierarchy, spacing, and card surface", () => {
+test("mockup: board view applies reviewed type hierarchy, spacing, targets, and surface", () => {
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
@@ -256,27 +273,92 @@ test("mockup: board view applies the mockup type hierarchy, spacing, and card su
     const node = viewModule.renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
 
     // Assert
-    assert.equal(findUiNode(node, "fleet-title")?.props.size, 14)
+    assert.equal(findUiNode(node, "fleet-title")?.props.size, 20)
     assert.equal(findUiNode(node, "fleet-title")?.props.weight, 600)
     assert.equal(findUiNode(node, "fleet-directory")?.props.size, 12)
     assert.equal(findUiNode(node, "fleet-counts")?.props.size, 12)
-    assert.equal(findUiNode(node, "fleet-actions")?.props.gap, 3)
+    assert.equal(findUiNode(node, "fleet-loop-status")?.text, "No Fleet loop")
+    assert.equal(findUiNode(node, "fleet-actions")?.props.gap, 4)
+    assert.equal(findUiNode(node, "fleet-run")?.props.minH, 40)
     assert.equal(findUiNode(node, "fleet-diagnostics")?.props.gap, 8)
     assert.equal(findUiNode(node, "fleet-load")?.props.size, 12)
     assert.equal(findUiNode(node, "fleet-tick-line")?.props.size, 12)
-    assert.equal(findUiNode(node, "fleet-column-header-ready")?.props.gap, 6)
-    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.gap, 6)
-    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.pad, 6)
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.gap, 6)
+    assert.equal(findUiNode(node, "fleet-lanes")?.props.wrap, true)
+    assert.equal(findUiNode(node, "fleet-lane-archived")?.text, "Archived")
+    assert.equal(findUiNode(node, "fleet-footer-sync")?.text, "Link sorts: on")
+    assert.equal(findUiNode(node, "fleet-footer-sync")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-column-header-ready")?.props.gap, 4)
+    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.gap, 4)
+    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.pad, 4)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.gap, 4)
     const card = findUiNode(node, "fleet-card-T-0001")
-    assert.equal(card?.props.gap, 6)
-    assert.equal(card?.props.pad, 10)
+    assert.equal(card?.props.gap, 4)
+    assert.equal(card?.props.pad, 12)
     assert.equal(card?.props.border, "border-weak")
     assert.equal(card?.props.radius, 8)
-    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.size, 13)
-    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.weight, 500)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.size, 14)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.weight, 600)
     assert.equal(findUiNode(node, "fleet-card-id-T-0001")?.props.size, 12)
     assert.equal(findUiNode(node, "fleet-card-top-T-0001")?.props.gap, 8)
+    assert.equal(findUiNode(node, "fleet-card-badge-size-T-0001")?.props.pad, 4)
+    assert.equal(findUiNode(node, "fleet-card-badge-size-T-0001")?.props.radius, 4)
+    assert.equal(findUiNode(node, "fleet-card-size-T-0001")?.props.size, 12)
+})
+
+test("AAA interaction: token state contract selects surface, border, and text roles", () => {
+    // Arrange
+    const design = loadPsychoscript<{
+        INTERACTION_STATES: Record<
+            string,
+            { surface: string; border: string; text: string; outline?: string; recovery?: string }
+        >
+    }>(psychoscriptPath("design-tokens.js"))
+
+    // Act
+    const states = design.INTERACTION_STATES
+
+    // Assert
+    assert.deepEqual(Object.keys(states), [
+        "default",
+        "hover",
+        "focus",
+        "active",
+        "disabled",
+        "loading",
+        "empty",
+        "error",
+    ])
+    assert.equal(states.hover?.surface, "surface-hover")
+    assert.equal(states.focus?.outline, "focus-ring")
+    assert.equal(states.active?.surface, "accent-soft")
+    assert.equal(states.disabled?.text, "text-muted")
+    assert.equal(states.loading?.border, "border-control")
+    assert.equal(states.empty?.text, "text-weak")
+    assert.equal(states.error?.recovery, "Retry")
+})
+
+test("AAA collaboration: lane strip includes Archived while active columns stay seven lanes", () => {
+    // Arrange
+    const tasks = [
+        { ...richTask, id: "T-0001", status: "ready" },
+        { ...standardTask, id: "T-0002", status: "archived", archived_at: "2026-01-01T00:00:00Z" },
+    ]
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+
+    // Act
+    const model = regressionModel.boardModel({ ...boardState({ tasks }), width: 623, placement: "side" }, 3)
+    const node = viewModule.renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+    const archived = modelModule.columnTasksFor(tasks, "archived", "", modelModule.NO_TAG_FILTERS)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-card-T-0001") !== undefined, true)
+    assert.equal(findUiNode(node, "fleet-column-archived"), undefined)
+    assert.equal(findUiNode(node, "fleet-lane-archived")?.text, "Archived")
+    assert.deepEqual(
+        archived.map((task) => task.id),
+        ["T-0002"],
+    )
 })
 
 test("regression: board model restores the four semantic risk tones", () => {
@@ -288,10 +370,10 @@ test("regression: board model restores the four semantic risk tones", () => {
 
     // Assert
     assert.deepEqual(colors, [
-        "var(--text-danger, #e4716c)",
-        "var(--text-link, #829ff2)",
-        "var(--text-success, #69b582)",
-        "var(--text-weak, #737373)",
+        "var(--status-danger)",
+        "var(--status-info)",
+        "var(--status-success)",
+        "var(--text-weak)",
     ])
 })
 
@@ -304,7 +386,7 @@ test("regression: task detail model exposes semantic risk and status colors", ()
 
     // Assert
     assert.ok(projected)
-    assert.equal(projected.riskColor, "var(--text-link, #829ff2)")
+    assert.equal(projected.riskColor, "var(--status-info)")
     assert.equal(projected.statusColor, "status-info")
 })
 

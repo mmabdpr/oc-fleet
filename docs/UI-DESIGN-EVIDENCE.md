@@ -20,12 +20,11 @@ or acceptance requirements. The editable `.fig` sources and their previews are
 the reviewed artifacts product implementation derives from. The Fleet board
 frames were rebuilt from the GUI reference mockup topology using only mapped
 reviewed tokens; the TUI and standalone app sources and previews are unchanged.
-This revision is design-only: it changes no product code, tests, runtime, or
-persistence, and reverting it has no runtime effect. Product GUI, TUI, and
-standalone app code and their existing visual baselines predate this pass;
-adopting the reviewed tokens, targets, and states is follow-up board work. The
-separate visual regression testing documentation still describes mockups as
-reference-only; that wording is not changed by this board design revision.
+The active Fleet board GUI implementation derives its quantized tokens,
+semantic roles, targets, states, and components from these reviewed artifacts,
+with refreshed reviewed visual baselines. The separate visual regression
+testing documentation describes the same reference-only mockup boundary and the
+adopted GUI baseline workflow.
 
 ## Reviewed invariants
 
@@ -135,6 +134,18 @@ input borders, and focus meet 3:1. `accent` is a fill paired with
 `text-inverse` (5.5:1 dark, 6.2:1 light), not body text; dark `accent` on
 `surface-panel` is 3.2:1 and is reserved for large/UI use only.
 
+### Product host mapping
+
+The zero-build Fleet board GUI derives its scales, radii, targets, states, and
+51 OKLCH roles from the pure `plugin/gui/design-tokens.js` module. Host text
+nodes map to the closest `@opencode/ui` semantic color token (`text-base`,
+`text-weak`, `text-muted`, `status-info`, `status-success`,
+`status-danger`, `status-warn`) because the host does not expose the full
+role set; the browser fixture resolves reviewed OKLCH roles to sRGB for
+computed-style probes and baselines. Product code does not hardcode raw hex
+fallbacks. Container surfaces map to host border, radius, gap, padding, and
+target props using the reviewed values.
+
 ### Interaction states and layouts
 
 Every artifact defines the full interaction state contract in an editable
@@ -190,7 +201,8 @@ the mockup are not copied.
   state coverage, WCAG contrast pairs, and accessibility target rules. No
   retired or legacy view is present.
 - **Untouched:** the TUI and standalone board app artifacts and previews remain
-  as committed; product code, tests, runtime, and persistence are unchanged.
+  as committed; the board GUI implementation adopts the reviewed board tokens
+  and components while TUI and standalone app implementation remain unchanged.
 
 ## Mapping the seven UI design principle groups
 
@@ -306,12 +318,11 @@ its committed preview byte-for-byte with `cmp`.
   product body copy; all product-surface body copy is left aligned and held to
   45–75 ch; the board artifact maps all mockup raw type, control, radius, weight,
   and hex values to the reviewed system.
-- **Rollout:** this design-only change replaces the Fleet board source, its four
-  previews, and the board design documentation together; the TUI and standalone
-  app sources and previews are untouched. Product GUI, TUI, and standalone app
-  implementation and baseline updates follow from these reviewed artifacts in
-  separate implementation work; the TUI cell/full-row exception requires no
-  further approval.
+- **Rollout:** the reviewed Fleet board artifact supplies the tokens,
+  components, targets, and states adopted by the active zero-build board GUI;
+  its four previews and design documentation remain the review source of truth.
+  The TUI and standalone app sources and previews are untouched, and the TUI
+  cell/full-row exception requires no further approval.
 - **Review method:** all twelve 1× previews were exported from the committed
   sources and reviewed for hierarchy, spacing, alignment, contrast, wrapping,
   clipping, overflow, and state coverage; the four rebuilt board previews were

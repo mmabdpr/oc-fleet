@@ -16,11 +16,9 @@ product UI changes derive from:
 
 The seven UI design principles and the evidence mapping live in
 [`docs/UI-DESIGN-EVIDENCE.md`](../UI-DESIGN-EVIDENCE.md). All artifacts use
-synthetic workspace, task, rule, and glossary content only. They do not change
-product UI, tests, runtime, persistence, or visual baselines; reverting a design
-artifact commit has no runtime effect. Current product implementation and
-baselines predate this reviewed design pass, and adopting the reviewed tokens,
-targets, and states is tracked as follow-up board work.
+synthetic workspace, task, rule, and glossary content only. The active Fleet
+board GUI implementation derives its tokens and visual components from the
+reviewed board artifact, and its visual baselines follow that design.
 
 ## Reference mockups
 
@@ -167,8 +165,8 @@ artifact maps the mockup onto the reviewed system as follows:
   popover and dialog coverage, footer sync, narrow collapse, Archived lane,
   current layout/state coverage, contrast pairs, and accessibility targets.
 - **Untouched:** the TUI and standalone board app artifacts keep their existing
-  sources and previews; this board revision changes design artifacts and their
-  documentation only.
+  sources and previews; the board GUI implementation adopts the reviewed board
+  artifact while those surfaces remain unchanged.
 
 ## Fleet TUI design artifact
 
@@ -334,10 +332,10 @@ with source changes and never hand-edited.
   byte-identical re-export checks are the reproducible evidence. Open the
   committed `.fig` files in OpenPencil Desktop on an unlocked console after any
   visual edit.
-- The editable sources are design evidence only. Product implementation and
-  visual baseline adoption remain follow-up work after this review; do not claim
-  product tests verify the reviewed visual language until that work lands.
+- The editable sources are the design source of truth. The Fleet board GUI
+  implementation and its visual baselines follow these reviewed tokens,
+  components, targets, and states.
 - Host-owned controls, fonts, focus rendering, and motion must follow host
   semantics in product code. If a host exposes fewer semantic tokens than the
-  reviewed roles, map to the closest role and record the fallback rather than
-  hardcoding color values.
+  reviewed roles, map to the closest role rather than hardcoding color values;
+  host text mapping uses the closest @opencode/ui semantic color token.

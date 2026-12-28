@@ -190,17 +190,17 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   visible dialog area and the header actions wrapped away from the title.
 - **Risk and size badges use reviewed semantic tokens.** The semantic host
   risk-tone mapping resolves standard risk to `status-info`
-  (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),
-  trivial to `status-success` (`rgb(152, 195, 121)`), and unclassified to
-  `text-weak` (`rgb(154, 160, 166)`); the `gui-tokens` baseline records these
-  resolved host colors. Browser-rendered badges keep CSS variable fallbacks from
-  the mockup dark palette (`var(--text-link, #829ff2)`,
-  `var(--text-danger, #e4716c)`, `var(--text-success, #69b582)`,
-  `var(--text-weak, #737373)`) for hosts without those variables. Risk badges
-  render a visible border; badge text stays 10px in bordered, rounded, padded
-  rows, while the rest of the card metadata is 12px, with size text in the weak
-  text token and priority text in the base text token. State-based view tests
-  assert the semantic host risk roles and the CSS token fallbacks.
+  (`rgb(111, 200, 255)`), risky to `status-danger` (`rgb(255, 141, 143)`),
+  trivial to `status-success` (`rgb(124, 221, 147)`), and unclassified to
+  `text-weak` (`rgb(181, 191, 203)`); the `gui-tokens` baseline records these
+  resolved reviewed role colors. Browser-rendered badges use the semantic CSS
+  variables (`var(--status-info)`, `var(--status-danger)`,
+  `var(--status-success)`, `var(--text-weak)`) with no raw hex fallback. Risk
+  badges render a visible subtle border; badge text uses the 12 px metadata size
+  in bordered, 4 px-radius, 4 px-padded rows, while the rest of the card
+  metadata is 12 px, with size text in the weak text token and priority text in
+  the base text token. State-based view tests assert the semantic host risk
+  roles and those CSS variables.
 - **The Fleet TUI uses the flat mockup hierarchy directly.** State-based render
   tests load the active `./tui` package export (`plugin/src/tui.tsx`) through the
   owned plugin host ports and assert borderless lanes and cards (no border
@@ -219,17 +219,21 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   keyboard sort/filter/view/refresh, attachment selection, logging, and dialogs
   through the owned host ports. External PTY interaction, workflow, and visual
   suites run only in the selected VM.
-- **The current implementation visual language is pinned directly
-  (pre-adoption).** State-based tests check
-  the exported panel design tokens (dark and light palettes, 13/1.45 body,
-  14/600 board header, 17/600 detail title, 13/600 column titles, 13/500 card
-  titles, 12 metadata, 6/8/10/12/16 spacing, 8px cards, 6px control corners,
-  hairline border, and 272/12/16/12 column math). Contract tests check the view
-  props for the same scale, title-first cards, one grouped diagnostics row, and
-  preserved controls. Real-browser tests in
-  `gui-presentation-regression.test.tsx` assert the computed typography, card
-  surface, spacing, toolbar hierarchy, and detail hierarchy after opening the
-  packaged GUI in the isolated browser fixture.
+- **The active GUI adopts the reviewed design tokens directly.** The pure
+  `design-tokens.js` module carries the 51 OKLCH semantic roles (26 dark, 25
+  light), type scale 12/14/16/20/25/31 with line heights 18/20/24/24/30/36,
+  weights 400/600/700, spacing 4/8/12/16/24/32/48/64, radii 4/8/12, two
+  elevation levels, 40 px desktop and 44 px touch targets, and the eight-state
+  interaction contract. State-based tests check these values plus the 272/12/16/12
+  column math; contract tests check header loop state, lane strip including
+  Archived, footer sync, detail Work/CI/Review/Merge stages, Overview/Reviews/
+  Activity/Files tabs, title-first cards, one grouped diagnostics row, and
+  preserved controls. Real-browser tests in `gui-presentation-regression.test.tsx`
+  assert the computed typography, spacing, 40 px control targets, card surface,
+  toolbar hierarchy, and detail hierarchy after opening the packaged GUI in the
+  isolated browser fixture. Host text nodes map to the closest
+  `@opencode/ui` semantic token; the browser fixture resolves the reviewed
+  OKLCH roles to sRGB for computed-style probes and baselines.
 
 ### Reference mockups and reviewed design artifacts
 
@@ -250,16 +254,12 @@ results, and the sole approved TUI cell/full-row target exception to reviewed
 evidence. Design changes must update these `.fig` artifacts and their previews
 before implementation code or visual baselines change.
 
-The current product GUI, TUI, and standalone app code and the baseline tests
-listed above predate this reviewed design pass and are unchanged by the
-design-only revision; the existing mockup-based assertions in this document
-describe that current implementation baseline, not the reviewed design. Their
-adoption is tracked as follow-up board work. When it lands, update the affected
-real-host interaction, structural, and visual baseline tests through the
-reviewed update workflow below using the reviewed `.fig` artifacts, approved
-exceptions, and `docs/UI-DESIGN-EVIDENCE.md` as the source of truth; never
-silently normalize a regression or copy reference mockup values into the
-reviewed contract.
+The active Fleet board GUI implementation, its structural/interaction tests,
+and its GUI visual baselines follow the reviewed `.fig` artifacts, approved
+exceptions, and `docs/UI-DESIGN-EVIDENCE.md`. Update affected real-host
+interaction, structural, and visual baseline tests through the reviewed update
+workflow below; never silently normalize a regression or copy reference mockup
+values into the reviewed contract.
 
 ### Red-first and selected-VM Desktop verification
 
@@ -278,10 +278,14 @@ selected VM command `bash scripts/oc-fleet-vm.sh run --guest-root
   implementation; the same suites passed after the mockup view and token
   changes.
 
-The reviewed design pass added later is design-only; its red/green proof is the
-OpenPencil eval, lint, export, and compare evidence in
-`docs/UI-DESIGN-EVIDENCE.md`, not product test failures. Product code and
-baselines change only in follow-up implementation work.
+The reviewed board token adoption was also developed red-first: contract and
+state tests were updated to reviewed spacing, type, weights, radii, targets,
+OKLCH roles, semantic risk variables with no raw fallback, lane strip, footer,
+and detail stages/tabs before implementation, failed against the old view and
+model, and passed after the pure design-token module, model projection, view,
+and fixture token mapping landed. The selected VM `--suite e2e` and
+`--suite visual` runs passed, and GUI baselines were regenerated only through
+the reviewed update workflow with the note recorded in `review.json`.
 
 The same selected VM command runs the installed-panel suite for the actual
 OpenCode Desktop 2.6.1 renderer:
@@ -408,7 +412,7 @@ explicit review note that explains the design change, for example:
 bash scripts/oc-fleet-vm.sh run \
   --guest-root /var/tmp/oc-fleet-ui \
   --update-baselines \
-  --review-note "Flat borderless TUI with gutter/glyph cards and AA host tokens; SVGs are monochrome so contrast is state-tested"
+  --review-note "Reviewed Fleet board OKLCH roles, quantized type/spacing/radii, targets, lane strip, footer, and detail stages with refreshed layout baselines"
 ```
 
 The runner executes `plugin/test/e2e/run-visual-regression.mjs --update` with the

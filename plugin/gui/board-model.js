@@ -183,61 +183,229 @@ const COMPACT_MAX_WIDTH = 488
 const COMPACT_PANEL_PAD = 12
 const PANEL_PAD = 16
 
-// Visual language derived from the reference panel mockup: a dark/light
-// palette, one compact type scale, a 6-12px spacing rhythm, hairline borders,
-// 8px cards, and 6px control corners. Host text uses semantic tokens so it
-// follows the active theme; these exact palette values define the contract and
-// the CSS fallbacks for browsers without host variables.
+// Reviewed mockup design tokens: OKLCH semantic roles, quantized type and
+// spacing scales, 4/8/12 radii, target sizes, elevation, and state roles.
 const PANEL_DESIGN_TOKENS = Object.freeze({
     palette: Object.freeze({
         dark: Object.freeze({
-            bg: "#0c0c0c",
-            panel: "#161616",
-            raise: "#1d1d1d",
-            pop: "#222222",
-            line: "#ffffff12",
-            lineStrong: "#ffffff22",
-            text: "#ececec",
-            textMuted: "#a3a3a3",
-            textWeak: "#737373",
-            run: "#d6a04c",
-            review: "#829ff2",
-            danger: "#e4716c",
-            success: "#69b582",
-            solid: "#ececec",
-            onSolid: "#141414",
+            bg: "oklch(0.16 0.02 258)",
+            panel: "oklch(0.20 0.02 258)",
+            raise: "oklch(0.24 0.022 258)",
+            pop: "oklch(0.24 0.022 258)",
+            line: "oklch(0.36 0.025 258)",
+            lineStrong: "oklch(0.60 0.04 255)",
+            text: "oklch(0.95 0.01 250)",
+            textMuted: "oklch(0.80 0.02 252)",
+            textWeak: "oklch(0.70 0.025 252)",
+            run: "oklch(0.52 0.20 258)",
+            review: "oklch(0.80 0.12 240)",
+            danger: "oklch(0.78 0.15 20)",
+            success: "oklch(0.82 0.14 150)",
+            solid: "oklch(0.52 0.20 258)",
+            onSolid: "oklch(0.99 0 0)",
         }),
         light: Object.freeze({
-            bg: "#e9e9e9",
-            panel: "#fcfcfc",
-            raise: "#f3f3f3",
-            pop: "#ffffff",
-            line: "#00000014",
-            lineStrong: "#00000026",
-            text: "#191919",
-            textMuted: "#575757",
-            textWeak: "#808080",
-            run: "#9a6a12",
-            review: "#3b5fc4",
-            danger: "#b8433f",
-            success: "#2f7d4a",
-            solid: "#1a1a1a",
-            onSolid: "#ffffff",
+            bg: "oklch(0.97 0.008 250)",
+            panel: "oklch(1 0 0)",
+            raise: "oklch(1 0 0)",
+            pop: "oklch(1 0 0)",
+            line: "oklch(0.88 0.015 250)",
+            lineStrong: "oklch(0.58 0.03 255)",
+            text: "oklch(0.22 0.03 258)",
+            textMuted: "oklch(0.42 0.03 255)",
+            textWeak: "oklch(0.50 0.03 255)",
+            run: "oklch(0.50 0.20 258)",
+            review: "oklch(0.48 0.15 250)",
+            danger: "oklch(0.47 0.15 25)",
+            success: "oklch(0.47 0.12 150)",
+            solid: "oklch(0.50 0.20 258)",
+            onSolid: "oklch(1 0 0)",
+        }),
+    }),
+    roles: Object.freeze({
+        dark: Object.freeze({
+            "surface-canvas": "oklch(0.16 0.02 258)",
+            "surface-panel": "oklch(0.20 0.02 258)",
+            "surface-raised": "oklch(0.24 0.022 258)",
+            "surface-hover": "oklch(0.28 0.025 258)",
+            "surface-inset": "oklch(0.13 0.018 258)",
+            "border-subtle": "oklch(0.36 0.025 258)",
+            "border-control": "oklch(0.60 0.04 255)",
+            "border-strong": "oklch(0.72 0.04 250)",
+            "text-base": "oklch(0.95 0.01 250)",
+            "text-weak": "oklch(0.80 0.02 252)",
+            "text-muted": "oklch(0.70 0.025 252)",
+            "text-inverse": "oklch(0.99 0 0)",
+            accent: "oklch(0.52 0.20 258)",
+            "accent-hover": "oklch(0.47 0.19 258)",
+            "accent-soft": "oklch(0.30 0.06 258)",
+            "focus-ring": "oklch(0.78 0.13 245)",
+            "status-info": "oklch(0.80 0.12 240)",
+            "status-success": "oklch(0.82 0.14 150)",
+            "status-danger": "oklch(0.78 0.15 20)",
+            "status-warn": "oklch(0.85 0.15 85)",
+            "status-neutral": "oklch(0.80 0.02 252)",
+            "status-info-bg": "oklch(0.28 0.05 240)",
+            "status-success-bg": "oklch(0.28 0.05 150)",
+            "status-danger-bg": "oklch(0.28 0.06 20)",
+            "status-warn-bg": "oklch(0.28 0.05 85)",
+            scrim: "oklch(0.08 0.015 258)",
+        }),
+        light: Object.freeze({
+            "light-surface-canvas": "oklch(0.97 0.008 250)",
+            "light-surface-panel": "oklch(1 0 0)",
+            "light-surface-raised": "oklch(1 0 0)",
+            "light-surface-hover": "oklch(0.95 0.01 250)",
+            "light-surface-inset": "oklch(0.95 0.01 250)",
+            "light-border-subtle": "oklch(0.88 0.015 250)",
+            "light-border-control": "oklch(0.58 0.03 255)",
+            "light-border-strong": "oklch(0.45 0.03 255)",
+            "light-text-base": "oklch(0.22 0.03 258)",
+            "light-text-weak": "oklch(0.42 0.03 255)",
+            "light-text-muted": "oklch(0.50 0.03 255)",
+            "light-text-inverse": "oklch(1 0 0)",
+            "light-accent": "oklch(0.50 0.20 258)",
+            "light-accent-soft": "oklch(0.94 0.03 255)",
+            "light-focus-ring": "oklch(0.48 0.19 258)",
+            "light-status-info": "oklch(0.48 0.15 250)",
+            "light-status-success": "oklch(0.47 0.12 150)",
+            "light-status-danger": "oklch(0.47 0.15 25)",
+            "light-status-warn": "oklch(0.47 0.11 65)",
+            "light-status-neutral": "oklch(0.42 0.03 255)",
+            "light-status-info-bg": "oklch(0.95 0.025 250)",
+            "light-status-success-bg": "oklch(0.95 0.025 150)",
+            "light-status-danger-bg": "oklch(0.95 0.02 25)",
+            "light-status-warn-bg": "oklch(0.95 0.025 85)",
+            "light-scrim": "oklch(0.22 0.03 258)",
         }),
     }),
     typography: Object.freeze({
-        body: Object.freeze({ size: 13, lineHeight: 1.45 }),
-        header: Object.freeze({ size: 14, weight: 600 }),
-        detailTitle: Object.freeze({ size: 17, weight: 600 }),
-        columnTitle: Object.freeze({ size: 13, weight: 600 }),
-        cardTitle: Object.freeze({ size: 13, weight: 500 }),
-        meta: Object.freeze({ size: 12 }),
-        sectionTitle: Object.freeze({ size: 12, weight: 500 }),
+        body: Object.freeze({
+            size: 14,
+            lineHeight: 20,
+        }),
+        header: Object.freeze({
+            size: 20,
+            lineHeight: 24,
+            weight: 600,
+        }),
+        detailTitle: Object.freeze({
+            size: 25,
+            lineHeight: 30,
+            weight: 600,
+        }),
+        columnTitle: Object.freeze({
+            size: 16,
+            lineHeight: 24,
+            weight: 600,
+        }),
+        cardTitle: Object.freeze({
+            size: 14,
+            lineHeight: 20,
+            weight: 600,
+        }),
+        meta: Object.freeze({
+            size: 12,
+            lineHeight: 18,
+        }),
+        sectionTitle: Object.freeze({
+            size: 14,
+            lineHeight: 20,
+            weight: 600,
+        }),
     }),
-    spacing: Object.freeze({ xs: 6, sm: 8, md: 10, lg: 12, xl: 16 }),
-    radius: Object.freeze({ card: 8, control: 6, chip: 3 }),
-    border: Object.freeze({ hairline: 1 }),
-    column: Object.freeze({ minWidth: COLUMN_WIDTH, gap: COLUMN_GAP, pad: PANEL_PAD, compactPad: COMPACT_PANEL_PAD }),
+    type: Object.freeze({
+        scale: Object.freeze([12, 14, 16, 20, 25, 31]),
+        weights: Object.freeze([400, 600, 700]),
+        lineHeights: Object.freeze({
+            12: 18,
+            14: 20,
+            16: 24,
+            20: 24,
+            25: 30,
+            31: 36,
+        }),
+    }),
+    spacing: Object.freeze({
+        xs: 4,
+        sm: 8,
+        md: 12,
+        lg: 16,
+        xl: 24,
+        xxl: 32,
+        xxxl: 48,
+        xxxxl: 64,
+    }),
+    spacingScale: Object.freeze([4, 8, 12, 16, 24, 32, 48, 64]),
+    radius: Object.freeze({
+        card: 8,
+        control: 8,
+        chip: 4,
+        overlay: 12,
+    }),
+    radiusScale: Object.freeze([4, 8, 12]),
+    border: Object.freeze({
+        hairline: 1,
+    }),
+    column: Object.freeze({
+        minWidth: 272,
+        gap: 12,
+        pad: 16,
+        compactPad: 12,
+    }),
+    targets: Object.freeze({
+        desktop: 40,
+        touch: 44,
+    }),
+    elevation: Object.freeze({
+        card: 1,
+        overlay: 2,
+    }),
+    interaction: Object.freeze({
+        default: Object.freeze({
+            surface: "surface-raised",
+            border: "border-subtle",
+            text: "text-base",
+        }),
+        hover: Object.freeze({
+            surface: "surface-hover",
+            border: "border-control",
+            text: "text-base",
+        }),
+        focus: Object.freeze({
+            surface: "surface-raised",
+            border: "border-control",
+            text: "text-base",
+            outline: "focus-ring",
+            outlineWidth: 2,
+        }),
+        active: Object.freeze({
+            surface: "accent-soft",
+            border: "accent",
+            text: "text-base",
+        }),
+        disabled: Object.freeze({
+            surface: "surface-inset",
+            border: "border-subtle",
+            text: "text-muted",
+        }),
+        loading: Object.freeze({
+            surface: "surface-raised",
+            border: "border-control",
+            text: "text-weak",
+        }),
+        empty: Object.freeze({
+            surface: "surface-panel",
+            border: "border-subtle",
+            text: "text-weak",
+        }),
+        error: Object.freeze({
+            surface: "status-danger-bg",
+            border: "status-danger",
+            text: "status-danger",
+            recovery: "Retry",
+        }),
+    }),
 })
 
 const TASK_ACTION_LABELS = Object.freeze({
@@ -482,20 +650,18 @@ function riskTone(risk) {
     }
 }
 
-// Semantic risk tokens follow the mockup palette: danger, info, success, and
-// neutral each keep a distinct color, with CSS variable fallbacks from the
-// dark mockup theme for browsers without host variables.
+// Risk colors resolve through reviewed semantic CSS variables with no raw hex
+// fallback; host text nodes use riskTone semantic tokens instead.
 function riskColor(risk) {
-    const palette = PANEL_DESIGN_TOKENS.palette.dark
     switch (riskRole(risk)) {
         case "danger":
-            return `var(--text-danger, ${palette.danger})`
+            return "var(--status-danger)"
         case "info":
-            return `var(--text-link, ${palette.review})`
+            return "var(--status-info)"
         case "success":
-            return `var(--text-success, ${palette.success})`
+            return "var(--status-success)"
         default:
-            return `var(--text-weak, ${palette.textWeak})`
+            return "var(--text-weak)"
     }
 }
 
@@ -1136,6 +1302,14 @@ function boardModel(state, signalVersion) {
     const glossary = state.glossary && state.glossary.open ? glossaryModel(state.glossary) : null
     const viewMode = state.viewMode || "side"
     const viewForced = Boolean(state.viewForced)
+    const paused = Boolean(status && status.paused)
+    const loopStatus = paused
+        ? "Fleet loop paused"
+        : loop && loop.session
+          ? loop.running
+              ? "Fleet loop running"
+              : "Fleet loop idle"
+          : "No Fleet loop"
     const filterCountText = state.loaded ? `${matchCount} ${matchCount === 1 ? "match" : "matches"}` : error ? "—" : "…"
     return {
         version: `${state.version}:${signalVersion}${layoutSuffix}`,
@@ -1158,7 +1332,8 @@ function boardModel(state, signalVersion) {
             Boolean(state.directory) &&
             Boolean(state.initialized) &&
             !state.fleetMissing,
-        paused: Boolean(status && status.paused),
+        paused,
+        loopStatus,
         filter,
         filterQuery,
         filterActive,

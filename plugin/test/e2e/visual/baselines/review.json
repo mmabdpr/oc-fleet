@@ -1,147 +1,147 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Flat borderless TUI with gutter glyph cards and AA host tokens; SVGs are monochrome so contrast is state tested",
+  "note": "Adopt reviewed Fleet board OKLCH roles, quantized type/spacing/radii, 40px/44px targets, lane strip, footer, and detail stages/tabs baselines from selected VM",
   "entries": [
     {
       "path": "gui/design-tokens.json",
-      "sha256": "a86ccc67a0a8b8f72dd1bd21a9d6896863ca6e149cdc8dbf3726c79e56421db0"
+      "sha256": "6ca1394d02e0815ae1e527136987f9381342ab38630c4490107347c826b5146c"
     },
     {
       "path": "gui/gui-glossary-narrow-popup.json",
-      "sha256": "3fc61bd0edeb31c5c0b426d2b8ce778ba509b344a72cb812ce1aab36224bba67"
+      "sha256": "77125d2b5be34efb604d4479a1e862c0d8c7fcb02a6402cee8fc767dce5ec420"
     },
     {
       "path": "gui/gui-glossary-popup.json",
-      "sha256": "055f79e73f6c4c344869d1c15440d78d158bd75fb74631f2b4b029775aa4f105"
+      "sha256": "faba39d09bf3ea93a6ff861bded961c951b93961ac67f38a867c69a3947a6496"
     },
     {
       "path": "gui/gui-glossary-side.json",
-      "sha256": "e293e6eae27417a4e490a394c3cb4748456663ddfc7a632f3352487be0626d43"
+      "sha256": "8e5ff2c64138b023a7df152c89cf82221a258616bf4ec3212e90c1a80a69db98"
     },
     {
       "path": "gui/gui-mobile.json",
-      "sha256": "8fc92c6f29e4f57e6c3202591d6d52502d1bcb25ea25698c73f1252b7706efca"
+      "sha256": "51c3cc7161e7b2641ef58462d3e6698d0ea982230a82c5cb8c5ae9d8d9676d95"
     },
     {
       "path": "gui/gui-narrow-popup-task-detail.json",
-      "sha256": "b766354f7ee0c7a1b4410e9b3c614d04fcb15575ba98cd52a8aef6e5bcfb2067"
+      "sha256": "b0d7915b8a202fa72b6323203aadc2b7b138203349e1fa934b5707d8f03436ad"
     },
     {
       "path": "gui/gui-narrow-popup.json",
-      "sha256": "d4feb573745bbb055d946fed0cdfbc75f8e694dd062ea7cd7872b590c8e8c6c8"
+      "sha256": "cc2b89f7fb7e1cebee86cf67f8bda6d637caa0091110f2b992ea518568d3225c"
     },
     {
       "path": "gui/gui-narrow-side.json",
-      "sha256": "2abbf0f23ff70e87cc3ab912b3c256ff937f0e5d03c48a3ffeb54c3891e45eba"
+      "sha256": "c68719eeb37a132b30abed8a02939d6e3c9675625e0f2381b21d0748a9cae3f3"
     },
     {
       "path": "gui/gui-popup.json",
-      "sha256": "f9ce847954bc570e5e35834e633704ee99958b1d7457cad00b0c6ebc536b0114"
+      "sha256": "4244f4f66cdeea91d16a0da29386fce8a48d0e6cf5dcb9cb2fa2b3c50dd9e488"
     },
     {
       "path": "gui/gui-side-blocked.json",
-      "sha256": "39dd4b775b646ecc964bc265b519f68cbac101d0b79452576ad4a37bb27ae7fb"
+      "sha256": "7fc95510ce0ef9cab5dc55886265b20b82023a3bccf722f6a08ddac535278bb7"
     },
     {
       "path": "gui/gui-side-empty.json",
-      "sha256": "25ba80bf761aa2e08943bab6511c73f11707a7d07db4e2dd5ab4c5823a8a0c8c"
+      "sha256": "126b0460dc6b672968b37017f943b66a072bf23efcac977347037b87aabf0fae"
     },
     {
       "path": "gui/gui-side-error.json",
-      "sha256": "27b6e6b3197d69a26b687c6c862559c00ca2f634f9ee8073aeeeef256d38a885"
+      "sha256": "b3509101fee872223e15836b19702d854da16f8d44ab9f6cb50edc1f9d912b0e"
     },
     {
       "path": "gui/gui-side-loading.json",
-      "sha256": "67570d45283af4f48b031b706d9fb05b0583c9f4985cd3d78d79a6e2db0c93d9"
+      "sha256": "24874c41702489a413394c84efb2c5f19d4c680196a58ce52106700a7ba68145"
     },
     {
       "path": "gui/gui-side-missing.json",
-      "sha256": "4e8da84641172d2d1027b9bb10670c6d857d5a228d9e306ed0980c3fa477781e"
+      "sha256": "6fc408e76f4b7e5027416baa9925a11ef8e5a69a62febd8ae7990de2d408acee"
     },
     {
       "path": "gui/gui-side-populated.json",
-      "sha256": "a18096ee537da366d95f04c8a9424921d882840d10390a2a02bef02705147064"
+      "sha256": "fa4c7596116aa3b87b563f230c8cb134f070278544133bef5b45b3feeee9ff8d"
     },
     {
       "path": "gui/gui-side-task-detail.json",
-      "sha256": "041618cbd15d95ed2343f5d2ee55e1cf126ffe1a698b55f6dedb99ee557c18ec"
+      "sha256": "7365bf2680bcfa41b09b9216dff5ad6939bfc5a77b1d8759b6ab45e09f8d967c"
     },
     {
       "path": "gui/gui-sort-dialog.json",
-      "sha256": "6b18596431b1cd55de72af729767d2b1a01903d4ee46a2481bc5368f308febbe"
+      "sha256": "20bbaaeb3e6fdc6b529c3129873b34a36ee7ea3f3f3475fa2fdec83c823150b1"
     },
     {
       "path": "gui/gui-tokens.json",
-      "sha256": "b02d33b5da764886f0f0ef5f3b6c172d23954ccf21f0c7242c6f2e05c09d842a"
+      "sha256": "d775f721e303a5a5c5275c078b88345ba9564bcaccf961fd93ddab6d51129b1c"
     },
     {
       "path": "screenshots/gui/gui-glossary-narrow-popup.png",
-      "sha256": "fbcc5590835a4bf20784b7284458cf2bc56298907c7bd7c6963584b0d24c9ec2"
+      "sha256": "ffd03ca8594cc1396464ff77dc55e00790586ef1df9ad222ee5949099c50fb01"
     },
     {
       "path": "screenshots/gui/gui-glossary-popup.png",
-      "sha256": "37aac317ae69a9de1bcc4c33ec76161ffdf70b98b5304713fbf568dd1eb774c1"
+      "sha256": "c96581baddfce355a3eaede13b173bd402458024de9d82db2c2d994cb2f8db78"
     },
     {
       "path": "screenshots/gui/gui-glossary-side.png",
-      "sha256": "1d26b4c80c9f1a603f65c5905e19759d7dfc634bd1b052b391f9434ce2fed3f8"
+      "sha256": "295eece6f111ee414899b21687473d9b3d6d32b9baea24123bb2e1a6600ff6fb"
     },
     {
       "path": "screenshots/gui/gui-mobile.png",
-      "sha256": "4d540818372adba246e783d8680e084230986ed4e09c2108abf029c038bf79f4"
+      "sha256": "143060dd188af2620e9751d5bff677bf1bbdf04b8005a4be0da6928739daf1d3"
     },
     {
       "path": "screenshots/gui/gui-narrow-popup-task-detail.png",
-      "sha256": "fba5c06373197972acde0184e29f50ea2aeb83b6fc2022fd2fbb747f87d5858f"
+      "sha256": "7ec2fb57495e2f5bba7e39ad5d8f8084aa64055d8501a02a26a0f3332e21b678"
     },
     {
       "path": "screenshots/gui/gui-narrow-popup.png",
-      "sha256": "23bf6647c5cd59ab8ff10fedd732c0fab188eb6df5b978ba8aff395e2b8981e7"
+      "sha256": "1b963672d89a9cb5df8e0db0ffa1a37bc14b5a38225f6ee973f8de84089e6e88"
     },
     {
       "path": "screenshots/gui/gui-narrow-side.png",
-      "sha256": "03f4f9ef6b869cb23986b5468f1e2f26b59af89fdbeccefa77115f275ca72256"
+      "sha256": "9e14e9fe244d6639e764979365bc99a22c422ef9ee50487b34a14e662b56e3e8"
     },
     {
       "path": "screenshots/gui/gui-popup.png",
-      "sha256": "bedd1f53c7cf1cbe51a25ea1745df523a0cf000c90b5c5978bce5e94edcd6a0c"
+      "sha256": "0cd0718d580443b51641be67bc892c64c63833f216864b47625455ab583cc87d"
     },
     {
       "path": "screenshots/gui/gui-side-blocked.png",
-      "sha256": "bb9077dbe12ac2cb00d03ca7686495620f5728da2e231d64ac8191efd03c6f02"
+      "sha256": "dc1719200c6af9f99852f2de49f17f7a789ba5f0f52df6357d71b14eb0f09a17"
     },
     {
       "path": "screenshots/gui/gui-side-empty.png",
-      "sha256": "fe181bdc243a675ca7da49e97c64b679f37f629a095c1c3300f1b31077cf5ea1"
+      "sha256": "7724266643d02b6d227682399a128972af9b759bc474a66bb29e0514d358c816"
     },
     {
       "path": "screenshots/gui/gui-side-error.png",
-      "sha256": "0da1122204f31ff585d835a8787b43b94fdaeeead57b96695ca047aa11f096be"
+      "sha256": "fa295d19934ca6a4696d271d8e51b8ca96fe53078fd7a360abb14bf3b1bf1d01"
     },
     {
       "path": "screenshots/gui/gui-side-loading.png",
-      "sha256": "6879d8706da597d850538fe9912b16da60404509f2b052976e623b3b9f799218"
+      "sha256": "95d490c954153790263a32a3beb3b6ae7a16b3c88deb45446313929e983f9808"
     },
     {
       "path": "screenshots/gui/gui-side-missing.png",
-      "sha256": "f218e0e31669f7d4ef834a2cca10fb65f6afdfae75b850fad9b5d07361db4d9c"
+      "sha256": "ba3568751db0115abe3a7aa46a7dbcaf447fea7b81e7b22999de31b98e0e940c"
     },
     {
       "path": "screenshots/gui/gui-side-populated.png",
-      "sha256": "f0521346c858707655d13066150ae39d82af2fbdb3db816f49316832afb3f6e8"
+      "sha256": "58834fea2fd7848ccae4c6960db223443ac47755b1cd8aac0fac365d25c11a3c"
     },
     {
       "path": "screenshots/gui/gui-side-task-detail.png",
-      "sha256": "af72f5680c206a16d181180e3cafc318599ff876640613e3becd42d8183953ba"
+      "sha256": "242db465f5ca7199630f445ff1b8c1ac91c72f3dbfe8a481c59d2031e2815cec"
     },
     {
       "path": "screenshots/gui/gui-sort-dialog.png",
-      "sha256": "b247e0d3842d7105174d4cdf1ae636d22096809c141a1221e775cf129803e0fe"
+      "sha256": "bd6a9d78e02628e1f2f80493dba037a419cf7801fa4b21b1580d8eac3dec5110"
     },
     {
       "path": "screenshots/gui/gui-tokens.png",
-      "sha256": "cc79a841e792f9f188b838e97a367c51af2d6dd29b5f63cc34ccb147b4f2009e"
+      "sha256": "e03af0cfbfb376dbb93b331dfd6df92a3110f313d6abcfff00c6fa48f554f08c"
     },
     {
       "path": "screenshots/tui/tui-blocked.svg",

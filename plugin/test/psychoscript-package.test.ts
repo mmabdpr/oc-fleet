@@ -208,6 +208,7 @@ test("the plugin folder contains only plugin.toml and plain developer JS modules
         "board-controller.js",
         "board-model.js",
         "bridge.js",
+        "design-tokens.js",
         "host.js",
         "init.js",
         "plugin.toml",
@@ -284,6 +285,7 @@ test("the boundary manifest classifies every Psychoscript module exactly once", 
         "gui/board-controller.js",
         "gui/board-model.js",
         "gui/bridge.js",
+        "gui/design-tokens.js",
         "gui/shell.js",
     ])
     assert.deepEqual(manifest.adapters.filter((name) => name.startsWith("gui/")).sort(), [

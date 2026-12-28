@@ -1,4 +1,4 @@
-/* global module */
+const DESIGN = require("./design-tokens")
 
 // Owned view adapter over the unowned @opencode/ui node constructors. View
 // code renders only the projected board read model and forwards user events to
@@ -6,22 +6,20 @@
 
 const DEFAULT_LAYOUT = Object.freeze({ columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
 
-// Reference mockup scales: 13/1.45 body, 14/600 board header, 17/600 detail
-// titles, 13/600 column titles, 13/500 card titles, 12 meta, 6-12px spacing.
+// Reviewed Fleet board type, spacing, radius, target, state, and color tokens.
 const TYPE = Object.freeze({
-    body: 13,
-    meta: 12,
-    header: 14,
-    detailTitle: 17,
-    columnTitle: 13,
-    cardTitle: 13,
-    sectionTitle: 12,
+    body: DESIGN.TYPOGRAPHY.body.size,
+    meta: DESIGN.TYPOGRAPHY.meta.size,
+    header: DESIGN.TYPOGRAPHY.header.size,
+    detailTitle: DESIGN.TYPOGRAPHY.detailTitle.size,
+    columnTitle: DESIGN.TYPOGRAPHY.columnTitle.size,
+    cardTitle: DESIGN.TYPOGRAPHY.cardTitle.size,
+    sectionTitle: DESIGN.TYPOGRAPHY.sectionTitle.size,
 })
-const SPACE = Object.freeze({ xs: 6, sm: 8, md: 10, lg: 12 })
-// The eight toolbar controls must stay on one row at the 623px side width;
-// the host button padding leaves only a compact gap between them.
-const TOOLBAR_GAP = 3
-const RADIUS = Object.freeze({ card: 8, control: 6, chip: 3 })
+const SPACE = DESIGN.SPACING
+const TOOLBAR_GAP = SPACE.xs
+const RADIUS = DESIGN.RADIUS
+const TARGETS = DESIGN.TARGETS
 
 function layoutOf(model) {
     return model.layout || DEFAULT_LAYOUT
@@ -45,17 +43,17 @@ function badge(ui, name, id, value, color) {
             minW: 0,
             shrink: true,
             gap: 0,
-            pad: 2,
+            pad: SPACE.xs,
             border: "border-weak",
-            radius: 3,
+            radius: RADIUS.chip,
             align: "center",
         },
-        [txt(ui, `fleet-card-${name}-${id}`, value, 10, color)],
+        [txt(ui, `fleet-card-${name}-${id}`, value, TYPE.meta, color)],
     )
 }
 
 function headingTxt(ui, key, content) {
-    return blockTxt(ui, key, content, TYPE.sectionTitle, "text-weak", { weight: 500 })
+    return blockTxt(ui, key, content, TYPE.sectionTitle, "text-weak", { weight: 600 })
 }
 
 function btn(ui, view, key, label, variant, disabled, loading, onPress, extra) {
@@ -68,6 +66,7 @@ function btn(ui, view, key, label, variant, disabled, loading, onPress, extra) {
         minW: 0,
         disabled,
         loading,
+        minH: TARGETS.desktop,
         onPress: view.Handler(onPress),
         ...extra,
     })
@@ -114,6 +113,7 @@ function headerRow(ui, model) {
     if (model.counts) {
         children.push(txt(ui, "fleet-counts", model.counts, TYPE.meta, model.paused ? "status-danger" : "text-base"))
     }
+    children.push(txt(ui, "fleet-loop-status", model.loopStatus, TYPE.meta, model.paused ? "status-warn" : "text-weak"))
     return ui.row(
         { key: "fleet-header", w: "full", minW: 0, shrink: true, gap: SPACE.sm, align: "center", wrap: true },
         children,
@@ -134,13 +134,14 @@ function diagnosticsRow(ui, model) {
 
 function actionRows(ui, view, model, handlers) {
     const disabled = !model.canAct
+    const target = model.placement === "mobile" ? TARGETS.touch : TARGETS.desktop
+    const action = (key, label, variant, isDisabled, loading, onPress) =>
+        btn(ui, view, key, label, variant, isDisabled, loading, onPress, { minH: target })
     const actions = [
-        btn(ui, view, "fleet-refresh", "Refresh", "ghost", false, model.refreshing, handlers.refresh),
-        btn(ui, view, "fleet-switch-view", model.viewLabel, "ghost", model.viewForced, false, handlers.switchView),
-        btn(ui, view, "fleet-run", "Run tick", "contrast", disabled, model.busy, handlers.tick),
-        btn(
-            ui,
-            view,
+        action("fleet-refresh", "Refresh", "ghost", false, model.refreshing, handlers.refresh),
+        action("fleet-switch-view", model.viewLabel, "ghost", model.viewForced, false, handlers.switchView),
+        action("fleet-run", "Run tick", "contrast", disabled, model.busy, handlers.tick),
+        action(
             "fleet-pause",
             model.paused ? "Resume" : "Pause",
             "neutral",
@@ -148,9 +149,7 @@ function actionRows(ui, view, model, handlers) {
             false,
             model.paused ? handlers.resume : handlers.pause,
         ),
-        btn(
-            ui,
-            view,
+        action(
             "fleet-restart-loop",
             "Restart loop",
             "neutral",
@@ -158,11 +157,9 @@ function actionRows(ui, view, model, handlers) {
             model.restarting,
             handlers.restartLoop,
         ),
-        btn(ui, view, "fleet-add", "Add task", "neutral", disabled, false, handlers.add),
-        btn(ui, view, "fleet-fleet-actions", "Fleet actions", "ghost", disabled, false, handlers.fleetActions),
-        btn(
-            ui,
-            view,
+        action("fleet-add", "Add task", "neutral", disabled, false, handlers.add),
+        action("fleet-fleet-actions", "Fleet actions", "ghost", disabled, false, handlers.fleetActions),
+        action(
             "fleet-search",
             model.filterActive ? "Change filter…" : "Filter tasks…",
             "ghost",
@@ -187,6 +184,7 @@ function sortControlsRow(ui, view, model, handlers) {
             disabled: false,
             loading: false,
             pressed: model.sync,
+            minH: TARGETS.desktop,
             onPress: view.Handler(handlers.toggleSync),
         }),
     ]
@@ -306,7 +304,7 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
     }
     for (const item of column.items) {
         const cardChildren = [
-            blockTxt(ui, `fleet-card-title-${item.id}`, item.title, TYPE.cardTitle, "text-base", { weight: 500 }),
+            blockTxt(ui, `fleet-card-title-${item.id}`, item.title, TYPE.cardTitle, "text-base", { weight: 600 }),
             ui.row(
                 {
                     key: `fleet-card-top-${item.id}`,
@@ -434,12 +432,12 @@ function rulesNode(ui, view, rules, handlers) {
                 w: "full",
                 minW: 0,
                 shrink: true,
-                gap: 8,
+                gap: SPACE.sm,
                 align: "center",
                 wrap: true,
             },
             [
-                txt(ui, "fleet-rules-title", "Project rules", 13, "text-base", { weight: 600 }),
+                txt(ui, "fleet-rules-title", "Project rules", TYPE.columnTitle, "text-base", { weight: 600 }),
                 btn(ui, view, "fleet-rules-refresh", "Refresh", "ghost", false, rules.loading, handlers.refreshRules),
                 btn(ui, view, "fleet-rules-add", "Add rule", "neutral", false, false, handlers.addRule),
                 btn(ui, view, "fleet-rules-review", "Review", "neutral", false, false, handlers.reviewRules),
@@ -476,7 +474,7 @@ function rulesNode(ui, view, rules, handlers) {
                     w: "full",
                     minW: 0,
                     shrink: true,
-                    gap: 6,
+                    gap: SPACE.sm,
                     align: "center",
                     wrap: true,
                 },
@@ -556,7 +554,7 @@ function rulesNode(ui, view, rules, handlers) {
             w: "full",
             minW: 0,
             shrink: true,
-            gap: 12,
+            gap: SPACE.lg,
         },
         children,
     )
@@ -570,12 +568,12 @@ function glossaryNode(ui, view, glossary, handlers) {
                 w: "full",
                 minW: 0,
                 shrink: true,
-                gap: 8,
+                gap: SPACE.sm,
                 align: "center",
                 wrap: true,
             },
             [
-                txt(ui, "fleet-glossary-title", "Project glossary", 13, "text-base", { weight: 600 }),
+                txt(ui, "fleet-glossary-title", "Project glossary", TYPE.columnTitle, "text-base", { weight: 600 }),
                 btn(
                     ui,
                     view,
@@ -629,7 +627,7 @@ function glossaryNode(ui, view, glossary, handlers) {
             w: "full",
             minW: 0,
             shrink: true,
-            gap: 12,
+            gap: SPACE.lg,
         },
         children,
     )
@@ -667,9 +665,9 @@ function chipsRow(ui, chips) {
                 {
                     key: `fleet-detail-chip-box-${chip.id}`,
                     minW: 0,
-                    pad: 2,
+                    pad: SPACE.xs,
                     border: "border-weak",
-                    radius: RADIUS.control,
+                    radius: RADIUS.chip,
                     align: "center",
                 },
                 [
@@ -695,7 +693,7 @@ function metaValue(ui, view, detail, row, handlers) {
     }
     if (row.items && row.items.length > 0) {
         return ui.col(
-            { key, minW: 0, grow: 1, shrink: true, gap: 2 },
+            { key, minW: 0, grow: 1, shrink: true, gap: SPACE.xs },
             row.items.map((item, index) => lineTxt(ui, `fleet-detail-touch-${index}`, `• ${item}`)),
         )
     }
@@ -712,7 +710,7 @@ function metaGroupNodes(ui, view, detail, group, handlers) {
                 minW: 0,
                 shrink: true,
                 gap: SPACE.xs,
-                radius: 6,
+                radius: RADIUS.control,
             },
             [
                 headingTxt(ui, `fleet-detail-meta-group-${group.id}`, group.title),
@@ -741,7 +739,7 @@ function checkpointNode(ui, entry, index) {
             minW: 0,
             shrink: true,
             gap: SPACE.xs,
-            radius: 6,
+            radius: RADIUS.control,
         },
         [
             blockTxt(ui, `fleet-detail-checkpoint-time-${index}`, entry.at || "No timestamp", TYPE.meta, "text-weak", {
@@ -781,7 +779,7 @@ function sectionNodes(ui, view, section, handlers) {
                 minW: 0,
                 shrink: true,
                 gap: SPACE.xs,
-                radius: 6,
+                radius: RADIUS.control,
             },
             [heading, ...body],
         ),
@@ -804,6 +802,43 @@ function detailNode(ui, view, detail, handlers) {
     const children = []
     if (detail.loading) children.push(blockTxt(ui, "fleet-detail-loading", "Loading task…", TYPE.body, "text-weak"))
     if (detail.error) children.push(blockTxt(ui, "fleet-detail-error", detail.error, TYPE.body, "status-danger"))
+    const statusChip = detail.chips.find((chip) => chip.id === "status")
+    const stages = [
+        { id: "work", label: "Work", value: statusChip ? statusChip.value : "—" },
+        { id: "ci", label: "CI", value: "—" },
+        { id: "review", label: "Review", value: detail.reviewSummary || "—" },
+        { id: "merge", label: "Merge", value: "—" },
+    ]
+    children.push(
+        ui.row(
+            { key: "fleet-detail-stages", w: "full", minW: 0, shrink: true, gap: SPACE.sm, wrap: true },
+            stages.map((stage) =>
+                ui.col({ key: `fleet-detail-stage-item-${stage.id}`, minW: 0, shrink: true, gap: SPACE.xs }, [
+                    txt(ui, `fleet-detail-stage-${stage.id}`, stage.label, TYPE.meta, "text-weak", {
+                        weight: 600,
+                    }),
+                    txt(ui, `fleet-detail-stage-value-${stage.id}`, stage.value, TYPE.meta, "text-base"),
+                ]),
+            ),
+        ),
+    )
+    children.push(
+        ui.row(
+            { key: "fleet-detail-tabs", w: "full", minW: 0, shrink: true, gap: SPACE.sm, wrap: true },
+            ["Overview", "Reviews", "Activity", "Files"].map((label, index) =>
+                txt(
+                    ui,
+                    `fleet-detail-tab-${label.toLowerCase()}`,
+                    label,
+                    TYPE.body,
+                    index === 0 ? "text-base" : "text-weak",
+                    {
+                        weight: index === 0 ? 600 : 400,
+                    },
+                ),
+            ),
+        ),
+    )
     if (detail.chips.length > 0) children.push(chipsRow(ui, detail.chips))
     if (detail.reviewSummary) {
         children.push(blockTxt(ui, "fleet-detail-review-summary", detail.reviewSummary, TYPE.meta, "text-weak"))
@@ -823,7 +858,7 @@ function detailNode(ui, view, detail, handlers) {
                 w: "full",
                 minW: 0,
                 shrink: true,
-                gap: 8,
+                gap: SPACE.sm,
                 align: "center",
                 wrap: true,
             },
@@ -869,7 +904,14 @@ function detailNode(ui, view, detail, handlers) {
     }
     children.push(
         ui.col(
-            { key: "fleet-detail-attachments-block", w: "full", minW: 0, shrink: true, gap: SPACE.xs, radius: 6 },
+            {
+                key: "fleet-detail-attachments-block",
+                w: "full",
+                minW: 0,
+                shrink: true,
+                gap: SPACE.xs,
+                radius: RADIUS.control,
+            },
             attachmentChildren,
         ),
     )
@@ -896,8 +938,8 @@ function detailNode(ui, view, detail, handlers) {
         ui,
         {
             key: "fleet-detail",
-            gap: 12,
-            pad: 12,
+            gap: SPACE.lg,
+            pad: SPACE.lg,
         },
         children,
         pinned,
@@ -914,14 +956,64 @@ function renderBoard(ui, view, model, handlers) {
         else if (model.glossary) children.push(glossaryNode(ui, view, model.glossary, handlers))
         else if (model.rules) children.push(rulesNode(ui, view, model.rules, handlers))
         else {
+            children.push(
+                ui.row(
+                    {
+                        key: "fleet-lanes",
+                        w: "full",
+                        minW: 0,
+                        shrink: true,
+                        gap: SPACE.sm,
+                        align: "center",
+                        wrap: true,
+                    },
+                    [
+                        ...model.columns.map((column) =>
+                            txt(
+                                ui,
+                                `fleet-lane-${column.id}`,
+                                `${column.title} · ${column.countText}`,
+                                TYPE.meta,
+                                "text-base",
+                                { weight: 600, wrap: false, shrink: false },
+                            ),
+                        ),
+                        txt(ui, "fleet-lane-archived", "Archived", TYPE.meta, "text-weak", {
+                            weight: 600,
+                            wrap: false,
+                            shrink: false,
+                        }),
+                    ],
+                ),
+            )
             children.push(sortControlsRow(ui, view, model, handlers))
             if (model.scrollCue) {
                 children.push(txt(ui, "fleet-scroll-cue", "Scroll sideways for more columns", TYPE.meta, "text-weak"))
             }
             children.push(columnsNode(ui, view, model, handlers))
+            const footer = [
+                txt(ui, "fleet-footer-sync", model.syncLabel, TYPE.meta, "text-weak"),
+                ...(model.versionLabel
+                    ? [txt(ui, "fleet-footer-version", model.versionLabel, TYPE.meta, "text-weak")]
+                    : []),
+            ]
+            children.push(
+                ui.row(
+                    {
+                        key: "fleet-footer",
+                        w: "full",
+                        minW: 0,
+                        shrink: true,
+                        gap: SPACE.sm,
+                        align: "center",
+                        wrap: true,
+                    },
+                    footer,
+                ),
+            )
         }
         const pad = model.compact ? 12 : 16
-        return dialogBody(ui, { key: "fleet-panel", pad, gap: SPACE.lg }, children)
+        return dialogBody(ui, { key: "fleet-panel", pad, gap: SPACE.sm }, children)
     })
 }
 

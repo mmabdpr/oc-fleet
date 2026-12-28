@@ -729,25 +729,31 @@ unitCases("riskRole", (risk: string | undefined) => model.riskRole(risk), [
 ])
 
 unitCases("riskColor", (risk: string | undefined) => model.riskColor(risk), [
-    { name: "risky", input: "risky", expected: "var(--text-danger, #e4716c)" },
-    { name: "standard", input: "standard", expected: "var(--text-link, #829ff2)" },
-    { name: "trivial", input: "trivial", expected: "var(--text-success, #69b582)" },
-    { name: "high", input: "high", expected: "var(--text-weak, #737373)" },
-    { name: "low", input: "low", expected: "var(--text-weak, #737373)" },
-    { name: "undefined", input: undefined, expected: "var(--text-weak, #737373)" },
+    { name: "risky", input: "risky", expected: "var(--status-danger)" },
+    { name: "standard", input: "standard", expected: "var(--status-info)" },
+    { name: "trivial", input: "trivial", expected: "var(--status-success)" },
+    { name: "high", input: "high", expected: "var(--text-weak)" },
+    { name: "low", input: "low", expected: "var(--text-weak)" },
+    { name: "undefined", input: undefined, expected: "var(--text-weak)" },
 ])
 
-test("design tokens: exposes the mockup palette, type scale, spacing, radius, and column math", () => {
+test("design tokens: exposes reviewed OKLCH roles, type scale, spacing, radius, targets, and states", () => {
     // Arrange
     const tokens = (
         model as unknown as {
             PANEL_DESIGN_TOKENS: {
                 palette: { dark: Record<string, string>; light: Record<string, string> }
+                roles: { dark: Record<string, string>; light: Record<string, string> }
                 typography: Record<string, Record<string, number>>
+                type: { scale: number[]; weights: number[]; lineHeights: Record<string, number> }
                 spacing: Record<string, number>
                 radius: Record<string, number>
+                radiusScale: number[]
                 border: { hairline: number }
                 column: Record<string, number>
+                targets: { desktop: number; touch: number }
+                elevation: { card: number; overlay: number }
+                interaction: Record<string, Record<string, string | number>>
             }
         }
     ).PANEL_DESIGN_TOKENS
@@ -756,61 +762,77 @@ test("design tokens: exposes the mockup palette, type scale, spacing, radius, an
     const contract = {
         dark: tokens.palette.dark,
         light: tokens.palette.light,
+        roles: { dark: Object.keys(tokens.roles.dark).length, light: Object.keys(tokens.roles.light).length },
         typography: tokens.typography,
+        typeScale: tokens.type.scale,
+        weights: tokens.type.weights,
+        lineHeights: tokens.type.lineHeights,
         spacing: tokens.spacing,
         radius: tokens.radius,
+        radiusScale: tokens.radiusScale,
         hairline: tokens.border.hairline,
         column: tokens.column,
+        targets: tokens.targets,
+        elevation: tokens.elevation,
+        states: Object.keys(tokens.interaction),
     }
 
     // Assert
     assert.deepEqual(contract.dark, {
-        bg: "#0c0c0c",
-        panel: "#161616",
-        raise: "#1d1d1d",
-        pop: "#222222",
-        line: "#ffffff12",
-        lineStrong: "#ffffff22",
-        text: "#ececec",
-        textMuted: "#a3a3a3",
-        textWeak: "#737373",
-        run: "#d6a04c",
-        review: "#829ff2",
-        danger: "#e4716c",
-        success: "#69b582",
-        solid: "#ececec",
-        onSolid: "#141414",
+        bg: "oklch(0.16 0.02 258)",
+        panel: "oklch(0.20 0.02 258)",
+        raise: "oklch(0.24 0.022 258)",
+        pop: "oklch(0.24 0.022 258)",
+        line: "oklch(0.36 0.025 258)",
+        lineStrong: "oklch(0.60 0.04 255)",
+        text: "oklch(0.95 0.01 250)",
+        textMuted: "oklch(0.80 0.02 252)",
+        textWeak: "oklch(0.70 0.025 252)",
+        run: "oklch(0.52 0.20 258)",
+        review: "oklch(0.80 0.12 240)",
+        danger: "oklch(0.78 0.15 20)",
+        success: "oklch(0.82 0.14 150)",
+        solid: "oklch(0.52 0.20 258)",
+        onSolid: "oklch(0.99 0 0)",
     })
     assert.deepEqual(contract.light, {
-        bg: "#e9e9e9",
-        panel: "#fcfcfc",
-        raise: "#f3f3f3",
-        pop: "#ffffff",
-        line: "#00000014",
-        lineStrong: "#00000026",
-        text: "#191919",
-        textMuted: "#575757",
-        textWeak: "#808080",
-        run: "#9a6a12",
-        review: "#3b5fc4",
-        danger: "#b8433f",
-        success: "#2f7d4a",
-        solid: "#1a1a1a",
-        onSolid: "#ffffff",
+        bg: "oklch(0.97 0.008 250)",
+        panel: "oklch(1 0 0)",
+        raise: "oklch(1 0 0)",
+        pop: "oklch(1 0 0)",
+        line: "oklch(0.88 0.015 250)",
+        lineStrong: "oklch(0.58 0.03 255)",
+        text: "oklch(0.22 0.03 258)",
+        textMuted: "oklch(0.42 0.03 255)",
+        textWeak: "oklch(0.50 0.03 255)",
+        run: "oklch(0.50 0.20 258)",
+        review: "oklch(0.48 0.15 250)",
+        danger: "oklch(0.47 0.15 25)",
+        success: "oklch(0.47 0.12 150)",
+        solid: "oklch(0.50 0.20 258)",
+        onSolid: "oklch(1 0 0)",
     })
+    assert.deepEqual(contract.roles, { dark: 26, light: 25 })
     assert.deepEqual(contract.typography, {
-        body: { size: 13, lineHeight: 1.45 },
-        header: { size: 14, weight: 600 },
-        detailTitle: { size: 17, weight: 600 },
-        columnTitle: { size: 13, weight: 600 },
-        cardTitle: { size: 13, weight: 500 },
-        meta: { size: 12 },
-        sectionTitle: { size: 12, weight: 500 },
+        body: { size: 14, lineHeight: 20 },
+        header: { size: 20, lineHeight: 24, weight: 600 },
+        detailTitle: { size: 25, lineHeight: 30, weight: 600 },
+        columnTitle: { size: 16, lineHeight: 24, weight: 600 },
+        cardTitle: { size: 14, lineHeight: 20, weight: 600 },
+        meta: { size: 12, lineHeight: 18 },
+        sectionTitle: { size: 14, lineHeight: 20, weight: 600 },
     })
-    assert.deepEqual(contract.spacing, { xs: 6, sm: 8, md: 10, lg: 12, xl: 16 })
-    assert.deepEqual(contract.radius, { card: 8, control: 6, chip: 3 })
+    assert.deepEqual(contract.typeScale, [12, 14, 16, 20, 25, 31])
+    assert.deepEqual(contract.weights, [400, 600, 700])
+    assert.deepEqual(contract.lineHeights, { 12: 18, 14: 20, 16: 24, 20: 24, 25: 30, 31: 36 })
+    assert.deepEqual(contract.spacing, { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32, xxxl: 48, xxxxl: 64 })
+    assert.deepEqual(contract.radius, { card: 8, control: 8, chip: 4, overlay: 12 })
+    assert.deepEqual(contract.radiusScale, [4, 8, 12])
     assert.equal(contract.hairline, 1)
     assert.deepEqual(contract.column, { minWidth: 272, gap: 12, pad: 16, compactPad: 12 })
+    assert.deepEqual(contract.targets, { desktop: 40, touch: 44 })
+    assert.deepEqual(contract.elevation, { card: 1, overlay: 2 })
+    assert.deepEqual(contract.states, ["default", "hover", "focus", "active", "disabled", "loading", "empty", "error"])
 })
 
 unitCases("riskTone", (risk: string | undefined) => model.riskTone(risk), [
@@ -1214,7 +1236,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "var(--text-link, #829ff2)",
+                riskColor: "var(--status-info)",
                 flags: "worker · deps 1 · review 1/2 · lease expired · integrated · PR #42 · CI passing · review approved · base dev · stack T-0000 #2",
                 blocked: "Blocked: waiting",
             },
@@ -1228,7 +1250,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "var(--text-link, #829ff2)",
+                riskColor: "var(--status-info)",
                 flags: "",
                 blocked: "Cancelled: duplicate",
             },
@@ -1245,7 +1267,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "var(--text-link, #829ff2)",
+                riskColor: "var(--status-info)",
                 flags: "waiting for quota",
                 blocked: "",
             },
@@ -1259,7 +1281,7 @@ unitCases(
                 size: "",
                 risk: "",
                 priority: "",
-                riskColor: "var(--text-weak, #737373)",
+                riskColor: "var(--text-weak)",
                 flags: "",
                 blocked: "",
             },
@@ -1273,7 +1295,7 @@ unitCases(
                 size: "S",
                 risk: "risky",
                 priority: "P0",
-                riskColor: "var(--text-danger, #e4716c)",
+                riskColor: "var(--status-danger)",
                 flags: "",
                 blocked: "",
             },
@@ -1287,7 +1309,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "var(--text-link, #829ff2)",
+                riskColor: "var(--status-info)",
                 flags: "",
                 blocked: "",
             },
@@ -1304,7 +1326,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "var(--text-link, #829ff2)",
+                riskColor: "var(--status-info)",
                 flags: "review 0/1 · PR #7 · CI ? · review ?",
                 blocked: "",
             },
@@ -1879,7 +1901,7 @@ unitCases(
             expected: {
                 title: "Known",
                 statusLine: "doing · P2 · M/standard",
-                riskColor: "var(--text-link, #829ff2)",
+                riskColor: "var(--status-info)",
                 statusColor: "status-info",
                 canBack: true,
                 trailLength: 2,
@@ -1915,7 +1937,7 @@ unitCases(
             expected: {
                 title: "Task T-0001",
                 statusLine: "ready · P2 · ?/?",
-                riskColor: "var(--text-weak, #737373)",
+                riskColor: "var(--text-weak)",
                 statusColor: "text-base",
                 canBack: false,
                 trailLength: 1,
@@ -2106,6 +2128,39 @@ test("initialBoardState returns the idle in-process board projection", () => {
 
     // Assert
     assert.deepEqual(state, expected)
+})
+
+test("boardModel projects canonical Fleet loop status for paused, running, idle, and absent loops", () => {
+    // Arrange
+    const cases = [
+        {
+            name: "paused",
+            overrides: { status: { paused: true }, loop: { session: "ses_loop", running: true } },
+            expected: "Fleet loop paused",
+        },
+        {
+            name: "running",
+            overrides: { status: { paused: false }, loop: { session: "ses_loop", running: true } },
+            expected: "Fleet loop running",
+        },
+        {
+            name: "idle",
+            overrides: { status: { paused: false }, loop: { session: "ses_loop", running: false } },
+            expected: "Fleet loop idle",
+        },
+        { name: "absent", overrides: { status: { paused: false }, loop: null }, expected: "No Fleet loop" },
+    ]
+
+    // Act
+    const actual = cases.map(
+        (entry) => (project(readyState(entry.overrides as never), 0) as unknown as { loopStatus: string }).loopStatus,
+    )
+
+    // Assert
+    assert.deepEqual(
+        actual,
+        cases.map((entry) => entry.expected),
+    )
 })
 
 test("boardModel projects an idle unloaded board", () => {
@@ -3291,7 +3346,7 @@ test("detailModel colors a risk wrapped in invisible characters like its visible
     const actual = model.detailModel(detail, [invisibleRisk])
 
     // Assert
-    assert.equal((actual as unknown as { riskColor: string }).riskColor, "var(--text-danger, #e4716c)")
+    assert.equal((actual as unknown as { riskColor: string }).riskColor, "var(--status-danger)")
 })
 
 test("detailModel projects attachment controls and counts", () => {
