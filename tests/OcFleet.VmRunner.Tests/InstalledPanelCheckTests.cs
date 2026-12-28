@@ -129,6 +129,10 @@ public sealed class InstalledPanelCheckTests
 
         public bool NoHorizontalScroll { get; set; }
 
+        public bool ReviewOffscreen { get; set; }
+
+        public bool MissingReview { get; set; }
+
         public bool MissingStateElement { get; set; }
 
         public string? MissingActionLabel { get; set; }
@@ -692,6 +696,7 @@ public sealed class InstalledPanelCheckTests
         private int _height = 1000;
         private int _cardX = 1000;
         private int _cardY = 200;
+        private int _horizontalScrolls;
 
         public int HandshakeCount { get; private set; }
 
@@ -894,6 +899,7 @@ public sealed class InstalledPanelCheckTests
             else if (direction == "right" && !fixture.NoHorizontalScroll)
             {
                 _cardX -= 40;
+                _horizontalScrolls++;
             }
         }
 
@@ -1339,7 +1345,11 @@ public sealed class InstalledPanelCheckTests
             nodes.Add(Node("text", "Backlog", "column-backlog"));
             nodes.Add(Node("text", "Ready", "column-ready"));
             nodes.Add(Node("text", "In progress", "column-doing"));
-            nodes.Add(Node("text", "Review", "column-review"));
+            if (!fixture.MissingReview && (!fixture.ReviewOffscreen || _horizontalScrolls >= 3))
+            {
+                nodes.Add(Node("text", "Review", "column-review"));
+            }
+
             nodes.Add(Node("text", "Backlog card 01 with a long wrapping title for vertical scrolling", "card-01"));
             nodes.Add(Node("text", "Ready card 01 for installed panel verification", "ready-01"));
             nodes.Add(Node("button", null, "fleet-card-T-0003"));
@@ -3054,6 +3064,55 @@ public sealed class InstalledPanelCheckTests
         Assert.Equal("board did not scroll horizontally", error.Message);
         Assert.True(File.Exists(Path.Combine(evidence, "07-column-scrolled.png")));
         Assert.False(File.Exists(Path.Combine(evidence, "08-board-horizontal.png")));
+    }
+
+    [Fact]
+    public void RunObservesOffscreenReviewColumnAfterHorizontalScroll()
+    {
+        // Test kind: collaboration test.
+        using var fixture = new PanelFixture { ReviewOffscreen = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.True(File.Exists(Path.Combine(evidence, "08-board-horizontal.png")));
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("screenshot=08-board-horizontal.png bytes=33\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("failure=", runLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunFailsWhenReviewColumnNeverAppears()
+    {
+        // Test kind: state-based unit test.
+        using var fixture = new PanelFixture { MissingReview = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Run(evidence, "abc1234"));
+
+        Assert.StartsWith(
+            "UI node 'Review column' was not observed; visible nodes: ",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(evidence, "07-column-scrolled.png")));
+        Assert.False(File.Exists(Path.Combine(evidence, "08-board-horizontal.png")));
+        Assert.True(fixture.Drive.Disposed);
+        Assert.All(fixture.Handles, handle =>
+        {
+            Assert.Equal(1, handle.KillCount);
+            Assert.True(handle.Disposed);
+        });
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains(
+            "failure=UI node 'Review column' was not observed; visible nodes: ",
+            runLog,
+            StringComparison.Ordinal);
+        Assert.Contains("teardown=owned-service-stopped\n", runLog, StringComparison.Ordinal);
+        Assert.Equal(
+            1,
+            fixture.Output.ToString().Split('\n').Count(line => line.Trim() == "installed-panel: teardown=verified"));
     }
 
     [Fact]
