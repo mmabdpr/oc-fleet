@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { createBoardDataPort, type BoardDataPort } from "./harness/board-data.ts"
+import { createBoardDataPort, createRichDetailPort, type BoardDataPort } from "./harness/board-data.ts"
 import { desktopGuiTimeouts, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
 import { analyzeGuiLayout, GUI_GEOMETRY_EXPRESSION, type VisualGeometry } from "./harness/visual-layout.ts"
@@ -272,6 +272,7 @@ describe(
     "OpenCode Desktop Fleet GUI presentation regressions",
     () => {
         let populatedServer: PluginHostServer
+        let richDetailServer: PluginHostServer
         let blockedServer: PluginHostServer
         let longColumnServer: PluginHostServer
         let host: DesktopGuiHost
@@ -279,6 +280,7 @@ describe(
 
         beforeAll(async () => {
             populatedServer = await startPluginHostServer()
+            richDetailServer = await startPluginHostServer({ boardPort: createRichDetailPort() })
             blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
             longColumnServer = await startPluginHostServer({ boardPort: createLongDoneColumnPort() })
             host = await launchChromeGuiHost({ timeoutMs: timeouts.launchTimeoutMs })
@@ -293,6 +295,7 @@ describe(
             if (host) await host.close()
             if (shortHost) await shortHost.close()
             if (populatedServer) await populatedServer.close()
+            if (richDetailServer) await richDetailServer.close()
             if (blockedServer) await blockedServer.close()
             if (longColumnServer) await longColumnServer.close()
         })
@@ -442,8 +445,8 @@ describe(
 
         it("applies the mockup detail title, metadata, and section hierarchy in the task dialog", async () => {
             // Arrange
-            await openPanel(host, `${populatedServer.url}/?mode=side`)
-            await host.clickKey("fleet-card-T-0101")
+            await openPanel(host, `${richDetailServer.url}/?mode=side`)
+            await host.clickKey("fleet-card-T-0102")
             await host.waitForKey("fleet-detail-title", 4000)
 
             // Act
