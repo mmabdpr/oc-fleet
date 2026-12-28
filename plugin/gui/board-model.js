@@ -180,9 +180,68 @@ const EMPTY_DETAIL = Object.freeze({ id: "", task: null, history: Object.freeze(
 const EMPTY_RULES = Object.freeze({ open: false, rules: Object.freeze([]), loading: false, error: "" })
 const EMPTY_GLOSSARY = Object.freeze({ open: false, terms: Object.freeze([]), loading: false, error: "" })
 
-const COLUMN_GAP = 8
-const COLUMN_WIDTH = 230
+const COLUMN_GAP = 12
+const COLUMN_WIDTH = 272
 const COMPACT_MAX_WIDTH = 488
+const COMPACT_PANEL_PAD = 12
+const PANEL_PAD = 16
+
+// Visual language derived from the reference panel mockup: a dark/light
+// palette, one compact type scale, a 6-12px spacing rhythm, hairline borders,
+// 8px cards, and 6px control corners. Host text uses semantic tokens so it
+// follows the active theme; these exact palette values define the contract and
+// the CSS fallbacks for browsers without host variables.
+const PANEL_DESIGN_TOKENS = Object.freeze({
+    palette: Object.freeze({
+        dark: Object.freeze({
+            bg: "#0c0c0c",
+            panel: "#161616",
+            raise: "#1d1d1d",
+            pop: "#222222",
+            line: "#ffffff12",
+            lineStrong: "#ffffff22",
+            text: "#ececec",
+            textMuted: "#a3a3a3",
+            textWeak: "#737373",
+            run: "#d6a04c",
+            review: "#829ff2",
+            danger: "#e4716c",
+            success: "#69b582",
+            solid: "#ececec",
+            onSolid: "#141414",
+        }),
+        light: Object.freeze({
+            bg: "#e9e9e9",
+            panel: "#fcfcfc",
+            raise: "#f3f3f3",
+            pop: "#ffffff",
+            line: "#00000014",
+            lineStrong: "#00000026",
+            text: "#191919",
+            textMuted: "#575757",
+            textWeak: "#808080",
+            run: "#9a6a12",
+            review: "#3b5fc4",
+            danger: "#b8433f",
+            success: "#2f7d4a",
+            solid: "#1a1a1a",
+            onSolid: "#ffffff",
+        }),
+    }),
+    typography: Object.freeze({
+        body: Object.freeze({ size: 13, lineHeight: 1.45 }),
+        header: Object.freeze({ size: 14, weight: 600 }),
+        detailTitle: Object.freeze({ size: 17, weight: 600 }),
+        columnTitle: Object.freeze({ size: 13, weight: 600 }),
+        cardTitle: Object.freeze({ size: 13, weight: 500 }),
+        meta: Object.freeze({ size: 12 }),
+        sectionTitle: Object.freeze({ size: 12, weight: 500 }),
+    }),
+    spacing: Object.freeze({ xs: 6, sm: 8, md: 10, lg: 12, xl: 16 }),
+    radius: Object.freeze({ card: 8, control: 6, chip: 3 }),
+    border: Object.freeze({ hairline: 1 }),
+    column: Object.freeze({ minWidth: COLUMN_WIDTH, gap: COLUMN_GAP, pad: PANEL_PAD, compactPad: COMPACT_PANEL_PAD }),
+})
 
 const TASK_ACTION_LABELS = Object.freeze({
     show: "Show detail",
@@ -390,17 +449,15 @@ function visibleTasks(tasks, status, filter) {
 function statusTone(status) {
     switch (status) {
         case "doing":
-            return "#61afef"
-        case "review":
-            return "#c678dd"
+            return "status-info"
         case "done":
-            return "#98c379"
+            return "status-success"
         case "blocked":
-            return "#e06c75"
+            return "status-danger"
         case "cancelled":
-            return "#777"
+            return "text-weak"
         default:
-            return "#d19a66"
+            return "text-base"
     }
 }
 
@@ -428,19 +485,20 @@ function riskTone(risk) {
     }
 }
 
-// Semantic risk tokens match the pre-rewrite GUI palette: danger, info,
-// success, and neutral each keep a distinct color, with CSS variable fallbacks
-// and fixed fallback values for hosts that resolve raw colors directly.
+// Semantic risk tokens follow the mockup palette: danger, info, success, and
+// neutral each keep a distinct color, with CSS variable fallbacks from the
+// dark mockup theme for browsers without host variables.
 function riskColor(risk) {
+    const palette = PANEL_DESIGN_TOKENS.palette.dark
     switch (riskRole(risk)) {
         case "danger":
-            return "var(--text-danger, #e06c75)"
+            return `var(--text-danger, ${palette.danger})`
         case "info":
-            return "var(--text-link, #4da3ff)"
+            return `var(--text-link, ${palette.review})`
         case "success":
-            return "var(--text-success, #98c379)"
+            return `var(--text-success, ${palette.success})`
         default:
-            return "var(--text-weak, #888)"
+            return `var(--text-weak, ${palette.textWeak})`
     }
 }
 
@@ -997,9 +1055,15 @@ function initialBoardState() {
     }
 }
 
-function boardLayout(state) {
+function boardLayout(state, placement) {
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
-    return { columnWidth: COLUMN_WIDTH, gap: COLUMN_GAP, width }
+    if (width === 0) return { columnWidth: "full", gap: COLUMN_GAP, width, visibleColumns: 1 }
+    const compact = placement === "mobile" || placement === "popup" || width < COMPACT_MAX_WIDTH
+    const pad = compact ? COMPACT_PANEL_PAD : PANEL_PAD
+    const available = Math.max(1, width - 2 * pad)
+    const visibleColumns = Math.max(1, Math.floor((available + COLUMN_GAP) / (COLUMN_WIDTH + COLUMN_GAP)))
+    const columnWidth = Math.max(1, Math.floor((available - (visibleColumns - 1) * COLUMN_GAP) / visibleColumns))
+    return { columnWidth, gap: COLUMN_GAP, width, visibleColumns }
 }
 
 function boardModel(state, signalVersion) {
@@ -1044,7 +1108,7 @@ function boardModel(state, signalVersion) {
     const placement = state.placement || "side"
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
     const compact = placement === "mobile" || placement === "popup" || (width > 0 && width < COMPACT_MAX_WIDTH)
-    const layout = boardLayout(state)
+    const layout = boardLayout(state, placement)
     const layoutSuffix = layout.width > 0 ? `:${layout.width}` : ""
     const detail = state.detail && state.detail.id ? detailModel(state.detail, tasks) : null
     const rules = state.rules && state.rules.open ? rulesModel(state.rules) : null
@@ -1057,6 +1121,7 @@ function boardModel(state, signalVersion) {
         placement,
         compact,
         layout,
+        scrollCue: layout.visibleColumns < columns.length,
         directory: state.directory || "",
         sessionId: state.sessionId || "",
         phase: state.phase || "idle",
@@ -1171,6 +1236,7 @@ module.exports = {
     loopRestartToast,
     message,
     otherDirection,
+    PANEL_DESIGN_TOKENS,
     preferredView,
     riskColor,
     riskTone,

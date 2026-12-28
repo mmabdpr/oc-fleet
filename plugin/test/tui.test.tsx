@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { JSX } from "solid-js"
 import { createComponent } from "solid-js"
 import { createMutable } from "solid-js/store"
@@ -970,6 +973,96 @@ describe("TUI board shell (state-based render tests)", () => {
         }
     })
 
+    it("renders borderless flat lanes with whole-lane sizing, bold titles, gutters, glyphs, and host tokens", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const container = mounted.container
+            const lanes = [...container.querySelectorAll('[width="37"]')]
+            expect(lanes.length).toBe(8)
+            expect(container.querySelectorAll('[border="true"]')).toHaveLength(0)
+            const backlog = findExactNth(container, "Backlog", 0)
+            expect(backlog.getAttribute("fg")).toBe("#ffffff")
+            expect(backlog.getAttribute("attributes")).toBe("1")
+            const body = text(container)
+            expect(body).toContain("▌ ○ T-0300  Ready work")
+            expect(body).toContain("  ◐ T-0002  Sparse task")
+            expect(body).toContain("  ⊘ T-0400  Blocked work")
+            expect(body).toContain("  ● T-0500  Done work")
+            expect([...container.querySelectorAll("text")].filter((node) => node.textContent === "▌ ")).toHaveLength(1)
+            expect(findExactNth(container, "◐ ", 0).getAttribute("fg")).toBe("#ffff00")
+            const title = findByText(container, "  Ready work")
+            expect(title.getAttribute("attributes")).toBe("1")
+            expect(title.getAttribute("fg")).toBe("#ffffff")
+            const gutter = findExactNth(container, "▌ ", 0)
+            const card = gutter.parentElement?.parentElement
+            expect(card?.getAttribute("backgroundcolor")).toBe("#252a36")
+            expect(findExactNth(container, "◕ ", 0).getAttribute("fg")).toBe("#00ffff")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders unselected wrapped card titles with weak type and muted tag chips", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, {
+            tasks: [
+                makeTask({ id: "T-0001", title: "Selected card", status: "ready", updated_at: "2026-01-03T00:00:00Z" }),
+                makeTask({
+                    id: "T-0002",
+                    title: "An unselected title long enough to wrap across two lines",
+                    status: "ready",
+                    updated_at: "2026-01-02T00:00:00Z",
+                    tags: ["other"],
+                }),
+            ],
+        })
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const continuation = findByText(mounted.container, "long enough to wrap")
+            expect(continuation.getAttribute("fg")).toBe("#888888")
+            expect(continuation.getAttribute("attributes")).toBe("1")
+            const tagLine = findByText(mounted.container, "  #other")
+            expect(tagLine.getAttribute("fg")).toBe("#00ffff")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders flat detail hierarchy with a status glyph, bold wrapped header, and bold section headings", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            // Act
+            press(mounted.container, "T-0100")
+            await settle()
+
+            // Assert
+            const container = mounted.container
+            const status = findByText(container, "◕ review · review 1/2 · verified (required)")
+            expect(status.getAttribute("fg")).toBe("#00ffff")
+            expect(findExactNth(container, "T-0100 · Populated detail", 0).getAttribute("attributes")).toBe("1")
+            const metadata = findExactNth(container, "▌ Metadata", 0)
+            expect(metadata.getAttribute("fg")).toBe("#ffffff")
+            expect(metadata.getAttribute("attributes")).toBe("1")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("moves the board selection down with the board.down command", async () => {
         // Arrange
         const harness = createHarness()
@@ -982,12 +1075,13 @@ describe("TUI board shell (state-based render tests)", () => {
             await settle()
 
             // Assert
-            const selectedCard = findByText(mounted.container, "T-0002  Sparse task")
-            expect(selectedCard.parentElement?.getAttribute("bordercolor")).toBe("#00ffff")
-            expect(findByText(mounted.container, "T-0300  Ready work").parentElement?.getAttribute("bordercolor")).toBe(
-                "#888888",
-            )
-            expect(text(mounted.container)).toContain("owner worker · deps 1")
+            const container = mounted.container
+            expect(text(container)).toContain("▌ ◐ T-0002  Sparse task")
+            const selected = findExactNth(container, "▌ ", 0)
+            expect(selected.parentElement?.parentElement?.getAttribute("backgroundcolor")).toBe("#252a36")
+            expect(selected.parentElement?.parentElement?.getAttribute("border")).toBeNull()
+            expect(container.querySelectorAll('[backgroundcolor="#252a36"]')).toHaveLength(1)
+            expect(text(container)).toContain("owner worker · deps 1")
         } finally {
             mounted.dispose()
         }
@@ -1190,7 +1284,7 @@ describe("TUI detail view (state-based render tests)", () => {
         wireFullBoard(harness)
         const mounted = await mount(harness)
         try {
-            press(mounted.container, "T-0100  Populated detail")
+            press(mounted.container, "T-0100")
             await settle()
             const body = text(mounted.container)
             expect(body).toContain("T-0100 · Populated detail")
@@ -1406,6 +1500,65 @@ describe("TUI detail attachment dialogs (collaboration tests)", () => {
             mounted.dispose()
         }
     })
+
+    it("renders attachment metadata, count, and stored path in the full host detail", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [attachmentTask] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("Attachments (1)")
+            expect(text(mounted.container)).toContain("diagram.png")
+            expect(text(mounted.container)).toContain("attachments/T-0200/A-0200")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the empty attachment state in the full host detail", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [makeTask({ id: "T-0201", title: "Plain task" })] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("Attachments (0)")
+            expect(text(mounted.container)).toContain("no attachments")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("dispatches open from the detail attachment mouse control", async () => {
+        // Arrange
+        const { harness, mounted } = await mountAttachmentDetail()
+        harness.engine.on("open_attachment", () => ({}))
+
+        try {
+            // Act
+            clickNthExact(mounted.container, "  [ open ]", 0)
+            await settle()
+
+            // Assert
+            expect(harness.engine.calls.find((call) => call.method === "open_attachment")?.params).toEqual({
+                id: "T-0200",
+                attachment_id: "A-0200",
+            })
+        } finally {
+            mounted.dispose()
+        }
+    })
 })
 
 describe("TUI board interaction wiring", () => {
@@ -1487,7 +1640,7 @@ describe("TUI board interaction wiring", () => {
         try {
             harness.setRoute({ type: "home" })
             await settle()
-            expect(text(mounted.container)).toContain("#ui #core #docs #extra +2")
+            expect(text(mounted.container)).toContain("#ui #core #docs #extra #more #six")
 
             harness.dialogs.queue.prompts.push("#UI")
             await command(harness, "oc-fleet.board.tags").run()
@@ -1543,12 +1696,12 @@ describe("TUI board interaction wiring", () => {
             expect(harness.engine.calls.some((call) => call.method === "rule_add")).toBe(true)
             expect(harness.engine.calls.filter((call) => call.method === "list").length).toBeGreaterThan(listCalls)
 
-            press(mounted.container, "T-0100  Populated detail")
+            press(mounted.container, "T-0100")
             await settle()
             press(mounted.container, "[ ← back ]")
             await settle()
             expect(text(mounted.container)).not.toContain("T-0100 · Populated detail")
-            press(mounted.container, "T-0100  Populated detail")
+            press(mounted.container, "T-0100")
             await settle()
             press(mounted.container, "[ actions ]")
             await settle()
@@ -1917,7 +2070,7 @@ describe("TUI board interaction wiring", () => {
         harness.engine.on("claim", () => ({}))
         const mounted = await mount(harness)
         try {
-            press(mounted.container, "T-0100  Populated detail")
+            press(mounted.container, "T-0100")
             await settle()
             harness.dialogs.queue.selects.push("show")
             press(mounted.container, "[ actions ]")
@@ -2121,7 +2274,7 @@ describe("TUI dialog triggers on mouse release (collaboration tests)", () => {
         wireFullBoard(harness)
         const mounted = await mount(harness)
         try {
-            press(mounted.container, "T-0100  Populated detail")
+            press(mounted.container, "T-0100")
             await settle()
 
             // Act
@@ -2142,7 +2295,7 @@ describe("TUI dialog triggers on mouse release (collaboration tests)", () => {
         wireFullBoard(harness)
         const mounted = await mount(harness)
         try {
-            press(mounted.container, "T-0100  Populated detail")
+            press(mounted.container, "T-0100")
             await settle()
             harness.dialogs.gate()
 
@@ -3224,10 +3377,14 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
             await settle()
 
             // Assert
-            const header = textLines(mounted.container).find((line) => line.startsWith("T-0200 · "))
-            expect(header).toBeDefined()
-            expect(header!.endsWith("…")).toBe(true)
-            expect(displayWidth(header!)).toBeLessThanOrEqual(37)
+            const lines = textLines(mounted.container)
+            const start = lines.findIndex((line) => line.startsWith("T-0200 ·"))
+            const status = lines.findIndex((line, index) => index > start && line.includes("blocked · review"))
+            const headerLines = lines.slice(start, status)
+            expect(start).toBeGreaterThanOrEqual(0)
+            expect(headerLines.length).toBeGreaterThan(1)
+            for (const line of headerLines) expect(displayWidth(line)).toBeLessThanOrEqual(37)
+            expect(headerLines.slice(1).join("")).toBe("日本語のとても長いタイトルを持つタスクの詳細ビュー")
         } finally {
             mounted.dispose()
         }
@@ -3766,6 +3923,27 @@ describe("TUI keyboard attachment controls (collaboration tests)", () => {
 })
 
 describe("TUI small-terminal layout and readability (state-based render tests)", () => {
+    it("collapses panel diagnostics on very short terminals while keeping board controls and cards", async () => {
+        // Arrange
+        const harness = createHarness({ width: 150, height: 24 })
+        wireFullBoard(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const body = text(mounted.container)
+            expect(body).toContain("WIP")
+            expect(body).toContain("needs tick: yes — ready work")
+            expect(body).not.toContain("distribution")
+            expect(body).toContain("T-0300")
+            expect(body).toContain("↑↓ task")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("clamps a popup shell to a 10x10 terminal instead of clipping borders", async () => {
         // Arrange
         const harness = createHarness({ viewMode: "popup", width: 10, height: 10 })
@@ -3818,7 +3996,7 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
             await settle()
 
             // Assert
-            expect(scroller.scrollTop).toBe(4)
+            expect(scroller.scrollTop).toBe(1)
         } finally {
             mounted.dispose()
         }
@@ -3856,7 +4034,7 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
             await settle()
 
             // Assert
-            expect(scroller.scrollTop).toBe(5)
+            expect(scroller.scrollTop).toBe(2)
         } finally {
             mounted.dispose()
         }
@@ -3878,7 +4056,9 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
 
         try {
             // Assert
-            const metaLine = textLines(mounted.container).find((line) => line.startsWith("P10 · S · standard · @"))
+            const metaLine = textLines(mounted.container).find((line) =>
+                line.trimStart().startsWith("P10 · S · standard · @"),
+            )
             expect(metaLine).toBeDefined()
             expect(displayWidth(metaLine ?? "")).toBeLessThanOrEqual(CARD_CONTENT_WIDTH)
             expect(metaLine).toMatch(/…$/)
@@ -3906,17 +4086,17 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
         try {
             // Assert
             const lines = textLines(mounted.container)
-            const cardLines = [
-                lines.find((line) => line.startsWith("T-5300  ")),
-                lines.find((line) => line.startsWith("P10 · S · standard · @")),
-                lines.find((line) => line.startsWith("#42-")),
-                lines.find((line) => line.startsWith("owner coordinator")),
-            ]
+            const titleLine = lines.find((line) => line.includes("A very long task title"))
+            const continuation = lines.find((line) => line.includes("that would wrap"))
+            const metaLine = lines.find((line) => line.startsWith("  P10 · S · standard · @"))
+            const referenceLine = lines.find((line) => line.startsWith("  #42-"))
+            const flagLine = lines.find((line) => line.startsWith("  owner coordinator"))
+            const cardLines = [titleLine, continuation, metaLine, referenceLine, flagLine]
             for (const line of cardLines) {
                 expect(line).toBeDefined()
                 expect(displayWidth(line ?? "")).toBeLessThanOrEqual(CARD_CONTENT_WIDTH)
-                expect(line).toMatch(/…$/)
             }
+            for (const line of [continuation, metaLine, referenceLine, flagLine]) expect(line).toMatch(/…$/)
         } finally {
             mounted.dispose()
         }
@@ -3934,8 +4114,9 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
             await settle()
 
             // Assert
-            expect(findExactNth(mounted.container, "▌ Metadata", 0).getAttribute("fg")).toBe("#00ffff")
-            expect(findByText(mounted.container, "review · review 1/2").getAttribute("fg")).toBe("#c678dd")
+            expect(findExactNth(mounted.container, "▌ Metadata", 0).getAttribute("fg")).toBe("#ffffff")
+            expect(findExactNth(mounted.container, "▌ Metadata", 0).getAttribute("attributes")).toBe("1")
+            expect(findByText(mounted.container, "review · review 1/2").getAttribute("fg")).toBe("#00ffff")
             expect(findExactNth(mounted.container, "▌ Task", 0).getAttribute("fg")).toBe("#888888")
             expect(findExactNth(mounted.container, "▌ Timeline", 0).getAttribute("fg")).toBe("#888888")
             expect(findExactNth(mounted.container, "▌ Code", 0).getAttribute("fg")).toBe("#888888")
@@ -4114,7 +4295,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
         { name: "popup", options: { viewMode: "popup", width: 100, height: 30 }, home: false, detail: false },
         { name: "task detail", options: { viewMode: "panel" }, home: false, detail: true },
         {
-            name: "inbox (home route)",
+            name: "home route popup",
             options: { viewMode: "popup", withBackground: false },
             home: true,
             detail: false,
@@ -4247,5 +4428,138 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
         } finally {
             mounted.dispose()
         }
+    })
+})
+
+// Direct TUI attachment boundary tests.
+/** Fixture that runs the detached runner and captures its child error listener. */
+function detachedRunnerErrorListener(): ((error: Error) => void) | undefined {
+    let listener: ((error: Error) => void) | undefined
+    tuiModule.detachedRunner(() => ({
+        on: (_event: "error", handler: (error: Error) => void) => {
+            listener = handler
+        },
+        unref: () => {},
+    }))("missing-opener", ["/repo/file.png"])
+    return listener
+}
+
+describe("TUI attachment boundary", () => {
+    it("spawns detached and unreferences", () => {
+        // Arrange
+        const unref = vi.fn()
+        const spawnProcess = vi.fn(() => ({ on: vi.fn(), unref }))
+
+        // Act
+        tuiModule.detachedRunner(spawnProcess)("open", ["/repo/file.png"])
+
+        // Assert
+        expect(spawnProcess).toHaveBeenCalledWith("open", ["/repo/file.png"], {
+            detached: true,
+            stdio: "ignore",
+        })
+        expect(unref).toHaveBeenCalledOnce()
+    })
+
+    it("registers a child error listener", () => {
+        // Arrange
+        const on = vi.fn()
+        const spawnProcess = vi.fn(() => ({ on, unref: vi.fn() }))
+
+        // Act
+        tuiModule.detachedRunner(spawnProcess)("open", ["/repo/file.png"])
+
+        // Assert
+        expect(on).toHaveBeenCalledWith("error", expect.any(Function))
+    })
+
+    it("swallows a child spawn error", () => {
+        // Arrange
+        const listener = detachedRunnerErrorListener()
+
+        // Act
+        let thrown: unknown
+        try {
+            listener?.(new Error("ENOENT"))
+        } catch (error) {
+            thrown = error
+        }
+
+        // Assert
+        expect(thrown).toBeUndefined()
+    })
+
+    it("reads a local attachment", async () => {
+        // Arrange
+        const directory = await mkdtemp(join(tmpdir(), "fleet-attachment-"))
+        const path = join(directory, "notes.txt")
+        await writeFile(path, "hi")
+
+        try {
+            // Act
+            const bytes = await tuiModule.readLocalAttachment(path)
+
+            // Assert
+            expect(new TextDecoder().decode(bytes)).toBe("hi")
+        } finally {
+            await rm(directory, { recursive: true, force: true })
+        }
+    })
+
+    it("rejects an oversize file before reading it", async () => {
+        // Arrange
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => 11, read }, 10)
+
+        // Act
+        const act = reader("/repo/big.bin")
+
+        // Assert
+        await expect(act).rejects.toThrow("attachment is 11 bytes; the limit is 10 bytes")
+        expect(read).not.toHaveBeenCalled()
+    })
+
+    it("reads a file within the limit", async () => {
+        // Arrange
+        const read = vi.fn(async (_path: string) => new Uint8Array([7]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => 10, read }, 10)
+
+        // Act
+        const bytes = await reader("/repo/small.bin")
+
+        // Assert
+        expect([...bytes]).toEqual([7])
+    })
+
+    // The documented attachment limit is 10 MiB. These collaboration cases
+    // exercise the default reader settings through the owned size/read ports.
+    it("default reader accepts an attachment at the documented 10 MiB limit", async () => {
+        // Arrange
+        const documentedLimitBytes = 10 * 1024 * 1024
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => documentedLimitBytes, read })
+
+        // Act
+        const bytes = await reader("/repo/limit.bin")
+
+        // Assert
+        expect([...bytes]).toEqual([1])
+        expect(read).toHaveBeenCalledWith("/repo/limit.bin")
+    })
+
+    it("default reader rejects an attachment one byte over the documented 10 MiB limit before reading", async () => {
+        // Arrange
+        const documentedLimitBytes = 10 * 1024 * 1024
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = tuiModule.localAttachmentReader({ size: async () => documentedLimitBytes + 1, read })
+
+        // Act
+        const act = reader("/repo/over-limit.bin")
+
+        // Assert
+        await expect(act).rejects.toThrow(
+            `attachment is ${documentedLimitBytes + 1} bytes; the limit is ${documentedLimitBytes} bytes`,
+        )
+        expect(read).not.toHaveBeenCalled()
     })
 })

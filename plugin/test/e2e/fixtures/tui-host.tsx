@@ -309,23 +309,6 @@ function HarnessApp(props: {
         }, 10)
         onCleanup(() => clearInterval(timer))
     }
-    if (process.env.TUI_HOST_ACTION === "inbox") {
-        // Model the Inbox/home-route layout: switch the board to the popup
-        // presentation while a session route can open it, then navigate home
-        // so the popup remains visible on the home route.
-        const timer = setInterval(() => {
-            if (!keymapState.commands().some((command) => command.id === "oc-fleet.view")) return
-            clearInterval(timer)
-            keymap.dispatch("oc-fleet.view")
-            const routeTimer = setInterval(() => {
-                if (!panels.current() || panels.presentation() !== "fullscreen") return
-                clearInterval(routeTimer)
-                routeHost.navigate({ type: "home" })
-            }, 10)
-            onCleanup(() => clearInterval(routeTimer))
-        }, 10)
-        onCleanup(() => clearInterval(timer))
-    }
     onMount(() => {
         const timer = setTimeout(() => {
             if (props.view === "popup") keymap.dispatch("oc-fleet.view")
@@ -349,11 +332,7 @@ function HarnessApp(props: {
                     )}
                 </Show>
                 <box position="absolute" top={0} right={1}>
-                    <text>{`[ host panel: ${panels.current() ? panels.presentation() : "closed"} ]${
-                        process.env.TUI_HOST_ACTION === "inbox" && routeHost.data().type === "home"
-                            ? " [ host route: home ]"
-                            : ""
-                    }`}</text>
+                    <text>{`[ host panel: ${panels.current() ? panels.presentation() : "closed"} ]`}</text>
                 </box>
                 <HarnessToast cols={props.cols} />
             </box>

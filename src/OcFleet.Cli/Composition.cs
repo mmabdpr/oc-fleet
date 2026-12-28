@@ -35,7 +35,7 @@ internal static class Composition
             console,
             environment,
             roots,
-            new FleetBoardSource(roots, boards),
+            new FleetBoardSource(roots, boards, git, processes, fileSystem),
             new FleetInitializerAdapter(git, fileSystem, clock),
             new FleetQuotaProbe(processes, clock, fileSystem),
             new SystemDoctorProbe(git, fileSystem, clock, new FileShellPermissionSource(fileSystem)),

@@ -652,54 +652,6 @@ for (const [method, expectedToken] of [
     })
 }
 
-// Contract test: legacy call("log") is a side-effect-free tombstone ack kept
-// for one release so a stale GUI does not trigger an engine unknown-method restart.
-// Test kind: contract test for the legacy log tombstone ack; no side effects.
-test("call log returns a side-effect-free tombstone ack", async () => {
-    // Arrange
-    const h = await harness()
-    try {
-        const engineCallsBefore = h.engineCalls.length
-        const engineRootsBefore = h.engineRoots.length
-        const recordsBefore = h.pluginRecords.length
-        const storageSetsBefore = h.storage.sets.length
-
-        // Act
-        const logged = await h.handlers().call({
-            root: ROOT,
-            method: "log",
-            params: { event: "custom", method: "ping", value: 1 },
-        })
-
-        // Assert
-        assert.deepEqual(logged, { result: { ok: true } })
-        assert.equal(h.engineCalls.length, engineCallsBefore)
-        assert.equal(h.engineRoots.length, engineRootsBefore)
-        assert.equal(h.pluginRecords.length, recordsBefore)
-        assert.equal(h.storage.sets.length, storageSetsBefore)
-    } finally {
-        h.runCleanup()
-    }
-})
-
-// Test kind: contract test for the tombstone request shape.
-test("call log tombstone accepts a request without params", async () => {
-    // Arrange
-    const h = await harness()
-    try {
-        const recordsBefore = h.pluginRecords.length
-
-        // Act
-        const logged = (await h.handlers().call({ root: ROOT, method: "log" })) as { result: unknown }
-
-        // Assert
-        assert.deepEqual(logged, { result: { ok: true } })
-        assert.equal(h.pluginRecords.length, recordsBefore)
-    } finally {
-        h.runCleanup()
-    }
-})
-
 // Test kind: contract test for the ensure response wrapped through call.
 test("call ensure returns the engine payload with the plugin version", async () => {
     // Arrange

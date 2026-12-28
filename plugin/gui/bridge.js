@@ -103,7 +103,6 @@ const COMMAND_METHODS = Object.freeze([
     "import",
     "init",
     "integrate",
-    "log",
     "loop_decision",
     "loop_pause",
     "loop_reset",

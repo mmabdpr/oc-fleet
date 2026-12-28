@@ -1012,30 +1012,6 @@ test("call bridge forwards a query method to the engine dispatch without mutatin
     }
 })
 
-// Test kind: contract test for the side-effect-free legacy log tombstone.
-test("call log is a side-effect-free tombstone that never touches the board or logs", async () => {
-    // Arrange
-    const h = await harness()
-    const board = createEngineBoard()
-    installEngine(h, board)
-    try {
-        const recordsBefore = h.pluginRecords.length
-
-        // Act
-        const result = await h.handlers().call({ root: ROOT, method: "log", params: { event: "custom" } })
-
-        // Assert
-        assert.deepEqual(result, { result: { ok: true } })
-        assert.deepEqual(h.engineCalls, [])
-        assert.equal(h.pluginRecords.length, recordsBefore)
-        assertNoBoardMutation(board)
-        assertNoSessionCommands(h)
-        assertNoStorageWrites(h)
-    } finally {
-        h.runCleanup()
-    }
-})
-
 // ---------------------------------------------------------------------------
 // RPC commands use the engine command path
 // ---------------------------------------------------------------------------

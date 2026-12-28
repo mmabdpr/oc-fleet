@@ -56,6 +56,8 @@ internal static class BoardTestData
             [Rgb(247, 118, 142)] = 1_000,
             [Rgb(125, 207, 255)] = 1_000,
             [Rgb(154, 165, 206)] = 1_000,
+            [Rgb(209, 154, 102)] = 1_000,
+            [Rgb(122, 129, 153)] = 1_000,
             [Rgb(224, 175, 104)] = 100,
         };
         if (detail)
@@ -204,7 +206,7 @@ internal static class BoardTestData
         var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["board"] = "oc-fleet-demo",
-            ["columns"] = 6,
+            ["columns"] = 8,
             ["cards"] = 10,
             ["filter"] = null,
             ["detail"] = null,

@@ -24,15 +24,22 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   controls/text, and rejects a `fleet-detail`
   element not descended from both `host-dialog-task` and `host-dialog-task-frame`
   (`task-detail-overlay`). `analyzeTuiLayout` parses the captured terminal frame
-  and checks row bounds, lane and card borders and padding, lane header
-  integrity, popup border/footer overlap, and content outside the popup.
+  and checks row bounds, broken borders, panel header controls/context, footer
+  hints and close control, whole-lane 37-cell columns with a one-cell gap
+  (stride 38), lane header sort/count padding, flat card rows with status glyphs
+  and a selected-card `▌` gutter, card spill into lane padding or gaps, and
+  missing lanes, cards, or selection. Popup frames keep the bordered host
+  surface contract: box bounds, side and bottom borders, footer overlap, and
+  content outside the popup. Lanes clipped at the viewport edge by horizontal
+  scrolling are accepted while they preserve the whole-lane grid.
   `normalizeTuiFrame` makes frames diffable; `renderTerminalFrameSvg` renders a
   frame as a standalone monochrome SVG with an explicit dark background and fixed
   monospace cells (`Menlo, 'DejaVu Sans Mono', monospace`), placing each code
   point with an explicit `x` position (`padding + index * 8.4`, one decimal) so
-  box borders stay aligned; empty lines keep only the left padding position. PNG
-  conversions use the same Chromium rasterizer for before/after captures
-  (frames carry no ANSI color, so color and contrast review uses the GUI PNGs).
+  box borders and lane cells stay aligned; empty lines keep only the left padding
+  position. PNG conversions use the same Chromium rasterizer for before/after
+  captures (frames carry no ANSI color, so color and contrast review uses the GUI
+  PNGs and the TUI host-theme state tests).
 - `harness/visual-baseline.ts`: platform-tolerant GUI layout fingerprint
   (scenario, viewport width, container width from the panel, board dialog, or task
   dialog frame, column widths and card order, sorted rendered element keys) and
@@ -62,7 +69,7 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `border`, `radius`, `clip`, `scrollX`, `scrollY`, `wrap`, `align`, text
   properties including `textAlign`, button variant/pressed/loading) to CSS and
   supports deterministic states through query parameters:
-  `mode=side|popup|inbox|no-session|error`, `width=<px>` (default 623),
+  `mode=side|popup|no-session|error`, `width=<px>` (default 623),
   `placement=mobile`, `state=loading|error`, the opt-in loop scenarios
   `loop=orchestrator-open|orchestrator-return`, and the seeded regressions
   `layout=broken|stacked`, `detail=inline`, `design=legacy`. Short-window
@@ -81,9 +88,8 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `fixtures/tui-host.tsx` reads `TUI_HOST_STATE`
   (`populated|empty|loading|error|blocked`), the optional `TUI_HOST_ACTION`
   (`glossary` waits for the `oc-fleet.open` keymap command and runs
-  `/fleet glossary` through the real keymap dispatch; `inbox` switches the board
-  to the popup presentation and navigates the host to the home route, modeling
-  the Inbox layout), and the opt-in `TUI_HOST_SCENARIO`
+  `/fleet glossary` through the real keymap dispatch), and the opt-in
+  `TUI_HOST_SCENARIO`
   (`orchestrator-open|orchestrator-return`).
 - `harness/board-data.ts` owns the fixture data: populated, empty, blocked (with a
   reason), a token-variant board covering `XS`/`S`/`M`/`L` sizes and
@@ -95,10 +101,10 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
 
 - GUI: side panel (~623px) populated, empty, loading, error, blocked, and open
   sort dialog; narrow 360px side panel, 500px mobile placement, wide popup dialog
-  (~623px), and narrow Inbox popup (~360px, no session tab), each populated.
-  Mobile asserts `mobile` placement at 500px and columns in one fixed-width row:
-  230px each, same vertical position, left to right, `overflowX: auto` with
-  `scrollWidth > clientWidth`, no wrap.
+  (~623px), and narrow popup (~360px), each populated.
+  Mobile asserts `mobile` placement at 500px and whole columns in one row: one
+  476px column from the responsive formula, same vertical position, left to
+  right, `overflowX: auto` with `scrollWidth > clientWidth`, no wrap.
 - Long-list toolbar: a populated fixture with 18 long-title Done tasks is checked
   at 360px, 500px, and 623px. The analyzer reports no layout violations, the
   `Restart loop` control stays inside the toolbar row (wrapping at 360px and
@@ -107,13 +113,14 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   configuration.
 - Task detail: `gui-side-task-detail` (overlay `host-dialog-task` with the board
   mounted: `fleet-columns` and `host-dialog-task-frame` present) and
-  `gui-inbox-task-detail` (board dialog and `fleet-columns` absent,
+  `gui-narrow-popup-task-detail` (board dialog and `fleet-columns` absent,
   `host-dialog-task` present), both with full-size screenshots and baselines.
 - `gui-tokens`: side panel against the token-variant board, comparing the layout
   baseline and the exact design-token baseline.
-- Glossary: `gui-glossary-side`, `gui-glossary-popup`, and `gui-glossary-inbox`
-  open **Fleet actions → Open glossary** in the sidebar, popup, and 360px Inbox
-  layouts. They assert the glossary panel replaces the board region, active terms
+- Glossary: `gui-glossary-side`, `gui-glossary-popup`, and
+  `gui-glossary-narrow-popup` open **Fleet actions → Open glossary** in the
+  sidebar, popup, and 360px narrow popup layouts. They assert the glossary panel
+  replaces the board region, active terms
   and avoid aliases render while the archived term is omitted, the layout analyzer
   reports no violations, and the browser RPC journal contains only the glossary
   query for the open action. `tui-glossary` runs the TUI glossary action, analyzes
@@ -124,10 +131,12 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   loop-parent scenarios asserting the toolbar keeps no loop or orchestrator
   buttons, each asserting no layout violations and canonical labels.
 - TUI: 150x45 populated panel, empty, loading, error, blocked, open sort dialog,
-  orchestrator open and return actions, the TUI help dialog, the 150x45 popup,
-  and the Inbox home-route popup; the narrow 80x50 panel is also covered.
-  Populated frames include the `[ restart loop ]` toolbar control, and the
-  `/fleet restart-loop` footer hint appears in the popup, Inbox, narrow, loading,
+  tag chips and overflow, board and lane tag filters, glossary, orchestrator open
+  and return actions, the TUI help dialog, and the 150x45 popup; the narrow
+  80x50 panel is also covered. The populated, blocked, and tag-overflow captures
+  are checked for flat borderless lanes, status glyphs, and a selected-card `▌`
+  gutter. Populated frames include the `[ restart loop ]` toolbar control, and
+  the `/fleet restart-loop` footer hint appears in the popup, narrow, loading,
   and error frames. A real-terminal interaction case clicks `[ restart loop ]`
   and asserts both the rendered running-loop state and the persisted fresh loop
   session. The 150x45 TUI help test checks both lines of the closing mouse hint, which previously fell off-screen.
@@ -171,8 +180,10 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
 - **Board columns stay in one horizontally scrollable row.** The analyzer rejects
   a column row that is not a horizontal `auto`/`scroll` scroller (`column-layout`),
   a wrapped row or columns at different vertical positions (`column-wrap`), and
-  columns out of left-to-right order (`column-layout`). Browser tests assert 230px
-  fixed-width columns, one row, increasing positions, `overflowX: auto`, no wrap,
+  columns out of left-to-right order (`column-layout`). Browser tests assert
+  whole-column sizing (289px each at the 623px side width, 336px at 360px, and a
+  non-shrinking full-width column when the surface width is absent for the popup
+  and narrow popup), one row, increasing positions, `overflowX: auto`, no wrap,
   `flexWrap: nowrap`, and `scrollWidth > clientWidth`, probing all seven columns.
 - **Each column scrolls its own cards vertically.** The row is bounded to the
   viewport and scrolls horizontally only (`overflow-y` not `auto`/`scroll`); every
@@ -181,7 +192,7 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   a vertically scrolling row and a card list that is missing or not an
   `auto`/`scroll` vertical scroller (`column-layout`). The presentation suite
   launches a short host with an opt-in CDP CSS viewport of 1280x330 and opens the
-  fixture in side, popup, and Inbox layouts; the fixture's
+  fixture in the side and popup layouts; the fixture's
   `@media (max-height: 330px)` CSS supplies the definite height chain at that
   height. It asserts the 330px
   viewport, a positive-height row that contains its content at zero vertical
@@ -191,35 +202,119 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   changes, the row stays at `scrollTop` 0, and headers keep position.
 - **Task detail is a host-owned modal overlay,** never inline at the page bottom:
   `host-dialog-task` and `host-dialog-task-frame` exist (board mounted in the side
-  layout; board dialog and columns absent in the Inbox scenario). Host dismissal
+  layout; board dialog and columns absent in the narrow popup task detail
+  scenario). Host dismissal
   tests verify `onDismiss` clears the detail state, removes the overlay, and
   restores the board popup in the narrow layout.
 - **Task detail opens on its description, with one header row.** When the dialog
   opens, the description is visible without scrolling, and the title, Back,
   Refresh, and Close share one row even when the title wraps.
-  `desktop-workflow.test.tsx` asserts both in the sidebar, popup, and Inbox
-  layouts against a task with a long acceptance list and checkpoint log, and
-  separately wheel-scrolls the dialog to its last attachment. Earlier checks read
-  field text and confirmed the overlay existed, but not where anything sat, so
-  they passed while the description opened below the visible dialog area and the
-  header actions wrapped away from the title.
+  `desktop-workflow.test.tsx` asserts both in the sidebar and popup layouts
+  against a task with a long acceptance list and checkpoint log, and separately
+  wheel-scrolls the dialog to its last attachment. The 360px narrow popup task
+  detail and glossary scenarios are covered by `visual-regression.test.tsx`.
+  Earlier checks read field text and confirmed the overlay existed, but not
+  where anything sat, so they passed while the description opened below the
+  visible dialog area and the header actions wrapped away from the title.
 - **Risk and size badges use reviewed semantic tokens.** The semantic host
   risk-tone mapping resolves standard risk to `status-info`
   (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),
   trivial to `status-success` (`rgb(152, 195, 121)`), and unclassified to
   `text-weak` (`rgb(154, 160, 166)`); the `gui-tokens` baseline records these
-  resolved host colors. Browser-rendered badges keep CSS variable fallbacks
-  (`var(--text-link, #4da3ff)`, `var(--text-danger, #e06c75)`,
-  `var(--text-success, #98c379)`, `var(--text-weak, #888)`) for hosts without
-  those variables. Risk badges render a visible border; metadata is 10px, with
-  bordered, rounded, padded badge rows, size text in the weak text token, and
-  priority text in the base text token. State-based view tests assert the
-  semantic host risk roles and the CSS token fallbacks.
+  resolved host colors. Browser-rendered badges keep CSS variable fallbacks from
+  the mockup dark palette (`var(--text-link, #829ff2)`,
+  `var(--text-danger, #e4716c)`, `var(--text-success, #69b582)`,
+  `var(--text-weak, #737373)`) for hosts without those variables. Risk badges
+  render a visible border; badge text stays 10px in bordered, rounded, padded
+  rows, while the rest of the card metadata is 12px, with size text in the weak
+  text token and priority text in the base text token. State-based view tests
+  assert the semantic host risk roles and the CSS token fallbacks.
+- **The Fleet TUI uses the flat mockup hierarchy directly.** State-based render
+  tests load the active `./tui` package export (`plugin/src/tui.tsx`) through the
+  owned plugin host ports and assert borderless lanes and cards (no border
+  attribute), eight whole 37-cell lanes, bold header, lane, card, and section
+  titles, muted metadata, a single selected-card `▌` gutter inside the selection
+  surface, the status glyph set (`◌○◐◕⊘●✕` beside the `▌` gutter), wrapped card
+  titles up to two lines, wrapped detail headers up to three lines, and the
+  mockup palette resolved through host theme roles with WCAG AA contrast fallback
+  for normal and selected surfaces. Host prompts, selects, dialogs, focus,
+  keyboard and mouse controls, filters, sorts, help, glossary, attachments, and
+  status lines stay on their existing ports. The contract analyzer accepts
+  150x45, 80x50, and narrow 40x14 popup frames and rejects seeded overflow,
+  overlap, header, footer, selection, card-spill, and popup defects. A contract
+  check confirms the `./tui` export resolves to the same entry the terminal
+  fixture imports. Collaboration tests cover mouse press/release dialog timing,
+  keyboard sort/filter/view/refresh, attachment selection, logging, and dialogs
+  through the owned host ports. External PTY interaction, workflow, and visual
+  suites run only in the selected VM.
+- **The mockup visual language is asserted directly.** State-based tests check
+  the exported panel design tokens (dark and light palettes, 13/1.45 body,
+  14/600 board header, 17/600 detail title, 13/600 column titles, 13/500 card
+  titles, 12 metadata, 6/8/10/12/16 spacing, 8px cards, 6px control corners,
+  hairline border, and 272/12/16/12 column math). Contract tests check the view
+  props for the same scale, title-first cards, one grouped diagnostics row, and
+  preserved controls. Real-browser tests in
+  `gui-presentation-regression.test.tsx` assert the computed typography, card
+  surface, spacing, toolbar hierarchy, and detail hierarchy after opening the
+  packaged GUI in the isolated browser fixture.
+
+### Mockup design contract and reconciliation
+
+`docs/design/fleet-panel-mockup.html` is the authoritative visual and layout
+reference for the current supported layouts. It stays a documentation-only
+reference copied byte-for-byte; its demo scripts, sample data, network calls,
+icons, drawer, command palette, list/board toggle, keyboard shortcuts, resize
+affordance, 1px four-up lane grid, shadows, and motion are not product runtime
+or acceptance requirements. No runtime file imports or executes the mockup.
+
+The product view maps the mockup to the host's supported semantic props:
+
+- **Palette:** dark `#0c0c0c`/`#161616`/`#1d1d1d`, `#ececec`/`#a3a3a3`/`#737373`,
+  `#d6a04c`/`#829ff2`/`#e4716c`/`#69b582`; light `#e9e9e9`/`#fcfcfc`/`#f3f3f3`,
+  `#191919`/`#575757`/`#808080`, `#9a6a12`/`#3b5fc4`/`#b8433f`/`#2f7d4a`. Host
+  text keeps semantic tokens (`text-base`, `text-weak`, `status-info`,
+  `status-success`, `status-danger`) so it follows the active host theme; the
+  exact palette values are exported as the design-token contract and used as the
+  CSS variable fallbacks.
+- **Typography and spacing:** 13px/1.45 body, 14px/600 board header, 17px/600
+  detail and missing-state titles, 13px/600 column/rule/glossary titles,
+  13px/500 card titles, 12px metadata and section headings (12px/500), 6-12px
+  content spacing rhythm (with 16px panel padding and 12px compact padding), a
+  compact 3px gap in the dense eight-control toolbar so it keeps one row at the
+  623px side width, hairline card borders, 8px card corners, and 6px chip/control
+  corners. Host buttons, inputs, selects, popovers, focus traversal, and
+  destructive confirmations remain host-owned.
+- **Layout:** whole columns use the existing 272px minimum, 12px gap, and
+  16px/12px panel padding formula; columns stay in one horizontal row with each
+  card list scrolling vertically, pinned lane headers, and a visible sideways
+  cue outside the scroller. Task detail remains a host modal with a pinned
+  header and one scrolling body; rules and glossary reuse the same panel
+  structure.
+- **Reconciled differences from earlier directions:** the earlier synthesized
+  direction and OpenPencil sheet established whole-lane fit, one primary Run tick
+  action, title-first cards, semantic status tones, and simplified dialogs. The
+  mockup's compact 14/17/13/12 type scale, dark/light palette, hairline cards,
+  and tighter spacing replace the earlier 18/16/13/12 scale. The mockup header
+  copy `oc-fleet` and proposed collapsed navigation are not adopted because the
+  installed Desktop harness and existing product copy expect the shipped
+  `Fleet board` title and all existing controls; no legacy layout support is
+  retained.
 
 The earlier gates missed wrapped columns, inline detail, and restyled badges
 because baselines recorded no row positions, no overlay ancestry, and no computed
 styles, and `--update` accepted any change silently; the analyzers, token probes,
-and review manifest above close each gap. The 330px short-window regression had
+and review manifest above close each gap. The TUI reference is reconciled against
+the mockup and OpenPencil direction: the panel adopts the flat borderless lane and
+card hierarchy, bold titles, muted metadata, whole-lane sizing, selection gutter,
+status glyphs, wrapped titles, footer hints, and host-token AA fallback while
+keeping the current single horizontally scrollable lane row, `v` popup/panel
+toggle, full-panel detail with `[ ← back ]` and `[ actions ]`, host prompts and
+selects, and `/fleet` commands. The mockup's alternate list/split views, tabs,
+boxed filters, creation forms, command palette, and quiet-gray `#6e6e6e` text are
+not adopted; the latter falls back to an AA-valid muted token. Popup remains a
+bordered surface, marks and task identifiers stay synthetic, and the terminal
+baselines are monochrome cell captures rather than OpenPencil renders, so color
+and contrast are covered by the state-level role and contrast tests. The 330px short-window regression had
 two causes. A 330px `--window-size` window produced only a 243px CSS viewport,
 leaving a zero-height board row with 2025px of content. Setting a true 330 CSS
 pixel viewport through CDP alone produced a 71-79px row that still overflowed
@@ -229,14 +324,45 @@ shipped board, row, and columns without a definite containing height. The
 opt-in CDP viewport and the fixture's declarative `@media (max-height: 330px)`
 height chain close both test-fixture gaps without changing shipped layout
 props, default visual fixtures, or wheel dispatch. The opt-in CDP viewport
-branch in `harness/chrome-host.ts` has 100% harness coverage, and the six
-real-browser regressions cover the short-window row and wheel behavior in all
-three layouts. The remaining coverage gap: the plugin
-suite cannot launch the real OpenCode Desktop host. It loads the actual packaged
-GUI modules in real Chromium through the isolated fixture host, and screenshots
-are browser-fixture renders, not Desktop application captures; direct Desktop
-host verification runs only inside the isolated VM described in
+branch in `harness/chrome-host.ts` has 100% harness coverage, and the four
+short-window regressions cover the row and wheel behavior in the side and
+popup layouts. The browser fixture suite loads the actual packaged GUI modules
+in real Chromium and screenshots remain browser-fixture renders; installed
+Desktop renderer verification runs only inside the selected VM through the
+installed-panel harness described in
 [Installed-panel operator verification](testing-tui-harness.md#installed-panel-operator-verification).
+
+### Red-first and selected-VM Desktop verification
+
+Mockup design changes are developed red-first. Before the view update, the
+selected VM command `bash scripts/oc-fleet-vm.sh run --guest-root
+/var/tmp/oc-fleet-ui --suite e2e` failed in
+`gui-presentation-regression.test.tsx`:
+
+- `applies the mockup type scale, spacing, card surface, and toolbar hierarchy
+  in the rendered panel` failed with expected `{ size: "14px", weight: "600" }`
+  and received `{ size: "18px", weight: "600" }`.
+- `applies the mockup detail title, metadata, and section hierarchy in the task
+  dialog` failed with expected size `17px` and received `16px`.
+- Local state/contract tests failed on the old 18/600 header, old risk color
+  fallbacks, missing design-token export, and old view spacing before the
+  implementation; the same suites passed after the mockup view and token
+  changes.
+
+The same selected VM command runs the installed-panel suite for the actual
+OpenCode Desktop 2.6.1 renderer:
+
+```sh
+bash scripts/oc-fleet-vm.sh run --guest-root /var/tmp/oc-fleet-ui --suite installed-panel
+```
+
+That harness installs the built plugin into a fresh profile, verifies the
+installed package, opens the board in the Desktop Tabs/Sidebar and
+popup/narrow-popup layouts, and records scroll, focus, detail-overlay, and
+layout observations with screenshots under `artifacts/installed-panel`. The
+browser fixture tests remain a supplement for computed typography, token, and
+spacing assertions; installed Desktop captures and focus observations are the
+real-renderer evidence for the current supported layouts.
 
 Message-only variants are covered by the real Desktop interaction suite rather
 than dedicated screenshot baselines. The long deadline text uses the same
@@ -254,14 +380,18 @@ Geometry thresholds are deterministic and platform tolerant:
   flex/overflow rules, so widths follow those rules rather than font metrics.
 - Card design-token assertions are exact with no tolerance; any changed color
   token, font size, border, radius, or padding fails with a field-level diff.
-- TUI assertions operate on terminal cells: complete lane and card boxes keep
-  their borders and padding, lane and card widths derive from the captured boxes
-  (complete lanes match the first lane's width and header geometry; cards match
-  the lane's inner width and stay inside it), and populated/blocked captures must
-  contain at least one complete lane and card so an empty analysis cannot pass.
-  Lanes clipped at the viewport edge are expected horizontal scrolling. The open
-  sort dialog is an intentional modal overlay, so its check verifies row bounds
-  without treating occlusion as a defect.
+- TUI assertions operate on terminal cells. Panel frames must keep a complete
+  header with view and close controls, footer hints and close control, whole
+  37-cell lanes on a 38-cell stride with lane header sort/count padding, flat
+  card rows with status glyphs, and exactly one selected-card `▌` gutter when
+  cards are expected. Card content may not enter lane padding or the gap between
+  lanes, and edge lanes clipped by horizontal scrolling must preserve the
+  whole-lane grid. Popup frames must keep their bordered box, complete side and
+  bottom borders, and all content inside the popup. The open sort dialog and
+  host dialogs are intentional overlays, so their checks verify row bounds
+  without treating occlusion as a defect. Host theme role and AA contrast
+  fallback checks are exact state-level assertions over normal and selected
+  surfaces, including dark and light palettes.
 
 ## Reviewed baselines and screenshots
 
@@ -283,8 +413,13 @@ Under `plugin/test/e2e/visual/baselines/`:
 
 Reviewers (human or agent) inspect the GUI PNGs for hierarchy, spacing,
 alignment, contrast, wrapping, clipping, overflow, overlap, and affordance
-clarity, and the TUI SVGs for the same except contrast, since frames carry no ANSI
-color. Every baseline-checked scenario writes fresh screenshots, geometry
+clarity, and the TUI SVGs for hierarchy, spacing, clipping, overflow, overlap,
+wrapping, and footer/selection geometry. TUI frames carry no ANSI color, so
+contrast and semantic role review uses the host-token state tests rather than the
+SVGs. Before and after TUI captures from the selected VM in every affected
+layout (150x45 panel, 80x50 narrow panel, 150x45 popup, and overlays) are
+attached as review evidence, and the monochrome limit is recorded with the
+review note. Every baseline-checked scenario writes fresh screenshots, geometry
 reports, and normalized frames to the gitignored
 `plugin/test/e2e/visual/artifacts/` before assertions run, so a failing capture
 can be inspected without touching tracked files. Mobile-placement attribute and
@@ -310,14 +445,18 @@ The gate is proven against seeded failure modes through the real rendered plugin
   trivial, and unclassified risk colors.
 - `plugin/test/e2e/visual/fixtures/broken-tui-panel.txt` and
   `broken-tui-popup.txt`: seeded broken frames; `analyzeTuiLayout` must report
-  `clipped-column`, `card-spill`, `border-overlap`, and `popup-overflow`.
+  `header-defect`, `clipped-column`, `card-spill`, `footer-defect`, and
+  `selection-defect` for the flat panel fixture, and `border-overlap` and
+  `popup-overflow` for the popup fixture. Seeded `frame-overflow` and
+  `horizontal-overflow` cases cover overflow, and the analyzer contract tests
+  cover every header, footer, selection, spill, and popup branch.
 
 ## Running the gate and updating baselines
 
 Run from the repository root through the VM runner:
 
 ```sh
-bash scripts/oc-fleet-vm.sh run --suite visual
+bash scripts/oc-fleet-vm.sh run --guest-root /var/tmp/oc-fleet-ui --suite visual
 ```
 
 The runner executes the gate in the guest with `OC_FLEET_UI_ISOLATION=vm` and the
@@ -329,12 +468,13 @@ guest; TUI scenarios need macOS or Linux via `supportsRealTerminalHost` and skip
 elsewhere while analyzer unit/contract tests still run.
 
 For an intentional layout, design, or visual change, update the baselines with an
-explicit review note:
+explicit review note that explains the design change, for example:
 
 ```sh
 bash scripts/oc-fleet-vm.sh run \
+  --guest-root /var/tmp/oc-fleet-ui \
   --update-baselines \
-  --review-note "Reviewed refreshed GUI/TUI screenshots and card badge tokens"
+  --review-note "Flat borderless TUI with gutter/glyph cards and AA host tokens; SVGs are monochrome so contrast is state-tested"
 ```
 
 The runner executes `plugin/test/e2e/run-visual-regression.mjs --update` with the

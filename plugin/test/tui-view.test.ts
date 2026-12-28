@@ -8,14 +8,21 @@ import type { BoardStatus, BoardTask, ReviewRecord, TaskEventRecord, Verificatio
 import { truncate } from "../src/tui-format.ts"
 import { projectGlossary } from "../src/glossary-view.ts"
 import {
+    CARD_CONTENT_WIDTH,
+    CARD_TEXT_WIDTH,
+    LANE_STRIDE,
+    LANE_WIDTH,
     attachmentLine,
     blockedRow,
-    CARD_CONTENT_WIDTH,
     capacityLine,
+    cardTitleIndent,
+    cardTitleLines,
+    cardTitleWidth,
     childLine,
     columnScrollLeft,
     cycleIndex,
     detailHeader,
+    detailHeaderLines,
     detailStatusLine,
     displayWidth,
     distributionLine,
@@ -48,6 +55,7 @@ import {
     touchesRow,
     verificationLine,
     wipLine,
+    wrapText,
     glossaryLines,
 } from "../src/tui-view.ts"
 
@@ -610,13 +618,52 @@ test("a visible lane column needs no scroll", () => {
 test("a lane column beyond the right edge scrolls into view", () => {
     const left = columnScrollLeft(1, 20, 0)
 
-    assert.equal(left, 34)
+    assert.equal(left, 37)
 })
 
 test("a lane column left of the viewport scrolls back", () => {
     const left = columnScrollLeft(1, 80, 100)
 
-    assert.equal(left, 34)
+    assert.equal(left, 37)
+})
+
+test("a whole lane fits the viewport without scrolling", () => {
+    assert.deepEqual([LANE_WIDTH, LANE_STRIDE, CARD_CONTENT_WIDTH, CARD_TEXT_WIDTH], [37, 38, 35, 33])
+    assert.equal(columnScrollLeft(1, 80, 0), undefined)
+    assert.equal(columnScrollLeft(0, 37, 0), undefined)
+})
+
+test("wrapText collapses whitespace, wraps words to the width, and ellipsizes extra lines", () => {
+    assert.deepEqual(wrapText("   ", 10), [""])
+    assert.deepEqual(wrapText("short title", 20), ["short title"])
+    assert.deepEqual(wrapText("one two three four", 9), ["one two", "three…"])
+    assert.deepEqual(wrapText("one two three four", 9, 3), ["one two", "three", "four"])
+    assert.deepEqual(wrapText("supercalifragilistic", 6, 2), ["superc", "alifr…"])
+    assert.deepEqual(wrapText("界界界", 4, 2), ["界界", "界"])
+    assert.deepEqual(wrapText("界", 1), ["界"])
+})
+
+test("card titles wrap within the flat lane width after the gutter, glyph, and id", () => {
+    assert.equal(cardTitleWidth("T-0001"), 23)
+    assert.equal(cardTitleWidth("LONG-ID-0001"), 17)
+    assert.equal(cardTitleIndent("T-0001"), 12)
+    const lines = cardTitleLines(task({ id: "T-0001", title: "Backlog gamma with a very long title that keeps going" }))
+    assert.equal(lines.length, 2)
+    assert.ok(lines.every((line) => displayWidth(line) <= cardTitleWidth("T-0001")))
+    assert.equal(lines[1].endsWith("…"), true)
+})
+
+test("detail headers wrap titles up to three lines for the mockup detail hierarchy", () => {
+    const lines = detailHeaderLines(
+        task({
+            id: "T-0001",
+            title: "A very long task title that should wrap across several narrow detail rows cleanly",
+        }),
+        20,
+    )
+    assert.equal(lines.length, 3)
+    assert.ok(lines.every((line) => displayWidth(line) <= 20))
+    assert.equal(lines[2].endsWith("…"), true)
 })
 
 test("the card meta line includes priority, size, risk, and owner", () => {
@@ -643,12 +690,14 @@ test("the card meta line omits invisible-only size and risk", () => {
     assert.equal(meta, "P5")
 })
 
-test("a card with a sync reference or pull request is taller", () => {
+test("a card with a sync reference, long title, or tags is taller", () => {
     const synced = taskCardHeight(task({ sync_reference: "#7" }))
     const pullRequest = taskCardHeight(task({ delivery: { pull_request_number: 9 } }))
     const plain = taskCardHeight(task())
+    const tagged = taskCardHeight(task({ tags: ["ui"] }))
+    const wrapped = taskCardHeight(task({ title: "A title long enough to wrap across two card title lines" }))
 
-    assert.deepEqual([synced, pullRequest, plain], [6, 6, 5])
+    assert.deepEqual([synced, pullRequest, plain, tagged, wrapped], [5, 5, 4, 5, 5])
 })
 
 test("an empty sync reference falls back to the pull request for the card reference and height", () => {
@@ -661,7 +710,7 @@ test("an empty sync reference falls back to the pull request for the card refere
 
     // Assert
     assert.equal(reference, "PR #9")
-    assert.equal(height, 6)
+    assert.equal(height, 5)
 })
 
 test("a whitespace-only sync reference is treated as no reference", () => {
@@ -673,7 +722,7 @@ test("a whitespace-only sync reference is treated as no reference", () => {
     const height = taskCardHeight(blank)
 
     // Assert
-    assert.deepEqual([reference, height], ["", 5])
+    assert.deepEqual([reference, height], ["", 4])
 })
 
 test("a whitespace-only sync reference falls back to the pull request", () => {
@@ -685,7 +734,7 @@ test("a whitespace-only sync reference falls back to the pull request", () => {
     const height = taskCardHeight(linked)
 
     // Assert
-    assert.deepEqual([reference, height], ["PR #12", 6])
+    assert.deepEqual([reference, height], ["PR #12", 5])
 })
 
 test("an unknown selection leaves the card scroll alone", () => {
@@ -709,7 +758,7 @@ test("a selected card already inside the viewport needs no vertical scroll", () 
 test("a selected card below the viewport scrolls just enough to show it", () => {
     const top = selectedCardScrollTop([task({ id: "T-1" }), task({ id: "T-2" })], "T-2", 8, 0)
 
-    assert.equal(top, 4)
+    assert.equal(top, 1)
 })
 
 test("a selected card with a reference scrolls using its taller card height", () => {
@@ -720,20 +769,20 @@ test("a selected card with a reference scrolls using its taller card height", ()
     const top = selectedCardScrollTop(items, "T-2", 8, 0)
 
     // Assert
-    assert.equal(top, 5)
+    assert.equal(top, 2)
 })
 
 test("a selected card above the viewport scrolls to its top edge", () => {
     const top = selectedCardScrollTop([task({ id: "T-1" }), task({ id: "T-2" })], "T-2", 8, 20)
 
-    assert.equal(top, 7)
+    assert.equal(top, 5)
 })
 
 test("a card taller than the viewport scrolls to its top edge", () => {
     const tall = task({ id: "T-1", sync_reference: "#7" })
     const top = selectedCardScrollTop([tall], "T-1", 5, 0)
 
-    assert.equal(top, 2)
+    assert.equal(top, 1)
 })
 
 test("the sort target resolves the all lane through the selected task", () => {
@@ -1026,7 +1075,7 @@ test("tag chips fit the row, summarize overflow as +N, and truncate an oversized
 test("a tagged card is one row taller", () => {
     const heights = [taskCardHeight(task({ tags: ["ui"] })), taskCardHeight(task({ tags: [] }))]
 
-    assert.deepEqual(heights, [6, 5])
+    assert.deepEqual(heights, [5, 4])
 })
 
 test("the tag filter label names the active board tags and is empty when off", () => {

@@ -561,6 +561,141 @@ public sealed class BoardViewBuilderTests
         Assert.Equal(expectedHead, fields["Head"]);
     }
 
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildMapsEightOrderedLanesWithZeroCountsForEmptyTerminalLanes()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot("doing", "DOING", []),
+                new BoardColumnSnapshot("ready", "READY", []),
+                new BoardColumnSnapshot("review", "REVIEW", []),
+                new BoardColumnSnapshot("blocked", "BLOCKED", []),
+                new BoardColumnSnapshot("backlog", "BACKLOG", []),
+                new BoardColumnSnapshot("done", "DONE", []),
+                new BoardColumnSnapshot("cancelled", "CANCELLED", []),
+                new BoardColumnSnapshot("archived", "ARCHIVED", []),
+            ]);
+
+        // Act
+        BoardView view = BoardViewBuilder.Build(snapshot);
+
+        // Assert
+        Assert.Equal(
+            ["doing", "ready", "review", "blocked", "backlog", "done", "cancelled", "archived"],
+            view.Columns.Select(column => column.AccentKey));
+        Assert.Equal(
+            ["DOING", "READY", "REVIEW", "BLOCKED", "BACKLOG", "DONE", "CANCELLED", "ARCHIVED"],
+            view.Columns.Select(column => column.Heading));
+        Assert.All(view.Columns, column => Assert.Equal(0, column.Count));
+        Assert.All(view.Columns, column => Assert.Empty(column.Cards));
+        Assert.Equal("Read-only board snapshot · 0 cards in 8 columns", view.Footer);
+        Assert.Equal("Sort Cancelled", view.Columns[6].SortDialogTitle);
+        Assert.Equal("Sort Archived", view.Columns[7].SortDialogTitle);
+        Assert.Equal(
+            ["default", "priority", "created", "updated", "started", "title", "size"],
+            view.Columns[6].SortOptions.Select(option => option.Key));
+        Assert.Equal(
+            ["default", "priority", "created", "updated", "completed", "started", "title", "size"],
+            view.Columns[7].SortOptions.Select(option => option.Key));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildFiltersTerminalLaneCardsAndUpdatesCounts()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot(
+                    "cancelled",
+                    "CANCELLED",
+                    [
+                        Card("sample-task-06", "Terminal cancelled task", priority: 10),
+                        Card("sample-task-07", "Other cancelled task", priority: 20),
+                    ]),
+                new BoardColumnSnapshot(
+                    "archived",
+                    "ARCHIVED",
+                    [
+                        Card("sample-task-08", "Terminal archived task", priority: 30),
+                        Card("sample-task-09", "Other archived task", priority: 40),
+                    ]),
+            ]);
+
+        // Act
+        BoardView view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), " terminal ", null, null);
+
+        // Assert
+        Assert.Equal(
+            "Read-only board snapshot · 2 cards match 'terminal' of 4 in 2 columns",
+            view.Footer);
+        Assert.Equal(1, view.Columns[0].Count);
+        Assert.Equal(["sample-task-06"], view.Columns[0].Cards.Select(card => card.Id));
+        Assert.Equal(1, view.Columns[1].Count);
+        Assert.Equal(["sample-task-08"], view.Columns[1].Cards.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildSortsCancelledAndArchivedTerminalCardsIndependently()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot(
+                    "cancelled",
+                    "CANCELLED",
+                    [
+                        Card("sample-task-06", "Second cancelled", priority: 30),
+                        Card("sample-task-07", "First cancelled", priority: 10),
+                    ]),
+                new BoardColumnSnapshot(
+                    "archived",
+                    "ARCHIVED",
+                    [
+                        Card("sample-task-08", "Zeta archived", priority: 20),
+                        Card("sample-task-09", "Alpha archived", priority: 40),
+                    ]),
+            ]);
+        BoardSortState sort = BoardSortModel.Apply(
+            BoardSortModel.Apply(
+                BoardSortModel.ToggleSync(BoardSortModel.Default()),
+                "cancelled",
+                "priority",
+                "asc"),
+            "archived",
+            "title");
+
+        // Act
+        BoardView view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
+
+        // Assert
+        Assert.Equal("Link sorts: off", view.SyncLabel);
+        Assert.Equal("Priority", view.Columns[0].SortLabel);
+        Assert.Equal("Asc ↑", view.Columns[0].SortDirectionHint);
+        Assert.Equal(
+            ["sample-task-07", "sample-task-06"],
+            view.Columns[0].Cards.Select(card => card.Id));
+        Assert.Equal("priority", Assert.Single(view.Columns[0].SortOptions, option => option.Selected).Key);
+        Assert.Equal("Title", view.Columns[1].SortLabel);
+        Assert.Equal("Asc ↑", view.Columns[1].SortDirectionHint);
+        Assert.Equal(
+            ["sample-task-09", "sample-task-08"],
+            view.Columns[1].Cards.Select(card => card.Id));
+        Assert.Equal("title", Assert.Single(view.Columns[1].SortOptions, option => option.Selected).Key);
+    }
+
     private static BoardCardSnapshot Card(
         string id,
         string title,

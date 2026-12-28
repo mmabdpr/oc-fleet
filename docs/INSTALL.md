@@ -19,8 +19,7 @@ Install or update a local release by running this from the repository root:
 The script is repeatable and performs the full local release/install:
 
 1. Publishes the C# engine to `artifacts/engine`.
-2. Installs plugin dependencies, builds the plugin compatibility assets, and
-   verifies the zero-build Psychoscript GUI package (`plugin/gui/plugin.toml`,
+2. Verifies the zero-build Psychoscript GUI package (`plugin/gui/plugin.toml`,
    `plugin/gui/*.js`, and `plugin/boundary-manifest.json`). The package export
    `./gui-experimental` must resolve to `./gui/plugin.toml`; every GUI module
    must be plain CommonJS source that compiles without a build step; and the
@@ -29,8 +28,8 @@ The script is repeatable and performs the full local release/install:
    `artifacts/releases/oc-fleet-<version>/` with a matching
    `artifacts/releases/oc-fleet-<version>.tar.gz` archive. The release contains
    the plugin sources, the zero-build Psychoscript GUI manifest and modules, the
-   boundary manifest, built assets with production dependencies, the published
-   engine, the agent prompts, and a `RELEASE.json` version marker. If an archive
+   boundary manifest, production dependencies, the published engine, the agent
+   prompts, and a `RELEASE.json` version marker. If an archive
    for the same version already exists, it is kept as
    `oc-fleet-<version>-<timestamp>.tar.gz` before the new archive is written.
    The staged `package.json` is stamped with the build, so the installed
@@ -47,16 +46,18 @@ The script is repeatable and performs the full local release/install:
    commit is loaded. The plugin also records a `plugin.started` log event at
    startup; its `plugin_version` attribute uses the log token form, where `+`
    becomes `_` (`0.8.23_3b8fd2b`).
-4. Replaces the installed plugin, engine, and agent prompt copies under the
-   standard local locations below, and stores the release archive in the local
-   oc-fleet data directory. Each new copy is prepared outside OpenCode's plugin
-   discovery directory. The previous copy is kept until the new one is renamed
-   into place and is restored if the swap fails; staging and backup directories
-   are removed on failure, so discovery never sees a staging or partial
-   duplicate plugin.
+4. Replaces the installed plugin, engine, agent prompt, and skill copies under
+   the standard local locations below, and stores the release archive in the
+   local oc-fleet data directory. Each new copy is prepared outside OpenCode's
+   plugin discovery directory. The previous copy is kept until the new one is
+   renamed into place and is restored if the swap fails; staging and backup
+   directories are removed on failure, so discovery never sees a staging or
+   partial duplicate plugin.
 5. Links the installed agent prompts into the OpenCode config `agents/`
-   directory, prunes links to prompts that are no longer installed, and removes
-   obsolete `fleetctl`/`fleetd` symlinks from earlier installations.
+   directory and the installed skills into the config `skills/` directory as
+   `skills/fleet-*/SKILL.md`, refuses non-symlink collisions at those managed
+   link paths, prunes links to prompts or skills that are no longer installed,
+   and removes obsolete `fleetctl`/`fleetd` symlinks from earlier installations.
 
 `install.sh` never edits `opencode.json(c)`, changes the default agent, or
 touches an existing board. It requires .NET SDK 11.0.101 and Node.js 25+/npm
@@ -200,16 +201,20 @@ checkout you built from:
 ```
 
 `--verify` is read-only. It checks the installed Psychoscript GUI package,
-compares the installed plugin metadata, boundary manifest, `src/`, `dist/`,
-and zero-build `gui/` files with the checkout, confirms the installed release
-archive exists, and compares the installed engine with `artifacts/engine` when
-that build output is present. When `artifacts/engine` is absent it prints a
-note that engine comparison was skipped. It exits non-zero with a reinstall
-hint when the installed plugin package, files, archive, or engine are stale or
-incomplete, so an older GUI or engine cannot silently keep running after a fix
-lands. It requires Node.js plus the standard `diff` and `cmp` utilities; it
-does not need the .NET SDK or npm, and it never stages, removes, or writes
-files.
+rejects unexpected top-level entries in the installed plugin folder (such as a
+leftover duplicate runtime directory), compares the installed plugin metadata,
+boundary manifest, `src/`, and zero-build `gui/` files with the checkout,
+confirms the installed release archive exists, compares the installed skills
+with `skills/`, confirms every managed `skills/fleet-*/SKILL.md` link points to
+the installed skill, and compares the installed engine with `artifacts/engine`
+when that build output is present. When
+`artifacts/engine` is absent it prints a note that engine comparison was
+skipped. It exits non-zero with a reinstall
+hint when the installed plugin package, files, archive, skills, skill links, or
+engine are stale or incomplete, so an older GUI or engine cannot silently keep
+running after a fix lands. It requires Node.js plus the standard `diff` and
+`cmp` utilities; it does not need the .NET SDK or npm, and it never stages,
+removes, or writes files.
 
 ### Peak-hour auto-pause
 
@@ -230,14 +235,16 @@ schedule and behaviour.
 | Engine | `$HOME/.local/share/oc-fleet/engine` |
 | Agent prompts | `$HOME/.local/share/oc-fleet/agents` |
 | Agent links | `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/agents/` (or under `$OPENCODE_CONFIG_DIR`) |
+| Skills | `$HOME/.local/share/oc-fleet/skills` |
+| Skill links | `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/fleet-*/SKILL.md` (or under `$OPENCODE_CONFIG_DIR`) |
 | Installed release archive | `$HOME/.local/share/oc-fleet/releases/oc-fleet-<version>.tar.gz` |
 | Build release archive | `artifacts/releases/oc-fleet-<version>.tar.gz` in the checkout |
 
 OpenCode discovers package directories under the global plugin directory. Keep
 the explicit entry in the global config as well so the installed package is
 selected consistently by the TUI and desktop app. The installed plugin directory
-contains `package.json`, `src/`, `dist/`, `gui/` (zero-build Psychoscript modules
-and `plugin.toml`), and `boundary-manifest.json`.
+contains `package.json`, `src/`, `gui/` (zero-build Psychoscript modules and
+`plugin.toml`), and `boundary-manifest.json`.
 
 The installer prepares temporary staging and backup directories under the
 OpenCode config directory (for the plugin) and the oc-fleet data directory (for
@@ -246,6 +253,25 @@ directory is removed after a successful swap or on failure, and stale staging
 directories from an interrupted earlier install are removed at startup.
 
 ## Installed agents and design routing
+
+For fleet skills, see [SKILLS.md](SKILLS.md). `install.sh` installs the fleet
+skills `fleet-testing`, `fleet-cqrs`, and `fleet-ui-design` under
+`$HOME/.local/share/oc-fleet/skills` and links them into OpenCode global
+discovery as `skills/fleet-*/SKILL.md`, where `$config_dir` is the OpenCode
+config directory from [Standard locations](#standard-locations). All seven
+fleet prompts add the `skill` permission for `fleet-*` resources: worker and reviewer retain
+`skill *` access with `*browser*` and `computer-use*` denies, while architect,
+verifier, and scout allow only `fleet-*` skills. OpenCode registers skill
+sources from lowest to highest precedence: built-in skills, `.claude/skills`,
+`.agents/skills`, global config skills (`$config_dir/skills`), project
+`.opencode/skills`, and explicit `skills` entries in `opencode.json(c)`; a later
+source wins. Run `./install.sh`, then `./install.sh --verify`, then reload
+OpenCode with `/reload` or restart the OpenCode service. Rollback reinstalls a
+previous release or runs `./uninstall.sh`, which removes managed `fleet*.md`
+agent links and `skills/fleet-*/SKILL.md` skill links while preserving user
+agents, user skills, custom links, configuration, and installed data. See
+[SKILLS.md](SKILLS.md) for the full catalog, triggers, permissions, precedence,
+and rollback notes.
 
 `install.sh` installs every prompt in `agents/*.md` and links it into the
 OpenCode config `agents/` directory. It refuses to install when a required
@@ -621,10 +647,8 @@ Then activate the installed release:
 6. In the server log (`$HOME/.local/share/opencode/log/opencode.log`), the
    oc-fleet entrypoint should resolve inside the installed plugin directory, not
    inside the repository checkout, and the Psychoscript GUI should load from the
-   installed `gui/plugin.toml`. If the log reports that the legacy Electron
-   `.cjs` GUI bundle is no longer supported and asks you to migrate to
-   Psychoscript `plugin.toml`, the background service is still using an old
-   package resolution; restart the service or app as described above.
+   installed `gui/plugin.toml`. If the log shows an old package resolution,
+   restart the service or app as described above.
 
 The script itself only creates/updates files and prints the config shape; the
 manual `/reload` or app/service restart activates the installed release.
@@ -747,21 +771,20 @@ The plugin registers these entry points in Desktop 2.6.1:
   **Fleet: Resume auto ticks**, and **Fleet: Show context** session commands.
 - **Fleet board**, the x-large dialog used for the popup path.
 
-Settings > Interface layout in Desktop 2.6.1 offers **Inbox**, **Side tabs**, and
-**Top tabs**. The plugin works in all of them without changing the Interface
-layout or editing `drafts.sqlite`.
+The current supported Desktop 2.6.1 layouts are the Tabs/Sidebar layout and
+the popup/narrow-popup layout. The plugin works in both without changing the
+Interface layout, editing `drafts.sqlite`, or reopening the session.
 
 - When the routed session has an open tab in the tab strip (`Tabs.List()`
   contains a tab with that `sessionId`) and the window is not narrow
   (`Layout.Narrow()` is false), the board opens in the session side region via
   `Layout.OpenPanel("fleet", ...)`.
-- In a narrow window, or when a routed session has no open tab—for example a
-  session routed in **Inbox** layout without a session tab—the plugin detects
-  the unavailable side surface and opens the **Fleet board** popup via
+- In a narrow window or the popup/narrow-popup layout where the side surface
+  is unavailable, the plugin opens the **Fleet board** popup via
   `Dialog.Open("board", ...)` instead. In that state,
   **Fleet: Switch board view** keeps the popup open, and the board's view switch
   is disabled and labeled **Popup only**.
-- The popup fallback is independent of the host side-panel toggle and does not
+- The popup path is independent of the host side-panel toggle and does not
   require changing the layout, editing `drafts.sqlite`, or reopening the session.
   The host limitation where a side region is keyed by a session tab is described
   upstream in
@@ -780,5 +803,13 @@ layout or editing `drafts.sqlite`.
   its `plugin/` contents at the installed plugin location. Superseded archives
   for a repeated version are kept as
   `oc-fleet-<version>-<timestamp>.tar.gz` beside it.
-- Remove the installed plugin directory and the `fleet*.md` links from the
-  OpenCode config `agents/` directory to uninstall locally.
+- To uninstall locally without the script, remove the installed plugin
+  directory, the managed `fleet*.md` agent links from the OpenCode config
+  `agents/` directory, and the managed `skills/fleet-*/SKILL.md` skill links
+  from the OpenCode config `skills/` directory.
+- Run `./uninstall.sh` to remove managed `fleet*.md` agent links and
+  `skills/fleet-*/SKILL.md` skill links, including links to installed copies,
+  while preserving user agents, user skills, custom links, configuration, and
+  installed plugin, engine, agent, and skill copies. Remove the oc-fleet plugin
+  entry from `opencode.json(c)` separately, then reload OpenCode with `/reload`
+  or restart the service.

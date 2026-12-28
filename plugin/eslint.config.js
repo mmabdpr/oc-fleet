@@ -123,13 +123,13 @@ export const pureCoreBoundaryRules = {
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "node_modules/**", "coverage/**"],
+    ignores: ["node_modules/**", "coverage/**"],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   prettier,
   {
-    files: ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}", "vitest.config.ts", "vite.config.ts"],
+    files: ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}", "vitest.config.ts"],
     languageOptions: {
       globals: {
         ...globals.node,
@@ -178,8 +178,7 @@ export default tseslint.config(
     // DIP boundary guard: these so-called pure core modules make decisions and
     // shape view models. They must not import Node, host, UI, or framework
     // packages and must not touch effectful globals. I/O belongs in the
-    // adapters listed in boundary-manifest.json (engine.ts, gui-attachments.ts,
-    // gui-ipc.ts, gui-shell.ts, gui.tsx, ports.ts, rpc.ts,
+    // adapters listed in boundary-manifest.json (engine.ts, ports.ts, rpc.ts,
     // server.ts, tui.tsx, and version.ts); core code receives a port instead.
     //
     // The classification lives in boundary-manifest.json so the ESLint config

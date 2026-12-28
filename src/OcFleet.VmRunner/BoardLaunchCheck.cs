@@ -143,6 +143,8 @@ internal sealed class BoardLaunchCheck(
     {
         var root = Path.Combine(tempRoot, "refresh-root");
         SeedBoard(fixture, root);
+        var board = ReadyExpectation.BoardNameForRoot(root);
+        var initialExpectation = ReadyExpectation.DefaultPayloadForRoot(root);
         var readyFile = Path.Combine(tempRoot, "refresh-ready.json");
         using IProcessHandle handle = launcher.Start(
             app,
@@ -157,7 +159,7 @@ internal sealed class BoardLaunchCheck(
                 "150",
             ],
             repoRoot);
-        ReadyState initial = launcher.WaitForReady(handle, readyFile, ReadyExpectation.DefaultPayload);
+        ReadyState initial = launcher.WaitForReady(handle, readyFile, initialExpectation);
         var initialBytes = File.ReadAllBytes(readyFile);
         launcher.Sleep(800);
         if (!initialBytes.AsSpan().SequenceEqual(File.ReadAllBytes(readyFile)))
@@ -167,9 +169,9 @@ internal sealed class BoardLaunchCheck(
 
         var database = Path.Combine(root, ".fleet", "board.sqlite3");
         RemoveDemoTask(database);
-        _ = launcher.WaitForReady(handle, readyFile, ReadyExpectation.Refreshed(9), initial.ReadyAt);
+        _ = launcher.WaitForReady(handle, readyFile, ReadyExpectation.Refreshed(board, 9), initial.ReadyAt);
         File.Delete(database);
-        _ = launcher.WaitForReady(handle, readyFile, ReadyExpectation.MissingBoard(9), initial.ReadyAt);
+        _ = launcher.WaitForReady(handle, readyFile, ReadyExpectation.MissingBoard(board, 9), initial.ReadyAt);
         if (File.Exists(database))
         {
             throw new BoardException("the read-only board app recreated the missing database");

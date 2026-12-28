@@ -41,7 +41,6 @@ Architecture impact: <!-- Does this change cross a layer, add a dependency, or t
 - [ ] `dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore`
 - [ ] `dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build --collect:"XPlat Code Coverage" --settings tests/OcFleet.Tests/coverlet.runsettings --results-directory artifacts/coverage && dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --no-build --collect:"XPlat Code Coverage" --settings tests/OcFleet.VmRunner.Tests/coverlet.runsettings --results-directory artifacts/coverage && dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build --collect:"XPlat Code Coverage" --settings apps/board-prototype/coverlet.runsettings --results-directory artifacts/coverage && bash scripts/oc-fleet-vm.sh coverage artifacts/coverage`
 - [ ] `cd plugin && npm run lint && npm run format:check && npm run typecheck && npm test`
-- [ ] `cd plugin && npm run build:gui` leaves tracked files unchanged
 
 ## Risk
 
@@ -55,3 +54,5 @@ Risk-based declarations. Fill in only the ones that apply; omit both for docs-on
 CQRS: <!-- Applies when handlers, read/write ports, or persistence change. Name the read path and the write path and how they stay separate (queries never mutate; commands write only through their write port). See https://github.com/mmabdpr/oc-fleet/blob/dev/docs/CQRS.md -->
 
 Boundary: <!-- Applies when an external boundary or layer dependency changes. Name the owner, the dependency direction, and how it is verified (owned port, adapter, contract or guardrail test). See https://github.com/mmabdpr/oc-fleet/blob/dev/docs/BOUNDARY-PLAYBOOK.md -->
+
+Active-entry: <!-- Applies when the change touches runtime, user-facing, or externally loaded behavior. Quote the task body declaration with the shipped Entry and exact Proof command, or "not applicable — <reason>" for docs-only or non-runtime changes. See https://github.com/mmabdpr/oc-fleet/blob/dev/docs/ACTIVE-ENTRY-PLAYBOOK.md -->

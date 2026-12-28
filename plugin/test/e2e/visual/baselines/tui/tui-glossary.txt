@@ -4,40 +4,41 @@
 
  [ tick ]  [ pause ]  [ restart loop ]
 
+ WIP ░░░░░░░░░░ 0/3   load ░░░░░░░░░░ 0/4 (auto)
  distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Backlog   ██████░░░░░░ 3
    Ready     ██████░░░░░░ 3
+   In progress ░░░░░░░░░░░░ 0
    Review    ░░░░░░░░░░░░ 0
-   Blocked   ░░░░░░░░░░░░ 0
-   Cancelled ░░░░░░░░░░░░ 0
- quota healthy
- capacity unknown                               Project glossary                                   esc
- needs tick: no
-                                                agent
- [ refresh ] [ actions ] [ filter ] [ tags ]      Prompt file that implements a role.
-                                                  avoid: assistant
- ┌───────────────────────────────────┐ ┌─────                                                            ────────┐ ┌─────────────────────────────────
- │ Backlog     Desc ↓ Last changed 3 │ │ Read   board                                                    anged 0 │ │ Review      Desc ↓ Last changed
- │┌─────────────────────────────────┐│ │┌────     Local task store shared by the workspace.                      │ │ —
- ││ T-0102  Backlog beta            ││ ││ T-0     avoid: task board                                              │ │
- ││ P30 · S · standard              ││ ││ P30                                                                    │ │
- ││ backlog                         ││ ││ rea   change request                                                   │ │
- │└─────────────────────────────────┘│ │└────     Provider-neutral request to merge changes.                     │ │
- │┌─────────────────────────────────┐│ │┌────     avoid: merge request                                           │ │
- ││ T-0103  Backlog gamma with …    ││ ││ T-0                                                                    │ │
- ││ P20 · S · standard · @coord…    ││ ││ P20   workspace                                                        │ │
- ││ #42-with-a-very-long-sync-r…    ││ ││ rea     The shared project folder and its configuration used           │ │
- ││ owner coordinator-with-a-lo…    ││ │└────   by every session                                                 │ │
- │└─────────────────────────────────┘│ │┌────     in this repository.                                            │ │
- │┌─────────────────────────────────┐│ ││ T-0     avoid: project folder, shared root directory                   │ │
- ││ T-0101  Backlog alpha           ││ ││ P10                                                                    │ │
- ││ P10 · S · standard              ││ ││ rea                                                                    │ │
- ││ backlog                         ││ │└────                                                 ok enter           │ │
- │└─────────────────────────────────┘│ │                                                                         │ │
- └───────────────────────────────────┘ └───────────────────────────────────┘ └───────────────────────────────────┘ └─────────────────────────────────
+   Blocked   ░░░░░░░░░░░░ 0                     Project glossary                                   esc
+   Done      ░░░░░░░░░░░░ 0
+   Cancelled ░░░░░░░░░░░░ 0                     agent
+ throughput 0/7d · cycle — · block 0% · assum     Prompt file that implements a role.
+ quota healthy                                    avoid: assistant
+ sync not configured
+ capacity unknown                               board
+ needs tick: no                                   Local task store shared by the workspace.
+ loop idle · ticks 0 · next — · failures 0 ·      avoid: task board
 
-
-
-
- ████████████████████████████████████████████████████████████████████████
+ [ refresh ] [ actions ] [ filter ] [ tags ]    change request
+                                                  Provider-neutral request to merge changes.
+  Backlog       Desc ↓ Last changed 3   Ready     avoid: merge request                                   hanged 0   Review        Desc ↓ Last change█
+  ▌ ◌ T-0102  Backlog beta                ○ T                                                                       —                               █
+    P30 · S · standard                    P30   workspace                                                                                           █
+    backlog                               rea     The shared project folder and its configuration used                                              █
+                                                by every session                                                                                    █
+    ◌ T-0103  Backlog gamma with an       ○ T     in this repository.                                                                               █
+              intentionally long…         P20     avoid: project folder, shared root directory                                                      █
+    P20 · S · standard · @coordinato…     rea                                                                                                       █
+    #42-with-a-very-long-sync-refere…                                                                                                               █
+    owner coordinator-with-a-long-na…     ○ T                                                 ok enter                                              █
+                                          P10                                                                                                       █
+    ◌ T-0101  Backlog alpha               ready                                                                                                     █
+    P10 · S · standard                                                                                                                              █
+    backlog
+ ███████████████████████████████████████████████████████████████████████
 
  ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync
+
+
+ g/f tags · /fleet restart-loop  t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c orchestrator · click/wheel work  [ close ]

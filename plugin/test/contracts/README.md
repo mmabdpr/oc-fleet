@@ -90,8 +90,8 @@ write the case or record the risk. Do not let doubles drift.
 
 The plugin CI job runs headless suites on the generic hosted runner: `npm ci`,
 `npm run lint:boundaries`, `npm run lint`, `npm run format:check`,
-`npm run typecheck`, `npm test`, `npm run test:jsx:headless`,
-`npm run test:coverage:headless`, and `npm run build:gui`. It never sets a UI
+`npm run typecheck`, `npm test`, `npm run test:jsx:headless`, and
+`npm run test:coverage:headless`. It never sets a UI
 isolation marker or starts a guest channel, because it never launches real UI
 suites. The real UI suites and full coverage gate run only through the
 selected assigned-VM gate (`bash scripts/oc-fleet-vm.sh run --suite coverage`).
@@ -101,8 +101,8 @@ These contract modules are
 files that import the `define*Contracts()` functions. `npm run lint`, `npm run
 format:check`, and `npm run typecheck` check the modules themselves, and the
 typecheck step also enforces the compile-time OpenCode SDK conformance in
-`session-client.ts`. `npm run test:jsx:headless` and `npm run build:gui` do not
-execute these files. `npm run test:coverage:headless` measures production code
+`session-client.ts`. `npm run test:jsx:headless` does not execute these files.
+`npm run test:coverage:headless` measures production code
 only, including the `gui/**/*.js` CommonJS modules executed through the test
 loader, so these suites raise behavior coverage without changing the 100%
 production metric floor. Because the full `npm run test:coverage` launches the
@@ -142,8 +142,8 @@ real UI suites and is guarded against host execution, run it locally through
 - `test/psychoscript-host.test.ts` is a host adapter contract suite, not a
   true external-boundary integration test: the Desktop host cannot be launched
   from plugin tests. It pins only the documented boundary (registration,
-  generic-workspace and Inbox layout routing, RPC request shape, host adapter
-  ports, and failure doubles). Controller and view behavior live in
+  generic-workspace and popup/narrow-popup layout routing, RPC request shape,
+  host adapter ports, and failure doubles). Controller and view behavior live in
   collaboration tests through owned ports and the `@opencode/ui` contract
   suite, so no integrated test drives the full stack to assert our own
   components' basic correctness.

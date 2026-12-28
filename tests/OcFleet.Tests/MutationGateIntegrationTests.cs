@@ -14,6 +14,13 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class MutationGateIntegrationTests
 {
+    private const string ActiveEntryProof = "echo plugin/gui/init.js";
+
+    private const string ActiveEntryBody =
+        "Active-entry:\n"
+        + "Entry: plugin/gui/init.js\n"
+        + "Proof: " + ActiveEntryProof + "\n";
+
     private const string AttemptBudgetSource =
         "namespace Fixture;\n"
         + "public static class AttemptBudget\n"
@@ -103,7 +110,7 @@ public sealed class MutationGateIntegrationTests
 
         // Act
         FleetException error = Assert.Throws<FleetException>(
-            () => board.Submit(task.Id, "summary", head, "evidence", ["Submitted.BogusTests"]));
+            () => board.Submit(task.Id, "summary", head, ActiveEntryProof, ["Submitted.BogusTests"]));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -124,6 +131,7 @@ public sealed class MutationGateIntegrationTests
             .Respond(new ProcessResult(0, string.Empty, string.Empty))
             .Respond(new ProcessResult(0, string.Empty, string.Empty))
             .Respond(new ProcessResult(0, string.Empty, string.Empty))
+            .Respond(new ProcessResult(0, string.Empty, string.Empty))
             .Respond(new ProcessResult(1, string.Empty, string.Empty));
         IEngineBoard board = OpenGateBoard(repo, runner);
         FleetTask task = AddClaimedTask(board);
@@ -133,7 +141,7 @@ public sealed class MutationGateIntegrationTests
             ("tests/OcFleet.Tests/AttemptBudgetTests.cs", BehaviorTest));
 
         // Act
-        FleetTask submitted = board.Submit(task.Id, "summary", head, "evidence", ["Bogus.SubmittedTests"]);
+        FleetTask submitted = board.Submit(task.Id, "summary", head, ActiveEntryProof, ["Bogus.SubmittedTests"]);
 
         // Assert
         Assert.Equal(TaskStatus.Review, submitted.Status);
@@ -333,6 +341,8 @@ public sealed class MutationGateIntegrationTests
         config.MutationGate = "fail";
         config.TddEnabled = false;
         config.Wip.Doing = 4;
+        config.ActiveEntry.Proofs["fixture-proof"] = ActiveEntryProof;
+        config.ActiveEntry.ApprovedProofs.Add("fixture-proof");
         board.BindConfig(config);
         return board;
     }
@@ -342,6 +352,7 @@ public sealed class MutationGateIntegrationTests
         FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "Mutation gate task",
+            Body = ActiveEntryBody,
             Acceptance = "done",
             Size = TaskSize.S,
             Touches = ["src/AttemptBudget.cs"],
@@ -385,7 +396,9 @@ public sealed class MutationGateIntegrationTests
             GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
             GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
             File.WriteAllText(Path.Combine(Root, "README.md"), "base\n");
-            GitRunner.Ensure(Root, "add", "README.md");
+            Directory.CreateDirectory(Path.Combine(Root, "plugin", "gui"));
+            File.WriteAllText(Path.Combine(Root, "plugin", "gui", "init.js"), "export const entry = true;\n");
+            GitRunner.Ensure(Root, "add", "README.md", "plugin/gui/init.js");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
         }
 

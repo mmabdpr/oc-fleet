@@ -678,13 +678,14 @@ internal sealed partial class BoardPackage(
             var root = Path.Combine(tempRoot, "root");
             Directory.CreateDirectory(root);
             commands.Run(["dotnet", fixtureDll, "--root", root], repoRoot, label: "seed smoke root");
+            ReadyExpectation expectation = ReadyExpectation.DefaultPayloadForRoot(root);
             var readyFile = Path.Combine(tempRoot, "ready.json");
             var screenshot = Path.Combine(tempRoot, "board.png");
             using IProcessHandle handle = launcher.Start(
                 app,
                 ["--root", root, "--ready-file", readyFile, "--screenshot", screenshot, "--exit-after-ms", "900"],
                 Path.GetDirectoryName(app)!);
-            _ = launcher.WaitForReady(handle, readyFile, ReadyExpectation.DefaultPayload);
+            _ = launcher.WaitForReady(handle, readyFile, expectation);
             BoardAppLauncher.WaitForExit(handle, 20_000, "packaged smoke launch");
             PngValidator.ValidateHeader(File.ReadAllBytes(screenshot), "packaged smoke");
             output.WriteLine($"Packaged smoke launch verified for {artifact.File}");

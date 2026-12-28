@@ -285,7 +285,6 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     it.each([
         { layout: "sidebar", mode: "side" },
         { layout: "popup", mode: "popup" },
-        { layout: "inbox", mode: "inbox" },
     ])(
         "shows the description, header actions, and every section of a rich task in the $layout layout",
         async ({ layout, mode }) => {
@@ -333,7 +332,6 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     it.each([
         { layout: "sidebar", mode: "side" },
         { layout: "popup", mode: "popup" },
-        { layout: "inbox", mode: "inbox" },
     ])(
         "scrolls a rich task detail to its last attachment in the $layout layout",
         async ({ layout, mode }) => {
@@ -706,57 +704,6 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     )
 
     it(
-        "restarts the loop from the Inbox popup toolbar and reports the fresh session",
-        async () => {
-            // Arrange
-            const artifacts = createArtifacts("desktop-workflow", "restart-loop-inbox")
-            const boardPort = createWorkflowBoardPort()
-            const server = await startPluginHostServer({ boardPort })
-            let failed = true
-            try {
-                await host.navigate(`${server.url}/?mode=inbox`)
-                await host.waitForKey("host-command-open")
-                await host.clickKey("host-command-open")
-                await host.waitForKey("host-dialog-board")
-                await host.waitForKey("fleet-card-T-0101")
-                await host.waitForKey("fleet-restart-loop")
-                server.clearRpcCalls()
-
-                // Act
-                await host.clickKey("fleet-restart-loop")
-
-                // Assert
-                await host.waitForKey("host-toast")
-                expect(
-                    await waitUntil(
-                        () => host.text("host-toast"),
-                        (value) => value === "Loop restarted. New session ses_loop_restart.",
-                    ),
-                ).toBe("Loop restarted. New session ses_loop_restart.")
-                expect(await host.attribute("host-toast", "data-variant")).toBe("success")
-                expect(
-                    server.rpcCalls().some((call) => call.method === "restart_loop" && call.directory === "/workspace"),
-                ).toBe(true)
-                expect(
-                    await waitUntil(
-                        () => host.text("fleet-tick-line"),
-                        (value) => value.includes("loop running"),
-                    ),
-                ).toContain("loop running")
-                await captureStage(host, artifacts, "restart-loop-inbox", "Loop restarted from the Inbox popup toolbar")
-                failed = false
-            } finally {
-                try {
-                    await server.close()
-                } finally {
-                    await finishDesktopScenario(host, artifacts, failed)
-                }
-            }
-        },
-        TEST_TIMEOUT_MS,
-    )
-
-    it(
         "claims a task through the task-actions select dialog and owner prompt",
         async () => {
             // Arrange
@@ -866,15 +813,15 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     )
 
     it(
-        "opens the Fleet board as a forced popup from the Inbox layout without a shell tab",
+        "opens the Fleet board as a forced popup in the narrow popup layout",
         async () => {
             // Arrange
-            const artifacts = createArtifacts("desktop-workflow", "inbox-popup")
+            const artifacts = createArtifacts("desktop-workflow", "narrow-popup")
             const boardPort = createWorkflowBoardPort()
             const server = await startPluginHostServer({ boardPort })
             let failed = true
             try {
-                await host.navigate(`${server.url}/?mode=inbox`)
+                await host.navigate(`${server.url}/?mode=popup&width=360`)
                 await host.waitForKey("host-command-open")
                 const before = boardPort.snapshot()
 
@@ -907,8 +854,8 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await captureStage(
                     host,
                     artifacts,
-                    "inbox-popup",
-                    "Fleet board opened as a forced popup in the Inbox layout",
+                    "narrow-popup",
+                    "Fleet board opened as a forced popup in the narrow popup layout",
                 )
                 failed = false
             } finally {
@@ -1043,31 +990,6 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                     await host.clickKey("fleet-card-T-0101")
                     await host.waitForKey("host-dialog-task")
                     await captureStage(host, artifacts, "after-click", "task detail dialog in popup layout")
-
-                    // Act
-                    await host.evaluate("globalThis.__fleetHost.dismissDialog()")
-
-                    // Assert
-                    const keys = await dialogKeys()
-                    await captureStage(host, artifacts, "after-esc", "board popup restored after Esc")
-                    expect(keys).toEqual({ board: true, task: false, panel: false })
-                })
-            },
-            TEST_TIMEOUT_MS,
-        )
-
-        it(
-            "restores the board popup on Esc in the Inbox layout",
-            async () => {
-                await dismissScenario("dismiss-inbox", async (server, artifacts) => {
-                    // Arrange
-                    await host.navigate(`${server.url}/?mode=inbox`)
-                    await host.waitForKey("host-command-open")
-                    await host.clickKey("host-command-open")
-                    await host.waitForKey("fleet-card-T-0101")
-                    await host.clickKey("fleet-card-T-0101")
-                    await host.waitForKey("host-dialog-task")
-                    await captureStage(host, artifacts, "after-click", "task detail dialog in Inbox layout")
 
                     // Act
                     await host.evaluate("globalThis.__fleetHost.dismissDialog()")

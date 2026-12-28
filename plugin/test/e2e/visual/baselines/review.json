@@ -1,71 +1,59 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Settings narrow-popup and TUI help baselines reviewed",
+  "note": "Flat borderless TUI with gutter glyph cards and AA host tokens; SVGs are monochrome so contrast is state tested",
   "entries": [
     {
       "path": "gui/design-tokens.json",
       "sha256": "a86ccc67a0a8b8f72dd1bd21a9d6896863ca6e149cdc8dbf3726c79e56421db0"
     },
     {
-      "path": "gui/gui-glossary-inbox.json",
-      "sha256": "3e5515f96e31c431dcc487e6e21ad956f45681fdd9d628a1bc2281890897fbd7"
+      "path": "gui/gui-glossary-narrow-popup.json",
+      "sha256": "3fc61bd0edeb31c5c0b426d2b8ce778ba509b344a72cb812ce1aab36224bba67"
     },
     {
       "path": "gui/gui-glossary-popup.json",
-      "sha256": "daaa6e6a039fce80f2f41ea8610b4d75b4926f81d4d786841e178479a25d3533"
+      "sha256": "055f79e73f6c4c344869d1c15440d78d158bd75fb74631f2b4b029775aa4f105"
     },
     {
       "path": "gui/gui-glossary-side.json",
-      "sha256": "4625853ba1cf487775001fc3674ed4f1939b7de071e86c27a070f617eb897fc2"
-    },
-    {
-      "path": "gui/gui-inbox-popup.json",
-      "sha256": "1b86215cd5c56ad7f1d23eed148de328e59cdc2dd8008b035d889bcade4a7fdc"
-    },
-    {
-      "path": "gui/gui-inbox-task-detail.json",
-      "sha256": "d3877062493393965a534956da20e3a3970e30b2c4493c9e4f3e05c4bfc1d81a"
+      "sha256": "e293e6eae27417a4e490a394c3cb4748456663ddfc7a632f3352487be0626d43"
     },
     {
       "path": "gui/gui-mobile.json",
-      "sha256": "4f89787037628379e2ced6e46fc1577250fb7e1cea818e3a42b48b3600923ac6"
+      "sha256": "8fc92c6f29e4f57e6c3202591d6d52502d1bcb25ea25698c73f1252b7706efca"
+    },
+    {
+      "path": "gui/gui-narrow-popup-task-detail.json",
+      "sha256": "b766354f7ee0c7a1b4410e9b3c614d04fcb15575ba98cd52a8aef6e5bcfb2067"
+    },
+    {
+      "path": "gui/gui-narrow-popup.json",
+      "sha256": "d4feb573745bbb055d946fed0cdfbc75f8e694dd062ea7cd7872b590c8e8c6c8"
     },
     {
       "path": "gui/gui-narrow-side.json",
-      "sha256": "c75c761a1790477033716a49f7d884873a4c653db25e5c1756e3f56e82d56c29"
+      "sha256": "2abbf0f23ff70e87cc3ab912b3c256ff937f0e5d03c48a3ffeb54c3891e45eba"
     },
     {
       "path": "gui/gui-popup.json",
-      "sha256": "77a658d5db04166a9e55f0eaa1e631e74a4c61ef0439a3ba6150db45cc4235e1"
-    },
-    {
-      "path": "gui/gui-settings-popup-narrow.json",
-      "sha256": "e13e4e6a5f8b6f2aca2b1ccb6f01a58879ceacb32b5c1defb79bd4b6d4795d34"
-    },
-    {
-      "path": "gui/gui-settings-popup.json",
-      "sha256": "5dc7e291d1e845aaa59372da005925cd18d622f6bd5bcd00ce6a18e7280c4bc2"
-    },
-    {
-      "path": "gui/gui-settings-side.json",
-      "sha256": "d7e748c5d827df75f6d8ee53c4dae2a2df336ef391001cfe53632864a30b330e"
+      "sha256": "f9ce847954bc570e5e35834e633704ee99958b1d7457cad00b0c6ebc536b0114"
     },
     {
       "path": "gui/gui-side-blocked.json",
-      "sha256": "f2a2b0680e06241d55eeb19ebb7321de0a9423f8cc389e2a7cf16888ab5c912c"
+      "sha256": "39dd4b775b646ecc964bc265b519f68cbac101d0b79452576ad4a37bb27ae7fb"
     },
     {
       "path": "gui/gui-side-empty.json",
-      "sha256": "c5eda9b83a6bef1c73137aa172a255bc4966933594ee00f934c0b053966874cf"
+      "sha256": "25ba80bf761aa2e08943bab6511c73f11707a7d07db4e2dd5ab4c5823a8a0c8c"
     },
     {
       "path": "gui/gui-side-error.json",
-      "sha256": "ca50c56aeaa6599f7b03afb59dc4964188e3f936b4b9dfcfcc3596c38bb36d94"
+      "sha256": "27b6e6b3197d69a26b687c6c862559c00ca2f634f9ee8073aeeeef256d38a885"
     },
     {
       "path": "gui/gui-side-loading.json",
-      "sha256": "4622b387ec7610535665f7abb273fc775dc60e36252bb50a786d7f646974cbf1"
+      "sha256": "67570d45283af4f48b031b706d9fb05b0583c9f4985cd3d78d79a6e2db0c93d9"
     },
     {
       "path": "gui/gui-side-missing.json",
@@ -73,251 +61,207 @@
     },
     {
       "path": "gui/gui-side-populated.json",
-      "sha256": "1a05f4a96ba785fa4697a62165d312c94846a8f931d5ad16eff6d3d803a4f6db"
+      "sha256": "a18096ee537da366d95f04c8a9424921d882840d10390a2a02bef02705147064"
     },
     {
       "path": "gui/gui-side-task-detail.json",
-      "sha256": "010aeb80495f02e088a40d13643d80f9202e270212859475be7f8788101336dd"
+      "sha256": "041618cbd15d95ed2343f5d2ee55e1cf126ffe1a698b55f6dedb99ee557c18ec"
     },
     {
       "path": "gui/gui-sort-dialog.json",
-      "sha256": "e40448c88625e009c93ad222555968f171f98ac1b46f8a82d97736c7dbc166d2"
+      "sha256": "6b18596431b1cd55de72af729767d2b1a01903d4ee46a2481bc5368f308febbe"
     },
     {
       "path": "gui/gui-tokens.json",
-      "sha256": "8a45567a49d3d36d95cf82efc1662fb6092f58a2cac09295fb6797f5bd56e3ff"
+      "sha256": "b02d33b5da764886f0f0ef5f3b6c172d23954ccf21f0c7242c6f2e05c09d842a"
     },
     {
-      "path": "screenshots/gui/gui-glossary-inbox.png",
-      "sha256": "53b796cc33a5f976e1f14661d1aa668a67411a771dbf26a9f1d34e626ad69d1f"
+      "path": "screenshots/gui/gui-glossary-narrow-popup.png",
+      "sha256": "fbcc5590835a4bf20784b7284458cf2bc56298907c7bd7c6963584b0d24c9ec2"
     },
     {
       "path": "screenshots/gui/gui-glossary-popup.png",
-      "sha256": "b66436fe57edfcd932dd579081916de4b1db21a415a714da2f790c0bcdc332d2"
+      "sha256": "37aac317ae69a9de1bcc4c33ec76161ffdf70b98b5304713fbf568dd1eb774c1"
     },
     {
       "path": "screenshots/gui/gui-glossary-side.png",
-      "sha256": "237ecf4c2c382dc251305f7370af593dd4f53dc4d6b0dc221915b6b8b15be997"
-    },
-    {
-      "path": "screenshots/gui/gui-inbox-popup.png",
-      "sha256": "348b56829e3a3cd16563ec3e271a158705268b1735f06a702e23771c92030b70"
-    },
-    {
-      "path": "screenshots/gui/gui-inbox-task-detail.png",
-      "sha256": "1c2a27fd0178c89a7dd496d4c6d8e09e41fe1c2809a07299f356a6df85ad5c87"
+      "sha256": "1d26b4c80c9f1a603f65c5905e19759d7dfc634bd1b052b391f9434ce2fed3f8"
     },
     {
       "path": "screenshots/gui/gui-mobile.png",
-      "sha256": "6c99d8f8ae56a8d79a754e589727c3f56cb6486d3ee6bd8324871cad898face0"
+      "sha256": "4d540818372adba246e783d8680e084230986ed4e09c2108abf029c038bf79f4"
+    },
+    {
+      "path": "screenshots/gui/gui-narrow-popup-task-detail.png",
+      "sha256": "fba5c06373197972acde0184e29f50ea2aeb83b6fc2022fd2fbb747f87d5858f"
+    },
+    {
+      "path": "screenshots/gui/gui-narrow-popup.png",
+      "sha256": "23bf6647c5cd59ab8ff10fedd732c0fab188eb6df5b978ba8aff395e2b8981e7"
     },
     {
       "path": "screenshots/gui/gui-narrow-side.png",
-      "sha256": "02e6d24043d6c280633c929b7ad0af7c7bede07f64bb9a5c30056137ab3182ba"
+      "sha256": "03f4f9ef6b869cb23986b5468f1e2f26b59af89fdbeccefa77115f275ca72256"
     },
     {
       "path": "screenshots/gui/gui-popup.png",
-      "sha256": "360c733d950dd3f0ea335d2bc63686b6eead077c62ff8219df9fb0d424eb9eef"
-    },
-    {
-      "path": "screenshots/gui/gui-settings-popup-narrow.png",
-      "sha256": "bdfbeba1996a1091a3529360421db77e9c0991ed0a6d4a4acfe9a2faabf64323"
-    },
-    {
-      "path": "screenshots/gui/gui-settings-popup.png",
-      "sha256": "5c6d44500e911171606383b4fc9dee865b4b8daa0a3ddc45d83400f57caeadc8"
-    },
-    {
-      "path": "screenshots/gui/gui-settings-side.png",
-      "sha256": "291c16cd7a5e307f2eea6e220f52e83e9b3181179f5b81d9ae27f9d6376ac542"
+      "sha256": "bedd1f53c7cf1cbe51a25ea1745df523a0cf000c90b5c5978bce5e94edcd6a0c"
     },
     {
       "path": "screenshots/gui/gui-side-blocked.png",
-      "sha256": "e61c1030d6d1857273d969444a5d4b5bacdd039cfb2335f0e31184ff55596975"
+      "sha256": "bb9077dbe12ac2cb00d03ca7686495620f5728da2e231d64ac8191efd03c6f02"
     },
     {
       "path": "screenshots/gui/gui-side-empty.png",
-      "sha256": "8849d2cbcde99eb687cf6e1970fbd3134930b651563e6df7331dc6f162fc5e9a"
+      "sha256": "fe181bdc243a675ca7da49e97c64b679f37f629a095c1c3300f1b31077cf5ea1"
     },
     {
       "path": "screenshots/gui/gui-side-error.png",
-      "sha256": "3a35267818f702fc3c5f977de12064dc21d514ccd9d636a134b946b528066205"
+      "sha256": "0da1122204f31ff585d835a8787b43b94fdaeeead57b96695ca047aa11f096be"
     },
     {
       "path": "screenshots/gui/gui-side-loading.png",
-      "sha256": "5d75b831b9dcfc88088f2886464d32b0ff7e000aebf4507c86fe0e382a232f61"
+      "sha256": "6879d8706da597d850538fe9912b16da60404509f2b052976e623b3b9f799218"
     },
     {
       "path": "screenshots/gui/gui-side-missing.png",
-      "sha256": "130ab28bea9fd5be6024deb77632edfee8df4b93962b89a31d42780f26e9a6d7"
+      "sha256": "f218e0e31669f7d4ef834a2cca10fb65f6afdfae75b850fad9b5d07361db4d9c"
     },
     {
       "path": "screenshots/gui/gui-side-populated.png",
-      "sha256": "31b2386720803055388190b2aa2690d25752463d137e385e5a58fee00287c7c4"
+      "sha256": "f0521346c858707655d13066150ae39d82af2fbdb3db816f49316832afb3f6e8"
     },
     {
       "path": "screenshots/gui/gui-side-task-detail.png",
-      "sha256": "3cdc8a7a6fd84f49b88149f5bd5bd5dbed1011c79a272f4d75d3807c4a8ffb8b"
+      "sha256": "af72f5680c206a16d181180e3cafc318599ff876640613e3becd42d8183953ba"
     },
     {
       "path": "screenshots/gui/gui-sort-dialog.png",
-      "sha256": "b23cc742d8a93090cf8b7f0ab5727ef7543a1bd2095cd84e48ce1af4bb635b23"
+      "sha256": "b247e0d3842d7105174d4cdf1ae636d22096809c141a1221e775cf129803e0fe"
     },
     {
       "path": "screenshots/gui/gui-tokens.png",
-      "sha256": "1583dca04355c3d2d96249597a3278086f978e8c721a690caa3cc4907f091626"
+      "sha256": "cc79a841e792f9f188b838e97a367c51af2d6dd29b5f63cc34ccb147b4f2009e"
     },
     {
       "path": "screenshots/tui/tui-blocked.svg",
-      "sha256": "1e81df9a199d90ddbaad43f1568ae8cdd662deff16c3fe5a495f9ea114e14d8e"
+      "sha256": "095d17b5adca0cc0533edbdd9f8d2cfd43ffe7647dc57822a3aa3b3fd3c8a8b3"
     },
     {
       "path": "screenshots/tui/tui-empty.svg",
-      "sha256": "1eeddc90db96f72c1c07c69c02bcd5f7af6f1f0a08aef462c9f26eac6d00b8b0"
+      "sha256": "87a2fd536e3f7cb5cfa6c05cb3ef157f142dd45aa0209aba101aeb6a1db3685c"
     },
     {
       "path": "screenshots/tui/tui-error.svg",
-      "sha256": "a49b1772bb567e80a71c024b5f263fc5ff40ce5fb2331ba737f8039703d8fd49"
+      "sha256": "da50003f993d165e06c5fc8b7f319974a4f01da6926ec5d62256343c5a5ce3b0"
     },
     {
       "path": "screenshots/tui/tui-glossary.svg",
-      "sha256": "9a47eea5e01e2c237864f3579ac29af4b8bc06bb1079d4c3b2475bd7bfeae99f"
+      "sha256": "6b87d39ec7b58922389b106b1d96ca901c9a327f796a994b7378f1aad177eb1c"
     },
     {
       "path": "screenshots/tui/tui-help.svg",
-      "sha256": "a9658d487ddca3820b1cc4adf8b32551dd2ac0536b5adbca2a095d981154ec68"
-    },
-    {
-      "path": "screenshots/tui/tui-inbox.svg",
-      "sha256": "5ae29fe6f5e450c36dd9703c9d4611551a65bba374695686108660f538edc530"
+      "sha256": "455c0f5c539495f8a28d4eb7cee71ec217002aec5b525b364955a0b413b04cc6"
     },
     {
       "path": "screenshots/tui/tui-loading.svg",
-      "sha256": "c70bb045a445ae3f63304fc59fe514798abc6a5f8583b41ef33274ad0cf92e22"
+      "sha256": "e827c2fc27589677c1b72531c4a81c305d9db3719361dc8d6a527e2f58c1f71a"
     },
     {
       "path": "screenshots/tui/tui-orchestrator-open.svg",
-      "sha256": "491bf550750f037ad4b7331f218bfc31b962f1bb0ae5041b2d7bd235f2c5e20d"
+      "sha256": "a81895ec0865959ed98250cdcd7c12c3eb425158d805414f74c59cfe65fd0b07"
     },
     {
       "path": "screenshots/tui/tui-orchestrator-return.svg",
-      "sha256": "c90a0dcb4abf26391185f9649eee495ba7655909ca42f9167038ea6dec1526ff"
+      "sha256": "b9a40b774b71f003dce75591ba9ad78c9f8d9446c370a6b8efb945c3ce5e1e32"
     },
     {
       "path": "screenshots/tui/tui-panel-narrow.svg",
-      "sha256": "891afcdd435f8c5505e6cba88d82efa4e3d8fe2e7ab4b29d6b46139c97bf36d4"
+      "sha256": "76fbaa5ee8c569839555fcc4f7328634a98a7336d172b97ca48b6d539df9129b"
     },
     {
       "path": "screenshots/tui/tui-panel-populated.svg",
-      "sha256": "a8a7d91cd85a3d6c46765e2d5e4beb9ab266a62366d38029b391fa9f18837ef3"
+      "sha256": "2a82f8824456e75a57cb32bd1de2aa157571ad8487764ee271be1c8a0fc146ba"
     },
     {
       "path": "screenshots/tui/tui-popup.svg",
-      "sha256": "9213c1254e871924da1db41cff4e04a979dd6bf1a1730dd66288a84e5d1fb3e5"
-    },
-    {
-      "path": "screenshots/tui/tui-settings-panel.svg",
-      "sha256": "7bf7b12ef9f526678091b35ecb7e675fc197623f55af45e3e0de974fa1bf35e4"
-    },
-    {
-      "path": "screenshots/tui/tui-settings-popup-narrow.svg",
-      "sha256": "39b8ab9a092e16251d92338055826a4c3286bd2060a830f15cdcbc1b5d00a252"
-    },
-    {
-      "path": "screenshots/tui/tui-settings-popup.svg",
-      "sha256": "659e268583e5bb62f8552855db0e907002b6648d0235c2c42d0d9fc0128669e5"
+      "sha256": "029d0791f2229ecd8b17e868b4b705184b76bc51126c75fa153eee877fe997ae"
     },
     {
       "path": "screenshots/tui/tui-sort-dialog.svg",
-      "sha256": "f72ad262d5ee28d48644bb6410f6d6c94021b556f5a3ee7c7602f0c2ed96af03"
+      "sha256": "e6d65dd197859d78348ed65e4a3c084ac5aeb7f8e4ca1d1e960d24b67e11fafb"
     },
     {
       "path": "screenshots/tui/tui-tags-board-filter.svg",
-      "sha256": "760bde4c45f0cdc4ff8d3aaa7059b0f7e63d4a13ae0759ff5fe041928107fbee"
+      "sha256": "8fef131aa8a00da052a4d51b7d98710ae4b3b8b2e6333a8a05f02d923d35cf65"
     },
     {
       "path": "screenshots/tui/tui-tags-lane-filter.svg",
-      "sha256": "3e5f98a9b2667a9a38b9ebc6635018aabf90e61b1ec53250acc96e2196b29250"
+      "sha256": "b42ddfa4bf40ba1cf6182f55965118d6c19b21cae8612e06491f219a12b1a1e1"
     },
     {
       "path": "screenshots/tui/tui-tags.svg",
-      "sha256": "e63786dcabc69ce67a520eeb71ff68d3a498789575e97dab0b181dec4e858c6d"
+      "sha256": "6d94b7c8b50f43dc1dae78c69ea4730601eafbe8d13244fe24983132b66b9f28"
     },
     {
       "path": "tui/tui-blocked.txt",
-      "sha256": "7adb446bde7bb59261f3916f33ef9c45cc2fad631edbe8bdc7579108be913095"
+      "sha256": "c33afbf6944b2b6c59dad70744b35664ebf62ba5b76f4b0ba1626353679b979b"
     },
     {
       "path": "tui/tui-empty.txt",
-      "sha256": "3d71e3200c12bf9bb8f2186e79f0e894de8c85d7d0d25b0eb0da2abe066ea1d1"
+      "sha256": "316b0f016168e7cd05ace3dd2360cc0f8cd6a4257b7fd820cccc900632d3afc4"
     },
     {
       "path": "tui/tui-error.txt",
-      "sha256": "b549d4847607129690e77ad78f171f6bc418a1fe9f55e386cfce8d93db82c5c0"
+      "sha256": "42718bf7eadf66f7527754cfd1a2129d7b8b943ee2fff7ec8933c9233c0a8097"
     },
     {
       "path": "tui/tui-glossary.txt",
-      "sha256": "bdff8c38a296322acde84003c5bcdf8177d383ab111ea7f8830fb37fcee4422e"
+      "sha256": "19cbd239ce451866e2accc71ff6d3ac984d072f60edd5d7148692ea57de60643"
     },
     {
       "path": "tui/tui-help.txt",
-      "sha256": "3f12daed010162e81ff48c9fdfd0772c67b8f0e0c7f60d28c696425d6a627e32"
-    },
-    {
-      "path": "tui/tui-inbox.txt",
-      "sha256": "5d9d4e3c41bee3545c3bfbacef502944f182f556e1861ae75a5e2f8ad9d7c788"
+      "sha256": "11ae27cff42bae0528bb1887563e0c618e2d552acfc04724263e01dfe2e14096"
     },
     {
       "path": "tui/tui-loading.txt",
-      "sha256": "5af223d1a1e2b2a48de5d6a86c879006ed403c711af2698a58746182aaa8d8d1"
+      "sha256": "f9ec145235835e2dc7c8dd89816fc0b88f52a51873d42d87385969e30cc5a39f"
     },
     {
       "path": "tui/tui-orchestrator-open.txt",
-      "sha256": "6e9f28e8cbd79a2b90b01834e446e1fd8050a07b0d93425e152f8b66fba550a4"
+      "sha256": "80a1c52c83f6c90af6c9f8b9c52d2722dd65e287a864bbcae455520f4b433ce9"
     },
     {
       "path": "tui/tui-orchestrator-return.txt",
-      "sha256": "4fb8d56c99f7e1b52833a6281a51ba9135e29fd2b0cd7c146e332e0ff59932fb"
+      "sha256": "b58895473b38b00f610b4b35f1ca41f03c7b5cd88151ac7bda2ba8699d3f7c50"
     },
     {
       "path": "tui/tui-panel-narrow.txt",
-      "sha256": "09857fa64721c17a919959867425bd0154871258c10ea326d948528fe53ec0b9"
+      "sha256": "1a8732c883fb9298d1d6a0277fd3a16fa72b6d9c19f19b263b1840116bded6fd"
     },
     {
       "path": "tui/tui-panel-populated.txt",
-      "sha256": "959118b24570dae892232244807f5872ea2ea07fe4c82a376ee1578f032edf84"
+      "sha256": "5d80f175c8f79ff88ab84a51598c08fd8f7636a6a8f0189fef78463599dbb71b"
     },
     {
       "path": "tui/tui-popup.txt",
-      "sha256": "cef9e5ce312cbfba283bf2e3244e4b6e03d5fa65e940dfb2fb39bdb22fc1d1b8"
-    },
-    {
-      "path": "tui/tui-settings-panel.txt",
-      "sha256": "4ac335c4f27de9efeacded00b5ee6f5a97dcd07d0e7b797485c6189a69dfafa3"
-    },
-    {
-      "path": "tui/tui-settings-popup-narrow.txt",
-      "sha256": "11ccccaccd7134c5ca988cba4c0e158b3275415eda4433b65e0cb9b931c39bda"
-    },
-    {
-      "path": "tui/tui-settings-popup.txt",
-      "sha256": "f75c726d68fd1b64e17208588ad7fa98a127820793262266d644f689e70b0af2"
+      "sha256": "7c8dc5caa661a1a42a10b655a934b53a6ae0be5b6d7e9c3c89e160f550d7d387"
     },
     {
       "path": "tui/tui-sort-dialog.txt",
-      "sha256": "2e0b1ae4d370d8f621f34908b92846d7f1fd82fc743e184a68147e2a71cc2f95"
+      "sha256": "e7dab0bbca3815a01e023faccc6f145f54927a91efc67cba798665068a3a79d8"
     },
     {
       "path": "tui/tui-tags-board-filter.txt",
-      "sha256": "66ba102c52594fd91e7f68952a0d495d485ad8bc22f10aae0b68b6691d478626"
+      "sha256": "91228e9365190e035bfccbf2acb86866e20baa0b0f73b4e10f4f75ff593958c9"
     },
     {
       "path": "tui/tui-tags-lane-filter.txt",
-      "sha256": "e1de06396298a26600352213abb6c1fd52efca3f482968efe267df7595cec4a8"
+      "sha256": "d25413cbec7341c35d7d4681cc905f67c6ece960e2c665158072f6299ec2b681"
     },
     {
       "path": "tui/tui-tags.txt",
-      "sha256": "e7b3095cc7e5f779ca1b5ba8932ae7acf31c10f1a577233d458c94a9036b2a60"
+      "sha256": "8f3ae6841d681b6ede993e8c880bee83f55ff9ebdbc7e442cc0f32b0fef7bf79"
     }
   ]
 }

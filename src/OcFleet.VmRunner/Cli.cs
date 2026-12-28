@@ -42,7 +42,7 @@ internal sealed class CliApplication(
             RejectForbiddenOptions(args);
             if (args.Length == 0)
             {
-                throw new UsageException("expected a command: check, run, recover, exec, provision, guard, coverage, trx-count, or board");
+                throw new UsageException("expected a command: check, run, recover, exec, provision, guard, coverage, trx-count, board, or installed-panel");
             }
 
             return Dispatch(args, environment, currentDirectory);
@@ -70,6 +70,7 @@ internal sealed class CliApplication(
             "coverage" => RunCoverage(args.Skip(1).ToArray()),
             "trx-count" => RunTrxCount(args.Skip(1).ToArray()),
             "board" => RunBoard(args.Skip(1).ToArray(), environment, currentDirectory),
+            "installed-panel" => RunInstalledPanel(args.Skip(1).ToArray(), environment, currentDirectory),
             _ => throw new UsageException($"unknown command '{args[0]}'"),
         };
     }
@@ -98,16 +99,18 @@ internal sealed class CliApplication(
     {
         RunVmOptions options = ParseRunVmOptions(args, currentDirectory);
         ValidateBaselineUpdate(options);
+        var root = ResolveRoot(currentDirectory);
         if (options.DryRun)
         {
-            VmPolicy policy = new PolicyGuard(policyStore).Require(ResolveRoot(currentDirectory));
+            VmPolicy policy = new PolicyGuard(policyStore).Require(root);
             output.WriteLine($"policy ok: selected VM '{policy.Selected}' bound by UUID; dry run, nothing booted");
             return 0;
         }
 
         var fullWorkspace = Path.GetFullPath(options.Workspace);
+        var buildStamp = options.Suite == "installed-panel" ? ResolveBuildStamp(fullWorkspace) : string.Empty;
         var request = new VmRunRequest(
-            ResolveRoot(currentDirectory),
+            root,
             fullWorkspace,
             options.Suite,
             Path.GetFullPath(options.Artifacts ?? Path.Combine(fullWorkspace, "artifacts", "ui-vm")),
@@ -116,7 +119,28 @@ internal sealed class CliApplication(
             options.UpdateBaselines,
             options.ReviewNote,
             options.SkipSetup);
-        return VmService().Run(request);
+        return VmService(buildStamp).Run(request);
+    }
+
+    private string ResolveBuildStamp(string root)
+    {
+        ProcessResult result = process.Run(new ProcessRequest(
+            "git",
+            ["rev-parse", "--short", "HEAD"],
+            root,
+            ProcessTimeouts.ProbeMilliseconds));
+        if (!result.Succeeded)
+        {
+            throw new PolicyDeniedException("cannot determine the short commit stamp for the installed-panel suite");
+        }
+
+        var stamp = result.StdOut.Trim();
+        if (stamp.Length == 0)
+        {
+            throw new PolicyDeniedException("cannot determine the short commit stamp for the installed-panel suite");
+        }
+
+        return stamp;
     }
 
     private static RunVmOptions ParseRunVmOptions(string[] args, string currentDirectory)
@@ -152,7 +176,7 @@ internal sealed class CliApplication(
         if (flag == "--suite")
         {
             options.Suite = TakeValue(args, ref index, flag);
-            if (options.Suite is not ("e2e" or "visual" or "coverage" or "all" or "board"))
+            if (options.Suite is not ("e2e" or "visual" or "coverage" or "all" or "board" or "installed-panel"))
             {
                 throw new UsageException($"unsupported suite '{options.Suite}'");
             }
@@ -217,9 +241,9 @@ internal sealed class CliApplication(
             return;
         }
 
-        if (options.Suite == "board")
+        if (options.Suite is "board" or "installed-panel")
         {
-            throw new UsageException("--update-baselines cannot be combined with --suite board");
+            throw new UsageException($"--update-baselines cannot be combined with --suite {options.Suite}");
         }
 
         if (options.ReviewNote.Trim().Length < 12)
@@ -369,6 +393,77 @@ internal sealed class CliApplication(
         return TrxCounter.Count(args[0], output, error);
     }
 
+    private int RunInstalledPanel(
+        string[] args,
+        IReadOnlyDictionary<string, string?> environment,
+        string currentDirectory)
+    {
+        if (args.Length == 0)
+        {
+            throw new UsageException("installed-panel requires probe or run");
+        }
+
+        var subcommand = args[0];
+        var rest = args.Skip(1).ToArray();
+        var hostGuard = new EnvironmentHostGuard(
+            guestGuard,
+            () => environment,
+            () => currentDirectory);
+        var check = new InstalledPanelCheck(currentDirectory, process, hostGuard, waiter, output);
+        return subcommand switch
+        {
+            "probe" => RunInstalledPanelProbe(rest, check),
+            "run" => RunInstalledPanelRun(rest, check, environment, currentDirectory),
+            _ => throw new UsageException($"unknown installed-panel command '{subcommand}'"),
+        };
+    }
+
+    private static int RunInstalledPanelProbe(string[] args, InstalledPanelCheck check)
+    {
+        if (args.Length > 0)
+        {
+            throw new UsageException($"unknown installed-panel probe option '{args[0]}'");
+        }
+
+        return check.Probe();
+    }
+
+    private static int RunInstalledPanelRun(
+        string[] args,
+        InstalledPanelCheck check,
+        IReadOnlyDictionary<string, string?> environment,
+        string currentDirectory)
+    {
+        string? evidenceDirectory = null;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var flag = args[index];
+            if (flag == "--evidence-dir")
+            {
+                evidenceDirectory = TakeValue(args, ref index, flag);
+            }
+            else
+            {
+                throw new UsageException($"unknown installed-panel run option '{flag}'");
+            }
+        }
+
+        return check.Run(
+            evidenceDirectory ?? Path.Combine(currentDirectory, "artifacts", "installed-panel"),
+            RequireBuildStamp(environment));
+    }
+
+    private static string RequireBuildStamp(IReadOnlyDictionary<string, string?> environment)
+    {
+        if (!environment.TryGetValue("OC_FLEET_BUILD_STAMP", out string? stamp)
+            || string.IsNullOrWhiteSpace(stamp))
+        {
+            throw new UsageException("installed-panel requires OC_FLEET_BUILD_STAMP with the short commit stamp");
+        }
+
+        return stamp.Trim();
+    }
+
     private int RunBoard(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
         if (args.Length == 0)
@@ -514,7 +609,7 @@ internal sealed class CliApplication(
             .Run(new PackageOptions(version, rids, outputDirectory, sourceDateEpoch, verify, smoke));
     }
 
-    private VmRunnerService VmService() =>
+    private VmRunnerService VmService(string installedPanelBuildStamp = "") =>
         new(
             new PolicyGuard(policyStore),
             driverFactory is null
@@ -527,7 +622,8 @@ internal sealed class CliApplication(
             runIds,
             waiter,
             output,
-            error);
+            error,
+            installedPanelBuildStamp: installedPanelBuildStamp);
 
     private string ResolveRoot(string currentDirectory) =>
         new MainRootLocator(process).Find(currentDirectory);

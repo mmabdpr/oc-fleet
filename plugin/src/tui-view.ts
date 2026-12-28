@@ -147,22 +147,27 @@ export function popupSize(width: number, height: number): { width: number; heigh
     }
 }
 
+/** Whole-lane flat geometry: one inner gap cell between 37-wide lane columns. */
+export const LANE_WIDTH = 37
+export const LANE_STRIDE = LANE_WIDTH + 1
+
 /**
  * Left offset that keeps the focused lane column visible. Returns undefined
- * when the column already fits so the renderer leaves the scrollbox alone.
+ * when the whole column already fits so the renderer leaves the scrollbox alone.
  */
 export function columnScrollLeft(index: number, viewport: number, current: number): number | undefined {
     if (index < 0) return undefined
-    const left = index * 35
-    if (left < current || left + 34 > current + viewport) return Math.max(0, left - 1)
+    const left = index * LANE_STRIDE
+    if (left < current || left + LANE_WIDTH > current + viewport) return Math.max(0, left - 1)
     return undefined
 }
 
 /**
- * Usable cells inside a bordered card in a bordered 34-wide lane: lane border
- * (2), card border (2), and horizontal card padding (2) leave 28 cells.
+ * Flat card content width: lane padding leaves 35 cells, and metadata rows sit
+ * two cells inside the lane so the selection gutter can mark card titles.
  */
-export const CARD_CONTENT_WIDTH = 28
+export const CARD_CONTENT_WIDTH = LANE_WIDTH - 2
+export const CARD_TEXT_WIDTH = CARD_CONTENT_WIDTH - 2
 
 export function taskCardMeta(task: Pick<BoardTask, "priority" | "size" | "risk" | "owner">): string {
     const parts = [`P${task.priority}`, task.size, task.risk, task.owner ? `@${task.owner}` : ""]
@@ -180,12 +185,70 @@ export function referenceFor(task: Pick<BoardTask, "sync_reference" | "delivery"
 }
 
 export function taskFlagLine(task: BoardTask): string {
-    return fitLine(taskFlags(task).slice(0, 2).join(" · ") || task.status, CARD_CONTENT_WIDTH)
+    return fitLine(taskFlags(task).slice(0, 2).join(" · ") || task.status, CARD_TEXT_WIDTH)
 }
 
-/** Rows a board card occupies: border, title, meta, flags, and optional tags and reference. */
-export function taskCardHeight(task: Pick<BoardTask, "sync_reference" | "delivery" | "tags">): number {
-    return 5 + (referenceFor(task) ? 1 : 0) + (taskTags(task).length > 0 ? 1 : 0)
+export function cardTitleWidth(id: string, width = CARD_CONTENT_WIDTH): number {
+    return Math.max(1, width - cardTitleIndent(id))
+}
+
+/** Cells before the title text: gutter (2), glyph and space (2), id, and gap (2). */
+export function cardTitleIndent(id: string): number {
+    return 6 + displayWidth(id)
+}
+
+/** Wrap a title into at most two visible card lines after the id prefix. */
+export function cardTitleLines(task: Pick<BoardTask, "id" | "title">, width = CARD_CONTENT_WIDTH): string[] {
+    return wrapText(task.title, cardTitleWidth(task.id, width), 2)
+}
+
+/**
+ * Wrap text into display-width lines. Whitespace collapses, overlong words are
+ * cut to fit, and lines beyond the visible limit fold into an ellipsis on the
+ * last retained line so a tall value cannot push sibling rows out of a card.
+ */
+export function wrapText(text: string, width: number, maxLines = 2): string[] {
+    const limit = Math.max(1, Math.floor(width))
+    const words = text.trim().split(/\s+/).filter(Boolean)
+    if (words.length === 0) return [""]
+    const lines: string[] = []
+    let line = ""
+    for (const word of words) {
+        let rest = word
+        while (rest) {
+            const separator = line ? " " : ""
+            if (displayWidth(line + separator + rest) <= limit) {
+                line = line + separator + rest
+                break
+            }
+            if (line) {
+                lines.push(line)
+                line = ""
+                continue
+            }
+            let chunk = ""
+            for (const char of Array.from(rest)) {
+                if (displayWidth(chunk + char) > limit) break
+                chunk += char
+            }
+            if (!chunk) chunk = Array.from(rest).slice(0, 1).join("")
+            lines.push(chunk)
+            rest = rest.slice(chunk.length)
+        }
+    }
+    if (line) lines.push(line)
+    if (lines.length > maxLines) {
+        const kept = lines.slice(0, maxLines)
+        kept[maxLines - 1] = truncate(`${kept[maxLines - 1]}…`, limit)
+        return kept
+    }
+    return lines
+}
+
+/** Rows a flat card occupies, including the quiet blank separator below it. */
+export function taskCardHeight(task: Pick<BoardTask, "id" | "title" | "sync_reference" | "delivery" | "tags">): number {
+    const title = cardTitleLines(task).length
+    return title + 2 + (referenceFor(task) ? 1 : 0) + (taskTags(task).length > 0 ? 1 : 0) + 1
 }
 
 /**
@@ -214,7 +277,7 @@ export function selectedCardScrollTop(
 ): number | undefined {
     const index = items.findIndex((item) => item.id === selectedId)
     if (index < 0 || viewport <= 0) return undefined
-    let top = 2
+    let top = 1
     for (let offset = 0; offset < index; offset += 1) top += taskCardHeight(items[offset])
     const height = taskCardHeight(items[index])
     const bottom = top + height - 1
@@ -251,6 +314,11 @@ export function markdownBlockView(block: MarkdownBlock): { text: string; tone: M
 
 export function detailHeader(task: Pick<BoardTask, "id" | "title">): string {
     return `${task.id} · ${task.title}`
+}
+
+/** Detail header wrapped into at most three bold lines, mockup-style. */
+export function detailHeaderLines(task: Pick<BoardTask, "id" | "title">, width: number): string[] {
+    return wrapText(detailHeader(task), width, 3)
 }
 
 export function detailStatusLine(

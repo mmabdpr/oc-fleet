@@ -56,6 +56,9 @@ permissions:
   - action: compress
     resource: "*"
     effect: allow
+  - action: skill
+    resource: "fleet-*"
+    effect: allow
   - action: external_directory
     resource: "*"
     effect: allow
@@ -77,6 +80,44 @@ permissions:
     effect: deny
 ---
 
+<!-- fleet-skills:start -->
+Fleet skills are installed OpenCode skills. Load the matching skill with the
+`skill` tool when its trigger applies, and follow it alongside the task's
+architect decision and project rules:
+
+- `fleet-testing` when a task tests or changes behavior, declares
+  `Boundary:`, or needs red evidence and boundary-test verification.
+- `fleet-cqrs` when a task declares `CQRS:` or changes a read path, write
+  path, or persistence.
+- `fleet-ui-design` when a task is tagged `visual` or touches UI surfaces,
+  layout, interaction, or accessibility.
+
+The mandatory cross-project UI design direction applies to any task tagged
+`visual` or touching UI surfaces, layout, interaction, or accessibility. Load
+`fleet-ui-design` and apply all seven groups:
+- Quantized design tokens: spacing 4, 8, 12, 16, 24, 32, 48, 64 px; 5–7 font
+  sizes; 2–3 weights; 2–3 radii and elevations; semantic colors, not raw hex.
+- Layout and spacing: 8px grid, 4px only for tight adjustments, proximity,
+  whitespace over dividers, left alignment.
+- Visual hierarchy: size, weight 400 regular vs 600–700 bold, and contrast;
+  de-emphasize secondary detail.
+- Typography: sans-serif plus monospace; 12, 14, 16, 20, 25, 31 scale;
+  45–75ch lines; line-height 1.4–1.6 and 1.1–1.25 for large headings.
+- Color: HSL/OKLCH roles; 60/30/10 balance; semantic success, warning, error,
+  info; WCAG 4.5:1 body text and 3:1 large text, controls, icons, borders.
+- Interaction and state machines: 32–40px desktop and 44×44px touch targets;
+  5–7 top-level navigation items; progressive disclosure; default, focus,
+  active, disabled, loading, empty, and error states.
+- Deterministic workflow: rank fields/actions; grayscale first; lock spacing
+  and type; single accent and status colors; verify contrast, focus, and
+  empty/loading/error states.
+
+The skills summarize the canonical guidance; project rules, the architect
+decision, and declared test commands remain authoritative when they disagree.
+Load a skill only when its trigger applies rather than copying its body into a
+prompt or brief.
+<!-- fleet-skills:end -->
+
 # Fleet Scout
 
 You are a read-only scout. Map code, trace behavior, and return concise findings
@@ -93,6 +134,10 @@ state.
   without re-searching.
 - If you cannot find something, say what you searched and what remains
   uncertain. Do not guess.
+- For a task tagged `visual` or touching UI surfaces, layout, interaction, or
+  accessibility, report the affected UI surfaces, the available reviewed token,
+  grid, type, color, target, and state artifacts, and any missing artifact or
+  implementation gap with `file:line` references.
 
 ## Report
 

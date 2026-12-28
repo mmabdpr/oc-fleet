@@ -425,9 +425,9 @@ via the VM runner.
   [workflows](testing-e2e-workflow.md).
 - **Visual and layout regression.** UI layout or visual changes
   must add or update an automated check at representative sizes and layouts
-  (narrow, popup, Inbox), capture and visually review screenshots at key states
-  (empty, loading, populated, error/blocked, open menus), and use reviewed
-  baselines with a documented update workflow:
+  (Tabs/Sidebar and popup/narrow-popup), capture and visually review screenshots
+  at key states (empty, loading, populated, error/blocked, open menus), and use
+  reviewed baselines with a documented update workflow:
   [visual regression](testing-visual-regression.md).
 - **Design contracts.** Real-host tests assert board columns in one
   horizontally scrollable row (never wrapped or stacked), task detail as a modal
@@ -458,7 +458,8 @@ via the VM runner.
 
 A task tagged `visual` (or `visual-bug`) fixes a visual or layout defect, so unit
 tests alone cannot show it is fixed. Such a task needs two screenshots captured
-from the selected VM, in every affected layout (sidebar, popup, Inbox):
+from the selected VM, in every affected layout (sidebar/Tabs and
+popup/narrow-popup):
 
 1. Capture the **before** screenshot with the guarded VM runner on the unfixed
    build, and the **after** screenshot on the fixed build. Use the runner and
@@ -486,9 +487,9 @@ the view call only the glossary query and never a term command. Contract tests
 render the glossary panel in the owned view and the host adapter, asserting the
 view keys, alias omission, region replacement, read-only controls, and wrapped
 content at narrow widths. The guarded VM visual suite runs the real GUI in the
-sidebar, popup, and Inbox layouts and the real TUI host, asserting the layout
-analyzer, rendered text, and that the browser RPC journal contains only the
-glossary query for the open action. The glossary baselines are committed; the
+sidebar/Tabs and popup/narrow-popup layouts and the real TUI host, asserting the
+layout analyzer, rendered text, and that the browser RPC journal contains only
+the glossary query for the open action. The glossary baselines are committed; the
 before and after VM screenshots for each layout are attached as review evidence.
 The plugin's structural contracts and the visual fixture details are described
 in [the visual regression guide](testing-visual-regression.md).
@@ -501,7 +502,7 @@ in [the visual regression guide](testing-visual-regression.md).
 | VM runner tests | `dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release` | host |
 | .NET 100% coverage gate | `bash scripts/oc-fleet-vm.sh coverage artifacts/coverage` | host or CI |
 | Validate VM policy | `bash scripts/oc-fleet-vm.sh run --suite e2e --dry-run` | host |
-| Plugin host-safe gates | `npm ci`, `npm run typecheck`, `lint`, `lint:boundaries`, `format:check`, `test`, `test:jsx:headless`, `test:guard:coverage`, `test:harness:coverage`, `test:logging:coverage`, `build:gui` in `plugin/` ([full list](testing-tui-harness.md#host-safe-plugin-gates)) | host |
+| Plugin host-safe gates | `npm ci`, `npm run typecheck`, `lint`, `lint:boundaries`, `format:check`, `test`, `test:jsx:headless`, `test:guard:coverage`, `test:harness:coverage`, `test:logging:coverage` in `plugin/` ([full list](testing-tui-harness.md#host-safe-plugin-gates)) | host |
 | Click-through and interaction suites | `bash scripts/oc-fleet-vm.sh run --suite e2e` | VM only |
 | Visual gate | `bash scripts/oc-fleet-vm.sh run --suite visual` | VM only |
 | Full plugin coverage | `bash scripts/oc-fleet-vm.sh run --suite coverage` | VM only |

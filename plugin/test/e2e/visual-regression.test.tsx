@@ -465,7 +465,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the 500px mobile placement with fixed-width horizontally scrollable columns",
+        "captures the 500px mobile placement with whole horizontally scrollable columns",
         async () => {
             // Arrange
             const url = `${populatedServer.url}/?mode=side&width=500&placement=mobile`
@@ -478,8 +478,8 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(await narrowHost.attribute("host-panel", "data-width")).toBe("500")
             const backlogBox = await narrowHost.rect("fleet-column-backlog")
             const readyBox = await narrowHost.rect("fleet-column-ready")
-            expect(backlogBox.width).toBeCloseTo(230, 0)
-            expect(readyBox.width).toBeCloseTo(230, 0)
+            expect(backlogBox.width).toBeCloseTo(476, 0)
+            expect(readyBox.width).toBeCloseTo(476, 0)
             expect(Math.abs(readyBox.y - backlogBox.y)).toBeLessThanOrEqual(1)
             expect(readyBox.x).toBeGreaterThan(backlogBox.x)
             const scroller = await narrowHost.evaluate<{ overflowX: string; scrollWidth: number; clientWidth: number }>(
@@ -563,16 +563,16 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the narrow Inbox popup without layout violations",
+        "captures the narrow popup without layout violations",
         async () => {
             // Arrange
-            const url = `${populatedServer.url}/?mode=inbox&width=360`
+            const url = `${populatedServer.url}/?mode=popup&width=360`
 
             // Act
             const capture = await captureGui(narrowHost, url, ["host-dialog-board", "fleet-title", "fleet-card-T-0101"])
 
             // Assert
-            await expectGuiBaseline("gui-inbox-popup", capture)
+            await expectGuiBaseline("gui-narrow-popup", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -670,10 +670,10 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the read-only glossary dialog in the narrow Inbox layout through the glossary query only",
+        "captures the read-only glossary dialog in the narrow popup layout through the glossary query only",
         async () => {
             // Arrange
-            const url = `${populatedServer.url}/?mode=inbox&width=360`
+            const url = `${populatedServer.url}/?mode=popup&width=360`
 
             // Act
             const capture = await captureGui(
@@ -693,7 +693,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
                 "avoid: project folder, shared root directory",
             )
             expectOnlyGlossaryRpc(populatedServer)
-            await expectGuiBaseline("gui-glossary-inbox", capture)
+            await expectGuiBaseline("gui-glossary-narrow-popup", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -744,10 +744,10 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the Inbox popup with a task detail overlay without layout violations",
+        "captures the narrow popup with a task detail overlay without layout violations",
         async () => {
             // Arrange
-            const url = `${populatedServer.url}/?mode=inbox&width=360`
+            const url = `${populatedServer.url}/?mode=popup&width=360`
 
             // Act
             const capture = await captureGui(
@@ -766,7 +766,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(await narrowHost.exists("host-dialog-board")).toBe(false)
             expect(await narrowHost.exists("fleet-columns")).toBe(false)
             expect(await narrowHost.exists("host-dialog-task")).toBe(true)
-            await expectGuiBaseline("gui-inbox-task-detail", capture)
+            await expectGuiBaseline("gui-narrow-popup-task-detail", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -1105,27 +1105,6 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
 
             // Assert
             await expectTuiBaseline("tui-popup", frame, options)
-        },
-        TEST_TIMEOUT_MS,
-    )
-
-    it(
-        "captures the Inbox home-route popup with the restart action without layout violations",
-        async () => {
-            // Arrange
-            const options: TuiCaptureOptions = {
-                cols: 150,
-                rows: 45,
-                viewMode: "popup",
-                action: "inbox",
-            }
-
-            // Act
-            const frame = await captureTui(options, ["T-0102", "[ view: popup ]", "[ host route: home ]"])
-
-            // Assert
-            expect(frame).toContain("[ restart loop ]")
-            await expectTuiBaseline("tui-inbox", frame, options)
         },
         TEST_TIMEOUT_MS,
     )
@@ -1573,7 +1552,7 @@ const brokenTuiFixtures: Array<{
         name: "panel",
         fixture: "broken-tui-panel.txt",
         options: { cols: 60, rows: 16, viewMode: "panel", expectCards: true },
-        expectedRules: ["clipped-column", "card-spill"],
+        expectedRules: ["header-defect", "clipped-column", "card-spill", "footer-defect", "selection-defect"],
     },
     {
         name: "popup",

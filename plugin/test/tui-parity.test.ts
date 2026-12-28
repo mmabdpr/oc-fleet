@@ -145,7 +145,7 @@ test("risk tone colors resolve semantic roles through a theme palette", () => {
     assert.deepEqual(colors, ["error", "info", "success", "muted", "muted"])
 })
 
-test("legacy risk tone hex mapping covers the semantic roles", () => {
+test("risk tone hex mapping covers the semantic roles", () => {
     // Arrange
     const risks = ["risky", "standard", "trivial", "unknown"]
 
@@ -153,7 +153,7 @@ test("legacy risk tone hex mapping covers the semantic roles", () => {
     const tones = risks.map((risk) => riskTone(risk))
 
     // Assert
-    assert.deepEqual(tones, ["#e06c75", "#61afef", "#98c379", "#98c379"])
+    assert.deepEqual(tones, ["#e4716c", "#829ff2", "#69b582", "#69b582"])
 })
 
 test("delivery bars handle missing and partial checks", () => {

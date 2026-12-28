@@ -16,6 +16,7 @@ import {
     type BoardViewHandlers,
     type BoardViewModule,
     type HostModule,
+    type TagFilters,
 } from "./support/psychoscript.ts"
 
 // Regression coverage for the three reported Psychoscript GUI regressions:
@@ -28,15 +29,35 @@ const modelModule = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-m
 const viewModule = loadPsychoscript<BoardViewModule>(psychoscriptPath("view.js"))
 const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
 
-type LayoutMode = { columnWidth: number; gap: number; width: number }
+type LayoutMode = { columnWidth: number | string; gap: number; width: number; visibleColumns: number }
 type RegressionModel = {
     layout: LayoutMode
     version: string
     detail: { riskColor: string; statusColor?: string } | null
 }
+type MockupDesignTokens = {
+    palette: {
+        dark: Record<string, string>
+        light: Record<string, string>
+    }
+    typography: {
+        body: { size: number; lineHeight: number }
+        header: { size: number; weight: number }
+        detailTitle: { size: number; weight: number }
+        columnTitle: { size: number; weight: number }
+        cardTitle: { size: number; weight: number }
+        meta: { size: number }
+        sectionTitle: { size: number; weight: number }
+    }
+    spacing: Record<string, number>
+    radius: Record<string, number>
+    border: { hairline: number }
+    column: { minWidth: number; gap: number; pad: number; compactPad: number }
+}
 type RegressionModelModule = BoardModelModule & {
     boardModel(state: BoardState, signalVersion: number): RegressionModel
     riskColor(risk?: string): string
+    PANEL_DESIGN_TOKENS: MockupDesignTokens
     detailModel(
         detail: BoardState["detail"],
         tasks: BoardTask[],
@@ -82,28 +103,180 @@ function boardState(overrides: Partial<BoardState> = {}): BoardState {
     }
 }
 
-test("regression: board model keeps fixed-width columns for a horizontal column row", () => {
+test("regression: board model fits two whole columns at the 623px side width", () => {
     // Arrange
     const state = boardState()
-    const inputs: Array<{ width?: number; placement: "side" | "mobile" | "popup"; expectedWidth: number }> = [
-        { width: 623, placement: "side", expectedWidth: 623 },
-        { width: 360, placement: "side", expectedWidth: 360 },
-        { width: undefined, placement: "side", expectedWidth: 0 },
-        { width: 500, placement: "mobile", expectedWidth: 500 },
-        { width: 623, placement: "popup", expectedWidth: 623 },
-    ]
 
     // Act
-    const layouts = inputs.map(
-        ({ width, placement }) => regressionModel.boardModel({ ...state, width, placement }, 3).layout,
-    )
+    const projected = regressionModel.boardModel({ ...state, width: 623, placement: "side" }, 3)
 
     // Assert
-    for (let index = 0; index < inputs.length; index += 1) {
-        assert.equal(layouts[index].columnWidth, 230)
-        assert.equal(layouts[index].gap, 8)
-        assert.equal(layouts[index].width, inputs[index].expectedWidth)
+    assert.deepEqual(projected.layout, { columnWidth: 289, gap: 12, width: 623, visibleColumns: 2 })
+})
+
+test("regression: board model fits one whole column at the 360px side width", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: 360, placement: "side" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: 336, gap: 12, width: 360, visibleColumns: 1 })
+})
+
+test("regression: board model uses one full-width column when the side width is absent", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: undefined, placement: "side" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
+})
+
+test("regression: board model fits one whole column at the 500px mobile width", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: 500, placement: "mobile" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: 476, gap: 12, width: 500, visibleColumns: 1 })
+})
+
+test("regression: board model uses one full-width column when the popup width is absent", () => {
+    // Arrange
+    const state = boardState()
+
+    // Act
+    const projected = regressionModel.boardModel({ ...state, width: undefined, placement: "popup" }, 3)
+
+    // Assert
+    assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
+})
+
+test("mockup: board design tokens carry the dark and light palette, type scale, spacing, and radius", () => {
+    // Arrange
+    const tokens = regressionModel.PANEL_DESIGN_TOKENS
+
+    // Act
+    const contract = {
+        dark: {
+            bg: tokens.palette.dark.bg,
+            panel: tokens.palette.dark.panel,
+            raise: tokens.palette.dark.raise,
+            text: tokens.palette.dark.text,
+            textMuted: tokens.palette.dark.textMuted,
+            textWeak: tokens.palette.dark.textWeak,
+            run: tokens.palette.dark.run,
+            review: tokens.palette.dark.review,
+            danger: tokens.palette.dark.danger,
+            success: tokens.palette.dark.success,
+        },
+        light: {
+            bg: tokens.palette.light.bg,
+            panel: tokens.palette.light.panel,
+            raise: tokens.palette.light.raise,
+            text: tokens.palette.light.text,
+            textMuted: tokens.palette.light.textMuted,
+            textWeak: tokens.palette.light.textWeak,
+            run: tokens.palette.light.run,
+            review: tokens.palette.light.review,
+            danger: tokens.palette.light.danger,
+            success: tokens.palette.light.success,
+        },
+        body: tokens.typography.body,
+        header: tokens.typography.header,
+        detailTitle: tokens.typography.detailTitle,
+        cardTitle: tokens.typography.cardTitle,
+        meta: tokens.typography.meta,
+        spacing: tokens.spacing,
+        radius: tokens.radius,
+        hairline: tokens.border.hairline,
+        column: tokens.column,
     }
+
+    // Assert
+    assert.deepEqual(contract, {
+        dark: {
+            bg: "#0c0c0c",
+            panel: "#161616",
+            raise: "#1d1d1d",
+            text: "#ececec",
+            textMuted: "#a3a3a3",
+            textWeak: "#737373",
+            run: "#d6a04c",
+            review: "#829ff2",
+            danger: "#e4716c",
+            success: "#69b582",
+        },
+        light: {
+            bg: "#e9e9e9",
+            panel: "#fcfcfc",
+            raise: "#f3f3f3",
+            text: "#191919",
+            textMuted: "#575757",
+            textWeak: "#808080",
+            run: "#9a6a12",
+            review: "#3b5fc4",
+            danger: "#b8433f",
+            success: "#2f7d4a",
+        },
+        body: { size: 13, lineHeight: 1.45 },
+        header: { size: 14, weight: 600 },
+        detailTitle: { size: 17, weight: 600 },
+        cardTitle: { size: 13, weight: 500 },
+        meta: { size: 12 },
+        spacing: { xs: 6, sm: 8, md: 10, lg: 12, xl: 16 },
+        radius: { card: 8, control: 6, chip: 3 },
+        hairline: 1,
+        column: { minWidth: 272, gap: 12, pad: 16, compactPad: 12 },
+    })
+})
+
+test("mockup: board view applies the mockup type hierarchy, spacing, and card surface", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const status = {
+        paused: false,
+        counts: { ready: 1, doing: 1, review: 0, blocked: 0, done: 0 },
+        wip: { load: 0, max_load: 2, mode: "auto" },
+        needs_tick: true,
+        plugin_version: "0.1.0",
+        engine_version: "0.1.0",
+        engine_protocol: 1,
+    }
+    const model = regressionModel.boardModel({ ...boardState({ status }), width: 623, placement: "side" }, 3)
+
+    // Act
+    const node = viewModule.renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-title")?.props.size, 14)
+    assert.equal(findUiNode(node, "fleet-title")?.props.weight, 600)
+    assert.equal(findUiNode(node, "fleet-directory")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-counts")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-actions")?.props.gap, 3)
+    assert.equal(findUiNode(node, "fleet-diagnostics")?.props.gap, 8)
+    assert.equal(findUiNode(node, "fleet-load")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-tick-line")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-column-header-ready")?.props.gap, 6)
+    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.gap, 6)
+    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.pad, 6)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.gap, 6)
+    const card = findUiNode(node, "fleet-card-T-0001")
+    assert.equal(card?.props.gap, 6)
+    assert.equal(card?.props.pad, 10)
+    assert.equal(card?.props.border, "border-weak")
+    assert.equal(card?.props.radius, 8)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.size, 13)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.weight, 500)
+    assert.equal(findUiNode(node, "fleet-card-id-T-0001")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-card-top-T-0001")?.props.gap, 8)
 })
 
 test("regression: board model restores the four semantic risk tones", () => {
@@ -115,10 +288,10 @@ test("regression: board model restores the four semantic risk tones", () => {
 
     // Assert
     assert.deepEqual(colors, [
-        "var(--text-danger, #e06c75)",
-        "var(--text-link, #4da3ff)",
-        "var(--text-success, #98c379)",
-        "var(--text-weak, #888)",
+        "var(--text-danger, #e4716c)",
+        "var(--text-link, #829ff2)",
+        "var(--text-success, #69b582)",
+        "var(--text-weak, #737373)",
     ])
 })
 
@@ -131,8 +304,8 @@ test("regression: task detail model exposes semantic risk and status colors", ()
 
     // Assert
     assert.ok(projected)
-    assert.equal(projected.riskColor, "var(--text-link, #4da3ff)")
-    assert.equal(projected.statusColor, "#61afef")
+    assert.equal(projected.riskColor, "var(--text-link, #829ff2)")
+    assert.equal(projected.statusColor, "status-info")
 })
 
 test("regression: board view renders side-by-side columns in a horizontal scroller", () => {
@@ -150,12 +323,12 @@ test("regression: board view renders side-by-side columns in a horizontal scroll
     assert.ok(columns)
     assert.equal(columns.props.scrollX, true)
     assert.notEqual(columns.props.wrap, true)
-    assert.equal(columns.props.gap, 8)
+    assert.equal(columns.props.gap, 12)
     for (const id of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]) {
         const column = findUiNode(node, `fleet-column-${id}`)
         assert.ok(column, `missing column ${id}`)
-        assert.equal(column.props.w, 230)
-        assert.equal(column.props.minW, 230)
+        assert.equal(column.props.w, 289)
+        assert.equal(column.props.minW, 289)
         assert.equal(column.props.shrink, false)
     }
 })
@@ -189,7 +362,7 @@ test("regression: board row scrolls horizontally only and each column list scrol
     }
 })
 
-test("regression: board view falls back to fixed columns when layout geometry is absent", () => {
+test("regression: board view falls back to one full-width column when layout geometry is absent", () => {
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
@@ -200,8 +373,15 @@ test("regression: board view falls back to fixed columns when layout geometry is
     const node = viewModule.renderBoard(ui, fixture.view, layoutless, {} as BoardViewHandlers)
 
     // Assert
-    assert.equal(findUiNode(node, "fleet-columns")?.props.gap, 8)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
+    assert.equal(findUiNode(node, "fleet-columns")?.props.gap, 12)
+    for (const id of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]) {
+        const column = findUiNode(node, `fleet-column-${id}`)
+        assert.equal(column?.props.w, "full")
+        assert.equal(column?.props.minW, 0)
+        assert.equal(column?.props.shrink, false)
+    }
+    assert.equal(findUiNode(node, "fleet-scroll-cue")?.text, "Scroll sideways for more columns")
+    assert.equal(findUiNode(findUiNode(node, "fleet-columns"), "fleet-scroll-cue"), undefined)
 })
 
 test("regression: board rendering keeps task detail out of the board region", () => {
@@ -610,7 +790,6 @@ test("the dialog scrolling audit table lists every dialog page", () => {
     const pages = [
         "Board (side panel)",
         "Board popup",
-        "Board in the Inbox",
         "Task detail",
         "Text page",
         "Prompt",
@@ -650,60 +829,270 @@ test("dialog scrolling: a host dismissal of the text page reopens the dialog it 
     )
 })
 
-// State-based regression: the tag filter must hide non-matching cards in every
-// layout (sidebar, popup, Inbox), because all layouts share one board component.
-test("regression: tag filter hides non-matching cards", async () => {
+test("regression: board model keeps the seven board lanes in display order", () => {
     // Arrange
-    const { columnTasksFor } = await import("../src/gui-board.ts")
-    const base = {
-        size: "S",
-        risk: "standard",
-        priority: 1,
-        approvals: 0,
-        review_count: 0,
-        deps: [],
-        lease_expired: false,
-        updated_at: "x",
-    }
-    const tasks = [
-        { ...base, id: "T-1", title: "a", status: "ready", tags: ["gui"] },
-        { ...base, id: "T-2", title: "b", status: "ready" },
-    ]
+    const columns = modelModule.BOARD_COLUMNS
 
     // Act
-    const shown = columnTasksFor(tasks, "ready", "", { board: ["gui"], lanes: {} })
+    const ids = columns.map((column) => column.id)
+    const doing = columns.find((column) => column.id === "doing")
+
+    // Assert
+    assert.deepEqual(ids, ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"])
+    assert.equal(doing?.title, "In progress")
+})
+
+function taggedCard(id: string, status: string, tags?: string[]): BoardTask {
+    return {
+        id,
+        title: `Task ${id}`,
+        status,
+        priority: 1,
+        size: "S",
+        risk: "standard",
+        updated_at: "2026-01-01T00:00:00Z",
+        ...(tags ? { tags } : {}),
+    }
+}
+
+const taggedTasks = [
+    taggedCard("T-1", "ready", ["gui", "Bug"]),
+    taggedCard("T-2", "ready", ["gui"]),
+    taggedCard("T-3", "ready"),
+    taggedCard("T-4", "doing", ["gui", "bug"]),
+]
+
+const tagFilterCases: Array<{
+    name: string
+    column: string
+    query: string
+    filters: TagFilters
+    ids: string[]
+}> = [
+    {
+        name: "no filter keeps every card in the column",
+        column: "ready",
+        query: "",
+        filters: modelModule.NO_TAG_FILTERS,
+        ids: ["T-1", "T-2", "T-3"],
+    },
+    {
+        name: "board-wide tag filters every column",
+        column: "ready",
+        query: "",
+        filters: { board: ["gui"], lanes: {} },
+        ids: ["T-1", "T-2"],
+    },
+    {
+        name: "board-wide tags combine with AND",
+        column: "ready",
+        query: "",
+        filters: { board: ["gui", "bug"], lanes: {} },
+        ids: ["T-1"],
+    },
+    {
+        name: "tags compare case-insensitively",
+        column: "doing",
+        query: "",
+        filters: { board: ["BUG"], lanes: {} },
+        ids: ["T-4"],
+    },
+    {
+        name: "column tags apply only to their column",
+        column: "ready",
+        query: "",
+        filters: { board: [], lanes: { doing: ["bug"] } },
+        ids: ["T-1", "T-2", "T-3"],
+    },
+    {
+        name: "board and column tags combine with AND",
+        column: "ready",
+        query: "",
+        filters: { board: ["gui"], lanes: { ready: ["bug"] } },
+        ids: ["T-1"],
+    },
+    {
+        name: "search text still applies",
+        column: "ready",
+        query: "T-2",
+        filters: { board: ["gui"], lanes: {} },
+        ids: ["T-2"],
+    },
+    {
+        name: "an unmatched tag yields an empty column",
+        column: "ready",
+        query: "",
+        filters: { board: ["nope"], lanes: {} },
+        ids: [],
+    },
+]
+
+for (const item of tagFilterCases) {
+    test(`regression: tag filter ${item.name}`, () => {
+        // Arrange
+        const input = taggedTasks
+        const filters = item.filters
+
+        // Act
+        const shown = modelModule.columnTasksFor(input, item.column, item.query, filters)
+
+        // Assert
+        assert.deepEqual(
+            shown.map((task) => task.id),
+            item.ids,
+        )
+    })
+}
+
+test("regression: tag filter returns a new list and leaves the input tasks unchanged", () => {
+    // Arrange
+    const input = taggedTasks.map((task) => ({ ...task }))
+    const snapshot = JSON.stringify(input)
+
+    // Act
+    const result = modelModule.columnTasksFor(input, "ready", "", modelModule.NO_TAG_FILTERS)
+
+    // Assert
+    assert.notEqual(result, input)
+    assert.equal(JSON.stringify(input), snapshot)
+})
+
+test("regression: filtering a column then sorting keeps exactly the matching set", () => {
+    // Arrange
+    const input = [taggedCard("T-2", "ready", ["gui"]), taggedCard("T-1", "ready", ["gui"]), taggedCard("T-3", "ready")]
+
+    // Act
+    const sorted = modelModule
+        .columnTasksFor(input, "ready", "", { board: ["gui"], lanes: {} })
+        .sort((left, right) => left.id.localeCompare(right.id))
 
     // Assert
     assert.deepEqual(
-        shown.map((task) => task.id),
-        ["T-1"],
+        sorted.map((task) => task.id),
+        ["T-1", "T-2"],
     )
+})
+
+test("regression: a column filter ignores tags set for other columns", () => {
+    // Arrange
+    const filters = { board: [], lanes: { doing: ["nope"] } }
+
+    // Act
+    const ready = modelModule.columnTasksFor(taggedTasks, "ready", "", filters)
+
+    // Assert
+    assert.equal(ready.length, 3)
+})
+
+test("regression: a column filter applies only to its own column", () => {
+    // Arrange
+    const filters = { board: [], lanes: { doing: ["nope"] } }
+
+    // Act
+    const doing = modelModule.columnTasksFor(taggedTasks, "doing", "", filters)
+
+    // Assert
+    assert.equal(doing.length, 0)
 })
 
 // State-based regression: long tag lists collapse into one bounded row so
 // narrow layouts keep card height stable.
-test("regression: long tag lists collapse to one bounded row", async () => {
+test("regression: long tag lists collapse to one bounded row", () => {
     // Arrange
-    const { cardTagLine, CARD_TAG_WIDTH } = await import("../src/gui-board.ts")
-    const task = {
-        size: "S",
-        risk: "standard",
-        priority: 1,
-        approvals: 0,
-        review_count: 0,
-        deps: [],
-        lease_expired: false,
-        updated_at: "x",
-        id: "T-1",
-        title: "a",
-        status: "ready",
-        tags: ["gui", "alpha", "beta", "gamma", "delta", "epsilon", "zeta"],
-    }
+    const task = taggedCard("T-1", "ready", ["gui", "alpha", "beta", "gamma", "delta", "epsilon", "zeta"])
 
     // Act
-    const line = cardTagLine(task)
+    const line = modelModule.cardTagLine(task)
 
     // Assert
-    assert.ok(line.length <= CARD_TAG_WIDTH)
+    assert.ok(line.length <= modelModule.CARD_TAG_WIDTH)
     assert.match(line, / \+[0-9]+$/)
+})
+
+test("regression: card tag line renders nothing for an untagged card", () => {
+    // Arrange
+    const untagged = taggedCard("T-8", "ready")
+
+    // Act
+    const line = modelModule.cardTagLine(untagged)
+
+    // Assert
+    assert.equal(line, "")
+})
+
+test("regression: card tag line renders one chip for a single tag", () => {
+    // Arrange
+    const single = taggedCard("T-7", "ready", ["gui"])
+
+    // Act
+    const line = modelModule.cardTagLine(single)
+
+    // Assert
+    assert.equal(line, "#gui")
+})
+
+test("regression: board tag button label is bare without board filters", () => {
+    // Arrange
+    const filters = modelModule.NO_TAG_FILTERS
+
+    // Act
+    const label = modelModule.boardTagButtonLabel(filters)
+
+    // Assert
+    assert.equal(label, "Tags")
+})
+
+test("regression: board tag button label names the active board filter", () => {
+    // Arrange
+    const filters = { board: ["gui"], lanes: { ready: ["bug", "x"] } }
+
+    // Act
+    const label = modelModule.boardTagButtonLabel(filters)
+
+    // Assert
+    assert.equal(label, "Tags: #gui")
+})
+
+test("regression: column tag button label counts the active tags for its column", () => {
+    // Arrange
+    const filters = { board: ["gui"], lanes: { ready: ["bug", "x"] } }
+
+    // Act
+    const label = modelModule.columnTagButtonLabel(filters, "ready")
+
+    // Assert
+    assert.equal(label, "#2")
+})
+
+test("regression: column tag button label is bare for an unfiltered column", () => {
+    // Arrange
+    const filters = { board: ["gui"], lanes: { ready: ["bug", "x"] } }
+
+    // Act
+    const label = modelModule.columnTagButtonLabel(filters, "doing")
+
+    // Assert
+    assert.equal(label, "#")
+})
+
+test("regression: withBoardTagInput replaces board tags and keeps column filters", () => {
+    // Arrange
+    const start = { board: ["gui"], lanes: { ready: ["bug"] } }
+
+    // Act
+    const board = modelModule.withBoardTagInput(start, "#A, b")
+
+    // Assert
+    assert.deepEqual(board, { board: ["a", "b"], lanes: { ready: ["bug"] } })
+})
+
+test("regression: withColumnTagInput clears one column without touching board or other columns", () => {
+    // Arrange
+    const start = { board: ["gui"], lanes: { ready: ["bug"] } }
+
+    // Act
+    const column = modelModule.withColumnTagInput(start, "ready", "")
+
+    // Assert
+    assert.deepEqual(column, { board: ["gui"], lanes: {} })
 })

@@ -1,9 +1,9 @@
 # Dialog scrolling
 
 Every plugin-owned dialog page scrolls vertically when its content is taller
-than the viewport, in the side panel, the popup, and the Inbox layout. This
-page records why that needs plugin code, which pages are covered, and the
-limits that remain with the host application.
+than the viewport, in the side panel and the popup. This page records why that
+needs plugin code, which pages are covered, and the limits that remain with the
+host application.
 
 ## Does the host impose a scroll limit?
 
@@ -32,15 +32,9 @@ Plugin-owned dialogs are built through one shared body:
   their close actions, stay pinned above the scrolling content, so the title
   and the action remain visible. Each page has exactly one vertical scroller,
   so the wheel is never trapped by a nested one.
-- The separate Solid/JSX implementation (`src/gui.tsx`) is not the shipped
-  plugin entry. Its board popup wraps its content in `DialogBody`
-  (`src/gui-dialog-body.tsx`): a keyboard-focusable region with a bounded
-  height (the smaller of 64% of the viewport and 540 px) and `overflow-y: auto`.
-  The dialog title and footer stay outside it, so actions remain visible.
 
 Tests fail if a shipped `gui/view.js` page renderer does not render a clipped,
-focusable scroller, or if a plugin-owned dialog in `src/gui.tsx` is not wrapped
-in `DialogBody`, so new dialogs scroll by construction.
+focusable scroller, so new dialogs scroll by construction.
 
 ## Long text goes to a plugin dialog
 
@@ -59,8 +53,7 @@ still use the host alert.
 | Page                                                            | Owner                                           | Wheel result                                                                                                         | Key result                                                                     |
 | --------------------------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Board (side panel)                                              | plugin, `dialogBody` and column list scrollers  | wheel over a column scrolls that column's cards while the board row stays horizontal                                 | focus the body or a column list; Page Down and End scroll the focused scroller |
-| Board popup                                                     | plugin, shipped `dialogBody`                    | scrolls to the last card in the side, popup, and Inbox layouts                                                       | focus the body; Page Down scrolls and End reaches the last card                |
-| Board in the Inbox                                              | plugin, shipped `dialogBody`                    | scrolls to the last card in the Inbox layout                                                                         | focus the body; Page Down scrolls and End reaches the last card                |
+| Board popup                                                     | plugin, shipped `dialogBody`                    | scrolls to the last card in the side and popup layouts                                                               | focus the body; Page Down scrolls and End reaches the last card                |
 | Task detail                                                     | plugin, shipped `dialogBody` with pinned header | scrolls to the last line; title and close stay visible                                                               | focus the body; Page Down scrolls and End reaches the last line                |
 | Text page (repository context, rules, postmortems, sync status) | plugin, shipped `dialogBody` with pinned header | scrolls to the last line; close action stays visible                                                                 | focus the body; Page Down scrolls and End reaches the last line                |
 | Prompt                                                          | host dialog service                             | host-owned; single-line input, no plugin scroll hook                                                                 | host-owned                                                                     |
@@ -69,7 +62,7 @@ still use the host alert.
 | Alert (short text)                                              | host dialog service                             | host-owned; only text at or below the long-text threshold uses it, and the host does not provide a scroll hook       | host-owned                                                                     |
 
 The wheel and key results for plugin-owned dialog pages are checked in a real
-browser in the side, popup, and Inbox layouts, including a short viewport. The
+browser in the side and popup layouts, including a short viewport. The
 end-to-end checks press Page Down and End; other keys are left to the host's
 focused scroller and are not separately asserted.
 
@@ -89,8 +82,8 @@ Run the end-to-end suite in the isolated test VM
 (`bash scripts/oc-fleet-vm.sh run --suite e2e`). The dialog scrolling tests in
 `plugin/test/e2e/gui-dialog-scroll.test.tsx` open the task detail, the
 repository context, project rules, postmortems, and sync status text pages,
-and the board popup in the side, popup, and Inbox layouts with content much
-taller than the viewport. They scroll each page with real wheel input and real
+and the board popup in the side and popup layouts with content much taller
+than the viewport. They scroll each page with real wheel input and real
 Page Down and End key presses until the lower line or card is visible, and
 keep an opened (before scrolling) and scrolled (after scrolling) frame for
 each page and layout, including the board popup in the side layout.

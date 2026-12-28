@@ -1,15 +1,23 @@
-import { readFile } from "node:fs/promises"
+import { readdir, readFile } from "node:fs/promises"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { createRequire } from "node:module"
 import type { AddressInfo } from "node:net"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { boardRpcOutput, createBoardDataPort, type BoardDataPort, type BoardRpcInput } from "./board-data.ts"
-import { createSolidBoardBundler, solidBoardModes, type SolidBoardBundler } from "./solid-board-bundle.ts"
 
 const harnessDir = dirname(fileURLToPath(import.meta.url))
 const pluginRoot = resolve(harnessDir, "../../..")
-const defaultPluginDir = join(pluginRoot, "gui")
 const defaultFixtureDir = resolve(harnessDir, "../fixtures")
+
+export type PluginGui = {
+    packageRoot: string
+    manifestPath: string
+    guiDir: string
+    entry: string
+    entryPath: string
+    modules: string[]
+}
 
 export type PluginHostServer = {
     url: string
@@ -22,15 +30,75 @@ export type PluginHostServer = {
 
 export type PluginHostServerOptions = {
     boardPort?: BoardDataPort
-    pluginDir?: string
+    packageRoot?: string
     fixtureDir?: string
-    /**
-     * Opt in to hosting the Solid GUI board at `/solid/` next to the default
-     * Psychoscript host. Off by default; the existing routes never change.
-     */
-    solidBoard?: boolean
-    /** Bundler port for the Solid board script; defaults to the in-memory Vite adapter. */
-    solidBundler?: SolidBoardBundler
+}
+
+type PackageMetadata = {
+    name?: unknown
+}
+
+/**
+ * Strictly parses the top-level TOML key/value manifest a Psychoscript GUI
+ * package declares. Duplicate keys, unsupported lines, and invalid values fail
+ * closed before an entry can be resolved, matching the Desktop host contract.
+ */
+export function parsePluginManifest(source: string, manifestPath: string): Record<string, unknown> {
+    const values: Record<string, unknown> = {}
+    for (const line of source.split(/\r?\n/)) {
+        const trimmed = line.trim()
+        if (trimmed.length === 0 || trimmed.startsWith("#")) continue
+        const match = /^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.+)$/.exec(trimmed)
+        if (!match) {
+            throw new Error(`plugin manifest ${manifestPath} has an invalid line: ${line}`)
+        }
+        const key = match[1]
+        if (Object.hasOwn(values, key)) {
+            throw new Error(`plugin manifest ${manifestPath} has a duplicate key ${key}`)
+        }
+        try {
+            values[key] = JSON.parse(match[2])
+        } catch (error) {
+            throw new Error(`plugin manifest ${manifestPath} has an invalid value for ${key}`, { cause: error })
+        }
+    }
+    return values
+}
+
+/**
+ * Resolves the package's single GUI export and manifest entry once so the
+ * server, browser fixture, and package smoke test all load the same runtime.
+ */
+export async function resolvePluginGui(packageRoot: string = pluginRoot): Promise<PluginGui> {
+    const packagePath = join(packageRoot, "package.json")
+    const metadata = JSON.parse(await readFile(packagePath, "utf8")) as PackageMetadata
+    if (typeof metadata.name !== "string") {
+        throw new Error(`plugin package at ${packagePath} has no package name`)
+    }
+    let manifestPath: string
+    try {
+        manifestPath = createRequire(packagePath).resolve(`${metadata.name}/gui-experimental`)
+    } catch (error) {
+        throw new Error(`package ${metadata.name} does not export ./gui-experimental`, { cause: error })
+    }
+    if (!manifestPath.endsWith(".toml")) {
+        throw new Error(`package ${metadata.name} export ./gui-experimental must resolve to a plugin.toml manifest`)
+    }
+    const manifest = parsePluginManifest(await readFile(manifestPath, "utf8"), manifestPath)
+    const entry = manifest.entry
+    if (entry === undefined) {
+        throw new Error(`plugin manifest ${manifestPath} has no entry`)
+    }
+    if (typeof entry !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]*\.js$/.test(entry)) {
+        const entryLabel = typeof entry === "string" ? entry : JSON.stringify(entry)
+        throw new Error(`plugin manifest ${manifestPath} has an invalid entry ${String(entryLabel)}`)
+    }
+    const guiDir = dirname(manifestPath)
+    const modules = (await readdir(guiDir)).filter((name) => name.endsWith(".js")).sort()
+    if (!modules.includes(entry)) {
+        throw new Error(`plugin manifest ${manifestPath} entry ${entry} is missing`)
+    }
+    return { packageRoot, manifestPath, guiDir, entry, entryPath: join(guiDir, entry), modules }
 }
 
 function send(res: ServerResponse, status: number, body: string, contentType: string): void {
@@ -55,16 +123,15 @@ async function serveFile(res: ServerResponse, path: string, contentType: string)
 }
 
 /**
- * Owned HTTP adapter for the browser GUI host. It serves the actual packaged
+ * Owned HTTP adapter for the browser GUI host. It serves the resolved packaged
  * Psychoscript GUI modules and the deterministic board RPC port over loopback.
  */
 export async function startPluginHostServer(options: PluginHostServerOptions = {}): Promise<PluginHostServer> {
     const port = options.boardPort ?? createBoardDataPort()
-    const pluginDir = options.pluginDir ?? defaultPluginDir
+    const gui = await resolvePluginGui(options.packageRoot)
     const fixtureDir = options.fixtureDir ?? defaultFixtureDir
-    const solidBundler = options.solidBundler ?? createSolidBoardBundler()
-    let solidBundle: Promise<string> | undefined
     const rpcCalls: Array<{ method: string; inner: string; directory: string }> = []
+    const entryUrl = "/plugin/entry.js"
 
     const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
         const url = new URL(req.url as string, "http://127.0.0.1")
@@ -73,28 +140,20 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
             await serveFile(res, join(fixtureDir, "plugin-host.html"), "text/html; charset=utf-8")
             return
         }
-        if (options.solidBoard && req.method === "GET" && pathname === "/solid/") {
-            const mode = url.searchParams.get("mode")
-            if (mode !== null && !(solidBoardModes as readonly string[]).includes(mode)) {
-                send(res, 400, `unknown solid board mode: ${mode}`, "text/plain")
-                return
-            }
-            await serveFile(res, join(fixtureDir, "solid-board-host.html"), "text/html; charset=utf-8")
-            return
-        }
-        if (options.solidBoard && req.method === "GET" && pathname === "/solid/board.js") {
-            solidBundle ??= solidBundler()
-            try {
-                send(res, 200, await solidBundle, "text/javascript; charset=utf-8")
-            } catch (error) {
-                solidBundle = undefined
-                const reason = error instanceof Error ? error.message : String(error)
-                send(res, 500, `solid board bundle failed: ${reason}`, "text/plain")
-            }
-            return
-        }
         if (req.method === "GET" && pathname === "/fixture/plugin-host.js") {
             await serveFile(res, join(fixtureDir, "plugin-host.js"), "text/javascript; charset=utf-8")
+            return
+        }
+        if (req.method === "GET" && pathname === "/plugin/modules.json") {
+            const modules = gui.modules.map((name) => ({
+                name,
+                url: name === gui.entry ? entryUrl : `/plugin/${name}`,
+            }))
+            send(res, 200, JSON.stringify({ entry: { name: gui.entry, url: entryUrl }, modules }), "application/json")
+            return
+        }
+        if (req.method === "GET" && pathname === entryUrl) {
+            await serveFile(res, gui.entryPath, "text/javascript; charset=utf-8")
             return
         }
         if (req.method === "GET" && pathname.startsWith("/plugin/")) {
@@ -109,7 +168,7 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
                 send(res, 404, "not found", "text/plain")
                 return
             }
-            await serveFile(res, join(pluginDir, name), "text/javascript; charset=utf-8")
+            await serveFile(res, join(gui.guiDir, name), "text/javascript; charset=utf-8")
             return
         }
         const rpcPrefix = "/api/rpc/oc-fleet/"

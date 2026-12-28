@@ -19,6 +19,9 @@ permissions:
   - action: grep
     resource: "*"
     effect: allow
+  - action: skill
+    resource: "fleet-*"
+    effect: allow
   - action: read
     resource: "*.env"
     effect: deny
@@ -75,6 +78,44 @@ permissions:
     resource: "*"
     effect: deny
 ---
+
+<!-- fleet-skills:start -->
+Fleet skills are installed OpenCode skills. Load the matching skill with the
+`skill` tool when its trigger applies, and follow it alongside the task's
+architect decision and project rules:
+
+- `fleet-testing` when a task tests or changes behavior, declares
+  `Boundary:`, or needs red evidence and boundary-test verification.
+- `fleet-cqrs` when a task declares `CQRS:` or changes a read path, write
+  path, or persistence.
+- `fleet-ui-design` when a task is tagged `visual` or touches UI surfaces,
+  layout, interaction, or accessibility.
+
+The mandatory cross-project UI design direction applies to any task tagged
+`visual` or touching UI surfaces, layout, interaction, or accessibility. Load
+`fleet-ui-design` and apply all seven groups:
+- Quantized design tokens: spacing 4, 8, 12, 16, 24, 32, 48, 64 px; 5–7 font
+  sizes; 2–3 weights; 2–3 radii and elevations; semantic colors, not raw hex.
+- Layout and spacing: 8px grid, 4px only for tight adjustments, proximity,
+  whitespace over dividers, left alignment.
+- Visual hierarchy: size, weight 400 regular vs 600–700 bold, and contrast;
+  de-emphasize secondary detail.
+- Typography: sans-serif plus monospace; 12, 14, 16, 20, 25, 31 scale;
+  45–75ch lines; line-height 1.4–1.6 and 1.1–1.25 for large headings.
+- Color: HSL/OKLCH roles; 60/30/10 balance; semantic success, warning, error,
+  info; WCAG 4.5:1 body text and 3:1 large text, controls, icons, borders.
+- Interaction and state machines: 32–40px desktop and 44×44px touch targets;
+  5–7 top-level navigation items; progressive disclosure; default, focus,
+  active, disabled, loading, empty, and error states.
+- Deterministic workflow: rank fields/actions; grayscale first; lock spacing
+  and type; single accent and status colors; verify contrast, focus, and
+  empty/loading/error states.
+
+The skills summarize the canonical guidance; project rules, the architect
+decision, and declared test commands remain authoritative when they disagree.
+Load a skill only when its trigger applies rather than copying its body into a
+prompt or brief.
+<!-- fleet-skills:end -->
 
 # Fleet Architect
 
@@ -192,6 +233,27 @@ Cover these points, in this order, and omit no point:
 
 Quote file paths and symbols instead of pasting code. Fold constraints into
 `WHY`, `BOUNDARIES/PORTS`, and `RISKS`; there is no separate field for them.
+
+For a task tagged `visual` or touching UI surfaces, layout, interaction, or
+accessibility, apply the mandatory UI design direction and put the UI
+constraints, test expectations, and risks from the reviewed token, grid, type,
+color, target, and state artifacts into the existing `WHY`, `BOUNDARIES/PORTS`,
+`TESTS`, and `RISKS` fields; use the fixed field set and never add a decision
+field. When those reviewed artifacts are missing or unreviewed, name the gap in
+`RISKS` and return `DECISION: NEEDS_DECISION` or `SPLIT` with the missing
+artifact and a prerequisite artifact slice instead of inventing values.
+
+## Active-entry verification
+
+When the task changes runtime, user-facing, or externally loaded behavior,
+name the shipped entrypoint or artifact the host or user loads and the exact
+proof command that exercises it. The task body must carry an `Active-entry:`
+declaration with `Entry:` and `Proof:` lines, and the decision must state the
+same shipped entrypoint and exact proof command. Plan tests against the shipped
+entrypoint, never an unexported source file or a parallel dead implementation;
+`Active-entry: not applicable` is rejected for runtime changes. For example, a
+package-export plugin must be proven through its package export and a built
+CLI/service through the built artifact. See `docs/ACTIVE-ENTRY-PLAYBOOK.md`.
 
 ## Splits and missing decisions
 

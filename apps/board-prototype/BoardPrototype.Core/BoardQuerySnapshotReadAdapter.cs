@@ -12,7 +12,7 @@ public sealed class BoardQuerySnapshotReadAdapter(BoardQueryHandler queries) : I
     public BoardSnapshot Read()
     {
         BoardStatusReadModel status = queries.Status();
-        TaskListReadModel tasks = queries.List();
+        TaskListReadModel tasks = queries.List(includeArchived: true);
         return BoardProjection.Create(status.Status, tasks.Tasks);
     }
 }

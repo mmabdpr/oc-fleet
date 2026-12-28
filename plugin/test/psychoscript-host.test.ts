@@ -372,8 +372,8 @@ test("the plugin registers one panel, one dialog, and palette commands for every
     )
 })
 
-test("the palette command toggles the Fleet panel in the Inbox layout with no routed session", () => {
-    // Arrange: the fixture starts with no routed session, as in the Inbox layout.
+test("the palette command toggles the Fleet panel when no session is routed", () => {
+    // Arrange: the fixture starts with no routed session.
     const { fixture, task, command } = startPlugin()
 
     // Act
@@ -453,8 +453,8 @@ test("the generic workspace command opens the side panel and loads the board thr
     )
 })
 
-test("an Inbox routed session without a shell tab falls back to the layout-independent popup", async () => {
-    // Arrange: routed session exists but the Inbox layout has no session tab.
+test("a routed session without a shell tab falls back to the layout-independent popup", async () => {
+    // Arrange: routed session exists but the layout has no session tab.
     const { fixture, task, command } = startPlugin(createPsychoscriptHostFixture({ routed, narrow: false, tabs: [] }))
 
     // Act
@@ -496,7 +496,7 @@ test("the idle panel renders board controls through the host UI adapter", () => 
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:623" }])
     assert.equal(node.type, "col")
     assert.equal(node.props.key, "fleet-panel")
-    assert.equal(node.props.pad, 12)
+    assert.equal(node.props.pad, 16)
     assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
     assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
     assert.equal(findUiNode(node, "fleet-refresh")?.props.disabled, false)
@@ -514,7 +514,7 @@ test("a mobile panel render uses compact spacing", () => {
 
     // Assert
     assert.equal(node?.props.key, "fleet-panel")
-    assert.equal(node?.props.pad, 8)
+    assert.equal(node?.props.pad, 12)
 })
 
 test("a panel render passes its supported width into responsive column geometry", () => {
@@ -534,9 +534,9 @@ test("a panel render passes its supported width into responsive column geometry"
     const columns = findUiNode(node, "fleet-columns")
     assert.equal(columns?.props.wrap, undefined)
     assert.equal(columns?.props.scrollX, true)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 230)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.minW, 230)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 289)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 289)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.minW, 289)
 })
 
 test("a narrow panel render keeps fixed-width columns in a horizontal scroll row", () => {
@@ -550,8 +550,8 @@ test("a narrow panel render keeps fixed-width columns in a horizontal scroll row
 
     // Assert
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:360" }])
-    assert.equal(node?.props.pad, 8)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
+    assert.equal(node?.props.pad, 12)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 336)
     assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, undefined)
     assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, true)
 })
@@ -1197,7 +1197,7 @@ test("the Open glossary action renders terms in the popup dialog layout through 
     )
 })
 
-test("the Open glossary action renders terms in the Inbox mobile layout through query ports only", async () => {
+test("the Open glossary action renders terms in the narrow mobile layout through query ports only", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         rpc: glossaryRpc(),
@@ -1737,35 +1737,6 @@ test("the packaged GUI popup Restart loop button sends restart_loop and toasts t
     })
 })
 
-test("the packaged GUI Inbox popup Restart loop button sends restart_loop and toasts the fresh session", async () => {
-    // Arrange
-    const fixture = createPsychoscriptHostFixture({
-        routed,
-        narrow: false,
-        tabs: [],
-        rpc: rpcWith({
-            loop: { paused: false, running: true, ticks: 3, session: "ses_loop" },
-            restart_loop: { ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" },
-        }),
-    })
-    const { task, dialog, command } = startPlugin(fixture)
-    await runCommand(command("open"), task)
-    fixture.rpcCalls.length = 0
-
-    // Act
-    await activateDialogButton(dialog, task, "fleet-restart-loop", { sessionId: "ses_main", directory: "/repo" })
-
-    // Assert
-    assert.deepEqual(
-        fixture.rpcCalls.filter((call) => call.method === "restart_loop").map((call) => call.input),
-        [{ root: "/repo", expected_session: "ses_loop", parent: "ses_main" }],
-    )
-    assert.deepEqual(fixture.toastCalls.at(-1), {
-        title: "Loop restarted. New session ses_new.",
-        variant: "success",
-    })
-})
-
 test("the Restart loop button shows loading and blocks repeat presses while a restart is in flight", async () => {
     // Arrange
     let resolveRestart: (value: unknown) => void = () => {}
@@ -1808,7 +1779,7 @@ test("the Restart loop button shows loading and blocks repeat presses while a re
     })
 })
 
-test("the popup dialog renderer keeps compact fixed-width columns in a horizontal row", async () => {
+test("the popup dialog renderer keeps compact full-width columns in a horizontal row", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [] })
     const { task, dialog, command } = startPlugin(fixture)
@@ -1823,11 +1794,16 @@ test("the popup dialog renderer keeps compact fixed-width columns in a horizonta
     assert.equal(viewFixture.memos[0]?.key, "fleet-panel")
     assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
     assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
-    assert.equal(node?.props.pad, 8)
+    assert.equal(node?.props.pad, 12)
     assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, undefined)
     assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, true)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 230)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, "full")
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.minW, 0)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.shrink, false)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, "full")
+    const columns = findUiNode(node, "fleet-columns")
+    assert.equal(findUiNode(node, "fleet-scroll-cue")?.text, "Scroll sideways for more columns")
+    assert.equal(findUiNode(columns, "fleet-scroll-cue"), undefined)
 })
 
 test("the popup dialog renderer falls back to an empty session when data is missing", () => {
@@ -2384,7 +2360,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         version: "1:1",
         placement: "side",
         compact: false,
-        layout: { columnWidth: 230, gap: 8, width: 0 },
+        layout: { columnWidth: 272, gap: 12, width: 0 },
         directory: "/repo",
         sessionId: "ses_main",
         phase: "ready",

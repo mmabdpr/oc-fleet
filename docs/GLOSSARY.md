@@ -42,7 +42,7 @@ Writes go only through these commands:
 
 ## Viewing the glossary
 
-The board GUI (popup, side panel, and Inbox layouts) opens a read-only glossary
+The board GUI (popup and side panel) opens a read-only glossary
 from **Fleet actions → Open glossary**. It lists the active terms, ordered by
 name, each with its definition and the aliases to avoid. In the terminal UI,
 run `/fleet glossary` for the same list. Both views load the terms through the
@@ -76,6 +76,7 @@ alias rule and are kept for compatibility; see the decisions that follow.
 | base branch | Branch task branches start from and merge into | base ref, integration base |
 | change request | Provider-neutral pull request or merge request | PR, MR |
 | rule kind | Category of a rule: requirement, policy, convention, prevention | forbidden (reads as policy for one release) |
+| skill | Repository-tracked, Markdown-only OpenCode capability at `skills/<id>/SKILL.md`, installed globally and loaded through the host `skill` tool | |
 | role | A job in the fleet (orchestrator, architect, worker, reviewer, verifier, scout) | |
 | agent | Prompt file that implements a role | |
 | worker | Role that implements one task in one worktree | |

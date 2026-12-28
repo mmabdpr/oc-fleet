@@ -1,0 +1,244 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using OcFleet.Core;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// True external-boundary integration proof over the shipped Engine stdio
+/// process, a real temporary git repository, and the real SQLite board. It
+/// proves the gated active command path rejects a runtime submission whose
+/// task-body proof has no local workspace approval.
+/// </summary>
+public sealed class ActiveEntryEngineProofTests
+{
+    private static readonly string[] RuntimeTouches = ["plugin/gui/init.js"];
+    private static readonly string[] ProofTests = ["sh plugin/gui/init.js => exit 0"];
+
+    // Test kind: true external-boundary integration test through the shipped
+    // Engine process boundary, real git worktree, and real board store.
+    [Fact]
+    public async Task EngineSubmitRejectsRuntimeProofThatIsNotLocallyApproved()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        (Process process, Task<string> stderr) = StartEngine(repo.Root);
+        try
+        {
+            JsonElement added = await Send(
+                process,
+                "add",
+                new
+                {
+                    root = repo.Root,
+                    title = "runtime plugin change",
+                    acceptance = "runtime proof rejected",
+                    body = "# runtime\n"
+                        + "Active-entry:\n"
+                        + "Entry: plugin/gui/init.js\n"
+                        + "Proof: sh plugin/gui/init.js\n",
+                    ready = true,
+                    touches = RuntimeTouches,
+                });
+            string taskId = added.GetProperty("id").GetString()!;
+            JsonElement claimed = await Send(
+                process,
+                "claim",
+                new { root = repo.Root, id = taskId, owner = "worker" });
+            var worktree = claimed.GetProperty("worktree").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(worktree));
+            TempRepo.CommitInWorktree(worktree!, "plugin/gui/init.js", "#!/bin/sh\nexit 0\n");
+
+            // Act
+            JsonElement response = await SendRaw(
+                process,
+                "submit",
+                new
+                {
+                    root = repo.Root,
+                    id = taskId,
+                    summary = "runtime plugin change",
+                    evidence = "ran sh plugin/gui/init.js => exit 0",
+                    tests = ProofTests,
+                });
+
+            // Assert
+            Assert.True(
+                response.TryGetProperty("error", out JsonElement error),
+                $"expected rejection but Engine returned {response.GetRawText()}");
+            Assert.Equal("active_entry_proof_unapproved", error.GetProperty("code").GetString());
+            Assert.Contains(
+                "approved",
+                error.GetProperty("message").GetString(),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            await Stop(process, stderr);
+        }
+    }
+
+    private static (Process Process, Task<string> Stderr) StartEngine(string root)
+    {
+        var home = Path.Combine(root, "engine-home");
+        var stateHome = Path.Combine(root, "engine-state");
+        Directory.CreateDirectory(home);
+        Directory.CreateDirectory(stateHome);
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Path.GetTempPath(),
+        };
+        start.Environment["HOME"] = home;
+        start.Environment["XDG_STATE_HOME"] = stateHome;
+        start.ArgumentList.Add(EnginePath());
+        Process process = Process.Start(start)
+                      ?? throw new InvalidOperationException("could not start oc-fleet engine");
+        return (process, process.StandardError.ReadToEndAsync());
+    }
+
+    private static async Task<JsonElement> Send(
+        Process process,
+        string method,
+        object parameters)
+    {
+        JsonElement root = await SendRaw(process, method, parameters);
+        if (root.TryGetProperty("error", out JsonElement error))
+        {
+            throw new InvalidOperationException(error.GetRawText());
+        }
+
+        return root.GetProperty("result").Clone();
+    }
+
+    private static async Task<JsonElement> SendRaw(
+        Process process,
+        string method,
+        object parameters)
+    {
+        var request = new Dictionary<string, object?>
+        {
+            ["id"] = method,
+            ["method"] = method,
+            ["params"] = parameters,
+        };
+
+        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
+        await process.StandardInput.FlushAsync();
+        var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.False(string.IsNullOrWhiteSpace(line), "engine returned no response");
+
+        using var document = JsonDocument.Parse(line!);
+        return document.RootElement.Clone();
+    }
+
+    private static async Task Stop(Process process, Task<string> stderr)
+    {
+        try
+        {
+            process.StandardInput.Close();
+        }
+        catch (InvalidOperationException)
+        {
+            // The child already closed its input.
+        }
+
+        if (!process.WaitForExit(10_000))
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+        }
+
+        var error = await stderr;
+        var exitCode = process.ExitCode;
+        process.Dispose();
+        Assert.True(exitCode == 0, $"engine exited {exitCode}: {error}");
+    }
+
+    private static string EnginePath()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        if (directory is null)
+        {
+            throw new InvalidOperationException("could not locate OcFleet.slnx");
+        }
+
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var configuration = output.Parent?.Name ?? "Release";
+        var framework = output.Name;
+        var path = Path.Combine(
+            directory.FullName,
+            "src",
+            "OcFleet.Engine",
+            "bin",
+            configuration,
+            framework,
+            "oc-fleet-engine.dll");
+        Assert.True(File.Exists(path), $"engine is not built at {path}");
+        return path;
+    }
+
+    private sealed class TempRepo : IDisposable
+    {
+        public TempRepo()
+        {
+            Root = Path.Combine(
+                Path.GetTempPath(),
+                "oc-fleet-active-entry-engine-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
+            File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
+            GitRunner.Ensure(Root, "add", "README.md");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
+            _ = FleetInitializer.Initialize(
+                Root,
+                TestClocks.Real(),
+                new SystemGitProbe(),
+                TestFiles.FileSystem,
+                "main",
+                4);
+        }
+
+        public string Root { get; }
+
+        public static void CommitInWorktree(string worktree, string relativePath, string content)
+        {
+            var fullPath = Path.Combine(
+                worktree,
+                relativePath.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            File.WriteAllText(fullPath, content);
+            GitRunner.Ensure(worktree, "add", "--", relativePath);
+            GitRunner.Ensure(worktree, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "runtime change");
+        }
+
+        public void Dispose()
+        {
+            SqliteConnection.ClearAllPools();
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort cleanup.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Best effort cleanup.
+            }
+        }
+    }
+}

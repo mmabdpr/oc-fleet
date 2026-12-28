@@ -400,22 +400,19 @@ the same port. The plugin no longer writes `.fleet/logs/loading.jsonl` and
 `loading_log` field (the server, GUI, and TUI ship together, so this is an
 intentional removal from the RPC output contract).
 
-The GUI main process forwards `FleetGui.log` batches through the distinct
-`gui_log` RPC path, and both the GUI and TUI emit closed `ui.action.invoke`,
+The active package-export GUI under `gui/` does not send `FleetGui.log` batches
+or emit UI interaction events. The TUI emits closed `ui.action.invoke`,
 `ui.view.open`, and `ui.error` events fire-and-forget without blocking or
-altering their read/control paths. The legacy `call` method value `log` is a
-side-effect-free tombstone: it returns `{result: {ok: true}}` without writing a
-log record, calling the engine, or mutating board/session state. The tombstone
-stays for one release so a stale GUI does not send `log` to the engine as an
-unknown method and trigger an engine restart.
+altering its read/control paths. The server keeps the closed `gui_log` and
+`tui_log` ingress handlers described above.
 
 Interaction-boundary coverage is pinned by a checked manifest. Every registered
 RPC method (`FleetRpc.methods`) maps to `plugin.rpc.call`, and every registered
-shared UI command or emitted GUI/TUI action token maps to `ui.action.invoke`. A
+shared UI command or emitted TUI action token maps to `ui.action.invoke`. A
 contract test derives the registered methods and actions from the live RPC,
-command, and GUI/TUI registries, rejects any missing or stale manifest entry,
-and validates every manifest target against the closed catalog. Adding an RPC
-method or UI action without a catalog event therefore fails the test suite.
+command, and TUI registries, rejects any missing or stale manifest entry, and
+validates every manifest target against the closed catalog. Adding an RPC method
+or UI action without a catalog event therefore fails the test suite.
 Board operations are observed at the engine dispatch and UI/RPC boundaries
 rather than by a logger call inside every board function. The manifest records
 interaction-boundary events; it is not literal per-function instrumentation.
