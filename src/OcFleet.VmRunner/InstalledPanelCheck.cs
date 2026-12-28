@@ -1127,7 +1127,6 @@ internal sealed class InstalledPanelCheck(
         WaitForNode(drive, node => LabelIs(node, "Backlog"), "Backlog column", out _);
         WaitForNode(drive, node => LabelIs(node, "Ready"), "Ready column", out _);
         WaitForNode(drive, node => LabelIs(node, "In progress"), "In progress column", out _);
-        WaitForNode(drive, node => LabelIs(node, "Review"), "Review column", out _);
         WaitForNode(drive, node => LabelContains(node, BacklogCardTitle), "seeded backlog card", out _);
         WaitForNode(drive, node => LabelContains(node, ReadyCardTitle), "seeded ready card", out _);
         string wideViewport = Capture(drive, evidenceRoot, "05-columns.png", WideWidth, WideHeight, log);
@@ -1510,7 +1509,35 @@ internal sealed class InstalledPanelCheck(
             throw new InstalledPanelException("board did not scroll horizontally");
         }
 
+        WaitForReviewColumn(drive);
         Capture(drive, evidenceRoot, "08-board-horizontal.png", WideWidth, WideHeight, log);
+    }
+
+    private void WaitForReviewColumn(IDriveClient drive)
+    {
+        UiSnapshot snapshot = drive.Snapshot();
+        if (FindNode(snapshot, node => LabelIs(node, "Review")) is not null)
+        {
+            return;
+        }
+
+        for (var attempt = 0; attempt < WaitAttempts; attempt++)
+        {
+            UiElement anchor = WaitForStateElement(drive, "fleet-card-T-0003", "backlog card 03 for review scroll");
+            drive.Scroll(
+                (int)(anchor.X + (anchor.Width / 2)),
+                (int)(anchor.Y + (anchor.Height / 2)),
+                "right");
+            waiter.Sleep(TimeSpan.FromMilliseconds(300));
+            snapshot = drive.Snapshot();
+            if (FindNode(snapshot, node => LabelIs(node, "Review")) is not null)
+            {
+                return;
+            }
+        }
+
+        throw new InstalledPanelException(
+            $"UI node 'Review column' was not observed; visible nodes: {Describe(snapshot)}");
     }
 
 
