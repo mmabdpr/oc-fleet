@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Reviewed short-height 192px columns, 44px mobile targets, active tab contrast, delivery CI/Merge stages, and removed duplicate review summary",
+  "note": "Reviewed 44x44 mobile touch targets on board, detail, and text dialog buttons",
   "entries": [
     {
       "path": "gui/design-tokens.json",

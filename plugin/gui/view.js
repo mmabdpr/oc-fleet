@@ -26,11 +26,12 @@ function createView(tokens) {
 
     function uiFor(ui, touchTargets) {
         const minH = touchTargets ? TARGETS.touch : TARGETS.desktop
+        const minW = touchTargets ? TARGETS.touch : 0
         return {
             col: (...args) => ui.col(...args),
             row: (...args) => ui.row(...args),
             text: (...args) => ui.text(...args),
-            button: (props, ...rest) => ui.button({ ...props, minH }, ...rest),
+            button: (props, ...rest) => ui.button({ ...props, minH, minW }, ...rest),
         }
     }
 

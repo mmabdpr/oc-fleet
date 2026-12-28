@@ -813,50 +813,59 @@ describe(
             expect(probe.reviewSummaryCount).toBe(0)
         })
 
-        it("renders every mobile board button at least 44px tall", async () => {
+        it("renders every mobile board button at least 44x44px", async () => {
             // Arrange
             await openPanel(host, `${populatedServer.url}/?mode=side&placement=mobile`)
 
             // Act
-            const buttons = await host.evaluate<Array<{ key: string; height: number }>>(
-                `Array.from(document.querySelectorAll('[data-key="fleet-panel"] button')).map((el) => ({ key: el.dataset.key || "", height: el.getBoundingClientRect().height }))`,
+            const buttons = await host.evaluate<Array<{ key: string; height: number; width: number }>>(
+                `Array.from(document.querySelectorAll('[data-key="fleet-panel"] button')).map((el) => ({ key: el.dataset.key || "", height: el.getBoundingClientRect().height, width: el.getBoundingClientRect().width }))`,
             )
 
             // Assert
             expect(buttons.some((button) => button.key === "fleet-run")).toBe(true)
-            for (const button of buttons) expect(button.height, button.key).toBeGreaterThanOrEqual(44)
+            for (const button of buttons) {
+                expect(button.height, button.key).toBeGreaterThanOrEqual(44)
+                expect(button.width, button.key).toBeGreaterThanOrEqual(44)
+            }
         })
 
-        it("renders every mobile detail dialog button at least 44px tall", async () => {
+        it("renders every mobile detail dialog button at least 44x44px", async () => {
             // Arrange
             await openPanel(host, `${populatedServer.url}/?mode=side&placement=mobile`)
             await host.clickKey("fleet-card-T-0101")
             await host.waitForKey("fleet-detail-title", 4000)
 
             // Act
-            const buttons = await host.evaluate<Array<{ key: string; height: number }>>(
-                `Array.from(document.querySelectorAll('[data-key="fleet-detail"] button')).map((el) => ({ key: el.dataset.key || "", height: el.getBoundingClientRect().height }))`,
+            const buttons = await host.evaluate<Array<{ key: string; height: number; width: number }>>(
+                `Array.from(document.querySelectorAll('[data-key="fleet-detail"] button')).map((el) => ({ key: el.dataset.key || "", height: el.getBoundingClientRect().height, width: el.getBoundingClientRect().width }))`,
             )
 
             // Assert
             expect(buttons.some((button) => button.key === "fleet-detail-close")).toBe(true)
-            for (const button of buttons) expect(button.height, button.key).toBeGreaterThanOrEqual(44)
+            for (const button of buttons) {
+                expect(button.height, button.key).toBeGreaterThanOrEqual(44)
+                expect(button.width, button.key).toBeGreaterThanOrEqual(44)
+            }
         })
 
-        it("renders the mobile text dialog close button at least 44px tall", async () => {
+        it("renders the mobile text dialog close button at least 44x44px", async () => {
             // Arrange
             await openPanel(host, `${longContextServer.url}/?mode=side&placement=mobile`)
             await host.clickKey("host-command-context")
             await host.waitForKey("fleet-text-close", 4000)
 
             // Act
-            const buttons = await host.evaluate<Array<{ key: string; height: number }>>(
-                `Array.from(document.querySelectorAll('[data-key="fleet-text"] button')).map((el) => ({ key: el.dataset.key || "", height: el.getBoundingClientRect().height }))`,
+            const buttons = await host.evaluate<Array<{ key: string; height: number; width: number }>>(
+                `Array.from(document.querySelectorAll('[data-key="fleet-text"] button')).map((el) => ({ key: el.dataset.key || "", height: el.getBoundingClientRect().height, width: el.getBoundingClientRect().width }))`,
             )
 
             // Assert
             expect(buttons.some((button) => button.key === "fleet-text-close")).toBe(true)
-            for (const button of buttons) expect(button.height, button.key).toBeGreaterThanOrEqual(44)
+            for (const button of buttons) {
+                expect(button.height, button.key).toBeGreaterThanOrEqual(44)
+                expect(button.width, button.key).toBeGreaterThanOrEqual(44)
+            }
         })
 
         it("renders desktop board buttons at 40px tall", async () => {
@@ -898,7 +907,7 @@ describe(
                 expect(probe.scrollTop, diagnostic).toBe(0)
                 expect(probe.columns, diagnostic).toHaveLength(7)
                 for (const column of probe.columns) {
-                    expect(column.height, diagnostic).toBeGreaterThan(0)
+                    expect(column.height, diagnostic).toBeGreaterThanOrEqual(192)
                     if (mode === "side") {
                         expect(Math.round(column.width), diagnostic).toBe(289)
                     } else {

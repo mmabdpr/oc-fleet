@@ -437,7 +437,7 @@ function collectButtons(node: UiNodeLike | null | undefined): UiNodeLike[] {
     return [...own, ...(node.children ?? []).flatMap((child) => collectButtons(child))]
 }
 
-test("mockup: mobile placement renders every board button at 44px", () => {
+test("mockup: mobile placement renders every board button at 44x44px", () => {
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
@@ -450,7 +450,10 @@ test("mockup: mobile placement renders every board button at 44px", () => {
     // Assert
     const buttons = collectButtons(node)
     assert.ok(buttons.length > 0)
-    for (const button of buttons) assert.equal(button.props.minH, 44, String(button.props.key))
+    for (const button of buttons) {
+        assert.equal(button.props.minH, 44, String(button.props.key))
+        assert.equal(button.props.minW, 44, String(button.props.key))
+    }
 })
 
 test("mockup: desktop placement renders every board button at 40px", () => {
@@ -469,7 +472,7 @@ test("mockup: desktop placement renders every board button at 40px", () => {
     for (const button of buttons) assert.equal(button.props.minH, 40, String(button.props.key))
 })
 
-test("mockup: mobile placement renders detail and text dialog buttons at 44px", () => {
+test("mockup: mobile placement renders detail and text dialog buttons at 44x44px", () => {
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
@@ -495,7 +498,10 @@ test("mockup: mobile placement renders detail and text dialog buttons at 44px", 
     const buttons = [...collectButtons(detail), ...collectButtons(text)]
     assert.ok(buttons.some((button) => button.props.key === "fleet-detail-close"))
     assert.ok(buttons.some((button) => button.props.key === "fleet-text-close"))
-    for (const button of buttons) assert.equal(button.props.minH, 44, String(button.props.key))
+    for (const button of buttons) {
+        assert.equal(button.props.minH, 44, String(button.props.key))
+        assert.equal(button.props.minW, 44, String(button.props.key))
+    }
 })
 
 test("AAA collaboration: host adapter renders default board controls and single-row lane strip", () => {

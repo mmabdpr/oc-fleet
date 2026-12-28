@@ -239,20 +239,21 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   host ports render default, disabled, loading, empty, and error states and
   observe their output. Real-browser tests in
   `gui-presentation-regression.test.tsx` assert the computed typography and
-  exact line heights, spacing, 40 px desktop and 44 px mobile control targets,
-  192 px minimum column height at short panel heights, card surface, toolbar
-  hierarchy, one-row lane strip, detail hierarchy, delivery stage values, and
-  default/active/hover/focus states after opening the packaged GUI in the
-  isolated browser fixture. The browser fixture maps the exact reviewed type
-  scale for line height and resolves the reviewed OKLCH roles to sRGB for
-  computed-style probes and baselines. The fixture also defines the reviewed
-  hover, active, and focus-visible CSS colors for computed-style probes; those
-  fixture rules prove focusability and reviewed state wiring, not real OpenCode
-  host styling, which is verified through the installed-panel harness. Host
-  text nodes map to the closest `@opencode/ui` semantic token; product code
-  does not hardcode raw hex fallbacks. Mobile placement applies 44 px targets to
-  every board, detail, and text-dialog button; a dialog opened before the mobile
-  panel render keeps 40 px targets. Scope limits for this presentation-only
+  exact line heights, spacing, 40 px desktop control heights and 44 × 44 px
+  mobile touch targets, 192 px minimum column height at short panel heights,
+  card surface, toolbar hierarchy, one-row lane strip, detail hierarchy,
+  delivery stage values, and default/active/hover/focus states after opening
+  the packaged GUI in the isolated browser fixture. The browser fixture maps the
+  exact reviewed type scale for line height and resolves the reviewed OKLCH
+  roles to sRGB for computed-style probes and baselines. The fixture also
+  defines the reviewed hover, active, and focus-visible CSS colors for
+  computed-style probes; those fixture rules prove focusability and reviewed
+  state wiring, not real OpenCode host styling. Real host hover, active, and
+  focus styling is not automatically verified. Host text nodes map to the
+  closest `@opencode/ui` semantic token; product code does not hardcode raw hex
+  fallbacks. Mobile placement applies 44 × 44 px targets to every board,
+  detail, and text-dialog button; a dialog opened before the mobile panel render
+  keeps 40 px targets. Scope limits for this presentation-only
   slice: detail stages project task/delivery data with "—" only without
   delivery, tabs are static labels with no tab switching, and Archived is a
   lane-strip entry only with no archived board column or lane switching. The

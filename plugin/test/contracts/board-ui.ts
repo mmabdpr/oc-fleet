@@ -2277,7 +2277,7 @@ cases.push(
         },
     },
     {
-        name: "renders every board button at the 44px touch target in a mobile model",
+        name: "renders every board button at the 44x44px touch target in a mobile model",
         run(_t, subject) {
             // Arrange
             const { handlers } = createRecorder()
@@ -2289,7 +2289,10 @@ cases.push(
             // Assert
             const buttons = buttonNodes(rendered.node)
             assert.ok(buttons.length > 0)
-            for (const button of buttons) assert.equal(button.props.minH, 44, String(button.props.key))
+            for (const button of buttons) {
+                assert.equal(button.props.minH, 44, String(button.props.key))
+                assert.equal(button.props.minW, 44, String(button.props.key))
+            }
         },
     },
     {
