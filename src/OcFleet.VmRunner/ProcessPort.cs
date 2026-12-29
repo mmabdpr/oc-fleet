@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Net.Sockets;
@@ -9,43 +10,49 @@ internal sealed class SystemProcessPort(Func<Process, Stream>? openStandardInput
     private readonly Func<Process, Stream> _openStandardInput =
         openStandardInput ?? (process => process.StandardInput.BaseStream);
 
+    private const int UnixBrokenPipeErrorCode = 32;
+    private const int WindowsBrokenPipeHResult = unchecked((int)0x8007006D);
+    private const int WindowsPipeClosedHResult = unchecked((int)0x800700E8);
+
     public ProcessResult Run(ProcessRequest request)
     {
         using Process process = StartProcess(request, redirectInput: request.StandardInput is not null);
-        Task<byte[]> output = ReadAllBytesAsync(process.StandardOutput.BaseStream);
-        Task<byte[]> error = ReadAllBytesAsync(process.StandardError.BaseStream);
         var stopwatch = Stopwatch.StartNew();
-        using var inputCancellation = new CancellationTokenSource();
+        using var cancellation = new CancellationTokenSource();
+        var stdoutBytes = new CapturedBytes();
+        var stderrBytes = new CapturedBytes();
+        Task output = DrainAsync(process.StandardOutput.BaseStream, stdoutBytes, cancellation.Token);
+        Task error = DrainAsync(process.StandardError.BaseStream, stderrBytes, cancellation.Token);
+        Task exit = process.WaitForExitAsync(cancellation.Token);
         Task input = Task.CompletedTask;
         if (request.StandardInput is { } standardInput)
         {
-            input = WriteStandardInput(_openStandardInput(process), standardInput, inputCancellation.Token);
+            input = WriteStandardInput(_openStandardInput(process), standardInput, cancellation.Token);
         }
 
-        var timedOut = !process.WaitForExit(RemainingMilliseconds(request, stopwatch));
-        if (!timedOut)
+        Task[] operations = [exit, input, output, error];
+        var completed = WaitForCompletion(operations, RemainingMilliseconds(request, stopwatch));
+        if (!completed)
         {
-            timedOut = !WaitForCompletion(input, RemainingMilliseconds(request, stopwatch));
-        }
-
-        if (timedOut)
-        {
-            inputCancellation.Cancel();
+            cancellation.Cancel();
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
-                process.WaitForExit();
+                process.WaitForExit(1_000);
             }
+
+            return new ProcessResult(
+                124,
+                stdoutBytes.Snapshot(),
+                stderrBytes.Snapshot(),
+                TimedOut: true);
         }
 
+        exit.GetAwaiter().GetResult();
         input.GetAwaiter().GetResult();
-        var stdout = output.GetAwaiter().GetResult();
-        var stderr = error.GetAwaiter().GetResult();
-        return new ProcessResult(
-            timedOut ? 124 : process.ExitCode,
-            stdout,
-            stderr,
-            timedOut);
+        output.GetAwaiter().GetResult();
+        error.GetAwaiter().GetResult();
+        return new ProcessResult(process.ExitCode, stdoutBytes.Snapshot(), stderrBytes.Snapshot());
     }
 
     public IProcessHandle Start(ProcessRequest request)
@@ -57,11 +64,11 @@ internal sealed class SystemProcessPort(Func<Process, Stream>? openStandardInput
     private static int RemainingMilliseconds(ProcessRequest request, Stopwatch stopwatch) =>
         Math.Max(0, request.TimeoutMilliseconds - (int)stopwatch.ElapsedMilliseconds);
 
-    private static bool WaitForCompletion(Task task, int timeoutMilliseconds)
+    private static bool WaitForCompletion(Task[] tasks, int timeoutMilliseconds)
     {
         try
         {
-            return task.Wait(timeoutMilliseconds);
+            return Task.WaitAll(tasks, timeoutMilliseconds);
         }
         catch (AggregateException)
         {
@@ -69,11 +76,26 @@ internal sealed class SystemProcessPort(Func<Process, Stream>? openStandardInput
         }
     }
 
-    private static async Task<byte[]> ReadAllBytesAsync(Stream stream)
+    private static async Task DrainAsync(Stream stream, CapturedBytes captured, CancellationToken cancellationToken)
     {
-        await using var buffer = new MemoryStream();
-        await stream.CopyToAsync(buffer);
-        return buffer.ToArray();
+        byte[] buffer = new byte[81920];
+        try
+        {
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    return;
+                }
+
+                captured.Write(buffer.AsSpan(0, read));
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The deadline elapsed; captured bytes remain available for the timeout snapshot.
+        }
     }
 
     private static async Task WriteStandardInput(Stream stream, byte[] input, CancellationToken cancellationToken)
@@ -105,7 +127,8 @@ internal sealed class SystemProcessPort(Func<Process, Stream>? openStandardInput
     }
 
     private static bool IsBrokenPipe(IOException error) =>
-        error.InnerException is SocketException { NativeErrorCode: 32 or 109 };
+        error.InnerException is SocketException { NativeErrorCode: UnixBrokenPipeErrorCode }
+        || error.HResult is WindowsBrokenPipeHResult or WindowsPipeClosedHResult;
 
     private static Process StartProcess(ProcessRequest request, bool redirectInput)
     {
@@ -139,6 +162,29 @@ internal sealed class SystemProcessPort(Func<Process, Stream>? openStandardInput
         catch (Win32Exception error)
         {
             throw new ProcessUnavailableException($"cannot start process '{request.FileName}': {error.Message}");
+        }
+    }
+
+    private sealed class CapturedBytes
+    {
+        private readonly Lock _gate = new();
+        private readonly ArrayBufferWriter<byte> _buffer = new();
+
+        public void Write(ReadOnlySpan<byte> bytes)
+        {
+            lock (_gate)
+            {
+                bytes.CopyTo(_buffer.GetSpan(bytes.Length));
+                _buffer.Advance(bytes.Length);
+            }
+        }
+
+        public byte[] Snapshot()
+        {
+            lock (_gate)
+            {
+                return _buffer.WrittenSpan.ToArray();
+            }
         }
     }
 }

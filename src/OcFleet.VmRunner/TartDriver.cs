@@ -403,7 +403,7 @@ internal sealed partial class TartDriver(
             DeleteReceipt();
             throw;
         }
-        catch (AuditFailedException exception) when (exception.IntentRejected)
+        catch (AuditFailedException exception) when (!exception.Dispatched)
         {
             DeleteReceipt();
             throw;

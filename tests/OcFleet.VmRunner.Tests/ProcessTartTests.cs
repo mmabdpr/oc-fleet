@@ -330,25 +330,129 @@ public sealed class ProcessTartTests
 
         // Arrange
         var port = new SystemProcessPort();
+        using var workspace = new TestWorkspace();
+        string pidFile = workspace.PathFor("descendant.pid");
         var payload = new byte[4 * 1024 * 1024];
         var request = new ProcessRequest(
             "/bin/sh",
-            ["-c", "sleep 5 0<&0 >/dev/null 2>&1 & exit 0"],
-            Directory.GetCurrentDirectory(),
+            ["-c", """exec 3<&0; sh -c 'echo $$ > "$OC_FLEET_TEST_PID_FILE"; exec sleep 30' <&3 >/dev/null 2>&1 & exit 0"""],
+            workspace.Root,
             TimeoutMilliseconds: 250,
+            Environment: new Dictionary<string, string> { ["OC_FLEET_TEST_PID_FILE"] = pidFile },
             StandardInput: payload);
         var stopwatch = Stopwatch.StartNew();
 
-        // Act
-        Task<ProcessResult> run = Task.Run(() => port.Run(request));
-        ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
-        stopwatch.Stop();
+        try
+        {
+            // Act
+            Task<ProcessResult> run = Task.Run(() => port.Run(request));
+            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+            stopwatch.Stop();
 
-        // Assert
-        Assert.True(result.TimedOut);
-        Assert.Equal(124, result.ExitCode);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"elapsed {stopwatch.Elapsed}");
-        Assert.True(run.IsCompleted);
+            // Assert
+            Assert.True(result.TimedOut);
+            Assert.Equal(124, result.ExitCode);
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(run.IsCompleted);
+            Assert.Equal(0, SignalProcess("-0", pidFile));
+        }
+        finally
+        {
+            _ = SignalProcess("-9", pidFile);
+        }
+    }
+
+    // Test kind: contract test at the real OS process boundary for a child that exits while a descendant keeps standard input and both output pipes open.
+    [Fact]
+    public async Task SystemProcessPortBoundsInheritedStandardInputAndOutputPipesAfterDirectChildExits()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var port = new SystemProcessPort();
+        using var workspace = new TestWorkspace();
+        string pidFile = workspace.PathFor("descendant.pid");
+        var payload = new byte[4 * 1024 * 1024];
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", """exec 3<&0; printf stdout-part; printf stderr-part >&2; sh -c 'echo $$ > "$OC_FLEET_TEST_PID_FILE"; exec sleep 30' <&3 & exit 0"""],
+            workspace.Root,
+            TimeoutMilliseconds: 250,
+            Environment: new Dictionary<string, string> { ["OC_FLEET_TEST_PID_FILE"] = pidFile },
+            StandardInput: payload);
+        var stopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            // Act
+            Task<ProcessResult> run = Task.Run(() => port.Run(request));
+            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+            stopwatch.Stop();
+
+            // Assert
+            Assert.True(result.TimedOut);
+            Assert.Equal(124, result.ExitCode);
+            Assert.Equal("stdout-part", result.StdOut);
+            Assert.Equal("stderr-part", result.StdErr);
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(run.IsCompleted);
+            Assert.Equal(0, SignalProcess("-0", pidFile));
+        }
+        finally
+        {
+            _ = SignalProcess("-9", pidFile);
+        }
+    }
+
+    // Test kind: contract test at the real OS process boundary for a child that exits while a descendant keeps only one output pipe open.
+    [Theory]
+    [InlineData("stdout")]
+    [InlineData("stderr")]
+    public async Task SystemProcessPortBoundsInheritedOutputStreamAfterDirectChildExits(string streamName)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var port = new SystemProcessPort();
+        using var workspace = new TestWorkspace();
+        string pidFile = workspace.PathFor("descendant.pid");
+        string command = streamName == "stdout"
+            ? """printf stdout-part; sh -c 'echo $$ > "$OC_FLEET_TEST_PID_FILE"; exec sleep 30' 2>/dev/null & exit 0"""
+            : """printf stderr-part >&2; sh -c 'echo $$ > "$OC_FLEET_TEST_PID_FILE"; exec sleep 30' >/dev/null & exit 0""";
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", command],
+            workspace.Root,
+            TimeoutMilliseconds: 250,
+            Environment: new Dictionary<string, string> { ["OC_FLEET_TEST_PID_FILE"] = pidFile });
+        var stopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            // Act
+            Task<ProcessResult> run = Task.Run(() => port.Run(request));
+            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+            stopwatch.Stop();
+
+            // Assert
+            Assert.True(result.TimedOut);
+            Assert.Equal(124, result.ExitCode);
+            Assert.Equal(streamName == "stdout" ? "stdout-part" : string.Empty, result.StdOut);
+            Assert.Equal(streamName == "stderr" ? "stderr-part" : string.Empty, result.StdErr);
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(run.IsCompleted);
+            Assert.Equal(0, SignalProcess("-0", pidFile));
+        }
+        finally
+        {
+            _ = SignalProcess("-9", pidFile);
+        }
     }
 
     // Test kind: contract test for unexpected standard-input I/O failures through the adapter stream seam.
@@ -396,7 +500,63 @@ public sealed class ProcessTartTests
         }
 
         // Arrange
-        var brokenPipe = new IOException("pipe broken", new SocketException(109));
+        var brokenPipe = new IOException("pipe broken", new SocketException(32));
+        var port = new SystemProcessPort(
+            process => new ConfigurableInputStream(process.StandardInput.BaseStream, "close", brokenPipe));
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", "printf done"],
+            Directory.GetCurrentDirectory(),
+            TimeoutMilliseconds: 5_000,
+            StandardInput: Encoding.UTF8.GetBytes("payload"));
+
+        // Act
+        ProcessResult result = port.Run(request);
+
+        // Assert
+        Assert.False(result.TimedOut);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("done", result.StdOut);
+    }
+
+    // Test kind: contract test for non-broken-pipe socket errors through the adapter stream seam.
+    [Theory]
+    [InlineData("write")]
+    [InlineData("flush")]
+    [InlineData("close")]
+    public void SystemProcessPortPropagatesNonBrokenPipeSocketError(string operation)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var failure = new IOException($"{operation} errno 109", new SocketException(109));
+        var port = new SystemProcessPort(
+            process => new ConfigurableInputStream(process.StandardInput.BaseStream, operation, failure));
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", "printf done"],
+            Directory.GetCurrentDirectory(),
+            TimeoutMilliseconds: 5_000,
+            StandardInput: Encoding.UTF8.GetBytes("payload"));
+
+        // Act
+        IOException error = Assert.Throws<IOException>(() => port.Run(request));
+
+        // Assert
+        Assert.Contains(operation, error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for Windows broken-pipe HRESULT closure through the adapter stream seam.
+    [Theory]
+    [InlineData(unchecked((int)0x8007006D))]
+    [InlineData(unchecked((int)0x800700E8))]
+    public void SystemProcessPortSuppressesWindowsPipeClosureWhenClosingStandardInput(int hresult)
+    {
+        // Arrange
+        var brokenPipe = new IOException("pipe broken", hresult);
         var port = new SystemProcessPort(
             process => new ConfigurableInputStream(process.StandardInput.BaseStream, "close", brokenPipe));
         var request = new ProcessRequest(
@@ -1755,6 +1915,99 @@ public sealed class ProcessTartTests
         Assert.Contains("audit unavailable", error.Message, StringComparison.Ordinal);
         Assert.False(driver.HasCloneReceipt());
         Assert.False(File.Exists(workspace.PathFor($"receipts/clone-{Selected}.receipt")));
+    }
+
+    // Test kind: collaboration test between Tart adapter and the auditing process port.
+    [Fact]
+    public void TartDriverStartUndispatchedResultAuditFailureDropsPendingReceipt()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => IsStatusRequest(request)
+                ? StatusResult()
+                : throw new IOException("start transport failed"),
+        };
+        var driver = new TartDriver(
+            Policy,
+            new AuditingProcessPort(
+                process,
+                new FailingStartResultAuditLog(new FakeAuditLog()),
+                new FakeClock(),
+                "run-1",
+                Selected),
+            workspace.PathFor("receipts"),
+            "tart-ui",
+            "/repo",
+            false,
+            null,
+            tartHome);
+        driver.VerifyIsolation();
+
+        // Act
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => driver.Start());
+
+        // Assert
+        Assert.False(error.Dispatched);
+        Assert.False(error.IntentRejected);
+        Assert.Contains("result audit unavailable", error.Message, StringComparison.Ordinal);
+        Assert.False(driver.HasCloneReceipt());
+        Assert.False(File.Exists(workspace.PathFor($"receipts/clone-{Selected}.receipt")));
+    }
+
+    // Test kind: collaboration test between Tart adapter and the auditing process port.
+    [Theory]
+    [InlineData("stop", "without a local ownership receipt")]
+    [InlineData("delete", "without a local ownership receipt")]
+    public void TartDriverStartUndispatchedResultAuditFailureDeniesCleanup(string operation, string expected)
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => IsStatusRequest(request)
+                ? StatusResult()
+                : throw new IOException("start transport failed"),
+        };
+        var driver = new TartDriver(
+            Policy,
+            new AuditingProcessPort(
+                process,
+                new FailingStartResultAuditLog(new FakeAuditLog()),
+                new FakeClock(),
+                "run-1",
+                Selected),
+            workspace.PathFor("receipts"),
+            "tart-ui",
+            "/repo",
+            false,
+            null,
+            tartHome);
+        driver.VerifyIsolation();
+        Record.Exception(() => driver.Start());
+        process.Requests.Clear();
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() =>
+        {
+            if (operation == "stop")
+            {
+                driver.Stop();
+            }
+            else
+            {
+                driver.Delete();
+            }
+        });
+
+        // Assert
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+        Assert.Empty(process.Requests);
     }
 
     // Test kind: collaboration test between Tart adapter and the auditing process port.
@@ -3152,6 +3405,8 @@ public sealed class ProcessTartTests
         Assert.Equal(0, guest.ExtractCount);
         string staging = Assert.Single(guest.StagingDirectories);
         Assert.Equal(staging, Assert.Single(guest.CleanupDirectories));
+        Assert.True(guest.CleanupStagingPresent[staging]);
+        Assert.False(guest.HasStagingDirectory(staging));
     }
 
     // Test kind: collaboration test between Tart adapter, auditing adapter, and stateful guest double behind the process port.
@@ -3201,6 +3456,8 @@ public sealed class ProcessTartTests
         Assert.Equal(1, guest.MkdirCount);
         Assert.Equal(1, guest.CleanupCount);
         Assert.Equal(staging, Assert.Single(guest.CleanupDirectories));
+        Assert.True(guest.CleanupStagingPresent[staging]);
+        Assert.False(guest.HasStagingDirectory(staging));
         Assert.Empty(guest.Uploads);
         Assert.Equal(0, guest.ExtractCount);
     }
@@ -4229,6 +4486,21 @@ public sealed class ProcessTartTests
             && value[prefix.Length..].All(character => char.IsAsciiHexDigitLower(character) || char.IsAsciiDigit(character));
     }
 
+    private static int SignalProcess(string signal, string pidFile)
+    {
+        var processId = File.ReadAllText(pidFile).Trim();
+        using Process kill = Process.Start(new ProcessStartInfo
+        {
+            FileName = "/bin/kill",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            ArgumentList = { signal, processId },
+        })!;
+        kill.WaitForExit();
+        return kill.ExitCode;
+    }
+
     private static class TartGuestScript
     {
         public static string Script(ProcessRequest request)
@@ -4335,6 +4607,8 @@ public sealed class ProcessTartTests
 
         public List<string> CleanupDirectories { get; } = [];
 
+        public Dictionary<string, bool> CleanupStagingPresent { get; } = new(StringComparer.Ordinal);
+
         public List<(string StagingDirectory, string PartPath, byte[] Bytes)> Uploads { get; } = [];
 
         public List<(string StagingDirectory, string PartPath, byte[] Bytes)> UploadAttempts { get; } = [];
@@ -4368,6 +4642,8 @@ public sealed class ProcessTartTests
         public Exception? MkdirException { get; set; }
 
         public Exception? CleanupException { get; set; }
+
+        public bool HasStagingDirectory(string staging) => _parts.ContainsKey(staging);
 
         public ProcessResult Handle(ProcessRequest request)
         {
@@ -4454,6 +4730,7 @@ public sealed class ProcessTartTests
             MkdirCount++;
             if (MkdirException is not null)
             {
+                _parts[staging] = new Dictionary<string, byte[]>(StringComparer.Ordinal);
                 throw MkdirException;
             }
 
@@ -4509,6 +4786,8 @@ public sealed class ProcessTartTests
         {
             const string prefix = "rm -rf ";
             var staging = TartGuestScript.Unquote(script[prefix.Length..]);
+            bool existed = _parts.ContainsKey(staging);
+            CleanupStagingPresent[staging] = existed;
             CleanupCount++;
             CleanupDirectories.Add(staging);
             if (CleanupException is not null)
