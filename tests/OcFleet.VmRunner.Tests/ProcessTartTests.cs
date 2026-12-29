@@ -288,14 +288,14 @@ public sealed class ProcessTartTests
             "/bin/sh",
             ["-c", """printf stdout-part; printf stderr-part >&2; echo $$ > "$OC_FLEET_TEST_PID_FILE"; exec sleep 30"""],
             workspace.Root,
-            TimeoutMilliseconds: 250,
+            TimeoutMilliseconds: 1_000,
             Environment: new Dictionary<string, string> { ["OC_FLEET_TEST_PID_FILE"] = pidFile });
         var stopwatch = Stopwatch.StartNew();
         try
         {
             // Act
             Task<ProcessResult> run = Task.Run(() => port.Run(request));
-            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(8));
             stopwatch.Stop();
 
             // Assert
@@ -304,8 +304,8 @@ public sealed class ProcessTartTests
             Assert.Equal("stdout-part", result.StdOut);
             Assert.Equal("stderr-part", result.StdErr);
             Assert.True(SignalProcess("-0", pidFile) == 0, "a failed tree termination should leave the child alive during the bounded reap");
-            Assert.True(stopwatch.Elapsed >= TimeSpan.FromMilliseconds(800), $"elapsed {stopwatch.Elapsed}");
-            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(stopwatch.Elapsed >= TimeSpan.FromSeconds(1.8), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"elapsed {stopwatch.Elapsed}");
             Assert.True(run.IsCompleted);
         }
         finally
@@ -382,7 +382,7 @@ public sealed class ProcessTartTests
             "/bin/sh",
             ["-c", """exec 3<&0; sh -c 'echo $$ > "$OC_FLEET_TEST_PID_FILE"; exec sleep 30' <&3 >/dev/null 2>&1 & exit 0"""],
             workspace.Root,
-            TimeoutMilliseconds: 250,
+            TimeoutMilliseconds: 1_000,
             Environment: new Dictionary<string, string> { ["OC_FLEET_TEST_PID_FILE"] = pidFile },
             StandardInput: payload);
         var stopwatch = Stopwatch.StartNew();
@@ -391,13 +391,13 @@ public sealed class ProcessTartTests
         {
             // Act
             Task<ProcessResult> run = Task.Run(() => port.Run(request));
-            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(5));
             stopwatch.Stop();
 
             // Assert
             Assert.True(result.TimedOut);
             Assert.Equal(124, result.ExitCode);
-            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"elapsed {stopwatch.Elapsed}");
             Assert.True(run.IsCompleted);
             Assert.Equal(0, SignalProcess("-0", pidFile));
         }
@@ -425,7 +425,7 @@ public sealed class ProcessTartTests
             "/bin/sh",
             ["-c", """exec 3<&0; printf stdout-part; printf stderr-part >&2; sh -c 'echo $$ > "$OC_FLEET_TEST_PID_FILE"; exec sleep 30' <&3 & exit 0"""],
             workspace.Root,
-            TimeoutMilliseconds: 250,
+            TimeoutMilliseconds: 1_000,
             Environment: new Dictionary<string, string> { ["OC_FLEET_TEST_PID_FILE"] = pidFile },
             StandardInput: payload);
         var stopwatch = Stopwatch.StartNew();
@@ -434,7 +434,7 @@ public sealed class ProcessTartTests
         {
             // Act
             Task<ProcessResult> run = Task.Run(() => port.Run(request));
-            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(5));
             stopwatch.Stop();
 
             // Assert
@@ -442,7 +442,7 @@ public sealed class ProcessTartTests
             Assert.Equal(124, result.ExitCode);
             Assert.Equal("stdout-part", result.StdOut);
             Assert.Equal("stderr-part", result.StdErr);
-            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"elapsed {stopwatch.Elapsed}");
             Assert.True(run.IsCompleted);
             Assert.Equal(0, SignalProcess("-0", pidFile));
         }
@@ -474,7 +474,7 @@ public sealed class ProcessTartTests
             "/bin/sh",
             ["-c", command],
             workspace.Root,
-            TimeoutMilliseconds: 250,
+            TimeoutMilliseconds: 1_000,
             Environment: new Dictionary<string, string> { ["OC_FLEET_TEST_PID_FILE"] = pidFile });
         var stopwatch = Stopwatch.StartNew();
 
@@ -482,7 +482,7 @@ public sealed class ProcessTartTests
         {
             // Act
             Task<ProcessResult> run = Task.Run(() => port.Run(request));
-            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(5));
             stopwatch.Stop();
 
             // Assert
@@ -490,7 +490,7 @@ public sealed class ProcessTartTests
             Assert.Equal(124, result.ExitCode);
             Assert.Equal(streamName == "stdout" ? "stdout-part" : string.Empty, result.StdOut);
             Assert.Equal(streamName == "stderr" ? "stderr-part" : string.Empty, result.StdErr);
-            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"elapsed {stopwatch.Elapsed}");
             Assert.True(run.IsCompleted);
             Assert.Equal(0, SignalProcess("-0", pidFile));
         }

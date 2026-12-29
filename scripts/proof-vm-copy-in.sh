@@ -28,10 +28,11 @@ fake_bin="$PROOF_TMP/bin"
 tart_home="$PROOF_TMP/tart"
 command_log="$PROOF_TMP/tart-ui-commands.log"
 run_output="$PROOF_TMP/run-output.txt"
+proof_build="$PROOF_TMP/build"
 
 mkdir -p "$root" "$workspace" "$guest_root" "$guest_tmp" "$artifacts" "$fake_bin" \
   "$proof_home/.local/share" "$proof_home/tmp" "$tart_home/vms/proof-clone" \
-  "$root/.fleet/vm-receipts"
+  "$proof_build" "$root/.fleet/vm-receipts"
 
 git init -q --initial-branch=main "$root"
 git -C "$root" config commit.gpgsign false
@@ -140,6 +141,11 @@ if ! env \
   DOTNET_CLI_HOME="$proof_home" \
   DOTNET_CLI_TELEMETRY_OPTOUT=1 \
   DOTNET_NOLOGO=1 \
+  MSBUILDDISABLENODEREUSE=1 \
+  DOTNET_CLI_USE_MSBUILD_SERVER=0 \
+  DOTNET_CLI_RUN_MSBUILD_OUTOFPROC=0 \
+  UseArtifactsOutput=true \
+  ArtifactsPath="$proof_build" \
   OC_FLEET_PROOF_STAGING_PREFIX="$guest_tmp" \
   OC_FLEET_PROOF_COMMAND_LOG="$command_log" \
   bash "$ENTRY_SCRIPT" run \
