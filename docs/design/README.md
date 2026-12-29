@@ -1,24 +1,18 @@
 # Fleet UI design
 
-This directory holds the reviewed interface designs for Fleet, authored in
-[OpenPencil](https://github.com/open-pencil/open-pencil), the locally run
-open-source design tool described in the
-[design workflow guide](../design-workflow.md). The editable `.fig` sources and
-their 1× PNG previews are the versioned, authoritative design artifacts that
-product UI changes derive from:
+This directory holds the design inputs for Fleet and the reviewed design
+constraints that product UI changes derive from. The user-provided HTML/CSS
+mockups and reference screenshots are the authoritative design inputs for
+interface work. They are design inputs, not acceptance evidence: they are never
+runtime code or build inputs, and real-host visual evidence remains the
+acceptance proof.
 
-- [`fleet-board.fig`](fleet-board.fig) — the Fleet board for the OpenCode
-  Desktop host and in-host GUI.
-- [`fleet-tui.fig`](fleet-tui.fig) — the Fleet terminal TUI in its current
-  supported layouts.
-- [`fleet-board-app.fig`](fleet-board-app.fig) — the read-only standalone Fleet
-  board app.
-
-The seven UI design principles and the evidence mapping live in
-[`docs/UI-DESIGN-EVIDENCE.md`](../UI-DESIGN-EVIDENCE.md). All artifacts use
-synthetic workspace, task, rule, and glossary content only. The active Fleet
-board GUI implementation derives its tokens and visual components from the
-reviewed board artifact, and its visual baselines follow that design.
+The design workflow is described in
+[`docs/design-workflow.md`](../design-workflow.md). The portable principles and
+review checklist live in
+[`docs/UI-DESIGN-PRINCIPLES.md`](../UI-DESIGN-PRINCIPLES.md), and the reviewed
+constraints, contrast evidence, approved exceptions, and seven-group mapping
+live in [`docs/UI-DESIGN-EVIDENCE.md`](../UI-DESIGN-EVIDENCE.md).
 
 ## Reference mockups
 
@@ -30,19 +24,21 @@ inputs:
 - [`fleet-tui-mockup.mjs`](fleet-tui-mockup.mjs) — interactive terminal
   reference script.
 
-They are illustrative inputs to design discussion only. They are not runtime
-code, build inputs, public product documentation, or an approved implementation
-contract; the OpenPencil `.fig` sheets in this directory are the authoritative
-versioned artifacts. Never import, execute, or open the mockups as part of the
-product, build, or test suites, and do not copy their sample content or values
-into product code, tests, or reviewed design tokens.
+They are authoritative design inputs for layout, hierarchy, density, and
+interaction review, but they are not runtime code, build inputs, public product
+documentation, or an approved implementation contract. Never import, execute,
+or open the mockups as part of the product, build, or test suites, and do not
+copy their sample content, demo identifiers, provider references, or raw visual
+values into product code, tests, or reviewed tokens. Reference screenshots from
+other sources are design inputs under the same boundary and must be labelled as
+design inputs, not acceptance evidence.
 
 ## Shared reviewed system
 
-All three artifacts use one `Theme` variable collection with 51 OKLCH semantic
-color roles (26 dark, 25 light). Every visible fill, stroke, and text layer is
-bound to a Theme variable; raw hex values are rejected in layers and
-annotations. Variable descriptions record the OKLCH coordinates.
+The reviewed system uses one semantic color set with 51 OKLCH color roles
+(26 dark, 25 light). Every visible fill, stroke, and text role is semantic; raw
+hex values are rejected in product code and reviewed tokens. Role descriptions
+record the OKLCH coordinates.
 
 ### Quantized tokens
 
@@ -106,20 +102,17 @@ focus ring on raised 8.3:1, status pairs 6.7:1–9.2:1; light base text on panel
 17.3:1, weak text on panel 8.5:1, inverse on accent 6.2:1, focus ring on panel
 6.7:1; control borders 4.6:1 dark and 4.3:1 light.
 
-## Fleet board design artifact
+## Fleet board design contract
 
-[`fleet-board.fig`](fleet-board.fig) has one page, `Fleet board`, with four
-1536-wide frames and four matching 1× previews. The board is rebuilt from the
-GUI reference mockup as a dense list and board workspace using only the shared
-reviewed tokens and components. It keeps the supported Archived lane and has no
-retired view.
+The Fleet board contract covers the OpenCode Desktop host and in-host GUI in
+four reference surfaces:
 
-| Frame name | Preview | Dimensions | Purpose |
-| --- | --- | --- | --- |
-| `fleet-board-side-panel` | [`fleet-board-side-panel.png`](fleet-board-side-panel.png) | 1536 × 2532 | Host shell, dense list panel with header, loop and capacity controls, notice bar, lane strip including Archived, search and view toolbar, grouped task rows, single version footer without sync, board view, and task detail drawer with stages, next action, and tabs |
-| `fleet-board-popup` | [`fleet-board-popup.png`](fleet-board-popup.png) | 1536 × 2056 | Compact popup list and detail panels, anchored loop/filter/task/capacity/sort/lane-sort popovers, toasts with Undo, command palette, add-task validation, restart loop, and keyboard shortcuts dialogs |
-| `fleet-board-narrow-popup` | [`fleet-board-narrow-popup.png`](fleet-board-narrow-popup.png) | 1536 × 1312 | Narrow popup list with collapsed secondary labels and icon-only Add task, narrow detail overlay, and loading, empty, error with Retry, paused, and no-matches states |
-| `fleet-board-components` | [`fleet-board-components.png`](fleet-board-components.png) | 1536 × 4350 | 51 OKLCH swatches, spacing scale, light and dark theme specimens, 60/30/10 proportion, grayscale-first hierarchy, ranked information architecture, 40 px and 44 × 44 targets, two elevation levels, six-item navigation specimen, eight-state interaction contract, and 20 component sets |
+| Surface | Purpose |
+| --- | --- |
+| `fleet-board-side-panel` | Host shell, dense list panel with header, loop and capacity controls, notice bar, lane strip including Archived, search and view toolbar, grouped task rows, single version footer without sync, board view, and task detail drawer with stages, next action, and tabs |
+| `fleet-board-popup` | Compact popup list and detail panels, anchored loop/filter/task/capacity/sort/lane-sort popovers, toasts with Undo, command palette, add-task validation, restart loop, and keyboard shortcuts dialogs |
+| `fleet-board-narrow-popup` | Narrow popup list with collapsed secondary labels and icon-only Add task, narrow detail overlay, and loading, empty, error with Retry, paused, and no-matches states |
+| `fleet-board-components` | 51 OKLCH swatches, spacing scale, light and dark theme specimens, 60/30/10 proportion, grayscale-first hierarchy, ranked information architecture, 40 px and 44 × 44 targets, two elevation levels, six-item navigation specimen, eight-state interaction contract, and 20 component sets |
 
 ### Board layout behavior
 
@@ -142,49 +135,37 @@ retired view.
   rule-severity token pairs its color with a text label and glyph.
 - Narrow widths omit load bars, size badges, and footer engine/protocol text,
   keep the status glyph beside a wrapping title, replace Add task with "+",
-  and keep the board usable at popup and narrow-popup sizes. System states cover populated, loading,
-  empty, no matches with Clear filters, error with Retry, paused with reason,
-  command palette, add-task validation, restart confirmation, shortcuts, and
-  toasts with Undo.
+  and keep the board usable at popup and narrow-popup sizes. System states cover
+  populated, loading, empty, no matches with Clear filters, error with Retry,
+  paused with reason, command palette, add-task validation, restart
+  confirmation, shortcuts, and toasts with Undo.
 
 ### Mockup reconciliation
 
-The reference mockup is read-only input; its demo scripts, sample data, provider
-references, and network calls are never copied into the artifact. The board
-artifact maps the mockup onto the reviewed system as follows:
+The reference mockup is a read-only design input; its demo scripts, sample
+data, provider references, and network calls are never copied into the reviewed
+contract or product code. The board contract maps the mockup onto the reviewed
+system as follows:
 
 - **Replaced:** raw 13 / 11.5 / 17 px type maps to the 12 / 14 / 16 / 20 / 25 / 31
   scale; weight 500 maps to 400 or 600; 28 px controls map to 40 px desktop
   controls and 44 × 44 px touch targets; 6–10 px radii map to 4 / 8 / 12 px;
   header and footer spacing maps to the 4–64 px spacing scale; the mockup hex
-  palette maps to the 51 bound OKLCH theme roles; mockup modal and annotation
+  palette maps to the 51 semantic OKLCH theme roles; mockup modal and annotation
   sheets are replaced by dense list, board, drawer, popover, and dialog
   surfaces.
 - **Preserved:** the dense host/side-panel information architecture, header and
   notice hierarchy, lane strip, list/board toggle, detail stages and tabs,
-  popover and dialog coverage, single version footer without sync, narrow collapse, Archived lane,
-  current layout/state coverage, contrast pairs, and accessibility targets.
-- **Untouched:** the TUI and standalone board app artifacts keep their existing
-  sources and previews; the board GUI implementation adopts the reviewed board
-  artifact while those surfaces remain unchanged.
+  popover and dialog coverage, single version footer without sync, narrow
+  collapse, Archived lane, current layout/state coverage, contrast pairs, and
+  accessibility targets.
+- **Untouched:** the TUI and standalone board app contracts keep their existing
+  scope; the board GUI implementation adopts the reviewed board constraints
+  while those surfaces remain unchanged.
 
-## Fleet TUI design artifact
+## Fleet TUI design contract
 
-[`fleet-tui.fig`](fleet-tui.fig) has one page, `Fleet TUI`, with four
-1536-wide annotation sheets and four matching 1× previews. Terminal screens
-snap to the 8 × 18 cell grid using JetBrains Mono 12 / 18 with 0.8 px tracking;
-sheet captions and notes use Inter 12–31 px.
-
-| Frame name | Preview | Dimensions | Purpose |
-| --- | --- | --- | --- |
-| `fleet-tui-panel` | [`fleet-tui-panel.png`](fleet-tui-panel.png) | 1536 × 6156 | Side-panel layout, full-panel task detail, help, every UI state, and dialog/menu overlays |
-| `fleet-tui-popup` | [`fleet-tui-popup.png`](fleet-tui-popup.png) | 1536 × 6295 | Centered popup layout with detail, help, state, and overlay coverage |
-| `fleet-tui-narrow` | [`fleet-tui-narrow.png`](fleet-tui-narrow.png) | 1536 × 6223 | Narrow layout with detail, help, state, and overlay coverage |
-| `fleet-tui-components` | [`fleet-tui-components.png`](fleet-tui-components.png) | 1536 × 7045 | OKLCH theme roles, typography/cell grid, spacing/radii, semantic mapping, light theme sample, component catalog, state contract, keyboard/focus/contrast notes, and the approved TUI target exception |
-
-### TUI layout, states, and interactions
-
-The design covers the three current supported layouts and no others:
+The Fleet TUI contract covers three current supported layouts and no others:
 
 - **Side panel** at 116 × 38 cells: header with view switch, close, paused
   reason, workspace, loop/orchestrator routes, WIP/load/distribution/health/
@@ -200,37 +181,37 @@ The design covers the three current supported layouts and no others:
   one visible lane with a sideways-scroll cue for the remaining columns, and
   condensed footer hints.
 
-Every layout sheet covers populated, loading, empty, no matches with active
-filter and clear action, filter and tags with AND semantics, error with retry,
-paused with reason, blocked with text reason, active tags, and status variants.
-Overlays cover task detail, help, host prompts, selects, actions, rules,
-add-rule, maintenance, sync, glossary, restart confirmation, and Fleet loop
-status. Status labels always accompany status color.
+Terminal screens snap to the 8 × 18 cell grid using JetBrains Mono 12 / 18 with
+0.8 px tracking; annotation notes use Inter 12–31 px. The layout and state
+coverage includes populated, loading, empty, no matches with active filter and
+clear action, filter and tags with AND semantics, error with retry, paused with
+reason, blocked with text reason, active tags, and status variants. Overlays
+cover task detail, help, host prompts, selects, actions, rules, add-rule,
+maintenance, sync, glossary, restart confirmation, and Fleet loop status.
+Status labels always accompany status color.
 
 **Approved target exception:** terminal cells and full-row hit targets use the
 8 × 18 cell/full-row contract. This is the sole approved target exception; all
 other surfaces follow desktop 40 px and touch 44 × 44 px targets.
 
-## Fleet board app design artifact
+## Fleet board app design contract
 
-[`fleet-board-app.fig`](fleet-board-app.fig) has one page, `Fleet board app`,
-with four 1536-wide frames and four matching 1× previews. The default, filtered,
-and error frames each contain a 1440 × 900 read-only app surface.
+The standalone app contract covers four reference surfaces:
 
-| Frame name | Preview | Dimensions | Purpose |
-| --- | --- | --- | --- |
-| `fleet-board-app-default` | [`fleet-board-app-default.png`](fleet-board-app-default.png) | 1536 × 1500 | Populated read-only eight-lane board (1440 × 900) with 5-item top navigation, filter input, sort control, counts, 18 synthetic cards, and footer status |
-| `fleet-board-app-filtered-detail` | [`fleet-board-app-filtered-detail.png`](fleet-board-app-filtered-detail.png) | 1536 × 1388 | Active filter query (`blocked`, 2 matches of 18) with all eight lanes visible, no-matches empty states, and read-only task detail modal overlay |
-| `fleet-board-app-error` | [`fleet-board-app-error.png`](fleet-board-app-error.png) | 1536 × 1348 | Board read failed because the board file is missing; last-good eight-lane board remains visible with inline explanation and Refresh recovery |
-| `fleet-board-app-components` | [`fleet-board-app-components.png`](fleet-board-app-components.png) | 1536 × 3680 | OKLCH swatches, contrast and 60/30/10 evidence, grayscale hierarchy, type/grid/elevation, ranked IA, targets/navigation, component specimens, feedback banners, and eight-state interaction contract |
+| Surface | Purpose |
+| --- | --- |
+| `fleet-board-app-default` | Populated read-only eight-lane board (1440 × 900) with 5-item top navigation, filter input, sort control, counts, 18 synthetic cards, and footer status |
+| `fleet-board-app-filtered-detail` | Active filter query (`blocked`, 2 matches of 18) with all eight lanes visible, no-matches empty states, and read-only task detail modal overlay |
+| `fleet-board-app-error` | Board read failed because the board file is missing; last-good eight-lane board remains visible with inline explanation and Refresh recovery |
+| `fleet-board-app-components` | OKLCH swatches, contrast and 60/30/10 evidence, grayscale hierarchy, type/grid/elevation, ranked IA, targets/navigation, component specimens, feedback banners, and eight-state interaction contract |
 
 The app frames are strictly read-only: there are no write actions in the app
 surfaces. Refresh retries the read path and never mutates the board; the detail
 modal is read-only with a pinned header, single scrolling body, and pinned
 footer. All eight lanes (Backlog, Ready, In progress, Review, Blocked, Done,
 Cancelled, Archived) remain in one horizontal row and never wrap or stack. The
-app uses the same 51 Theme variables and quantized Inter / JetBrains Mono
-scales as the board and TUI artifacts.
+app uses the same 51 semantic OKLCH roles and quantized Inter / JetBrains Mono
+scales as the board and TUI contracts.
 
 ## Active GUI implementation scope
 
@@ -282,111 +263,46 @@ change request link, Archived list or count, sync time, or add-task form; wide
 actions stay text for accessible names while narrow icon glyphs have no
 aria-label because the host node contract exposes none; container nodes have no
 surface fill prop, so card surfaces use border, radius, and padding. The
-reviewed `.fig` artifacts are unchanged. GUI copy uses canonical "Fleet loop".
+reviewed design constraints are unchanged. GUI copy uses canonical "Fleet loop".
 
 ## Component and state contract
 
-Every artifact includes an editable `Interaction state contract` component set
-with eight variants: `Default`, `Hover`, `Focus`, `Active`, `Disabled`,
-`Loading`, `Empty`, and `Error`. Error includes inline explanation and a
-recovery action (`Retry` on board/TUI, `Refresh` on the app). Board component
-sets also cover buttons, status/risk/severity/size/rule-severity badges, task
-cards, columns, shell header, toolbar, dialogs, stage rail, toast, lane tab,
-list row, detail drawer, search field, notice bar, and capacity load. TUI sets
-cover dialog headers, feedback banners, inputs, key hints, lane headers,
-progress bars, status badges, task cards, terminal buttons, and the state
-contract. The board app shows app controls, feedback banners, lane/task
-specimens, targets, and the state contract.
+The reviewed design contract defines an interaction state contract with eight
+variants: `Default`, `Hover`, `Focus`, `Active`, `Disabled`, `Loading`, `Empty`,
+and `Error`. Error includes inline explanation and a recovery action (`Retry` on
+board/TUI, `Refresh` on the app). Board component sets also cover buttons,
+status/risk/severity/size/rule-severity badges, task cards, columns, shell
+header, toolbar, dialogs, stage rail, toast, lane tab, list row, detail drawer,
+search field, notice bar, and capacity load. TUI sets cover dialog headers,
+feedback banners, inputs, key hints, lane headers, progress bars, status badges,
+task cards, terminal buttons, and the state contract. The board app shows app
+controls, feedback banners, lane/task specimens, targets, and the state
+contract.
 
-## Inspect and verify
+## Verify on the real host
 
-Run from the repository root with OpenPencil 0.19.0 and the locally installed
-`Inter` and `JetBrainsMono Nerd Font Mono` fonts. The CLI is headless; design
-edits use `openpencil eval FILE --stdin --json --write` with Node-based eval
-code only, never Python or hand-edited `.fig`/PNG bytes.
-
-```sh
-openpencil --version
-openpencil info docs/design/fleet-board.fig
-openpencil info docs/design/fleet-tui.fig
-openpencil info docs/design/fleet-board-app.fig
-openpencil tree docs/design/fleet-board.fig --depth 1
-openpencil variables docs/design/fleet-board.fig
-openpencil fonts docs/design/fleet-board.fig
-openpencil lint docs/design/fleet-board.fig
-openpencil lint docs/design/fleet-tui.fig
-openpencil lint docs/design/fleet-board-app.fig
-```
-
-Observed results: OpenPencil `0.19.0`. `fleet-board.fig` reports 1 page,
-3195 nodes (1125 FRAME, 1354 TEXT, 624 RECTANGLE, 20 COMPONENT_SET,
-72 COMPONENT) and Inter only; `fleet-tui.fig` reports 1 page, 3425 nodes (1064
-FRAME, 2303 TEXT, 10 COMPONENT_SET, 48 COMPONENT) and Inter plus JetBrainsMono
-Nerd Font Mono; `fleet-board-app.fig` reports 1 page, 958 nodes (445 FRAME, 504
-TEXT, 1 COMPONENT_SET, 8 COMPONENT) and Inter plus JetBrainsMono Nerd Font
-Mono. `fonts` reports `Faithful: yes` for all three files. `lint` reports 0
-errors and 0 warnings for every file (informational layout/style hints only: 700
-board, 1443 TUI, 296 app).
-
-The reviewed checks reject off-scale type/spacing/radii, raw or unbound fills
-and strokes, raw hex annotations, missing OKLCH variable descriptions or wrong
-palette values, missing state/error recovery, missing board regions and
-overlays, missing layout states, controls under 40 px, missing 44 × 44 touch
-specimen, legacy or forbidden-view references, demo identifiers or
-provider names, and absent or malformed app frames. Run `openpencil eval FILE
---stdin --json` with the assertion code; the pre-edit red failures and
-post-edit green results, including the Fleet board mockup reconciliation
-assertions, are recorded in
-[`docs/UI-DESIGN-EVIDENCE.md`](../UI-DESIGN-EVIDENCE.md).
-
-### Re-export every preview and compare bytes
-
-```sh
-scratch="$(mktemp -d)"
-for pair in \
-  fleet-board.fig:fleet-board-side-panel \
-  fleet-board.fig:fleet-board-popup \
-  fleet-board.fig:fleet-board-narrow-popup \
-  fleet-board.fig:fleet-board-components \
-  fleet-tui.fig:fleet-tui-panel \
-  fleet-tui.fig:fleet-tui-popup \
-  fleet-tui.fig:fleet-tui-narrow \
-  fleet-tui.fig:fleet-tui-components \
-  fleet-board-app.fig:fleet-board-app-default \
-  fleet-board-app.fig:fleet-board-app-filtered-detail \
-  fleet-board-app.fig:fleet-board-app-error \
-  fleet-board-app.fig:fleet-board-app-components; do
-  file="${pair%%:*}"
-  frame="${pair#*:}"
-  node_id="$(openpencil find "docs/design/$file" --name "$frame" --type FRAME --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).nodes[0].id))')"
-  openpencil export "docs/design/$file" -f png -s 1 --node="$node_id" -o "$scratch/$frame.png"
-  cmp "docs/design/$frame.png" "$scratch/$frame.png"
-done
-```
-
-Observed results: every `find`, `export`, and `cmp` succeeds; all twelve
-previews are 1536 px wide, 8-bit RGBA PNGs at scale 1, and byte-identical to a
-fresh render of their committed `.fig` source. Previews are exported together
-with source changes and never hand-edited.
+Use the documented visual regression and real-host gates in
+[`docs/testing-visual-regression.md`](../testing-visual-regression.md) and
+[`docs/TESTING.md`](../TESTING.md). Real UI, visual, and interaction runs happen
+only in the selected test VM through the guarded VM runner. Real-host
+screenshots and structural/interaction assertions are acceptance evidence;
+design inputs and reviewed constraints stay separate from that proof.
 
 ## Review checklist and limits
 
-- Confirm every frame uses the locked spacing, type, radius, elevation, and
-  target tokens and that all paints/text bind to Theme roles.
-- Confirm the board frames match the reviewed mockup reconciliation: dense
-  list/board regions, Archived lane, no retired views, mapped raw type/radius/
-  weight/color values, and unchanged TUI and standalone app artifacts.
+- Confirm every surface uses the locked spacing, type, radius, elevation, and
+  target tokens and semantic OKLCH roles with no raw hex values.
+- Confirm the board matches the mockup reconciliation: dense list/board regions,
+  Archived lane, no retired views, mapped raw type/radius/weight/color values,
+  and unchanged TUI and standalone app scope.
 - Inspect hierarchy, alignment, contrast, wrapping, clipping, overflow, overlap,
-  and affordance clarity in every preview; confirm 60/30/10 balance, grayscale
-  hierarchy, single accent/status usage, and full state coverage.
-- OpenPencil Desktop inspection requires an unlocked desktop session; when the
-  environment is locked or headless, the CLI inspect, lint, eval, export, and
-  byte-identical re-export checks are the reproducible evidence. Open the
-  committed `.fig` files in OpenPencil Desktop on an unlocked console after any
-  visual edit.
-- The editable sources are the design source of truth. The Fleet board GUI
-  implementation and its visual baselines follow these reviewed tokens,
-  components, targets, and states.
+  and affordance clarity in real-host captures for every affected layout and
+  state; confirm 60/30/10 balance, grayscale hierarchy, single accent/status
+  usage, and full state coverage.
+- Treat HTML/CSS mockups and reference screenshots as design inputs, not
+  acceptance evidence. The reviewed constraints are the design source of truth;
+  the Fleet board GUI implementation and its visual baselines follow these
+  reviewed tokens, components, targets, and states.
 - Host-owned controls, fonts, focus rendering, and motion must follow host
   semantics in product code. If a host exposes fewer semantic tokens than the
   reviewed roles, map to the closest role rather than hardcoding color values;

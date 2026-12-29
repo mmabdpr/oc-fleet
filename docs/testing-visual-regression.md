@@ -277,27 +277,28 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   status-warn color, and touch-target rendering on real host nodes are not
   directly measured there and are covered by fixture/token tests.
 
-### Reference mockups and reviewed design artifacts
+### Design inputs and reviewed constraints
 
-Three files supplied by the user are reference-only inputs to design discussion:
+Three files supplied by the user are authoritative design inputs for layout,
+hierarchy, density, and interaction review:
 `docs/design/fleet-panel-mockup.html`, `docs/design/fleet-tui-mockup.html`,
-and `docs/design/fleet-tui-mockup.mjs`. They are tracked verbatim for
-historical context; they are not authoritative design contracts, runtime code,
-build inputs, or acceptance requirements, and no runtime file imports or
-executes them.
+and `docs/design/fleet-tui-mockup.mjs`. They are tracked verbatim as design
+inputs, not acceptance evidence; they are not runtime code, build inputs, or
+acceptance requirements, and no runtime file imports or executes them.
+Reference screenshots from other sources are design inputs under the same
+boundary and must be labelled as design inputs, not acceptance evidence.
 
-The authoritative reviewed design artifacts are the OpenPencil sources under
-`docs/design/`: `fleet-board.fig` (OpenCode Desktop host and in-host GUI),
-`fleet-tui.fig` (terminal TUI), and `fleet-board-app.fig` (read-only
-standalone board app), with their 1× PNG previews. `docs/design/README.md`
-describes their layouts and tokens, and `docs/UI-DESIGN-EVIDENCE.md` maps all
-seven UI design principle groups, tokens, specimens, assertions, contrast
-results, and the sole approved TUI cell/full-row target exception to reviewed
-evidence. Design changes must update these `.fig` artifacts and their previews
-before implementation code or visual baselines change.
+The reviewed token, grid, type, color, target, and state constraints live in
+`docs/design/README.md` and in each UI task's `UI DESIGN:` brief.
+`docs/UI-DESIGN-EVIDENCE.md` maps all seven UI design principle groups, tokens,
+specimens, contrast results, and the sole approved TUI cell/full-row target
+exception to reviewed evidence. Design changes update the reviewed constraints
+and evidence before implementation code or visual baselines change. Keep
+design inputs separate from observable real-host visual evidence captured from
+the shipped host path through the guarded VM runner.
 
 The active Fleet board GUI implementation, its structural/interaction tests,
-and its GUI visual baselines follow the reviewed `.fig` artifacts, approved
+and its GUI visual baselines follow the reviewed constraints, approved
 exceptions, and `docs/UI-DESIGN-EVIDENCE.md`. Update affected real-host
 interaction, structural, and visual baseline tests through the reviewed update
 workflow below; never silently normalize a regression or copy reference mockup

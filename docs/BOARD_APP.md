@@ -4,19 +4,18 @@ The standalone Fleet board app is a native desktop client for macOS, Windows, an
 
 The app opens an existing Fleet root and renders the authoritative board through the existing Fleet core query path. It reuses the SQLite board data and query models instead of maintaining a second copy of board state. This slice is intentionally read-only: it has no write actions, mutations, or persistence of its own.
 
-## Design artifacts and review status
+## Design inputs and review status
 
-The reviewed OpenPencil design pass for the standalone app lives in
-[`docs/design/fleet-board-app.fig`](design/fleet-board-app.fig) with 1× previews
-`docs/design/fleet-board-app-default.png` (populated eight-lane board at
-1440 × 900), `fleet-board-app-filtered-detail.png` (active filter plus
-read-only task detail modal overlay), `fleet-board-app-error.png` (last-good
-board with a missing-file read error and Refresh recovery), and
-`fleet-board-app-components.png` (OKLCH tokens, type and layout scales,
-60/30/10 balance, contrast, targets, navigation, and interaction states). The
-reviewed tokens, layouts, targets, and state contract are mapped to evidence in
+The reviewed design contract for the standalone app is recorded in
 [`docs/UI-DESIGN-EVIDENCE.md`](UI-DESIGN-EVIDENCE.md), with the shared board and
-TUI systems in [`docs/design/README.md`](design/README.md).
+TUI systems in [`docs/design/README.md`](design/README.md). The app contract
+covers the populated eight-lane board at 1440 × 900, active filter plus
+read-only task detail modal overlay, last-good board with a missing-file read
+error and Refresh recovery, and the OKLCH tokens, type and layout scales,
+60/30/10 balance, contrast, targets, navigation, and interaction states.
+HTML/CSS mockups and reference screenshots are design inputs, not acceptance
+evidence; real-host visual evidence captured from the shipped host path remains
+the acceptance proof.
 
 The app design is read-only and exposes no write actions: all eight canonical
 lanes stay in one horizontal row, task detail is a modal overlay, and Refresh

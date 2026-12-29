@@ -6,8 +6,9 @@ description: "Load when a task is tagged visual or changes UI surfaces, layout, 
 # Fleet UI design
 
 Use this skill whenever a task is tagged `visual` or touches a UI surface,
-layout, interaction, or accessibility. Start from a reviewed design artifact and
-keep implementation aligned with it.
+layout, interaction, or accessibility. Start from a reviewed HTML/CSS mockup or
+reference screenshot and the recorded design constraints, and keep
+implementation aligned with them.
 
 Good UI design is constraint satisfaction and information architecture. Replace
 continuous raw values with discrete design systems and deterministic perceptual
@@ -85,9 +86,12 @@ states.
 - Review visual hierarchy, spacing, alignment, proximity, contrast, wrapping,
   clipping, overflow, overlap, target sizes, state coverage, and affordance
   clarity with screenshot or visible-state evidence for every affected state.
+- Treat mockups and reference screenshots as design inputs, not acceptance
+  evidence; verify the result with observable real-host visual evidence for
+  every affected state.
 
 ## Limits
 
-Project rules, the reviewed token, grid, type, color, target, and state
-artifacts, and the task's architect decision take precedence over this summary.
+Project rules, the recorded token, grid, type, color, target, and state
+constraints, and the task's architect decision take precedence over this summary.
 Load this skill instead of copying its guidance into prompts or briefs.

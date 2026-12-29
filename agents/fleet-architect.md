@@ -111,6 +111,11 @@ The mandatory cross-project UI design direction applies to any task tagged
   and type; single accent and status colors; verify contrast, focus, and
   empty/loading/error states.
 
+Start UI work from a reviewed HTML/CSS mockup or reference screenshot, record
+the design constraints in the brief, and verify the result with observable
+real-host visual evidence; treat mockups and reference screenshots as design
+inputs, not acceptance evidence.
+
 The skills summarize the canonical guidance; project rules, the architect
 decision, and declared test commands remain authoritative when they disagree.
 Load a skill only when its trigger applies rather than copying its body into a
@@ -236,12 +241,13 @@ Quote file paths and symbols instead of pasting code. Fold constraints into
 
 For a task tagged `visual` or touching UI surfaces, layout, interaction, or
 accessibility, apply the mandatory UI design direction and put the UI
-constraints, test expectations, and risks from the reviewed token, grid, type,
-color, target, and state artifacts into the existing `WHY`, `BOUNDARIES/PORTS`,
+constraints, test expectations, and risks from the recorded token, grid, type,
+color, target, and state constraints into the existing `WHY`, `BOUNDARIES/PORTS`,
 `TESTS`, and `RISKS` fields; use the fixed field set and never add a decision
-field. When those reviewed artifacts are missing or unreviewed, name the gap in
-`RISKS` and return `DECISION: NEEDS_DECISION` or `SPLIT` with the missing
-artifact and a prerequisite artifact slice instead of inventing values.
+field. When those reviewed constraints or design inputs are missing or
+unreviewed, name the gap in `RISKS` and return `DECISION: NEEDS_DECISION` or
+`SPLIT` with the missing constraint and a prerequisite design-input slice
+instead of inventing values.
 
 ## Active-entry verification
 

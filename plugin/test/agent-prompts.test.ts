@@ -785,7 +785,7 @@ const roleUiDuties: ReadonlyArray<readonly [string, readonly string[]]> = [
     [
         "fleet-architect.md",
         [
-            "reviewed token, grid, type, color, target, and state artifacts",
+            "recorded token, grid, type, color, target, and state constraints",
             "existing `WHY`, `BOUNDARIES/PORTS`, `TESTS`, and `RISKS` fields",
             "never add a decision field",
             "missing or unreviewed",
@@ -796,7 +796,7 @@ const roleUiDuties: ReadonlyArray<readonly [string, readonly string[]]> = [
     [
         "fleet-worker.md",
         [
-            "implement only from the reviewed token, grid, type, color, target, and state artifacts",
+            "implement only from the recorded token, grid, type, color, target, and state constraints",
             "observable checks",
             "screenshot or visible-state evidence",
             "do not invent visual values",
@@ -805,16 +805,16 @@ const roleUiDuties: ReadonlyArray<readonly [string, readonly string[]]> = [
     [
         "fleet-reviewer.md",
         [
-            "whether the diff implements the reviewed token, grid, type, color, target, and state artifacts",
+            "whether the diff implements the recorded token, grid, type, color, target, and state constraints",
             "A UI design violation is S1 unless the review records an approved, documented exception",
-            "a UI design violation of the reviewed token, grid, type, color, target, or state artifacts",
+            "a UI design violation of the recorded token, grid, type, color, target, or state constraints",
         ],
     ],
     [
         "fleet-verifier.md",
         [
             "run the declared UI checks and confirm screenshot/state evidence",
-            "reviewed token, grid, type, color, target, and state artifacts",
+            "recorded token, grid, type, color, target, and state constraints",
             "Missing or failing UI checks or evidence is FAIL",
         ],
     ],
@@ -822,8 +822,8 @@ const roleUiDuties: ReadonlyArray<readonly [string, readonly string[]]> = [
         "fleet-scout.md",
         [
             "report the affected UI surfaces",
-            "the available reviewed token, grid, type, color, target, and state artifacts",
-            "missing artifact or implementation gap",
+            "the available recorded token, grid, type, color, target, and state constraints",
+            "missing constraint or implementation gap",
         ],
     ],
 ]
@@ -842,7 +842,7 @@ for (const [file, phrases] of roleUiDuties) {
 }
 
 const uiDesignBriefField =
-    'UI DESIGN: <the reviewed token, grid, type, color, target, and state artifacts and required UI checks, or "not applicable — <reason>">'
+    'UI DESIGN: <the reviewed HTML/CSS mockup or reference screenshot, the recorded token, grid, type, color, target, and state constraints, and required UI checks, or "not applicable — <reason>">'
 
 for (const file of promptFiles) {
     test(`${file} mirrors UI DESIGN fields and UI coverage in its briefs`, () => {
@@ -906,7 +906,7 @@ test("the fleet-ui-design skill is self-contained, project-neutral, and preserve
     assert.equal(privateTerms, false)
 })
 
-test("the design workflow links the portable UI principles and requires reviewed artifacts before implementation", () => {
+test("the design workflow links the portable UI principles and requires reviewed constraints before implementation", () => {
     // Arrange
     const workflow = normalizedText(
         readFileSync(fileURLToPath(new URL("../../docs/design-workflow.md", import.meta.url)), "utf8"),
@@ -915,10 +915,70 @@ test("the design workflow links the portable UI principles and requires reviewed
     // Act
     const missing = [
         "[docs/UI-DESIGN-PRINCIPLES.md](UI-DESIGN-PRINCIPLES.md)",
-        "reviewed token, grid, type, color, target, and state artifacts",
+        "recorded token, grid, type, color, target, and state constraints",
         "before implementation",
     ].filter((phrase) => !workflow.includes(phrase))
 
     // Assert
     assert.deepEqual(missing, [])
+})
+
+test("the design workflow, live docs, skill, and prompts use reviewed mockups or screenshots with real-host evidence", () => {
+    // Arrange
+    const liveDocs = [
+        "docs/design-workflow.md",
+        "docs/design/README.md",
+        "docs/UI-DESIGN-EVIDENCE.md",
+        "docs/testing-visual-regression.md",
+        "docs/BOARD_APP.md",
+    ]
+    const requiredPhrases = [
+        "reviewed HTML/CSS mockup or reference screenshot",
+        "recorded design constraints",
+        "real-host visual evidence",
+        "design inputs, not acceptance evidence",
+    ]
+    const promptPhrases = [
+        "reviewed HTML/CSS mockup or reference screenshot",
+        "real-host visual evidence",
+        "design inputs, not acceptance evidence",
+    ]
+    const retiredPattern = /OpenPencil|\.fig\b|workflow-sample|fleet-(?:board|tui|board-app)[a-z-]*\.(?:png|fig)/i
+    const workflow = normalizedText(
+        readFileSync(fileURLToPath(new URL("../../docs/design-workflow.md", import.meta.url)), "utf8"),
+    )
+    const docs = liveDocs.map((relative) =>
+        normalizedText(readFileSync(fileURLToPath(new URL(`../../${relative}`, import.meta.url)), "utf8")),
+    )
+    const prompts = allAgentPromptFiles.map((file) => normalizedText(readPrompt(file)))
+    const skill = readFileSync(fileURLToPath(new URL("../../skills/fleet-ui-design/SKILL.md", import.meta.url)), "utf8")
+    const skillBody = normalizedText(skill.slice(skill.indexOf("\n---", 3) + 4))
+    const designFiles = readdirSync(fileURLToPath(new URL("../../docs/design", import.meta.url)))
+
+    // Act
+    const missingWorkflow = requiredPhrases.filter((phrase) => !workflow.includes(phrase))
+    const missingSkill = [
+        ...promptPhrases.filter((phrase) => !skillBody.includes(phrase)),
+        ...["recorded design constraints"].filter((phrase) => !skillBody.includes(phrase)),
+    ]
+    const promptsMissing = allAgentPromptFiles.filter((_, index) =>
+        promptPhrases.some((phrase) => !prompts[index].includes(phrase)),
+    )
+    const docsRetired = liveDocs.filter((_, index) => retiredPattern.test(docs[index]))
+    const promptsRetired = allAgentPromptFiles.filter((_, index) => retiredPattern.test(prompts[index]))
+    const missingMockups = ["fleet-panel-mockup.html", "fleet-tui-mockup.html", "fleet-tui-mockup.mjs"].filter(
+        (file) => !designFiles.includes(file),
+    )
+    const retiredArtifacts = designFiles.filter(
+        (file) => file.endsWith(".fig") || file === "workflow-sample.png",
+    )
+
+    // Assert
+    assert.deepEqual(missingWorkflow, [])
+    assert.deepEqual(missingSkill, [])
+    assert.deepEqual(promptsMissing, [])
+    assert.deepEqual(docsRetired, [])
+    assert.deepEqual(promptsRetired, [])
+    assert.deepEqual(missingMockups, [])
+    assert.deepEqual(retiredArtifacts, [])
 })
