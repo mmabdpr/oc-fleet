@@ -269,6 +269,51 @@ public sealed class ProcessTartTests
         Assert.Equal(124, result.ExitCode);
     }
 
+    // Test kind: contract test at the real OS process boundary for a timeout whose process-tree kill fails.
+    [Fact]
+    public async Task SystemProcessPortReturnsTimeoutSnapshotWhenProcessTreeKillFails()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var port = new SystemProcessPort(
+            terminateProcessTree: _ => throw new AggregateException(
+                new InvalidOperationException("cannot terminate process tree")));
+        using var workspace = new TestWorkspace();
+        string pidFile = workspace.PathFor("descendant.pid");
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", """printf stdout-part; printf stderr-part >&2; echo $$ > "$OC_FLEET_TEST_PID_FILE"; exec sleep 30"""],
+            workspace.Root,
+            TimeoutMilliseconds: 250,
+            Environment: new Dictionary<string, string> { ["OC_FLEET_TEST_PID_FILE"] = pidFile });
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            // Act
+            Task<ProcessResult> run = Task.Run(() => port.Run(request));
+            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+            stopwatch.Stop();
+
+            // Assert
+            Assert.True(result.TimedOut);
+            Assert.Equal(124, result.ExitCode);
+            Assert.Equal("stdout-part", result.StdOut);
+            Assert.Equal("stderr-part", result.StdErr);
+            Assert.True(SignalProcess("-0", pidFile) == 0, "a failed tree termination should leave the child alive during the bounded reap");
+            Assert.True(stopwatch.Elapsed >= TimeSpan.FromMilliseconds(800), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(run.IsCompleted);
+        }
+        finally
+        {
+            _ = SignalProcess("-9", pidFile);
+        }
+    }
+
     // Test kind: contract test at the real OS process boundary for a stalled standard-input consumer.
     [Fact]
     public async Task SystemProcessPortBoundsStalledStandardInputDeliveryByTimeout()
@@ -1858,23 +1903,34 @@ public sealed class ProcessTartTests
             "start" => throw new ProcessUnavailableException("cannot start process 'tart-ui'"),
             _ => new ProcessResult(0, [], []),
         };
-        Record.Exception(() => driver.Start());
 
         // Act
-        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() =>
-        {
-            if (operation == "stop")
-            {
-                driver.Stop();
-            }
-            else
-            {
-                driver.Delete();
-            }
-        });
+        Exception?[] outcomes = RunStartThenDeniedCleanup();
 
         // Assert
-        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+        ProcessUnavailableException startFailure = Assert.IsType<ProcessUnavailableException>(outcomes[0]);
+        Assert.Contains("cannot start process", startFailure.Message, StringComparison.Ordinal);
+        Assert.False(driver.HasCloneReceipt());
+        DriverUnavailableException cleanupFailure = Assert.IsType<DriverUnavailableException>(outcomes[1]);
+        Assert.Contains(expected, cleanupFailure.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(process.Requests, request => request.AuditAction is "stop" or "delete");
+
+        Exception?[] RunStartThenDeniedCleanup()
+        {
+            var startResult = Record.Exception(() => driver.Start());
+            var cleanupResult = Record.Exception(() =>
+            {
+                if (operation == "stop")
+                {
+                    driver.Stop();
+                }
+                else
+                {
+                    driver.Delete();
+                }
+            });
+            return [startResult, cleanupResult];
+        }
     }
 
     // Test kind: collaboration test between Tart adapter and the auditing process port.
@@ -1989,25 +2045,36 @@ public sealed class ProcessTartTests
             null,
             tartHome);
         driver.VerifyIsolation();
-        Record.Exception(() => driver.Start());
-        process.Requests.Clear();
 
         // Act
-        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() =>
-        {
-            if (operation == "stop")
-            {
-                driver.Stop();
-            }
-            else
-            {
-                driver.Delete();
-            }
-        });
+        Exception?[] outcomes = RunStartThenDeniedCleanup();
 
         // Assert
-        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
-        Assert.Empty(process.Requests);
+        AuditFailedException startFailure = Assert.IsType<AuditFailedException>(outcomes[0]);
+        Assert.False(startFailure.Dispatched);
+        Assert.False(startFailure.IntentRejected);
+        Assert.Contains("result audit unavailable", startFailure.Message, StringComparison.Ordinal);
+        Assert.False(driver.HasCloneReceipt());
+        DriverUnavailableException cleanupFailure = Assert.IsType<DriverUnavailableException>(outcomes[1]);
+        Assert.Contains(expected, cleanupFailure.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(process.Requests, request => request.AuditAction is "stop" or "delete");
+
+        Exception?[] RunStartThenDeniedCleanup()
+        {
+            var startResult = Record.Exception(() => driver.Start());
+            var cleanupResult = Record.Exception(() =>
+            {
+                if (operation == "stop")
+                {
+                    driver.Stop();
+                }
+                else
+                {
+                    driver.Delete();
+                }
+            });
+            return [startResult, cleanupResult];
+        }
     }
 
     // Test kind: collaboration test between Tart adapter and the auditing process port.
@@ -2041,23 +2108,36 @@ public sealed class ProcessTartTests
             null,
             tartHome);
         driver.VerifyIsolation();
-        Record.Exception(() => driver.Start());
 
         // Act
-        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() =>
-        {
-            if (operation == "stop")
-            {
-                driver.Stop();
-            }
-            else
-            {
-                driver.Delete();
-            }
-        });
+        Exception?[] outcomes = RunStartThenDeniedCleanup();
 
         // Assert
-        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+        AuditFailedException startFailure = Assert.IsType<AuditFailedException>(outcomes[0]);
+        Assert.False(startFailure.Dispatched);
+        Assert.False(startFailure.IntentRejected);
+        Assert.Contains("audit unavailable", startFailure.Message, StringComparison.Ordinal);
+        Assert.False(driver.HasCloneReceipt());
+        DriverUnavailableException cleanupFailure = Assert.IsType<DriverUnavailableException>(outcomes[1]);
+        Assert.Contains(expected, cleanupFailure.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(process.Requests, request => request.AuditAction is "stop" or "delete");
+
+        Exception?[] RunStartThenDeniedCleanup()
+        {
+            var startResult = Record.Exception(() => driver.Start());
+            var cleanupResult = Record.Exception(() =>
+            {
+                if (operation == "stop")
+                {
+                    driver.Stop();
+                }
+                else
+                {
+                    driver.Delete();
+                }
+            });
+            return [startResult, cleanupResult];
+        }
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.

@@ -5,10 +5,14 @@ using System.Net.Sockets;
 
 namespace OcFleet.VmRunner;
 
-internal sealed class SystemProcessPort(Func<Process, Stream>? openStandardInput = null) : IProcessPort
+internal sealed class SystemProcessPort(
+    Func<Process, Stream>? openStandardInput = null,
+    Action<Process>? terminateProcessTree = null) : IProcessPort
 {
     private readonly Func<Process, Stream> _openStandardInput =
         openStandardInput ?? (process => process.StandardInput.BaseStream);
+    private readonly Action<Process> _terminateProcessTree =
+        terminateProcessTree ?? (process => process.Kill(entireProcessTree: true));
 
     private const int UnixBrokenPipeErrorCode = 32;
     private const int WindowsBrokenPipeHResult = unchecked((int)0x8007006D);
@@ -37,8 +41,18 @@ internal sealed class SystemProcessPort(Func<Process, Stream>? openStandardInput
             cancellation.Cancel();
             if (!process.HasExited)
             {
-                process.Kill(entireProcessTree: true);
-                process.WaitForExit(1_000);
+                try
+                {
+                    _terminateProcessTree(process);
+                }
+                catch (AggregateException)
+                {
+                    // Termination failures are best effort; still reap within a bounded wait and return the timeout snapshot.
+                }
+                finally
+                {
+                    _ = process.WaitForExit(1_000);
+                }
             }
 
             return new ProcessResult(

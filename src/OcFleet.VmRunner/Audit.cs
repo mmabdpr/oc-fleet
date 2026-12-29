@@ -240,7 +240,7 @@ internal sealed class AuditingProcessPort(
                 null,
                 null));
         }
-        catch (AuditFailedException error)
+        catch (AuditFailedException error) when (action == "copy-in")
         {
             throw new AuditFailedException(error.Message, intentRejected: true);
         }
