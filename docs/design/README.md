@@ -246,25 +246,31 @@ switches the presentation view. List is the default; Done and Cancelled start
 collapsed unless filtered or selected as a lane. Rows and board cards show the
 status glyph, title, priority/size, reference, stage rail, change request
 reference, status, dependencies, risk, tags, block reason, and existing card
-flags for owner, dependencies, reviews, lease expiry, quota wait, integration,
-delivery CI/review state, and stack position. Each lane header also keeps its
-per-lane tag filter, sort choice, and direction flip controls; board-wide tags
-and sort linking use the Filter and Sort dialogs.
+flags for owner, review approvals, lease expiry, quota wait, integration,
+delivery CI state, humanized review state, and stack position without
+duplicating dependency or change request metadata. Each lane header also keeps
+its per-lane tag filter, sort choice, and direction flip controls; board-wide
+tags and sort linking use the Filter and Sort dialogs, per-lane tags appear in
+the filter detail, and filtered lanes remain visible with a No matches label.
+The Fleet loop chip shows loading and disabled state during ticks and restarts.
 
 Detail shows Back, previous/next, change request reference, refresh, actions,
 and close above the title, four stage cards projecting task status, engine
-delivery states (CI success, failure, pending, or none; review fleet_approved,
-fleet_blocked, or pending; blocked, dirty, unstable, or conflicting merge state
-before MERGEABLE), and "—" only without delivery, a factual next-action card
+delivery states (CI success, failure, pending, or none; engine review states
+fleet_approved, fleet_blocked, or pending displayed as approved, blocked, or
+pending; blocked, dirty, unstable, or conflicting merge state before
+MERGEABLE), and "—" only without delivery, a factual next-action card
 whose button opens Task actions, and Overview/Reviews/Activity/Files tabs that
-switch in controller memory. Overview has Summary and a two-column Properties grid alongside
-dependencies and acceptance criteria. Narrow widths at or below 520 px omit the
+switch in controller memory. Previous/Next follow the selected lane order.
+Overview has Summary and a two-column Properties grid alongside dependencies
+and acceptance criteria. Narrow widths at or below 520 px omit the
 load bars, size badge, and footer engine/protocol text, keep the status glyph
 beside a title that wraps in its own shrinking box, use icon header actions and
 "+", and show loading, empty, error with Retry, and no-match with Clear filters
 cards. The footer shows the plugin version once without sync status.
-Desktop controls are 40 px and mobile placement applies 44 × 44 px targets to
-every board, detail, and text-dialog button; a dialog opened before the mobile
+Desktop controls are at least 40 px high and compact icon controls keep square
+40 px targets, while mobile placement applies 44 × 44 px targets to every
+board, detail, and text-dialog button; a dialog opened before the mobile
 panel render keeps 40 px targets. Board columns keep a 192 px minimum height
 with per-column scrolling.
 

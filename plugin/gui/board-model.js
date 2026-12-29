@@ -948,10 +948,11 @@ function detailSections(task, tasks) {
     }
     if (task.delivery) {
         const delivery = deliveryView(task.delivery)
+        const review = reviewStateLabel(delivery.review)
         const lines = [
-            delivery.summary,
+            delivery.summary.replace(`review ${delivery.review}`, `review ${review}`),
             `${delivery.bar}  ${delivery.url}`.trimEnd(),
-            `${delivery.checks} · review ${delivery.review} · merge ${delivery.merge}`,
+            `${delivery.checks} · review ${review} · merge ${delivery.merge}`,
         ]
         if (delivery.stack) lines.push(delivery.stack)
         sections.push({ key: "delivery", title: "Delivery", lines })
@@ -1073,14 +1074,13 @@ function columnTasksFor(tasks, column, query, filters) {
 function cardModel(task) {
     const flags = []
     if (task.owner) flags.push(task.owner)
-    if (task.deps && task.deps.length > 0) flags.push(`deps ${task.deps.length}`)
     if (task.review_count > 0) flags.push(`review ${task.approvals || 0}/${task.review_count}`)
     if (task.lease_expired) flags.push("lease expired")
     if (task.quota_wait) flags.push("waiting for quota")
     if (task.integrated_at) flags.push("integrated")
-    if (task.delivery && task.delivery.pull_request_number) {
+    if (task.delivery) {
         flags.push(
-            `PR #${task.delivery.pull_request_number} · CI ${task.delivery.checks_state || "?"} · review ${task.delivery.review_state || "?"}`,
+            `CI ${task.delivery.checks_state || "?"} · review ${reviewStateLabel(task.delivery.review_state || "?")}`,
         )
     }
     const stack = deliveryStack(task.delivery)
@@ -1097,7 +1097,7 @@ function cardModel(task) {
         statusColor: statusTone(status),
         statusText: statusLabel(status),
         glyph: statusGlyph(status),
-        pr: delivery && delivery.pull_request_number ? `#${delivery.pull_request_number}` : "",
+        changeRequest: delivery && delivery.pull_request_number ? `#${delivery.pull_request_number}` : "",
         deps: task.deps && task.deps.length > 0 ? `${task.deps.length} dep${task.deps.length === 1 ? "" : "s"}` : "",
         tagsLine: tags.length > 0 ? tags.map((tag) => `#${tag}`).join(" ") : "",
         stages,
@@ -1203,13 +1203,18 @@ function stageTone(tone) {
     }
 }
 
+function reviewStateLabel(value) {
+    const labels = { fleet_approved: "approved", fleet_blocked: "blocked" }
+    return labels[value] || visibleText(value)
+}
+
 function detailReviewSummary(task) {
     if (task.review_count > 0) {
         const approvals = `${task.approvals || 0}/${task.review_count} approvals`
         if (!task.verify_required) return approvals
         return `${approvals} · ${task.verified ? "verified" : "verification required"}`
     }
-    if (task.delivery && task.delivery.review_state) return task.delivery.review_state
+    if (task.delivery && task.delivery.review_state) return reviewStateLabel(task.delivery.review_state)
     if (task.verify_required) return task.verified ? "verified" : "verification required"
     return "—"
 }
@@ -1382,7 +1387,8 @@ function detailModel(detail, tasks, order, activeTab) {
         canNext: index >= 0 && index < ids.length - 1,
         tabs: DETAIL_TABS.map((item) => ({ id: item.id, label: item.label, active: item.id === tab })),
         activeTab: tab,
-        pr: task && task.delivery && task.delivery.pull_request_number ? `#${task.delivery.pull_request_number}` : "",
+        changeRequest:
+            task && task.delivery && task.delivery.pull_request_number ? `#${task.delivery.pull_request_number}` : "",
     }
 }
 
@@ -1479,7 +1485,9 @@ function taskOrder(state) {
     const riskFilter = Boolean(state.riskFilter)
     const sort = state.sort || defaultSortState()
     const tasks = state.tasks || []
-    return BOARD_COLUMNS.flatMap((column) =>
+    const validLane = BOARD_COLUMNS.some((column) => column.id === state.lane) ? state.lane : ""
+    const columns = validLane ? BOARD_COLUMNS.filter((column) => column.id === validLane) : BOARD_COLUMNS
+    return columns.flatMap((column) =>
         orderedColumnTasks(tasks, column.id, filter, tagFilters, riskFilter, sort).map((task) => task.id),
     )
 }
@@ -1547,7 +1555,9 @@ function boardModel(state, signalVersion) {
             loading,
         }
     })
-    const listColumns = columns.filter((column) => (validLane ? column.id === validLane : column.items.length > 0))
+    const listColumns = columns.filter((column) =>
+        validLane ? column.id === validLane : column.items.length > 0 || (filterActive && column.totalCount > 0),
+    )
     const boardColumns = validLane ? columns.filter((column) => column.id === validLane) : columns
     const placement = state.placement || "side"
     const touchTargets = Boolean(state.touchTargets) || placement === "mobile"
@@ -1555,7 +1565,8 @@ function boardModel(state, signalVersion) {
     const compact = isCompactLayout(placement, width)
     const layout = boardLayout(state, placement)
     const layoutSuffix = layout.width > 0 ? `:${layout.width}` : ""
-    const order = columns.flatMap((column) => column.items.map((item) => item.id))
+    const orderColumns = validLane ? columns.filter((column) => column.id === validLane) : columns
+    const order = orderColumns.flatMap((column) => column.items.map((item) => item.id))
     const detail = state.detail && state.detail.id ? detailModel(state.detail, tasks, order, detailTab) : null
     const rules = state.rules && state.rules.open ? rulesModel(state.rules) : null
     const glossary = state.glossary && state.glossary.open ? glossaryModel(state.glossary) : null
@@ -1579,9 +1590,16 @@ function boardModel(state, signalVersion) {
               : 0
     const activeFilterCount = (tagFilters.board.length > 0 ? 1 : 0) + (riskFilter ? 1 : 0)
     const filterButtonLabel = activeFilterCount > 0 ? `Filter ${activeFilterCount}` : "Filter"
+    const laneTagDetail = BOARD_COLUMNS.map((column) => {
+        const tags = tagFilters.lanes[column.id] ?? []
+        return tags.length > 0 ? `${column.title}: ${tags.map((tag) => `#${tag}`).join(" ")}` : ""
+    })
+        .filter(Boolean)
+        .join(" · ")
     const filterDetail = [
         filterQuery ? `Search: ${filterQuery}` : "",
         tagFilters.board.length > 0 ? `Tags: ${tagFilters.board.map((tag) => `#${tag}`).join(" ")}` : "",
+        laneTagDetail,
         riskFilter ? "Risky only" : "",
     ]
         .filter(Boolean)

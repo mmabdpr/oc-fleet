@@ -1240,7 +1240,7 @@ unitCases(
                 risk: "standard",
                 priority: "P2",
                 riskColor: "var(--status-info)",
-                flags: "worker · deps 1 · review 1/2 · lease expired · integrated · PR #42 · CI success · review fleet_approved · base dev · stack T-0000 #2",
+                flags: "worker · review 1/2 · lease expired · integrated · CI success · review approved · base dev · stack T-0000 #2",
                 blocked: "Blocked: waiting",
             },
         },
@@ -1330,7 +1330,7 @@ unitCases(
                 risk: "standard",
                 priority: "P2",
                 riskColor: "var(--status-info)",
-                flags: "review 0/1 · PR #7 · CI ? · review ?",
+                flags: "review 0/1 · CI ? · review ?",
                 blocked: "",
             },
         },
@@ -1765,9 +1765,9 @@ test("detailSections renders every optional section and trims activity to the la
     assert.deepEqual(byKey.get("reviews")?.lines, ["APPROVE primary · looks good"])
     assert.deepEqual(byKey.get("verification")?.lines, ["PASS · tests pass"])
     assert.deepEqual(byKey.get("delivery")?.lines, [
-        "#7 · CI 2/3 success · review fleet_approved · merge ?",
+        "#7 · CI 2/3 success · review approved · merge ?",
         "CI ███████░░░ 2/3  https://example.test/pr/1",
-        "2/3 passing · 1 pending · 0 failing · review fleet_approved · merge ?",
+        "2/3 passing · 1 pending · 0 failing · review approved · merge ?",
     ])
     assert.deepEqual(byKey.get("sync"), { key: "sync", title: "Remote sync", lines: ["#24"] })
     assert.deepEqual(byKey.get("attachments"), {
@@ -1830,9 +1830,9 @@ test("detailSections renders full delivery facts in the Delivery section includi
             key: "delivery",
             title: "Delivery",
             lines: [
-                "PR · CI 1/2 ? · review fleet_approved · merge ?",
+                "PR · CI 1/2 ? · review approved · merge ?",
                 "CI █████░░░░░ 1/2",
-                "1/2 passing · 0 pending · 0 failing · review fleet_approved · merge MERGED",
+                "1/2 passing · 0 pending · 0 failing · review approved · merge MERGED",
                 "base dev · stack T-0000 #1",
             ],
         },
@@ -4080,6 +4080,97 @@ test("CARD_TAG_WIDTH is the chip line width", () => {
     assert.equal(actual, expected)
 })
 
+test("cardModel exposes changeRequest and omits duplicate dependency and change-request flags", () => {
+    // Arrange
+    const input = task("T-0001", {
+        owner: "worker",
+        deps: ["T-0000"],
+        delivery: { pull_request_number: 42, checks_state: "success", review_state: "fleet_approved" },
+    })
+
+    // Act
+    const actual = model.cardModel(input)
+
+    // Assert
+    assert.equal(actual.changeRequest, "#42")
+    assert.equal(actual.deps, "1 dep")
+    assert.equal(actual.flags, "worker · CI success · review approved")
+    assert.equal("pr" in actual, false)
+})
+
+test("detailModel exposes changeRequest instead of a pr field", () => {
+    // Arrange
+    const taskWithDelivery = task("T-0001", {
+        delivery: { pull_request_number: 42, checks_state: "success", review_state: "fleet_approved" },
+    })
+
+    // Act
+    const projected = model.detailModel(
+        { id: "T-0001", task: taskWithDelivery, history: [], loading: false, error: "" },
+        [taskWithDelivery],
+    )
+
+    // Assert
+    assert.equal(projected?.changeRequest, "#42")
+    assert.equal("pr" in (projected ?? {}), false)
+})
+
+test("boardModel includes per-lane tags in filter detail and keeps filtered lanes visible", () => {
+    // Arrange
+    const state = readyState({
+        tasks: [
+            task("T-0001", { status: "ready", tags: ["core"] }),
+            task("T-0002", { status: "doing", tags: ["bug"] }),
+        ],
+        tagFilters: { board: ["core"], lanes: { doing: ["bug"] } },
+    })
+
+    // Act
+    const projected = project(state, 1)
+
+    // Assert
+    assert.equal(projected.filterDetail, "Tags: #core · In progress: #bug")
+    assert.equal(projected.listColumns?.map((column) => column.id).join(","), "ready,doing")
+    assert.equal(projected.listColumns?.find((column) => column.id === "doing")?.emptyText, "No matches")
+    assert.equal(projected.listColumns?.find((column) => column.id === "doing")?.collapsed, false)
+})
+
+test("taskOrder limits adjacent task navigation to the selected lane", () => {
+    // Arrange
+    const state = {
+        tasks: [
+            task("T-0001", { status: "ready" }),
+            task("T-0002", { status: "doing" }),
+            task("T-0003", { status: "ready" }),
+        ],
+        lane: "ready",
+    }
+
+    // Act
+    const order = model.taskOrder(state)
+
+    // Assert
+    assert.deepEqual(order, ["T-0001", "T-0003"])
+})
+
+test("boardModel detail navigation follows the selected lane", () => {
+    // Arrange
+    const readyTask = task("T-0001", { status: "ready" })
+    const doingTask = task("T-0002", { status: "doing" })
+    const state = readyState({
+        tasks: [readyTask, doingTask],
+        lane: "ready",
+        detail: { id: "T-0001", task: readyTask, history: [], loading: false, error: "" },
+    })
+
+    // Act
+    const projected = project(state, 1)
+
+    // Assert
+    assert.equal(projected.detail?.canNext, false)
+    assert.equal(projected.detail?.nextId, "")
+})
+
 test("cardModel projects a collapsed tag line for a tagged task", () => {
     // Arrange
     const input = task("T-0001", { tags: ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"] })
@@ -4240,6 +4331,8 @@ test("taskStages maps engine delivery values, merge blockers, and fallbacks", ()
         blockedMerge: blockedBeforeMergeable[3]?.tone,
         unstableMerge: unstable[3]?.tone,
         mergedTone: merged[3]?.tone,
+        blockedReviewValue: failing[2]?.value,
+        approvedReviewValue: clean[2]?.value,
     }
 
     // Assert
@@ -4261,6 +4354,8 @@ test("taskStages maps engine delivery values, merge blockers, and fallbacks", ()
     assert.equal(actual.blockedMerge, "bad")
     assert.equal(actual.unstableMerge, "bad")
     assert.equal(actual.mergedTone, "ok")
+    assert.equal(actual.blockedReviewValue, "blocked")
+    assert.equal(actual.approvedReviewValue, "approved")
 })
 
 test("detailModel handles a blank detail id and taskOrder tolerates missing state", () => {

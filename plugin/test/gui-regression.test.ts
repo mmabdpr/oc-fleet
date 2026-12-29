@@ -426,10 +426,7 @@ test("mockup: narrow rows keep glyph beside a wrapping title and render card fla
     assert.equal(findUiNode(node, "fleet-card-top-T-0001")?.props.wrap, false)
     assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.minW, 0)
     assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.grow, 1)
-    assert.equal(
-        findUiNode(node, "fleet-card-flags-T-0001")?.text,
-        "worker · deps 1 · PR #42 · CI success · review fleet_blocked",
-    )
+    assert.equal(findUiNode(node, "fleet-card-flags-T-0001")?.text, "worker · CI success · review blocked")
 })
 
 test("mockup: mobile detail tabs use 44px touch targets", () => {
@@ -624,6 +621,8 @@ test("AAA collaboration: host adapter renders disabled and loading control state
     // Assert
     assert.equal(findUiNode(node, "fleet-run")?.props.disabled, true)
     assert.equal(findUiNode(node, "fleet-run")?.props.loading, true)
+    assert.equal(findUiNode(node, "fleet-loop")?.props.disabled, true)
+    assert.equal(findUiNode(node, "fleet-loop")?.props.loading, true)
     assert.equal(findUiNode(node, "fleet-refresh")?.props.loading, true)
     assert.equal(findUiNode(node, "fleet-add")?.props.disabled, true)
     assert.equal(findUiNode(node, "fleet-restart-loop"), undefined)

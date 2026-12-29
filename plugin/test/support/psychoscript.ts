@@ -312,6 +312,7 @@ export type BoardColumnModel = {
     direction: string
     hasSort: boolean
     countText: string
+    emptyText?: string
     empty: boolean
     loading: boolean
     items: Array<{
@@ -330,7 +331,7 @@ export type BoardColumnModel = {
         statusText?: string
         glyph?: string
         riskTone?: string
-        pr?: string
+        changeRequest?: string
         deps?: string
         tagsLine?: string
         stages?: Array<{ id: string; label: string; value: string; tone: string; color: string }>
@@ -417,7 +418,7 @@ export type BoardModel = {
         statusColor: string
         statusLabel?: string
         glyph?: string
-        pr?: string
+        changeRequest?: string
         stages?: Array<{ id: string; label: string; value: string; tone: string; color: string }>
         nextAction?: { title: string; detail: string; actionLabel: string } | null
         tabs?: Array<{ id: string; label: string; active: boolean }>

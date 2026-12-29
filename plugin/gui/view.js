@@ -25,7 +25,7 @@ function createView(tokens) {
 
     function uiFor(ui, touchTargets) {
         const minH = touchTargets ? TARGETS.touch : TARGETS.desktop
-        const minW = touchTargets ? TARGETS.touch : 0
+        const minW = touchTargets ? TARGETS.touch : TARGETS.desktop
         return {
             col: (...args) => ui.col(...args),
             row: (...args) => ui.row(...args),
@@ -132,7 +132,14 @@ function createView(tokens) {
             btn(ui, view, key, label, variant, disabled, loading, onPress, { shrink: false })
         const children = [
             txt(ui, "fleet-title", "Fleet board", TYPE.header, "text-base", { weight: 600 }),
-            control("fleet-loop", model.loopChipLabel, "ghost", false, false, handlers.loopMenu),
+            control(
+                "fleet-loop",
+                model.loopChipLabel,
+                "ghost",
+                model.restarting || model.busy,
+                model.restarting || model.busy,
+                handlers.loopMenu,
+            ),
         ]
         if (model.loadLabel) {
             children.push(control("fleet-load", model.loadLabel, "ghost", false, false, handlers.showLoad))
@@ -369,7 +376,9 @@ function createView(tokens) {
             txt(ui, `fleet-card-id-${item.id}`, item.id, TYPE.meta, "text-weak", { weight: 600 }),
             stageRail(ui, item),
         ]
-        if (item.pr) children.push(txt(ui, `fleet-card-pr-${item.id}`, item.pr, TYPE.meta, "text-weak"))
+        if (item.changeRequest) {
+            children.push(txt(ui, `fleet-card-change-request-${item.id}`, item.changeRequest, TYPE.meta, "text-weak"))
+        }
         children.push(txt(ui, `fleet-card-status-${item.id}`, item.statusText, TYPE.meta, item.statusColor))
         if (item.deps) children.push(txt(ui, `fleet-card-deps-${item.id}`, item.deps, TYPE.meta, "text-weak"))
         const risk = badge(ui, "risk", item.id, item.risk, item.riskTone)
@@ -1198,7 +1207,11 @@ function createView(tokens) {
             action("fleet-detail-prev", "Prev", !detail.canPrev, false, () => handlers.stepDetail("prev")),
             action("fleet-detail-next", "Next", !detail.canNext, false, () => handlers.stepDetail("next")),
         ]
-        if (detail.pr) top.push(txt(ui, "fleet-detail-pr", detail.pr, TYPE.meta, "text-base", { weight: 600 }))
+        if (detail.changeRequest) {
+            top.push(
+                txt(ui, "fleet-detail-change-request", detail.changeRequest, TYPE.meta, "text-base", { weight: 600 }),
+            )
+        }
         top.push(
             action("fleet-detail-refresh", "Refresh", false, detail.loading, handlers.refreshDetail),
             action("fleet-detail-actions", "Actions", false, false, () => handlers.taskActions(detail.id)),

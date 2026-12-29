@@ -5927,6 +5927,84 @@ test("loopMenu Restart confirmation dispatches the existing restart command", as
     assert.equal(harness.calls.restartLoop[0]?.root, "/repo")
 })
 
+test("loopMenu is ignored while restarting or busy", async () => {
+    // Arrange
+    const restartGate = deferred<void>()
+    const restarting = await readyHarness({ restartGate: restartGate.promise })
+    const pendingRestart = restarting.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    await flush()
+    clearCalls(restarting)
+    restarting.calls.selects.length = 0
+    const tickGate = deferred<void>()
+    const ticking = await readyHarness({ tickGate: tickGate.promise })
+    const pendingTick = ticking.controller.runTick()
+    await flush()
+    clearCalls(ticking)
+    ticking.calls.selects.length = 0
+
+    // Act
+    await restarting.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+    await ticking.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.equal(restarting.calls.selects.length, 0)
+    assert.equal(zeroWrites(restarting), true)
+    assert.equal(ticking.calls.selects.length, 0)
+    assert.equal(zeroWrites(ticking), true)
+    restartGate.resolve()
+    await pendingRestart
+    tickGate.resolve()
+    await pendingTick
+})
+
+test("loopMenu offers only Open Fleet loop before the board is initialized", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialized: false, selects: [undefined] })
+    clearCalls(harness)
+    harness.calls.selects.length = 0
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(
+        harness.calls.selects.map((call) => call.options),
+        [[{ value: "open", label: "Open Fleet loop" }]],
+    )
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("stepDetail stops at the selected lane boundary with zero bridge calls", async () => {
+    // Arrange
+    const tasks = [
+        defaultTask({ id: "T-0001", title: "Ready task", status: "ready" }),
+        defaultTask({ id: "T-0002", title: "Doing task", status: "doing" }),
+    ]
+    const harness = await readyHarness({ tasks, initialStateOverrides: { lane: "ready" } })
+    await harness.controller.openTask("T-0001")
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.stepDetail("next")
+
+    // Assert
+    assert.equal(state.detail.id, "T-0001")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("loopMenu ignores an unavailable action before the board is initialized", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialized: false, selects: ["tick"] })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.equal(harness.calls.selects.length, 1)
+    assert.equal(zeroWrites(harness), true)
+})
+
 test("loopMenu cancel keeps the loop untouched with zero bridge calls", async () => {
     // Arrange
     const harness = await readyHarness({ selects: [undefined] })

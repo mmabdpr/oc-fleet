@@ -235,15 +235,19 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   Sort/List/Board toolbar, collapsed Done/Cancelled list groups, row and board
   card fields, single version footer without sync, detail top bar, four stage
   cards, next-action card, switching Overview/Reviews/Activity/Files tabs,
-  two-column properties, narrow header icons and omitted diagnostics, loading/
-  empty/error/no-match cards, canonical "Fleet loop" copy, and the absence of
-  banned aliases. Collaboration tests through the owned view and controller
+  two-column properties, per-lane tag filter detail and visible filtered lanes,
+  humanized review labels, lane-scoped previous/next order, loop chip loading
+  and disabled states during ticks/restarts, square 40 px compact desktop icon
+  controls, narrow header icons and omitted diagnostics, loading/empty/error/
+  no-match cards, canonical "Fleet loop" copy, and the absence of banned
+  aliases. Collaboration tests through the owned view and controller
   ports render default, disabled, loading, empty, and error states, show that
   view/lane/group/tab/filter/sort and menu cancel actions make zero bridge calls
   or only reuse existing commands/queries, and observe their output. Real-browser
   tests in `gui-presentation-regression.test.tsx` assert the computed
-  typography and exact line heights, spacing, 40 px desktop control heights and
-  44 × 44 px mobile touch targets, 192 px minimum column height at short panel
+  typography and exact line heights, spacing, 40 px desktop control heights,
+  square 40 px compact desktop icon controls and 44 × 44 px mobile touch
+  targets, 192 px minimum column height at short panel
   heights, card surface, header/notice/toolbar hierarchy, one-row lane strip,
   detail hierarchy, delivery stage values, default/active/hover/focus states,
   and that every fixture dark-theme CSS color resolves from

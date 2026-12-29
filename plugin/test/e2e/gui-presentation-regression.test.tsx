@@ -929,19 +929,41 @@ describe(
             expect(glyphCenter).toBeLessThanOrEqual(probe.title.bottom + 1)
         })
 
-        it("renders existing card flags for owner and dependencies", async () => {
+        it("renders existing card flags without duplicating dependency metadata", async () => {
             // Arrange
             await openPanel(host, `${populatedServer.url}/?mode=side`)
 
             // Act
-            const flags = await host.evaluate<string>(`(() => {
-              const el = document.querySelector('[data-key="fleet-card-flags-T-0103"]')
-              return el ? (el.textContent || "").trim() : ""
+            const probe = await host.evaluate<{ flags: string; deps: string }>(`(() => {
+              const text = (key) => {
+                const el = document.querySelector('[data-key="' + key + '"]')
+                return el ? (el.textContent || "").trim() : ""
+              }
+              return { flags: text("fleet-card-flags-T-0103"), deps: text("fleet-card-deps-T-0103") }
             })()`)
 
             // Assert
-            expect(flags).toContain("coordinator-with-a-long-name")
-            expect(flags).toContain("deps 2")
+            expect(probe.flags).toBe("coordinator-with-a-long-name")
+            expect(probe.deps).toBe("2 deps")
+        })
+
+        it("renders compact desktop icon controls at square 40x40px targets", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side&width=360`)
+
+            // Act
+            const controls = await host.evaluate<Array<{ key: string; width: number; height: number }>>(
+                `["fleet-refresh", "fleet-switch-view", "fleet-fleet-actions", "fleet-add"].map((key) => {
+                  const rect = document.querySelector('[data-key="' + key + '"]').getBoundingClientRect()
+                  return { key, width: rect.width, height: rect.height }
+                })`,
+            )
+
+            // Assert
+            for (const control of controls) {
+                expect(control.width, control.key).toBeGreaterThanOrEqual(40)
+                expect(control.height, control.key).toBeGreaterThanOrEqual(40)
+            }
         })
 
         it("renders every mobile detail tab at least 44x44px", async () => {

@@ -755,7 +755,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
                 [
                     "fleet-card-id-T-0001",
                     "fleet-card-rail-T-0001",
-                    "fleet-card-pr-T-0001",
+                    "fleet-card-change-request-T-0001",
                     "fleet-card-status-T-0001",
                     "fleet-card-deps-T-0001",
                     "fleet-card-badge-risk-T-0001",
@@ -764,7 +764,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
-        name: "renders factored card flags for owner, dependencies, reviews, delivery, and stack",
+        name: "renders factored card flags for owner, reviews, delivery, and stack without duplicating metadata",
         run(_t, subject) {
             // Arrange
             const { handlers } = createRecorder()
@@ -775,7 +775,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             // Assert
             assert.equal(
                 findUiNode(rendered.node, "fleet-card-flags-T-0001")?.text,
-                "worker · deps 2 · review 1/2 · lease expired · integrated · PR #42 · CI success · review fleet_approved · base dev · stack T-0000 #2",
+                "worker · review 1/2 · lease expired · integrated · CI success · review approved · base dev · stack T-0000 #2",
             )
         },
     },
@@ -833,6 +833,112 @@ const cases: ContractCase<BoardUiSubject>[] = [
                 findUiNode(rendered.node, "fleet-detail-next-text")?.text,
                 "Move this task to ready when work can begin.",
             )
+        },
+    },
+    {
+        name: "marks the Fleet loop chip loading and disabled while restarting and shows tick progress without a ready notice",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const restarting = subject.render(boardModelFor({ restarting: true }), handlers)
+            const noReady = boardModelFor({
+                tasks: [quietTask],
+                status: {
+                    ...baseState.status,
+                    counts: { ready: 0, doing: 1, review: 0, blocked: 0, done: 0 },
+                },
+                busy: true,
+            })
+
+            // Act
+            const ticking = subject.render(noReady, handlers)
+
+            // Assert
+            assert.equal(findUiNode(restarting.node, "fleet-loop")?.props.disabled, true)
+            assert.equal(findUiNode(restarting.node, "fleet-loop")?.props.loading, true)
+            assert.equal(findUiNode(ticking.node, "fleet-notice"), undefined)
+            assert.equal(findUiNode(ticking.node, "fleet-loop")?.props.disabled, true)
+            assert.equal(findUiNode(ticking.node, "fleet-loop")?.props.loading, true)
+        },
+    },
+    {
+        name: "renders compact desktop icon controls at square 40px targets",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = boardModelFor({ placement: "popup", width: 360 })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            for (const key of ["fleet-refresh", "fleet-switch-view", "fleet-fleet-actions", "fleet-add"]) {
+                assert.equal(findUiNode(rendered.node, key)?.props.minH, 40, key)
+                assert.equal(findUiNode(rendered.node, key)?.props.minW, 40, key)
+            }
+        },
+    },
+    {
+        name: "renders humanized review labels in card flags and the detail review stage",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const approvedTask = {
+                ...quietTask,
+                id: "T-0004",
+                title: "Approved task",
+                status: "ready",
+                delivery: { checks_state: "success", review_state: "fleet_approved" },
+            }
+            const blockedTask = {
+                ...quietTask,
+                id: "T-0005",
+                title: "Blocked task",
+                status: "ready",
+                delivery: { checks_state: "failure", review_state: "fleet_blocked" },
+            }
+            const board = boardModelFor({ tasks: [approvedTask, blockedTask, quietTask] })
+            const detail = modelFor({
+                rules: closedRules,
+                glossary: closedGlossary,
+                tasks: [approvedTask, blockedTask, quietTask],
+                detail: { id: "T-0005", task: blockedTask, history: [], loading: false, error: "" },
+            })
+
+            // Act
+            const renderedBoard = subject.render(board, handlers)
+            const renderedDetail = subject.renderDetail(detail, handlers)
+
+            // Assert
+            assert.equal(
+                findUiNode(renderedBoard.node, "fleet-card-flags-T-0004")?.text,
+                "CI success · review approved",
+            )
+            assert.equal(findUiNode(renderedBoard.node, "fleet-card-flags-T-0005")?.text, "CI failure · review blocked")
+            assert.equal(findUiNode(renderedDetail.node, "fleet-detail-stage-value-review")?.text, "blocked")
+        },
+    },
+    {
+        name: "includes per-lane tags in filter detail and keeps filtered lanes visible with no matches",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = boardModelFor({
+                tasks: [
+                    { ...richTask, status: "ready", tags: ["core"], blocked_reason: undefined },
+                    { ...quietTask, status: "doing", tags: ["bug"] },
+                ],
+                tagFilters: { board: ["core"], lanes: { doing: ["bug"] } },
+            })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            assert.match(String(findUiNode(rendered.node, "fleet-filter-query")?.text), /Tags: #core/)
+            assert.match(String(findUiNode(rendered.node, "fleet-filter-query")?.text), /In progress: #bug/)
+            assert.ok(findUiNode(rendered.node, "fleet-group-toggle-doing"))
+            assert.equal(findUiNode(rendered.node, "fleet-empty-doing")?.text, "No matches")
         },
     },
     {
@@ -1173,14 +1279,14 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(text("fleet-detail-status"), "Ready")
             assert.equal(findUiNode(rendered.node, "fleet-detail-chip-priority"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-detail-review-summary"), undefined)
-            assert.equal(findUiNode(rendered.node, "fleet-detail-pr")?.text, "#42")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-change-request")?.text, "#42")
             assert.deepEqual(
                 findUiNode(rendered.node, "fleet-detail-header")?.children?.map((child) => child.props.key),
                 [
                     "fleet-detail-back",
                     "fleet-detail-prev",
                     "fleet-detail-next",
-                    "fleet-detail-pr",
+                    "fleet-detail-change-request",
                     "fleet-detail-refresh",
                     "fleet-detail-actions",
                     "fleet-detail-close",
@@ -1580,7 +1686,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
                     "fleet-detail-back",
                     "fleet-detail-prev",
                     "fleet-detail-next",
-                    "fleet-detail-pr",
+                    "fleet-detail-change-request",
                     "fleet-detail-refresh",
                     "fleet-detail-actions",
                     "fleet-detail-close",

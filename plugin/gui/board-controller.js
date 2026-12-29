@@ -518,18 +518,24 @@ function createBoardController(ports) {
     }
 
     async function loopMenu(session) {
-        const paused = Boolean(board.status && board.status.paused)
-        const options = [
-            { value: "tick", label: "Run tick" },
-            { value: "pause", label: paused ? "Resume Fleet loop" : "Pause Fleet loop" },
-            { value: "restart", label: "Restart loop…" },
-            { value: "open", label: "Open Fleet loop" },
-        ]
+        const state = snapshot()
+        if (restarting || state.busy) return snapshot()
+        const paused = Boolean(state.status && state.status.paused)
+        const ready = Boolean(state.loaded && state.initialized && state.phase === "ready" && !state.fleetMissing)
+        const options = ready
+            ? [
+                  { value: "tick", label: "Run tick" },
+                  { value: "pause", label: paused ? "Resume Fleet loop" : "Pause Fleet loop" },
+                  { value: "restart", label: "Restart loop…" },
+                  { value: "open", label: "Open Fleet loop" },
+              ]
+            : [{ value: "open", label: "Open Fleet loop" }]
         const choice = await ports.dialogs.select({ title: "Fleet loop", options })
         if (typeof choice !== "string") return snapshot()
+        if (choice === "open") return openLoop()
+        if (!ready) return snapshot()
         if (choice === "tick") return runTick()
         if (choice === "pause") return togglePause()
-        if (choice === "open") return openLoop()
         if (choice === "restart") {
             try {
                 await confirmRequired("Restart Fleet loop", "The Fleet loop is replaced. Tasks stay where they are.")
