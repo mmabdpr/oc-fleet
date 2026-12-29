@@ -124,6 +124,54 @@ public sealed partial class AgentPromptTests
             "44×44px",
             "5–7 top-level navigation items",
         ];
+    private static readonly string[] RetiredDesignPreviewNames =
+        [
+            "fleet-board-app-components.png",
+            "fleet-board-app-default.png",
+            "fleet-board-app-error.png",
+            "fleet-board-app-filtered-detail.png",
+            "fleet-board-components.png",
+            "fleet-board-narrow-popup.png",
+            "fleet-board-popup.png",
+            "fleet-board-side-panel.png",
+            "fleet-tui-components.png",
+            "fleet-tui-narrow.png",
+            "fleet-tui-panel.png",
+            "fleet-tui-popup.png",
+            "workflow-sample.png",
+        ];
+    private static readonly string[] RetiredDesignFigNames =
+        [
+            "fleet-board-app.fig",
+            "fleet-board.fig",
+            "fleet-tui.fig",
+            "workflow-sample.fig",
+        ];
+    private static readonly string[] RetiredDesignStems =
+        [
+            "fleet-board-app-components",
+            "fleet-board-app-default",
+            "fleet-board-app-error",
+            "fleet-board-app-filtered-detail",
+            "fleet-board-components",
+            "fleet-board-narrow-popup",
+            "fleet-board-popup",
+            "fleet-board-side-panel",
+            "fleet-tui-components",
+            "fleet-tui-narrow",
+            "fleet-tui-panel",
+            "fleet-tui-popup",
+            "workflow-sample",
+        ];
+    private static readonly Regex RetiredDesignReferencePattern = new(
+        "OpenPencil|\\.fig\\b|"
+        + string.Join(
+            "|",
+            RetiredDesignPreviewNames
+                .Concat(RetiredDesignFigNames)
+                .Select(Regex.Escape)
+                .OrderByDescending(value => value.Length)),
+        RegexOptions.IgnoreCase);
     private const string OrdinaryWordsGuidance =
         "ordinary product words such as board, fleet, worktree, and kanban are allowed when they describe the change; "
         + "never replace descriptive words with placeholders such as `[redacted]`";
@@ -1800,11 +1848,68 @@ public sealed partial class AgentPromptTests
         }
 
         Assert.Contains("## Review checklist and question set", guide, StringComparison.Ordinal);
+        Assert.Contains("reviewed HTML/CSS mockup or reference screenshot", guide, StringComparison.Ordinal);
+        Assert.Contains("recorded token, grid, type, color, target, and state constraints", guide, StringComparison.Ordinal);
+        Assert.Contains("recorded design constraints", guide, StringComparison.Ordinal);
+        Assert.Contains("real-host visual evidence", guide, StringComparison.Ordinal);
+        Assert.Contains("design inputs, not acceptance evidence", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact", guide, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotMatch(@"R-\d{4}|T-\d{4}|fleet/T-|/Users/|\.fleet|owner_session", guide);
         Assert.DoesNotContain("oc-fleet", guide, StringComparison.Ordinal);
         Assert.DoesNotContain("OpenPencil", guide, StringComparison.Ordinal);
         Assert.False(
             Regex.IsMatch(guide, @"\b(board|sidebar|modal|popup)\b", RegexOptions.IgnoreCase));
+    }
+
+    // Contract kind: the evidence guide maps all seven principle groups to
+    // recorded constraints and surviving verification with no dangling links.
+    [Fact]
+    public void UiDesignEvidenceMapsSevenGroupsToSurvivingVerification()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs", "UI-DESIGN-EVIDENCE.md");
+        var raw = File.ReadAllText(path);
+        var evidence = NormalizeWhitespace(raw);
+        var docsDirectory = Path.GetDirectoryName(path) ?? string.Empty;
+        var linkTargets = Regex.Matches(raw, @"\]\(([^)#]+)\)")
+            .Select(match => match.Groups[1].Value)
+            .Where(target => !target.Contains("://", StringComparison.Ordinal))
+            .ToArray();
+        var survivingLinks = new[]
+        {
+            "../plugin/test/board-model.test.ts",
+            "../plugin/test/e2e/gui-presentation-regression.test.tsx",
+            "../plugin/test/e2e/visual-regression.test.tsx",
+            "../plugin/test/gui-regression.test.ts",
+            "../plugin/test/tui-format.test.ts",
+            "../apps/board-prototype/scripts/launch-check.sh",
+        };
+
+        // Act
+        var missingGroups = UiDesignGroupAnchors
+            .Where(anchor => !evidence.Contains(anchor, StringComparison.Ordinal))
+            .ToArray();
+        var danglingLinks = linkTargets
+            .Where(target =>
+            {
+                var resolved = Path.GetFullPath(Path.Combine(docsDirectory, target));
+                return !File.Exists(resolved) && !Directory.Exists(resolved);
+            })
+            .ToArray();
+
+        // Assert
+        Assert.Empty(missingGroups);
+        Assert.Empty(danglingLinks);
+        Assert.Contains(
+            "| Principle group | Recorded constraint | Surviving verification | Status |",
+            evidence,
+            StringComparison.Ordinal);
+        Assert.Contains("design inputs, not acceptance evidence", evidence, StringComparison.Ordinal);
+        Assert.Contains("real-host visual evidence", evidence, StringComparison.Ordinal);
+        Assert.DoesNotContain("specimen", evidence, StringComparison.OrdinalIgnoreCase);
+        Assert.All(
+            survivingLinks,
+            link => Assert.Contains(link, evidence, StringComparison.Ordinal));
     }
 
     // Contract kind: the installed skill is self-contained and repeats the
@@ -1841,7 +1946,7 @@ public sealed partial class AgentPromptTests
     // Contract kind: the design workflow points to the portable guide and
     // requires reviewed constraints before implementation starts.
     [Fact]
-    public void DesignWorkflowLinksUiDesignGuideAndRequiresReviewedArtifactsBeforeImplementation()
+    public void DesignWorkflowLinksUiDesignGuideAndRequiresReviewedConstraintsBeforeImplementation()
     {
         // Arrange
         var path = Path.Combine(RepositoryRoot(), "docs", "design-workflow.md");
@@ -1868,6 +1973,7 @@ public sealed partial class AgentPromptTests
         var liveDocs = new[]
         {
             "docs/design-workflow.md",
+            "docs/UI-DESIGN-PRINCIPLES.md",
             "docs/design/README.md",
             "docs/UI-DESIGN-EVIDENCE.md",
             "docs/testing-visual-regression.md",
@@ -1880,6 +1986,11 @@ public sealed partial class AgentPromptTests
             "real-host visual evidence",
             "design inputs, not acceptance evidence",
         };
+        var designInputPhrases = new[]
+        {
+            "reviewed HTML/CSS mockup or reference screenshot",
+            "recorded token, grid, type, color, target, and state constraints",
+        };
         var promptPhrases = new[]
         {
             "reviewed HTML/CSS mockup or reference screenshot",
@@ -1889,6 +2000,7 @@ public sealed partial class AgentPromptTests
 
         // Act
         var workflow = NormalizeWhitespace(File.ReadAllText(Path.Combine(root, "docs", "design-workflow.md")));
+        var guide = NormalizeWhitespace(File.ReadAllText(Path.Combine(root, "docs", "UI-DESIGN-PRINCIPLES.md")));
         var docs = liveDocs
             .Select(relative => NormalizeWhitespace(File.ReadAllText(Path.Combine(root, relative))))
             .ToArray();
@@ -1900,32 +2012,120 @@ public sealed partial class AgentPromptTests
         var designFiles = Directory.GetFiles(designDirectory)
             .Select(path => Path.GetFileName(path) ?? string.Empty)
             .ToArray();
-        var retiredPattern = new Regex(
-            @"OpenPencil|\.fig\b|workflow-sample|fleet-(?:board|tui|board-app)[a-z-]*\.(?:png|fig)",
-            RegexOptions.IgnoreCase);
 
         // Assert
         Assert.All(requiredPhrases, phrase => Assert.Contains(phrase, workflow, StringComparison.Ordinal));
+        Assert.All(designInputPhrases, phrase =>
+        {
+            Assert.Contains(phrase, workflow, StringComparison.Ordinal);
+            Assert.Contains(phrase, guide, StringComparison.Ordinal);
+            Assert.Contains(phrase, skillBody, StringComparison.Ordinal);
+        });
         Assert.All(promptPhrases, phrase => Assert.Contains(phrase, skillBody, StringComparison.Ordinal));
         Assert.Contains("recorded design constraints", skillBody, StringComparison.Ordinal);
         Assert.All(
             AllAgentPromptPaths,
-            (path, index) => Assert.All(
-                promptPhrases,
-                phrase => Assert.True(
-                    prompts[index].Contains(phrase, StringComparison.Ordinal),
-                    $"{path} is missing: {phrase}")));
-        Assert.All(liveDocs, (path, index) => Assert.False(
-            retiredPattern.IsMatch(docs[index]),
-            $"{path} still references retired design tooling or artifacts"));
+            (path, index) =>
+            {
+                Assert.All(
+                    promptPhrases,
+                    phrase => Assert.True(
+                        prompts[index].Contains(phrase, StringComparison.Ordinal),
+                        $"{path} is missing: {phrase}"));
+                Assert.All(
+                    designInputPhrases,
+                    phrase => Assert.True(
+                        prompts[index].Contains(phrase, StringComparison.Ordinal),
+                        $"{path} is missing: {phrase}"));
+            });
+        Assert.All(liveDocs, (path, index) =>
+        {
+            Assert.False(
+                RetiredDesignReferencePattern.IsMatch(docs[index]),
+                $"{path} still references retired design tooling or artifacts");
+            Assert.DoesNotContain("specimen", docs[index], StringComparison.OrdinalIgnoreCase);
+        });
         Assert.All(AllAgentPromptPaths, (path, index) => Assert.False(
-            retiredPattern.IsMatch(prompts[index]),
+            RetiredDesignReferencePattern.IsMatch(prompts[index]),
             $"{path} still references retired design tooling or artifacts"));
         Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-panel-mockup.html")));
         Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-tui-mockup.html")));
         Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-tui-mockup.mjs")));
-        Assert.DoesNotContain(designFiles, file => file.EndsWith(".fig", StringComparison.OrdinalIgnoreCase));
-        Assert.DoesNotContain("workflow-sample.png", designFiles);
+        Assert.All(
+            designFiles,
+            file => Assert.False(IsRetiredDesignArtifact(file), $"retired design artifact is present: {file}"));
+    }
+
+    // Contract kind: each retired preview basename and any .fig artifact is
+    // rejected independently while new reference screenshots are allowed.
+    [Theory]
+    [InlineData("fleet-board-app-components.png")]
+    [InlineData("fleet-board-app-default.png")]
+    [InlineData("fleet-board-app-error.png")]
+    [InlineData("fleet-board-app-filtered-detail.png")]
+    [InlineData("fleet-board-components.png")]
+    [InlineData("fleet-board-narrow-popup.png")]
+    [InlineData("fleet-board-popup.png")]
+    [InlineData("fleet-board-side-panel.png")]
+    [InlineData("fleet-tui-components.png")]
+    [InlineData("fleet-tui-narrow.png")]
+    [InlineData("fleet-tui-panel.png")]
+    [InlineData("fleet-tui-popup.png")]
+    [InlineData("workflow-sample.png")]
+    [InlineData("fleet-board-app.fig")]
+    [InlineData("fleet-board.fig")]
+    [InlineData("fleet-tui.fig")]
+    [InlineData("workflow-sample.fig")]
+    [InlineData("new-editor-export.fig")]
+    public void RetiredDesignPreviewNamesAndFigArtifactsAreRejectedIndependently(string fileName)
+    {
+        // Arrange
+        var candidate = fileName;
+
+        // Act
+        var retired = IsRetiredDesignArtifact(candidate);
+
+        // Assert
+        Assert.True(retired, $"{fileName} must be rejected as a retired design artifact");
+    }
+
+    [Theory]
+    [InlineData("reference-panel.png")]
+    [InlineData("fleet-panel-reference.png")]
+    [InlineData("fleet-board-side-panel-reference.png")]
+    [InlineData("design-review.png")]
+    public void NewReferenceScreenshotsAreAllowed(string fileName)
+    {
+        // Arrange
+        var candidate = fileName;
+
+        // Act
+        var retired = IsRetiredDesignArtifact(candidate);
+        var referenced = RetiredDesignReferencePattern.IsMatch(candidate);
+
+        // Assert
+        Assert.False(retired, $"{fileName} must be allowed as a reference screenshot");
+        Assert.False(referenced, $"{fileName} must not match the retired reference pattern");
+    }
+
+    [Fact]
+    public void DesignReadmeUsesSurvivingLabelsWithoutRetiredNamesOrSpecimens()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs", "design", "README.md");
+        var readme = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Act
+        var presentRetiredStems = RetiredDesignStems
+            .Where(stem => Regex.IsMatch(
+                readme,
+                $@"(?<![a-z0-9-]){Regex.Escape(stem)}(?![a-z0-9-])",
+                RegexOptions.IgnoreCase))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(presentRetiredStems);
+        Assert.DoesNotContain("specimen", readme, StringComparison.OrdinalIgnoreCase);
     }
 
     // Contract guardrail: all seven shipped role prompts carry the exact same
@@ -1957,6 +2157,8 @@ public sealed partial class AgentPromptTests
             "tagged `visual` or touching UI surfaces, layout, interaction, or accessibility",
             direction,
             StringComparison.Ordinal);
+        Assert.Contains("reviewed HTML/CSS mockup or reference screenshot", direction, StringComparison.Ordinal);
+        Assert.Contains("recorded token, grid, type, color, target, and state constraints", direction, StringComparison.Ordinal);
         foreach (var group in UiDesignGroupNames)
         {
             Assert.Contains(group, direction, StringComparison.Ordinal);
@@ -1969,9 +2171,9 @@ public sealed partial class AgentPromptTests
     }
 
     // Contract kind: the architect folds UI constraints, tests, risks, and
-    // missing-artifact handling into the fixed decision fields.
+    // missing design-input handling into the fixed decision fields.
     [Fact]
-    public void ArchitectPromptFoldsUiDesignIntoFixedDecisionAndHandlesMissingArtifacts()
+    public void ArchitectPromptFoldsUiDesignIntoFixedDecisionAndHandlesMissingDesignInputs()
     {
         // Arrange
         var path = Path.Combine(RepositoryRoot(), "agents", "fleet-architect.md");
@@ -1980,6 +2182,7 @@ public sealed partial class AgentPromptTests
         var prompt = NormalizeWhitespace(File.ReadAllText(path));
 
         // Assert
+        Assert.Contains("reviewed HTML/CSS mockup or reference screenshot", prompt, StringComparison.Ordinal);
         Assert.Contains("recorded token, grid, type, color, target, and state constraints", prompt, StringComparison.Ordinal);
         Assert.Contains("existing `WHY`, `BOUNDARIES/PORTS`, `TESTS`, and `RISKS` fields", prompt, StringComparison.Ordinal);
         Assert.Contains("never add a decision field", prompt, StringComparison.Ordinal);
@@ -1988,10 +2191,11 @@ public sealed partial class AgentPromptTests
         Assert.Contains("instead of inventing values", prompt, StringComparison.Ordinal);
     }
 
-    // Contract kind: the worker implements from reviewed constraints and
-    // reports observable checks and screenshot or state evidence.
+    // Contract kind: the worker implements from reviewed design inputs and
+    // recorded constraints and reports observable checks and screenshot or
+    // state evidence.
     [Fact]
-    public void WorkerPromptImplementsReviewedUiArtifactsWithObservableEvidence()
+    public void WorkerPromptImplementsReviewedUiConstraintsWithObservableEvidence()
     {
         // Arrange
         var path = Path.Combine(RepositoryRoot(), "agents", "fleet-worker.md");
@@ -2001,7 +2205,7 @@ public sealed partial class AgentPromptTests
 
         // Assert
         Assert.Contains(
-            "implement only from the recorded token, grid, type, color, target, and state constraints",
+            "implement only from the reviewed HTML/CSS mockup or reference screenshot and the recorded token, grid, type, color, target, and state constraints",
             prompt,
             StringComparison.Ordinal);
         Assert.Contains("observable checks", prompt, StringComparison.Ordinal);
@@ -2026,7 +2230,7 @@ public sealed partial class AgentPromptTests
 
         // Assert
         Assert.Contains(
-            "whether the diff implements the recorded token, grid, type, color, target, and state constraints",
+            "whether the diff implements the reviewed HTML/CSS mockup or reference screenshot and the recorded token, grid, type, color, target, and state constraints",
             prompt,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -2036,12 +2240,13 @@ public sealed partial class AgentPromptTests
         Assert.Contains(
             s1List,
             line => line.Contains(
-                "a UI design violation of the recorded token, grid, type, color, target, or state constraints",
+                "a UI design violation of the reviewed HTML/CSS mockup or reference screenshot, the recorded token, grid, type, color, target, or state constraints, or of the mandatory UI design direction",
                 StringComparison.Ordinal));
     }
 
     // Contract kind: the verifier runs declared UI checks and confirms
-    // screenshot or state evidence for the recorded UI constraints.
+    // screenshot or state evidence for the reviewed design inputs and
+    // recorded UI constraints.
     [Fact]
     public void VerifierPromptRunsUiChecksAndConfirmsScreenshotStateEvidence()
     {
@@ -2056,14 +2261,15 @@ public sealed partial class AgentPromptTests
             "run the declared UI checks and confirm screenshot/state evidence",
             prompt,
             StringComparison.Ordinal);
+        Assert.Contains("reviewed HTML/CSS mockup or reference screenshot", prompt, StringComparison.Ordinal);
         Assert.Contains("recorded token, grid, type, color, target, and state constraints", prompt, StringComparison.Ordinal);
         Assert.Contains("Missing or failing UI checks or evidence is FAIL", prompt, StringComparison.Ordinal);
     }
 
-    // Contract kind: the scout reports affected UI surfaces, available
-    // recorded constraints, and missing constraints or implementation gaps.
+    // Contract kind: the scout reports affected UI surfaces, available design
+    // inputs and recorded constraints, and missing constraints or gaps.
     [Fact]
-    public void ScoutPromptReportsUiSurfacesArtifactsAndGaps()
+    public void ScoutPromptReportsUiSurfacesDesignInputsAndGaps()
     {
         // Arrange
         var path = Path.Combine(RepositoryRoot(), "agents", "fleet-scout.md");
@@ -2073,6 +2279,7 @@ public sealed partial class AgentPromptTests
 
         // Assert
         Assert.Contains("report the affected UI surfaces", prompt, StringComparison.Ordinal);
+        Assert.Contains("reviewed HTML/CSS mockup or reference screenshot", prompt, StringComparison.Ordinal);
         Assert.Contains(
             "the available recorded token, grid, type, color, target, and state constraints",
             prompt,
@@ -2099,6 +2306,7 @@ public sealed partial class AgentPromptTests
         // Assert
         Assert.Equal(3, fieldCount);
         Assert.Contains("mandatory UI design direction", prompt, StringComparison.Ordinal);
+        Assert.Contains("starts from the reviewed HTML/CSS mockup or reference screenshot", prompt, StringComparison.Ordinal);
         Assert.Contains(
             "A UI design violation is S1 unless the review records an approved, documented exception",
             prompt,
@@ -2224,6 +2432,10 @@ public sealed partial class AgentPromptTests
 
         return directory.FullName;
     }
+
+    private static bool IsRetiredDesignArtifact(string fileName) =>
+        RetiredDesignPreviewNames.Contains(fileName, StringComparer.OrdinalIgnoreCase)
+        || fileName.EndsWith(".fig", StringComparison.OrdinalIgnoreCase);
 
     private static string NormalizeWhitespace(string value) =>
         string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));

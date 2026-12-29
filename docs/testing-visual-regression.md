@@ -290,9 +290,9 @@ boundary and must be labelled as design inputs, not acceptance evidence.
 
 The reviewed token, grid, type, color, target, and state constraints live in
 `docs/design/README.md` and in each UI task's `UI DESIGN:` brief.
-`docs/UI-DESIGN-EVIDENCE.md` maps all seven UI design principle groups, tokens,
-specimens, contrast results, and the sole approved TUI cell/full-row target
-exception to reviewed evidence. Design changes update the reviewed constraints
+`docs/UI-DESIGN-EVIDENCE.md` maps all seven UI design principle groups, recorded
+constraints, contrast results, surviving checks, and the sole approved TUI
+cell/full-row target exception to reviewed evidence. Design changes update the reviewed constraints
 and evidence before implementation code or visual baselines change. Keep
 design inputs separate from observable real-host visual evidence captured from
 the shipped host path through the guarded VM runner.

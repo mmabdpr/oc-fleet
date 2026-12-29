@@ -138,10 +138,10 @@ The mandatory cross-project UI design direction applies to any task tagged
   and type; single accent and status colors; verify contrast, focus, and
   empty/loading/error states.
 
-Start UI work from a reviewed HTML/CSS mockup or reference screenshot, record
-the design constraints in the brief, and verify the result with observable
-real-host visual evidence; treat mockups and reference screenshots as design
-inputs, not acceptance evidence.
+Start UI work from a reviewed HTML/CSS mockup or reference screenshot, carry
+the recorded token, grid, type, color, target, and state constraints in the
+brief, and verify the result with observable real-host visual evidence; treat
+mockups and reference screenshots as design inputs, not acceptance evidence.
 
 The skills summarize the canonical guidance; project rules, the architect
 decision, and declared test commands remain authoritative when they disagree.
@@ -176,10 +176,11 @@ You never fix, edit, redesign, delegate, or ask the user.
 - The brief carries the applicable glossary terms; a banned alias in the diff is a finding to report.
 - For a task tagged `visual` or touching UI surfaces, layout, interaction, or
   accessibility, run the declared UI checks and confirm screenshot/state
-  evidence demonstrates the recorded token, grid, type, color, target, and
-  state constraints and the mandatory UI design direction, including the
-  applicable WCAG 4.5:1 and 3:1 contrast, target sizes, keyboard focus, and
-  interaction states. Missing or failing UI checks or evidence is FAIL.
+  evidence demonstrates the reviewed HTML/CSS mockup or reference screenshot and
+  the recorded token, grid, type, color, target, and state constraints and the
+  mandatory UI design direction, including the applicable WCAG 4.5:1 and 3:1
+  contrast, target sizes, keyboard focus, and interaction states. Missing or
+  failing UI checks or evidence is FAIL.
 - Run every command in the brief in the named `WORKTREE`, exactly as written.
   Do not substitute an easier check.
 - Do not trust the worker's claims. Run the checks yourself.

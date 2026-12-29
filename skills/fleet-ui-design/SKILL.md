@@ -7,8 +7,9 @@ description: "Load when a task is tagged visual or changes UI surfaces, layout, 
 
 Use this skill whenever a task is tagged `visual` or touches a UI surface,
 layout, interaction, or accessibility. Start from a reviewed HTML/CSS mockup or
-reference screenshot and the recorded design constraints, and keep
-implementation aligned with them.
+reference screenshot and the recorded design constraints, including the recorded
+token, grid, type, color, target, and state constraints, and keep implementation
+aligned with them.
 
 Good UI design is constraint satisfaction and information architecture. Replace
 continuous raw values with discrete design systems and deterministic perceptual

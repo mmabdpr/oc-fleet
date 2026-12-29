@@ -109,10 +109,10 @@ four reference surfaces:
 
 | Surface | Purpose |
 | --- | --- |
-| `fleet-board-side-panel` | Host shell, dense list panel with header, loop and capacity controls, notice bar, lane strip including Archived, search and view toolbar, grouped task rows, single version footer without sync, board view, and task detail drawer with stages, next action, and tabs |
-| `fleet-board-popup` | Compact popup list and detail panels, anchored loop/filter/task/capacity/sort/lane-sort popovers, toasts with Undo, command palette, add-task validation, restart loop, and keyboard shortcuts dialogs |
-| `fleet-board-narrow-popup` | Narrow popup list with collapsed secondary labels and icon-only Add task, narrow detail overlay, and loading, empty, error with Retry, paused, and no-matches states |
-| `fleet-board-components` | 51 OKLCH swatches, spacing scale, light and dark theme specimens, 60/30/10 proportion, grayscale-first hierarchy, ranked information architecture, 40 px and 44 × 44 targets, two elevation levels, six-item navigation specimen, eight-state interaction contract, and 20 component sets |
+| Side panel | Host shell, dense list panel with header, loop and capacity controls, notice bar, lane strip including Archived, search and view toolbar, grouped task rows, single version footer without sync, board view, and task detail drawer with stages, next action, and tabs |
+| Popup | Compact popup list and detail panels, anchored loop/filter/task/capacity/sort/lane-sort popovers, toasts with Undo, command palette, add-task validation, restart loop, and keyboard shortcuts dialogs |
+| Narrow popup | Narrow popup list with collapsed secondary labels and icon-only Add task, narrow detail overlay, and loading, empty, error with Retry, paused, and no-matches states |
+| Components and states | 51 OKLCH semantic roles, spacing scale, light and dark themes, 60/30/10 balance, grayscale-first hierarchy, ranked information architecture, 40 px and 44 × 44 px targets, two elevation levels, navigation limits, eight-state interaction contract, and component coverage |
 
 ### Board layout behavior
 
@@ -131,7 +131,7 @@ four reference surfaces:
   host-owned overlays shown as reviewed examples.
 - Actions stay near affected data: the accent color marks the single primary
   action, utility controls stay quiet, desktop controls are at least 40 px tall,
-  and touch specimens are 44 × 44 px. Every status, risk, severity, size, and
+  and touch targets are 44 × 44 px. Every status, risk, severity, size, and
   rule-severity token pairs its color with a text label and glyph.
 - Narrow widths omit load bars, size badges, and footer engine/protocol text,
   keep the status glyph beside a wrapping title, replace Add task with "+",
@@ -200,10 +200,10 @@ The standalone app contract covers four reference surfaces:
 
 | Surface | Purpose |
 | --- | --- |
-| `fleet-board-app-default` | Populated read-only eight-lane board (1440 × 900) with 5-item top navigation, filter input, sort control, counts, 18 synthetic cards, and footer status |
-| `fleet-board-app-filtered-detail` | Active filter query (`blocked`, 2 matches of 18) with all eight lanes visible, no-matches empty states, and read-only task detail modal overlay |
-| `fleet-board-app-error` | Board read failed because the board file is missing; last-good eight-lane board remains visible with inline explanation and Refresh recovery |
-| `fleet-board-app-components` | OKLCH swatches, contrast and 60/30/10 evidence, grayscale hierarchy, type/grid/elevation, ranked IA, targets/navigation, component specimens, feedback banners, and eight-state interaction contract |
+| Default board | Populated read-only eight-lane board (1440 × 900) with 5-item top navigation, filter input, sort control, counts, 18 synthetic cards, and footer status |
+| Filtered detail | Active filter query (`blocked`, 2 matches of 18) with all eight lanes visible, no-matches empty states, and read-only task detail modal overlay |
+| Read error | Board read failed because the board file is missing; last-good eight-lane board remains visible with inline explanation and Refresh recovery |
+| Components and states | OKLCH semantic roles, contrast and 60/30/10 constraints, grayscale hierarchy, type/grid/elevation, ranked information architecture, targets and navigation, component coverage, feedback banners, and eight-state interaction contract |
 
 The app frames are strictly read-only: there are no write actions in the app
 surfaces. Refresh retries the read path and never mutates the board; the detail
@@ -270,14 +270,14 @@ reviewed design constraints are unchanged. GUI copy uses canonical "Fleet loop".
 The reviewed design contract defines an interaction state contract with eight
 variants: `Default`, `Hover`, `Focus`, `Active`, `Disabled`, `Loading`, `Empty`,
 and `Error`. Error includes inline explanation and a recovery action (`Retry` on
-board/TUI, `Refresh` on the app). Board component sets also cover buttons,
+the board and TUI, `Refresh` on the app). The board contract covers buttons,
 status/risk/severity/size/rule-severity badges, task cards, columns, shell
 header, toolbar, dialogs, stage rail, toast, lane tab, list row, detail drawer,
-search field, notice bar, and capacity load. TUI sets cover dialog headers,
-feedback banners, inputs, key hints, lane headers, progress bars, status badges,
-task cards, terminal buttons, and the state contract. The board app shows app
-controls, feedback banners, lane/task specimens, targets, and the state
-contract.
+search field, notice bar, and capacity load. The TUI contract covers dialog
+headers, feedback banners, inputs, key hints, lane headers, progress bars,
+status badges, task cards, terminal buttons, and the state contract. The board
+app contract covers app controls, feedback banners, lane and task surfaces,
+targets, read-only behavior, and the state contract.
 
 ## Verify on the real host
 

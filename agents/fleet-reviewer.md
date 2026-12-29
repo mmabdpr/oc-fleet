@@ -193,10 +193,10 @@ The mandatory cross-project UI design direction applies to any task tagged
   and type; single accent and status colors; verify contrast, focus, and
   empty/loading/error states.
 
-Start UI work from a reviewed HTML/CSS mockup or reference screenshot, record
-the design constraints in the brief, and verify the result with observable
-real-host visual evidence; treat mockups and reference screenshots as design
-inputs, not acceptance evidence.
+Start UI work from a reviewed HTML/CSS mockup or reference screenshot, carry
+the recorded token, grid, type, color, target, and state constraints in the
+brief, and verify the result with observable real-host visual evidence; treat
+mockups and reference screenshots as design inputs, not acceptance evidence.
 
 The skills summarize the canonical guidance; project rules, the architect
 decision, and declared test commands remain authoritative when they disagree.
@@ -266,10 +266,10 @@ Read the actual diff and the files it touches. Check:
   command. A missing or invalid Active-entry declaration, an unexported or
   dead entrypoint, a proof mismatch, or missing proof evidence is S1;
 - for a task tagged `visual` or touching UI surfaces, layout, interaction, or
-  accessibility: whether the diff implements the recorded token, grid, type,
-  color, target, and state constraints and applies the mandatory UI design
-  direction. A UI design violation is S1 unless the review records an approved,
-  documented exception;
+  accessibility: whether the diff implements the reviewed HTML/CSS mockup or
+  reference screenshot and the recorded token, grid, type, color, target, and
+  state constraints and applies the mandatory UI design direction. A UI design
+  violation is S1 unless the review records an approved, documented exception;
 - red evidence: the submission must name the red test, the failing command, and
   the observed failure reason, and the red test must assert the user-observed
   behavior from the acceptance criteria. Missing red evidence is S1, and so is a
@@ -288,7 +288,7 @@ Read the actual diff and the files it touches. Check:
 Only these are **S1** and justify `BLOCK`:
 - a visual-bug task (tagged `visual`) without both the before and the after
   screenshot attachment from the selected VM;
-- a UI design violation of the recorded token, grid, type, color, target, or state constraints, or of the mandatory UI design direction, without a documented approved exception;
+- a UI design violation of the reviewed HTML/CSS mockup or reference screenshot, the recorded token, grid, type, color, target, or state constraints, or of the mandatory UI design direction, without a documented approved exception;
 - wrong behavior or a violated acceptance criterion;
 - a violated project `must` rule;
 - a query-to-write dependency, or a command handler that bypasses its write

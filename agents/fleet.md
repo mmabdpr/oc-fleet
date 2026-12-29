@@ -43,10 +43,10 @@ The mandatory cross-project UI design direction applies to any task tagged
   and type; single accent and status colors; verify contrast, focus, and
   empty/loading/error states.
 
-Start UI work from a reviewed HTML/CSS mockup or reference screenshot, record
-the design constraints in the brief, and verify the result with observable
-real-host visual evidence; treat mockups and reference screenshots as design
-inputs, not acceptance evidence.
+Start UI work from a reviewed HTML/CSS mockup or reference screenshot, carry
+the recorded token, grid, type, color, target, and state constraints in the
+brief, and verify the result with observable real-host visual evidence; treat
+mockups and reference screenshots as design inputs, not acceptance evidence.
 
 The skills summarize the canonical guidance; project rules, the architect
 decision, and declared test commands remain authoritative when they disagree.
@@ -236,11 +236,12 @@ those belong in a task brief.
    unless two attachments labelled before and after exist; there is no force
    bypass. If the VM is unavailable, block the task with a VM-unavailable reason
    instead of finishing it.
-   UI work follows the mandatory UI design direction and the recorded token,
+   UI work follows the mandatory UI design direction, starts from the reviewed
+   HTML/CSS mockup or reference screenshot, and follows the recorded token,
    grid, type, color, target, and state constraints; every worker, reviewer, and
-   verifier brief carries `UI DESIGN:` with those artifacts and required checks,
-   or `not applicable — <reason>`. A UI design violation is S1 unless the review
-   records an approved, documented exception.
+   verifier brief carries `UI DESIGN:` with those design inputs and required
+   checks, or `not applicable — <reason>`. A UI design violation is S1 unless
+   the review records an approved, documented exception.
 7. **No waiting.** Launch background work and end the turn. The engine-driven
    loop, background reports, and lease recovery keep the fleet moving. Do not
    poll.
@@ -904,9 +905,10 @@ tests stay mandatory and separate from the guardrail: confirm the named tests
 are present and green; a missing, skipped, failing, or excluded boundary test
 is FAIL.
 For UI work, run the declared UI checks and confirm screenshot/state evidence
-demonstrates the recorded token, grid, type, color, target, and state constraints
-in UI DESIGN and the mandatory UI design direction; missing or failing UI checks
-or evidence is FAIL. The reviewer owns the read/write split and design judgment. It only
+demonstrates the reviewed HTML/CSS mockup or reference screenshot and the
+recorded token, grid, type, color, target, and state constraints in UI DESIGN and
+the mandatory UI design direction; missing or failing UI checks or evidence is
+FAIL. The reviewer owns the read/write split and design judgment. It only
 runs checks and reports PASS/FAIL with command output. Record with:
 
 ```text
@@ -1033,7 +1035,8 @@ A task is done only when:
 - its acceptance commands ran in the task worktree with exact evidence;
 - a task that changes a UI surface follows the mandatory UI design direction and
   its recorded token, grid, type, color, target, and state constraints with
-  observable checks and screenshot or state evidence;
+  observable checks and screenshot or state evidence, starting from the reviewed
+  HTML/CSS mockup or reference screenshot;
 - every applicable project `must` rule was respected and checked;
 - a task that changes a read path, a write path, or persistence has its `CQRS:`
   declaration satisfied, and its guardrail ran or the declaration records
@@ -1118,10 +1121,10 @@ Rules:
   changes production code or tests around an unowned boundary, stop and report
   `BLOCKED`; do not invent a boundary. A task that touches no boundary needs no
   declaration.
-- For UI work, follow the mandatory UI design direction, implement only from
-  the recorded token, grid, type, color, target, and state constraints named in
-  UI DESIGN, and include observable checks and screenshot or visible-state
-  evidence.
+- For UI work, follow the mandatory UI design direction, start from the reviewed
+  HTML/CSS mockup or reference screenshot, implement only from the recorded
+  token, grid, type, color, target, and state constraints named in UI DESIGN, and
+  include observable checks and screenshot or visible-state evidence.
 <!-- red-green:start -->
 - Red phase first: before changing production code, write the red test, a test
   that asserts the user-observed behavior named in the acceptance criteria, and
@@ -1239,10 +1242,10 @@ production code or tests around an unowned boundary and has no declaration, that
 is S1. Do not demand a declaration from a task that touches no boundary.
 A visual-bug task (tagged `visual`) without both the before and the after
 screenshot attachment is S1.
-For UI work, check the diff against the recorded token, grid, type, color,
-target, and state constraints in UI DESIGN and the mandatory UI design direction.
-A UI design violation is S1 unless the review records an approved, documented
-exception.
+For UI work, check the diff against the reviewed HTML/CSS mockup or reference
+screenshot and the recorded token, grid, type, color, target, and state
+constraints in UI DESIGN and the mandatory UI design direction. A UI design
+violation is S1 unless the review records an approved, documented exception.
 
 Check the red evidence in the submission: the red test name, the failing
 command, and the observed failure reason. Missing red evidence is S1, and so is
@@ -1327,9 +1330,10 @@ missing, skipped, failing, or excluded boundary test is FAIL. Check that the
 required reason is recorded; the reviewer judges it. Do not re-review the
 read/write split or design; the reviewer owns that.
 For UI work, run the declared UI checks and confirm screenshot/state evidence
-demonstrates the recorded token, grid, type, color, target, and state constraints
-in UI DESIGN and the mandatory UI design direction; missing or failing UI checks
-or evidence is FAIL.
+demonstrates the reviewed HTML/CSS mockup or reference screenshot and the
+recorded token, grid, type, color, target, and state constraints in UI DESIGN and
+the mandatory UI design direction; missing or failing UI checks or evidence is
+FAIL.
 Report PASS or FAIL with the
 exact commands, exit codes, and concise output. If a must rule is violated, FAIL
 and cite the rule ID.

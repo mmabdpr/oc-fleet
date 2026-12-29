@@ -112,10 +112,10 @@ The mandatory cross-project UI design direction applies to any task tagged
   and type; single accent and status colors; verify contrast, focus, and
   empty/loading/error states.
 
-Start UI work from a reviewed HTML/CSS mockup or reference screenshot, record
-the design constraints in the brief, and verify the result with observable
-real-host visual evidence; treat mockups and reference screenshots as design
-inputs, not acceptance evidence.
+Start UI work from a reviewed HTML/CSS mockup or reference screenshot, carry
+the recorded token, grid, type, color, target, and state constraints in the
+brief, and verify the result with observable real-host visual evidence; treat
+mockups and reference screenshots as design inputs, not acceptance evidence.
 
 The skills summarize the canonical guidance; project rules, the architect
 decision, and declared test commands remain authoritative when they disagree.
@@ -140,9 +140,11 @@ state.
 - If you cannot find something, say what you searched and what remains
   uncertain. Do not guess.
 - For a task tagged `visual` or touching UI surfaces, layout, interaction, or
-  accessibility, report the affected UI surfaces, the available recorded token,
-  grid, type, color, target, and state constraints, and any missing constraint or
-  implementation gap with `file:line` references.
+  accessibility, report the affected UI surfaces, the available reviewed
+  HTML/CSS mockup or reference screenshot, the available recorded token, grid,
+  type, color, target, and state constraints, and any missing constraint or
+  implementation gap, including missing design inputs, with `file:line`
+  references.
 
 ## Report
 

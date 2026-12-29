@@ -10,9 +10,13 @@ continuous raw values with discrete design systems and deterministic perceptual
 rules so every screen, state, and review can be checked against the same
 expectations.
 
-Reviewed token, grid, type, color, target, and state artifacts must exist and be
-approved before implementation starts. When a task has no UI surface, record
-`not applicable` with a concrete reason.
+Start UI work from a reviewed HTML/CSS mockup or reference screenshot and the
+recorded design constraints, including the recorded token, grid, type, color,
+target, and state constraints. Treat mockups and reference screenshots as design
+inputs, not acceptance evidence, and verify the result with observable real-host
+visual evidence. Recorded design constraints must be present and approved before
+implementation starts. When a task has no UI surface, record `not applicable`
+with a concrete reason.
 
 ## 1. Quantized design tokens
 
@@ -84,7 +88,8 @@ Use this order for every UI change:
 
 ## Review checklist and question set
 
-Ask these questions against the reviewed artifacts and the implemented UI:
+Ask these questions against the reviewed HTML/CSS mockup or reference
+screenshot, the recorded constraints, and the implemented UI:
 
 1. Are all token invariants locked before screens are built: the 4, 8, 12, 16,
    24, 32, 48, 64 px spacing scale, 5–7 font sizes, 2–3 weights, semantic color
@@ -109,24 +114,26 @@ Ask these questions against the reviewed artifacts and the implemented UI:
 8. Did the deterministic workflow happen in order: information architecture,
    grayscale layout, locked spacing and type, single accent and status colors,
    and verification of contrast, focus, and non-happy states?
-9. Were the reviewed token, grid, type, color, target, and state artifacts
-   present and approved before implementation?
+9. Were the reviewed HTML/CSS mockup or reference screenshot and the recorded
+   token, grid, type, color, target, and state constraints present and approved
+   before implementation?
 10. Does any exception have a documented approval, and are there observable
     screenshot or visible-state checks proving the result?
 
 ## Applying the direction across roles
 
 - **Architect** folds UI constraints, required tests, risks, and missing
-  artifact handling into the existing decision fields; it never invents missing
-  artifacts and never adds an optional UI field.
-- **Worker** implements only from the reviewed token, grid, type, color, target,
-  and state artifacts and records observable checks and screenshot or state
-  evidence.
+  design-input handling into the existing decision fields; it never invents
+  missing constraints or visual values and never adds an optional UI field.
+- **Worker** implements only from the reviewed HTML/CSS mockup or reference
+  screenshot and the recorded token, grid, type, color, target, and state
+  constraints, and records observable checks and screenshot or state evidence.
 - **Reviewer** blocks UI design violations as S1 unless the review records an
   approved, documented exception.
 - **Verifier** runs the declared UI checks and confirms screenshot and state
-  evidence against the reviewed artifacts.
-- **Scout** reports affected UI surfaces, available reviewed artifacts, and
-  missing artifacts or implementation gaps with file references.
-- **Orchestrator** carries the reviewed UI artifacts and required checks in the
-  briefs, or records `not applicable` with a reason.
+  evidence against the reviewed design inputs and recorded constraints.
+- **Scout** reports affected UI surfaces, available reviewed design inputs and
+  recorded constraints, and missing constraints or implementation gaps with file
+  references.
+- **Orchestrator** carries the reviewed design inputs, recorded constraints, and
+  required checks in the briefs, or records `not applicable` with a reason.
