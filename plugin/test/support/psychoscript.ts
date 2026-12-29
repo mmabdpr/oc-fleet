@@ -197,6 +197,8 @@ export type BoardTask = {
         checks_pending?: number
         checks_failing?: number
         review_state?: string
+        mergeable?: string
+        merge_state?: string
         merged?: boolean
         stack_parent_id?: string
         stack_order?: number
@@ -287,20 +289,30 @@ export type BoardState = {
     sessionId: string
     placement: "side" | "mobile" | "popup"
     width?: number
+    touchTargets?: boolean
     busy?: boolean
     notice?: string
     error?: string
     loadingStage?: string
+    displayView?: "list" | "board"
+    lane?: string
+    collapsed?: string[]
+    riskFilter?: boolean
+    detailTab?: string
 }
 
 export type BoardColumnModel = {
     id: string
+    collapsed?: boolean
+    totalCount?: number
+    laneCountText?: string
     title: string
     tagLabel: string
     sortLabel: string
     direction: string
     hasSort: boolean
     countText: string
+    emptyText?: string
     empty: boolean
     loading: boolean
     items: Array<{
@@ -313,12 +325,24 @@ export type BoardColumnModel = {
         flags: string
         blocked: string
         tagLine: string
+        status?: string
+        statusLabel?: string
+        statusColor?: string
+        statusText?: string
+        glyph?: string
+        riskTone?: string
+        changeRequest?: string
+        deps?: string
+        tagsLine?: string
+        stages?: Array<{ id: string; label: string; value: string; tone: string; color: string }>
+        rail?: Array<{ id: string; glyph: string; color: string }>
     }>
 }
 
 export type BoardModel = {
     version: string
     placement: "side" | "mobile" | "popup"
+    touchTargets: boolean
     compact: boolean
     layout: { columnWidth: number; gap: number; width: number }
     directory: string
@@ -339,6 +363,32 @@ export type BoardModel = {
     boardTagLabel: string
     sync: boolean
     syncLabel: string
+    displayView?: "list" | "board"
+    lane?: string
+    collapsed?: string[]
+    riskFilter?: boolean
+    detailTab?: string
+    listColumns?: BoardColumnModel[]
+    boardColumns?: BoardColumnModel[]
+    lanes?: Array<{ id: string; key: string; title: string; count: number; label: string; pressed: boolean }>
+    archivedLane?: { key: string; label: string }
+    loopChipLabel?: string
+    readyCount?: number
+    filterButtonLabel?: string
+    filterDetail?: string
+    filterCountText?: string
+    sortLabel?: string
+    loadLabel?: string
+    footerVersion?: string
+    loading?: boolean
+    empty?: boolean
+    noMatch?: boolean
+    noticeBar?: { title: string; text: string; actionLabel: string; actionKey: string; disabled: boolean } | null
+    viewButtonLabel?: string
+    refreshLabel?: string
+    actionsLabel?: string
+    addLabel?: string
+    trackCounts?: string
     viewMode: "side" | "popup"
     viewLabel: string
     viewForced?: boolean
@@ -361,8 +411,22 @@ export type BoardModel = {
         statusLine: string
         fullStatusLine?: string
         reviewSummary: string
+        ciSummary: string
+        mergeSummary: string
         riskColor: string
+        riskTone?: string
         statusColor: string
+        statusLabel?: string
+        glyph?: string
+        changeRequest?: string
+        stages?: Array<{ id: string; label: string; value: string; tone: string; color: string }>
+        nextAction?: { title: string; detail: string; actionLabel: string } | null
+        tabs?: Array<{ id: string; label: string; active: boolean }>
+        activeTab?: string
+        prevId?: string | null
+        nextId?: string | null
+        canPrev?: boolean
+        canNext?: boolean
         metaGroups?: Array<{
             id: string
             title: string
@@ -424,7 +488,46 @@ export type BoardModel = {
 
 export type BoardAttachmentModel = NonNullable<BoardModel["detail"]>["attachments"][number]
 
+export type PanelFontToken = { size: number; lineHeight: number; weight?: number }
+export type PanelInteractionState = {
+    surface: string
+    border: string
+    text: string
+    outline?: string
+    outlineWidth?: number
+    recovery?: string
+}
+export type PanelDesignTokens = {
+    palette: { dark: Record<string, string>; light: Record<string, string> }
+    roles: { dark: Record<string, string>; light: Record<string, string> }
+    typography: {
+        body: PanelFontToken
+        meta: PanelFontToken
+        header: PanelFontToken
+        detailTitle: PanelFontToken
+        columnTitle: PanelFontToken
+        cardTitle: PanelFontToken
+        sectionTitle: PanelFontToken
+    }
+    type: {
+        scale: readonly number[]
+        weights: readonly number[]
+        lineHeights: Readonly<Record<number, number>>
+    }
+    spacing: { xs: number; sm: number; md: number; lg: number; xl: number; xxl: number; xxxl: number; xxxxl: number }
+    radius: { card: number; control: number; chip: number; overlay: number }
+    radiusScale: readonly number[]
+    border: { hairline: number }
+    column: { minWidth: number; gap: number; pad: number; compactPad: number }
+    columnsMinHeight: number
+    targets: { desktop: number; touch: number }
+    elevation: { card: number; overlay: number }
+    interaction: Record<string, PanelInteractionState>
+}
+
 export type BoardModelModule = {
+    PANEL_DESIGN_TOKENS: PanelDesignTokens
+    INTERACTION_STATES?: Record<string, PanelInteractionState>
     EMPTY_DETAIL: BoardState["detail"]
     EMPTY_RULES: BoardState["rules"]
     EMPTY_GLOSSARY: BoardState["glossary"]
@@ -485,6 +588,14 @@ export type BoardModelModule = {
     formatWhen(value?: string): string
     glossaryModel(glossary: BoardState["glossary"]): NonNullable<BoardModel["glossary"]>
     initialBoardState(): BoardState
+    statusLabel(status: string): string
+    statusGlyph(status: string): string
+    detailReviewSummary(task: BoardTask): string
+    detailNextAction(task: BoardTask | null): { title: string; detail: string; actionLabel: string } | null
+    taskStages(task: BoardTask | null): Array<{ id: string; label: string; value: string; tone: string; color: string }>
+    taskOrder(state: Partial<BoardState> & { filter?: string }): string[]
+    applyBoardSort(state: BoardSortState, choice: string, direction?: string): BoardSortState
+    flipBoardSort(state: BoardSortState): BoardSortState
     loadLine(status: BoardStatus): string
     loopRestartToast(reply: {
         ok?: boolean
@@ -630,15 +741,34 @@ export type BoardController = {
     openOrchestrator(): BoardState
     openView(session: BoardSession): Promise<BoardState>
     switchView(session: BoardSession | null): Promise<BoardState>
+    setDisplayView(mode: unknown): BoardState
+    setLane(lane: unknown): BoardState
+    toggleGroup(column: unknown): BoardState
+    setDetailTab(tab: unknown): BoardState
+    filterMenu(): Promise<BoardState>
+    sortMenu(): Promise<BoardState>
+    showLoad(): Promise<BoardState>
+    loopMenu(session?: BoardSession | null): Promise<BoardState>
+    stepDetail(direction: unknown): Promise<BoardState>
 }
 
 export type BoardControllerModule = {
     createBoardController(ports: BoardControllerPorts): BoardController
 }
 
-export type BoardViewModule = {
+export type PanelView = {
     renderBoard(ui: FakeUi, view: FakeView, model: BoardModel, handlers: BoardViewHandlers): FakeUiNode | null
     renderTaskDetail(ui: FakeUi, view: FakeView, model: BoardModel, handlers: BoardViewHandlers): FakeUiNode | null
+    renderTextDialog(
+        ui: FakeUi,
+        view: FakeView,
+        data: { title?: string; body?: string; touchTargets?: boolean },
+        handlers: { close: () => void },
+    ): FakeUiNode | null
+}
+
+export type BoardViewModule = {
+    createView(tokens: PanelDesignTokens): PanelView
 }
 
 export type BoardViewHandlers = {
@@ -678,6 +808,15 @@ export type BoardViewHandlers = {
     jumpDetail: (id: string, index: number) => void
     openLoop: () => void
     openOrchestrator: () => void
+    loopMenu?: () => void
+    showLoad?: () => void
+    setView?: (mode: "list" | "board") => void
+    setLane?: (lane: string) => void
+    toggleGroup?: (column: string) => void
+    filterMenu?: () => void
+    sortMenu?: () => void
+    setDetailTab?: (tab: string) => void
+    stepDetail?: (direction: "prev" | "next") => void
 }
 
 export type HostModule = {
@@ -701,6 +840,7 @@ export type HostModule = {
             delay(seconds: number, callback: () => unknown): unknown
             cancel(handle: unknown): void
         },
+        tokens: PanelDesignTokens,
     ): {
         transport: RpcTransport
         dialogs: BoardDialogsPort

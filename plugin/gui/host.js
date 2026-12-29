@@ -138,10 +138,15 @@
  */
 
 /**
- * @typedef {object} ViewModule
+ * @typedef {object} CreatedView
  * @property {(ui: unknown, view: unknown, model: unknown, handlers: unknown) => unknown} renderBoard
  * @property {(ui: unknown, view: unknown, model: unknown, handlers: unknown) => unknown} renderTaskDetail
  * @property {(ui: unknown, view: unknown, data: unknown, handlers: unknown) => unknown} renderTextDialog
+ */
+
+/**
+ * @typedef {object} ViewModule
+ * @property {(tokens: unknown) => CreatedView} createView
  */
 
 /**
@@ -199,7 +204,7 @@
  * @property {(view: unknown, data: unknown, handlers: unknown) => unknown} renderTextDialog
  */
 
-const { renderBoard, renderTaskDetail, renderTextDialog } = /** @type {ViewModule} */ (require("./view"))
+const { createView } = /** @type {ViewModule} */ (require("./view"))
 
 const PANEL_ID = "fleet"
 const COMMAND_ID = "open"
@@ -239,9 +244,11 @@ function mapResponse(response) {
  * @param {HostContext} ctx
  * @param {unknown} ui
  * @param {TaskPort} task
+ * @param {unknown} tokens
  * @returns {HostApi}
  */
-function createPsychoscriptHost(ctx, ui, task) {
+function createPsychoscriptHost(ctx, ui, task, tokens) {
+    const boardView = createView(tokens)
     const Server = /** @type {ServerService} */ (ctx.GetService("Server"))
     const Layout = /** @type {LayoutService} */ (ctx.GetService("Layout"))
     const Sessions = /** @type {SessionsService} */ (ctx.GetService("Sessions"))
@@ -564,7 +571,7 @@ function createPsychoscriptHost(ctx, ui, task) {
          * @returns {unknown}
          */
         renderBoard(view, model, handlers) {
-            return renderBoard(ui, view, model, handlers)
+            return boardView.renderBoard(ui, view, model, handlers)
         },
         /**
          * @param {unknown} view
@@ -573,7 +580,7 @@ function createPsychoscriptHost(ctx, ui, task) {
          * @returns {unknown}
          */
         renderTaskDetail(view, model, handlers) {
-            return renderTaskDetail(ui, view, model, handlers)
+            return boardView.renderTaskDetail(ui, view, model, handlers)
         },
         /**
          * @param {unknown} view
@@ -582,7 +589,7 @@ function createPsychoscriptHost(ctx, ui, task) {
          * @returns {unknown}
          */
         renderTextDialog(view, data, handlers) {
-            return renderTextDialog(ui, view, data, handlers)
+            return boardView.renderTextDialog(ui, view, data, handlers)
         },
     }
 }

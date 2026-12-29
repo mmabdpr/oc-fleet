@@ -43,10 +43,13 @@ async function openPanel(host: DesktopGuiHost, url: string): Promise<void> {
 
 async function openBoardPopup(host: DesktopGuiHost, url: string, mode: "side" | "popup"): Promise<void> {
     await openPanel(host, url)
+    await host.evaluate(`(() => { document.querySelector('[data-key="fleet-view-board"]').click(); return true })()`)
+    await host.waitForKey("fleet-columns")
     if (mode === "side") {
         await host.clickKey("fleet-switch-view")
         await host.waitForKey("host-dialog-board")
         await host.waitForKey("fleet-card-T-0101")
+        await host.waitForKey("fleet-columns")
     }
 }
 
@@ -86,11 +89,11 @@ async function keepFrame(host: DesktopGuiHost, scenario: string, name: string): 
 // Lower element of a long task detail, and the frame that must reveal it.
 const DETAIL_REACH_PROBE = `(() => {
   const body = document.querySelector('[data-key="fleet-detail-body"]') || document.querySelector('[data-key="fleet-detail"]')
-  const title = document.querySelector('[data-key="fleet-detail-title"]').getBoundingClientRect()
+  const header = document.querySelector('[data-key="fleet-detail-header"]').getBoundingClientRect()
   const lines = Array.from(document.querySelectorAll('[data-key^="fleet-detail-line-"]'))
   const last = lines[lines.length - 1]
   const lastRect = last.getBoundingClientRect()
-  return { lineCount: lines.length, lastKey: last.dataset.key, titleTop: title.top, lastBottom: lastRect.bottom, windowInnerHeight: window.innerHeight, scrollTop: body.scrollTop }
+  return { lineCount: lines.length, lastKey: last.dataset.key, titleTop: header.top, lastBottom: lastRect.bottom, windowInnerHeight: window.innerHeight, scrollTop: body.scrollTop }
 })()`
 
 type DetailReachProbe = {

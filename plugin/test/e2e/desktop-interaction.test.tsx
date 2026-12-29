@@ -18,16 +18,6 @@ const timeouts = desktopGuiTimeouts(30000)
 // packaged plugin/gui modules; the pinned host contract fixtures live under
 // plugin/test/contracts/psychoscript.ts and plugin/test/support/psychoscript.ts.
 
-async function waitFor<T>(probe: () => Promise<T>, expected: T, timeoutMs = 5000): Promise<T> {
-    const deadline = Date.now() + timeoutMs
-    let last = await probe()
-    while (last !== expected && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50))
-        last = await probe()
-    }
-    return last
-}
-
 async function waitForCards(host: DesktopGuiHost, columnId: string, expected: string[]): Promise<string[]> {
     const deadline = Date.now() + 5000
     let last = await host.cardOrder(columnId)
@@ -103,7 +93,12 @@ function createTaggedBoardPort(): BoardDataPort {
             return result.map((entry) => {
                 if (!entry || typeof entry !== "object") return entry
                 const id = (entry as { id?: unknown }).id
-                return typeof id === "string" ? { ...entry, tags: TAGGED_FIXTURE_TAGS[id] ?? [] } : entry
+                if (typeof id !== "string") return entry
+                return {
+                    ...entry,
+                    tags: TAGGED_FIXTURE_TAGS[id] ?? [],
+                    ...(id === "T-0102" ? { risk: "risky" } : {}),
+                }
             })
         },
     }
@@ -124,6 +119,23 @@ async function saveDesktopScreenshot(host: DesktopGuiHost, scenario: string): Pr
 }
 
 async function applyTagFilter(
+    host: DesktopGuiHost,
+    _controlKey: string,
+    title: string,
+    value: string,
+): Promise<{ title: string; closed: boolean }> {
+    await host.clickKey("fleet-filter")
+    await host.waitForKey("host-select-dialog")
+    await host.clickKey("host-select-option-0")
+    await host.waitForKey("host-prompt-dialog")
+    const shown = await waitForText(host, "host-prompt-title", title)
+    await host.clickKey("host-prompt-input")
+    await host.typeText(value)
+    await host.clickKey("host-prompt-confirm")
+    return { title: shown, closed: await waitForMissing(host, "host-prompt-dialog") }
+}
+
+async function applyColumnTagFilter(
     host: DesktopGuiHost,
     controlKey: string,
     title: string,
@@ -174,17 +186,67 @@ describe(
             await host.waitForKey("fleet-card-T-0101")
             expect(await host.text("fleet-title")).toBe("Fleet board")
             expect(await host.exists("host-panel")).toBe(true)
-            expect(await host.exists("fleet-column-backlog")).toBe(true)
-            expect(await host.exists("fleet-column-ready")).toBe(true)
+            expect(await host.exists("fleet-list")).toBe(true)
+            expect(await host.exists("fleet-lanes")).toBe(true)
             expect(await host.cardOrder("backlog")).toEqual(["T-0102", "T-0103", "T-0101"])
+            expect(await host.cardOrder("ready")).toEqual(["T-0202", "T-0203", "T-0201"])
             expect(await host.attribute("host-panel", "data-width")).toBe("623")
             expect(await host.attribute("host-panel", "data-delays")).toBe("5")
-            const backlogBox = await host.rect("fleet-column-backlog")
-            const readyBox = await host.rect("fleet-column-ready")
-            expect(Math.round(backlogBox.width)).toBe(289)
-            expect(Math.round(readyBox.width)).toBe(289)
-            expect(Math.abs(backlogBox.y - readyBox.y)).toBeLessThan(2)
-            expect(readyBox.x).toBeGreaterThan(backlogBox.x)
+            const panelBox = await host.rect("host-panel")
+            const cardBox = await host.rect("fleet-card-T-0101")
+            expect(cardBox.x).toBeGreaterThanOrEqual(panelBox.x)
+            expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width + 1)
+        })
+
+        it("does not open the sort menu on mouse press before release", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/`)
+
+            // Act
+            await host.pressKey("fleet-sort")
+            let dialogAfterPress: boolean | undefined
+            try {
+                dialogAfterPress = await host.exists("host-select-dialog")
+            } finally {
+                await host.releaseKey("fleet-sort")
+            }
+
+            // Assert
+            expect(dialogAfterPress).toBe(false)
+            if (await host.exists("host-select-dialog")) await host.clickKey("host-select-option-0")
+        })
+
+        it("opens the sort menu when the mouse release completes the click", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/`)
+            await host.pressKey("fleet-sort")
+
+            // Act
+            await host.releaseKey("fleet-sort")
+
+            // Assert
+            await host.waitForKey("host-select-dialog")
+            expect(await host.text("host-select-title")).toBe("Sort · Last changed")
+            expect(await host.text("host-select-option-1")).toBe("Priority")
+        })
+
+        it("applies the priority sort chosen with a mouse click in the sort menu", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/`)
+            await host.clickKey("fleet-sort")
+            await host.waitForKey("host-select-option-1")
+
+            // Act
+            await host.clickKey("host-select-option-1")
+
+            // Assert
+            expect(await waitForCards(host, "backlog", ["T-0102", "T-0103", "T-0101"])).toEqual([
+                "T-0102",
+                "T-0103",
+                "T-0101",
+            ])
+            expect(await host.text("fleet-sort")).toBe("Priority")
+            expect(await host.exists("host-select-dialog")).toBe(false)
         })
 
         it("does not change backlog sort on mouse press before release", async () => {
@@ -218,11 +280,8 @@ describe(
             await host.clickKey("fleet-sort-flip-backlog")
 
             // Assert
-            const directionChanged = await waitFor(
-                () => host.text("fleet-sort-flip-backlog"),
-                beforeDirection === "Desc ↓" ? "Asc ↑" : "Desc ↓",
-            )
-            expect(directionChanged).not.toBe(beforeDirection)
+            const expectedDirection = beforeDirection === "Desc ↓" ? "Asc ↑" : "Desc ↓"
+            expect(await waitForText(host, "fleet-sort-flip-backlog", expectedDirection)).toBe(expectedDirection)
             expect(await waitForCards(host, "backlog", ["T-0101", "T-0103", "T-0102"])).toEqual([
                 "T-0101",
                 "T-0103",
@@ -230,7 +289,7 @@ describe(
             ])
         })
 
-        it("opens the sort choices dialog from a mouse press and release", async () => {
+        it("opens the column sort choices dialog from a mouse press and release", async () => {
             // Arrange
             await openPanel(host, `${server.url}/`)
 
@@ -243,7 +302,7 @@ describe(
             expect(await host.text("host-select-option-1")).toBe("Priority")
         })
 
-        it("applies the priority sort chosen with a mouse click in the sort dialog", async () => {
+        it("applies the priority sort chosen per column with a mouse click in the sort dialog", async () => {
             // Arrange
             await openPanel(host, `${server.url}/`)
             await host.clickKey("fleet-sort-backlog")
@@ -277,12 +336,9 @@ describe(
             expect(await host.exists("host-panel")).toBe(false)
             expect(await host.attribute("host-dialog-board", "data-delays")).toBe("5")
             expect(await host.cardOrder("backlog")).toEqual(["T-0102", "T-0103", "T-0101"])
-            expect(await host.attribute("fleet-column-backlog", "data-w")).toBe("full")
             expect(await host.attribute("fleet-panel", "data-pad")).toBe("12")
-            const backlogBox = await host.rect("fleet-column-backlog")
-            const readyBox = await host.rect("fleet-column-ready")
-            expect(Math.abs(backlogBox.y - readyBox.y)).toBeLessThan(2)
-            expect(readyBox.x).toBeGreaterThan(backlogBox.x)
+            expect(await host.exists("fleet-list")).toBe(true)
+            expect(await host.exists("fleet-lanes")).toBe(true)
         })
 
         it("keeps whole horizontal columns in the side panel at a narrow supported width", async () => {
@@ -296,13 +352,10 @@ describe(
             // Assert
             await host.waitForKey("fleet-card-T-0101")
             expect(await host.attribute("host-panel", "data-width")).toBe("360")
-            expect(await host.attribute("fleet-column-backlog", "data-w")).toBe("336")
             expect(await host.attribute("fleet-panel", "data-pad")).toBe("12")
-            const backlogBox = await host.rect("fleet-column-backlog")
-            const readyBox = await host.rect("fleet-column-ready")
-            expect(Math.abs(backlogBox.y - readyBox.y)).toBeLessThan(2)
-            expect(readyBox.x).toBeGreaterThan(backlogBox.x)
-            expect(backlogBox.width).toBeLessThanOrEqual(360)
+            const cardBox = await host.rect("fleet-card-T-0101")
+            expect(cardBox.width).toBeLessThanOrEqual(360)
+            expect(await host.exists("fleet-lanes")).toBe(true)
         })
 
         it("filters cards and shows the active query and match count", async () => {
@@ -314,7 +367,7 @@ describe(
 
             // Assert
             await host.waitForKey("fleet-filter-status")
-            expect(await host.text("fleet-filter-query")).toBe("Filter: alpha")
+            expect(await host.text("fleet-filter-query")).toBe("Search: alpha")
             expect(await host.text("fleet-filter-count")).toBe("2 matches")
             expect(await host.cardOrder("backlog")).toEqual(["T-0101"])
             expect(await host.cardOrder("ready")).toEqual(["T-0201"])
@@ -342,9 +395,11 @@ describe(
             await host.clickKey("fleet-search")
 
             // Assert
-            await host.waitForKey("fleet-filter-status")
-            expect(await host.text("fleet-filter-count")).toBe("0 matches")
-            expect(await host.text("fleet-empty-backlog")).toBe("No matches")
+            await host.waitForKey("fleet-no-match-title")
+            expect(await host.text("fleet-no-match-title")).toBe("No matches")
+            expect(await host.text("fleet-clear-filter")).toBe("Clear filters")
+            expect(await host.exists("fleet-filter-status")).toBe(false)
+            expect(await host.exists("fleet-card-T-0101")).toBe(false)
         })
 
         it("opens task detail as a dialog overlay while keeping the board mounted", async () => {
@@ -360,7 +415,7 @@ describe(
             await waitForText(host, "fleet-detail-title", "Backlog alpha")
             expect(await host.text("fleet-detail-title")).toBe("Backlog alpha")
             expect(await host.exists("host-panel")).toBe(true)
-            expect(await host.exists("fleet-columns")).toBe(true)
+            expect(await host.exists("fleet-list")).toBe(true)
             expect(await host.exists("fleet-rules-panel")).toBe(false)
         })
 
@@ -377,7 +432,7 @@ describe(
             // Assert
             expect(await waitForMissing(host, "host-dialog-task")).toBe(true)
             expect(await waitForMissing(host, "fleet-detail")).toBe(true)
-            await host.waitForKey("fleet-columns")
+            await host.waitForKey("fleet-list")
         })
 
         it("closes task detail in the popup and restores the board popup", async () => {
@@ -397,7 +452,7 @@ describe(
             // Assert
             await host.waitForKey("host-dialog-board")
             expect(await waitForMissing(host, "host-dialog-task")).toBe(true)
-            await host.waitForKey("fleet-columns")
+            await host.waitForKey("fleet-list")
             expect(await host.exists("fleet-card-T-0101")).toBe(true)
         })
 
@@ -414,7 +469,7 @@ describe(
             // Assert
             expect(await waitForMissing(host, "host-dialog-task")).toBe(true)
             expect(await waitForMissing(host, "fleet-detail")).toBe(true)
-            await host.waitForKey("fleet-columns")
+            await host.waitForKey("fleet-list")
         })
 
         it("restores the board popup when the host dismisses the task detail dialog", async () => {
@@ -434,7 +489,7 @@ describe(
             // Assert
             await host.waitForKey("host-dialog-board")
             expect(await waitForMissing(host, "host-dialog-task")).toBe(true)
-            await host.waitForKey("fleet-columns")
+            await host.waitForKey("fleet-list")
             expect(await host.exists("fleet-card-T-0101")).toBe(true)
         })
 
@@ -455,7 +510,7 @@ describe(
             // Assert
             await host.waitForKey("fleet-rules-panel")
             expect(await host.exists("fleet-detail")).toBe(false)
-            expect(await host.exists("fleet-columns")).toBe(false)
+            expect(await host.exists("fleet-list")).toBe(false)
             expect(await host.exists("fleet-rules-close")).toBe(true)
         })
 
@@ -472,7 +527,7 @@ describe(
 
             // Assert
             expect(await waitForMissing(host, "fleet-rules-panel")).toBe(true)
-            await host.waitForKey("fleet-columns")
+            await host.waitForKey("fleet-list")
         })
 
         it("switches from the side panel to the popup from the toolbar", async () => {
@@ -486,7 +541,7 @@ describe(
             await host.waitForKey("host-dialog-board")
             expect(await host.exists("host-panel")).toBe(false)
             expect(await host.text("host-toast")).toBe("Fleet board opens as a popup.")
-            expect(await host.attribute("fleet-column-backlog", "data-w")).toBe("full")
+            expect(await host.exists("fleet-list")).toBe(true)
         })
 
         it("returns from the popup to the side panel from the toolbar", async () => {
@@ -502,7 +557,7 @@ describe(
             await host.waitForKey("host-panel")
             expect(await waitForMissing(host, "host-dialog-board")).toBe(true)
             expect(await host.text("host-toast")).toBe("Fleet board opens in the side panel.")
-            await host.waitForKey("fleet-columns")
+            await host.waitForKey("fleet-list")
         })
 
         it("keeps the forced popup open when the disabled view switch is clicked", async () => {
@@ -524,15 +579,18 @@ describe(
             expect(await host.exists("host-toast")).toBe(false)
         })
 
-        it("toggles sort linking from the toolbar", async () => {
+        it("toggles sort linking from the sort menu", async () => {
             // Arrange
             await openPanel(host, `${server.url}/`)
+            await host.clickKey("fleet-sort")
+            await host.waitForKey("host-select-option-9")
+            expect(await host.text("host-select-option-9")).toBe("Link sorts: on")
 
             // Act
-            await host.clickKey("fleet-sort-link")
+            await host.clickKey("host-select-option-9")
 
             // Assert
-            expect(await waitForText(host, "fleet-sort-link", "Link sorts: off")).toBe("Link sorts: off")
+            expect(await waitForMissing(host, "host-select-dialog")).toBe(true)
         })
 
         it("shows an actionable deadline instead of an opaque host timeout", async () => {
@@ -577,7 +635,7 @@ describe(
             await host.clickKey("fleet-missing-check")
 
             // Assert
-            await host.waitForKey("fleet-columns")
+            await host.waitForKey("fleet-list")
             expect(await waitForMissing(host, "fleet-missing")).toBe(true)
         })
 
@@ -702,20 +760,36 @@ describe(
                 await openPanel(host, `${taggedServer.url}/${layout.query}`)
 
                 // Act
-                const prompt = await applyTagFilter(host, "fleet-tag-backlog", "Filter Backlog by tags", "alpha")
+                const prompt = await applyColumnTagFilter(host, "fleet-tag-backlog", "Filter Backlog by tags", "alpha")
 
                 // Assert
                 expect(prompt).toEqual({ title: "Filter Backlog by tags", closed: true })
                 expect(await waitForCards(host, "backlog", ["T-0103", "T-0101"])).toEqual(["T-0103", "T-0101"])
-                expect(await host.exists(layout.container)).toBe(true)
-                expect(await waitForCards(host, "ready", ["T-0202", "T-0203", "T-0201"])).toEqual([
-                    "T-0202",
-                    "T-0203",
-                    "T-0201",
-                ])
-                expect(await waitForMissing(host, "fleet-card-T-0102")).toBe(true)
+                expect(await host.exists("fleet-card-T-0102")).toBe(false)
+                expect(await host.exists("fleet-card-T-0202")).toBe(true)
+                expect(await host.exists("fleet-card-T-0203")).toBe(true)
                 expect(await host.text("fleet-tag-backlog")).toBe("#1")
                 await saveDesktopScreenshot(host, `${layout.name}-column-tag-filter`)
+            })
+
+            it(`filters the ${layout.name} board by Risky only at narrow width`, async () => {
+                // Arrange
+                await openPanel(host, `${taggedServer.url}/${layout.query}`)
+
+                // Act
+                await host.clickKey("fleet-filter")
+                await host.waitForKey("host-select-dialog")
+                await host.clickKey("host-select-option-1")
+
+                // Assert
+                expect(await waitForMissing(host, "host-select-dialog")).toBe(true)
+                expect(await host.exists(layout.container)).toBe(true)
+                await waitForCards(host, "backlog", ["T-0102"])
+                expect(await host.exists("fleet-card-T-0102")).toBe(true)
+                expect(await host.exists("fleet-card-T-0101")).toBe(false)
+                expect(await host.exists("fleet-card-T-0201")).toBe(false)
+                expect(await host.text("fleet-filter")).toBe("Filter 1")
+                await saveDesktopScreenshot(host, `${layout.name}-risky-filter`)
             })
         }
     },

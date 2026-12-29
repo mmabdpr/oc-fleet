@@ -78,6 +78,7 @@
 /**
  * @typedef {object} BoardModelModule
  * @property {(state: unknown, signalVersion: number) => unknown} boardModel
+ * @property {unknown} PANEL_DESIGN_TOKENS
  */
 
 /**
@@ -260,7 +261,7 @@
  * @property {string} TASK_DIALOG_ID
  * @property {string} TEXT_DIALOG_ID
  * @property {string} PANEL_ID
- * @property {(ctx: HostContext, ui: Record<string, unknown>, task: TaskPort) => HostApi} createPsychoscriptHost
+ * @property {(ctx: HostContext, ui: Record<string, unknown>, task: TaskPort, tokens: unknown) => HostApi} createPsychoscriptHost
  */
 
 /**
@@ -288,21 +289,25 @@
 /**
  * @typedef {object} BoardViewHandlers
  * @property {() => void} refresh
+ * @property {() => void} loopMenu
+ * @property {() => void} showLoad
  * @property {() => void} tick
- * @property {() => void} pause
  * @property {() => void} resume
- * @property {() => void} restartLoop
  * @property {() => void} add
  * @property {() => void} search
  * @property {() => void} clearFilter
- * @property {() => void} chooseBoardTags
+ * @property {(mode: string) => void} setView
+ * @property {(lane: string) => void} setLane
+ * @property {(column: string) => void} toggleGroup
+ * @property {() => void} filterMenu
+ * @property {() => void} sortMenu
  * @property {(column: string) => void} chooseColumnTags
- * @property {() => void} toggleSync
  * @property {(column: string) => void} chooseSort
  * @property {(column: string) => void} flipSort
  * @property {() => void} switchView
  * @property {(id: string) => void} openTask
  * @property {(id: string) => void} openLinkedTask
+ * @property {() => void} taskActions
  * @property {() => void} fleetActions
  * @property {() => void} closeRules
  * @property {() => void} refreshRules
@@ -317,6 +322,8 @@
  * @property {(attachment: AttachmentRef) => void} openAttachment
  * @property {(attachment: AttachmentRef) => void} removeAttachment
  * @property {() => void} refreshDetail
+ * @property {(tab: string) => void} setDetailTab
+ * @property {(direction: string) => void} stepDetail
  * @property {() => void} backDetail
  * @property {(id: string, index: number) => void} jumpDetail
  */
@@ -359,6 +366,14 @@
  * @property {() => Promise<unknown>} add
  * @property {() => Promise<unknown>} search
  * @property {() => BoardState} clearFilter
+ * @property {(mode: string) => BoardState} setDisplayView
+ * @property {(lane: string) => BoardState} setLane
+ * @property {(column: string) => BoardState} toggleGroup
+ * @property {(tab: string) => BoardState} setDetailTab
+ * @property {() => Promise<unknown>} filterMenu
+ * @property {() => Promise<unknown>} sortMenu
+ * @property {() => Promise<unknown>} showLoad
+ * @property {(session: SessionRef | null) => Promise<unknown>} loopMenu
  * @property {() => Promise<unknown>} chooseBoardTags
  * @property {(column: string) => Promise<unknown>} chooseColumnTags
  * @property {(column: string) => Promise<unknown>} chooseSort
@@ -380,6 +395,7 @@
  * @property {(attachment: AttachmentRef) => Promise<unknown>} removeAttachment
  * @property {() => Promise<unknown>} refreshDetail
  * @property {() => Promise<unknown>} backDetail
+ * @property {(direction: string) => Promise<unknown>} stepDetail
  * @property {(id: string, index: number) => Promise<unknown>} jumpDetail
  * @property {() => Promise<unknown>} dismissDetail
  * @property {() => Promise<unknown>} context
@@ -429,7 +445,13 @@ const { createShellController } = /** @type {ShellModule} */ (require("./shell")
 const BACKGROUND_REFRESH_MS = 5000
 
 module.exports = plugin.defineWindow((ctx) => {
-    const host = createPsychoscriptHost(ctx, ui, /** @type {TaskPort} */ (asUnknown(task)))
+    const host = createPsychoscriptHost(
+        ctx,
+        ui,
+        /** @type {TaskPort} */ (asUnknown(task)),
+        boardModelModule.PANEL_DESIGN_TOKENS,
+    )
+    let touchTargets = false
     const bridge = createRpcBridge({
         transport: host.transport,
         timers: {
@@ -476,16 +498,19 @@ module.exports = plugin.defineWindow((ctx) => {
     function handlersFor(session) {
         return {
             refresh: () => host.spawn(() => controller.refresh(session.directory)),
+            loopMenu: () => host.spawn(() => controller.loopMenu(session)),
+            showLoad: () => host.spawn(() => controller.showLoad()),
             tick: () => host.spawn(() => controller.runTick()),
-            pause: () => host.spawn(() => controller.pauseFleet()),
             resume: () => host.spawn(() => controller.resumeFleet()),
-            restartLoop: () => host.spawn(() => controller.restartLoop(session)),
             add: () => host.spawn(() => controller.add()),
             search: () => host.spawn(() => controller.search()),
             clearFilter: () => controller.clearFilter(),
-            chooseBoardTags: () => host.spawn(() => controller.chooseBoardTags()),
+            setView: (mode) => controller.setDisplayView(mode),
+            setLane: (lane) => controller.setLane(lane),
+            toggleGroup: (column) => controller.toggleGroup(column),
+            filterMenu: () => host.spawn(() => controller.filterMenu()),
+            sortMenu: () => host.spawn(() => controller.sortMenu()),
             chooseColumnTags: (column) => host.spawn(() => controller.chooseColumnTags(column)),
-            toggleSync: () => controller.toggleSync(),
             chooseSort: (column) => host.spawn(() => controller.chooseSort(column)),
             flipSort: (column) => controller.flipSort(column),
             switchView: () => host.spawn(() => controller.switchView(session)),
@@ -505,6 +530,8 @@ module.exports = plugin.defineWindow((ctx) => {
             openAttachment: (attachment) => host.spawn(() => controller.openAttachment(attachment)),
             removeAttachment: (attachment) => host.spawn(() => controller.removeAttachment(attachment)),
             refreshDetail: () => host.spawn(() => controller.refreshDetail()),
+            setDetailTab: (tab) => controller.setDetailTab(tab),
+            stepDetail: (direction) => host.spawn(() => controller.stepDetail(direction)),
             backDetail: () => host.spawn(() => controller.backDetail()),
             jumpDetail: (id, index) => host.spawn(() => controller.jumpDetail(id, index)),
         }
@@ -537,6 +564,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 sessionId: session.id,
                 placement,
                 width,
+                touchTargets: touchTargets || placement === "mobile",
             },
             host.signal.version(),
         )
@@ -601,7 +629,11 @@ module.exports = plugin.defineWindow((ctx) => {
         size: "x-large",
         onDismiss: () => host.textDialog.dismiss(),
         render: (view, props) =>
-            host.renderTextDialog(view, props.data || {}, { close: () => host.textDialog.close() }),
+            host.renderTextDialog(
+                view,
+                { ...(props.data || {}), touchTargets },
+                { close: () => host.textDialog.close() },
+            ),
     })
 
     host.addCommand({
@@ -698,6 +730,7 @@ module.exports = plugin.defineWindow((ctx) => {
         mobile: { title: "Fleet", order: 40, kind: "drawer", icon: "window-analytics" },
         render: (view, props) => {
             host.panelShown()
+            touchTargets = props.placement === "mobile"
             return render(view, props, props.placement, props.width)
         },
         onFocus: (props) => {

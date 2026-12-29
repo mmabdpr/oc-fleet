@@ -20,12 +20,11 @@ or acceptance requirements. The editable `.fig` sources and their previews are
 the reviewed artifacts product implementation derives from. The Fleet board
 frames were rebuilt from the GUI reference mockup topology using only mapped
 reviewed tokens; the TUI and standalone app sources and previews are unchanged.
-This revision is design-only: it changes no product code, tests, runtime, or
-persistence, and reverting it has no runtime effect. Product GUI, TUI, and
-standalone app code and their existing visual baselines predate this pass;
-adopting the reviewed tokens, targets, and states is follow-up board work. The
-separate visual regression testing documentation still describes mockups as
-reference-only; that wording is not changed by this board design revision.
+The active Fleet board GUI implementation derives its quantized tokens,
+semantic roles, targets, states, and components from these reviewed artifacts,
+with refreshed reviewed visual baselines. The separate visual regression
+testing documentation describes the same reference-only mockup boundary and the
+adopted GUI baseline workflow.
 
 ## Reviewed invariants
 
@@ -135,6 +134,21 @@ input borders, and focus meet 3:1. `accent` is a fill paired with
 `text-inverse` (5.5:1 dark, 6.2:1 light), not body text; dark `accent` on
 `surface-panel` is 3.2:1 and is reserved for large/UI use only.
 
+### Product host mapping
+
+The zero-build Fleet board GUI derives its scales, radii, targets, states, and
+51 OKLCH roles from `PANEL_DESIGN_TOKENS` in `plugin/gui/board-model.js` as the
+single source. `gui/init.js` injects the tokens into
+`createPsychoscriptHost`, which passes them to `createView(tokens)`;
+`plugin/gui/view.js` has no `require` and no lint allowance. Host text nodes map
+to the closest `@opencode/ui` semantic color token (`text-base`,
+`text-weak`, `text-muted`, `status-info`, `status-success`,
+`status-danger`, `status-warn`) because the host does not expose the full
+role set; the browser fixture resolves reviewed OKLCH roles to sRGB for
+computed-style probes and baselines. Product code does not hardcode raw hex
+fallbacks. Container surfaces map to host border, radius, gap, padding, and
+target props using the reviewed values.
+
 ### Interaction states and layouts
 
 Every artifact defines the full interaction state contract in an editable
@@ -144,7 +158,45 @@ component set named `Interaction state contract` with eight variants:
 (`Retry` in the board/TUI sheets, `Refresh` in the app sheet). Existing button
 and control catalogs also record default, hover, focus, active, disabled, and
 loading states; cards, columns, and dialogs record focus/blocked/empty/error
-states.
+states. In the active GUI, collaboration tests through the owned view and host
+ports render default, disabled, loading, empty, and error states and observe
+their output, while guarded browser tests assert default, hover, active, and
+focus computed CSS. Detail Work, CI, Review, and Merge stages project the task
+status, delivery state, and approval summary. CI maps engine checks values
+success to success, failure to danger, pending to in-review, and none to
+neutral; review maps fleet_approved to success, fleet_blocked to danger, and
+pending to in-review; merge checks blocked, dirty, unstable, and conflicting
+states before showing MERGEABLE as mergeable. CI and merge use "—" only when no
+delivery exists. Overview, Reviews, Activity, and Files tabs switch in
+controller memory, with Overview (two-column properties), Reviews, Activity,
+and Files contents. Rows show dependencies and the change request reference in card metadata and
+render card flags for owner, review approvals, lease expiry, quota wait,
+integration, CI state, humanized review state (approved or blocked), and stack
+position without duplicating dependency or change request metadata. Each lane
+header keeps per-lane tag filter, sort choice, and direction flip controls;
+board-wide tags and sort linking route through the Filter and Sort dialogs.
+Per-lane tag filters appear in the active filter detail, and filtered lanes
+stay visible with a No matches label. Previous/Next navigation follows the
+selected lane order. The Fleet loop chip shows loading and disabled state while
+a tick or restart is in progress, including when no ready-task notice bar is
+shown. Compact desktop icon controls keep square 40 px targets. The presentation view
+defaults to a list with Done and Cancelled collapsed and Board view available;
+the lane strip carries All plus seven lanes and an inert Archived entry.
+Presentation state (view, lane, collapsed groups, risk filter, detail tab)
+lives only in controller memory without bridge calls. GUI copy uses the
+canonical name "Fleet loop". At short panel heights board columns keep a 192 px minimum height
+while the panel scrolls, and each card list keeps its own vertical scroll.
+Mobile placement applies 44 × 44 px touch targets to every board, detail, and
+text-dialog button while desktop controls remain at least 40 px in height and
+40 px wide; a dialog opened before
+the mobile panel render keeps 40 px targets because the placement is known only
+after the panel render. Intentional limits: host dialogs stand in for anchored
+or context menus; there are no keyboard shortcuts, Undo toasts, inline search,
+tag search input, Run architect action, external change request link, Archived
+list or count, sync time, or add-task form; wide actions stay text for
+accessible names; container nodes have no surface fill prop so card surfaces
+use border, radius, and padding; the narrow layout omits load bars, size
+badges, and footer engine/protocol text and uses icon header actions and "+".
 
 Layout coverage is preserved across the supported surfaces:
 
@@ -152,7 +204,7 @@ Layout coverage is preserved across the supported surfaces:
   `fleet-board-narrow-popup`, and `fleet-board-components`: dense host shell and
   side-panel list with loop state, capacity load, notice bar, lane strip
   including Archived, search/filter/sort, list/board toggle, grouped rows,
-  board columns, footer sync, detail drawer with Work/CI/Review/Merge stages and
+  board columns, single version footer without sync, detail drawer with Work/CI/Review/Merge stages and
   next-action panel, Overview/Reviews/Activity/Files tabs, and loop, filter,
   task, capacity, sort, and lane-sort popovers; popup compact list/detail,
   command palette, add-task validation, restart loop, shortcuts, toasts with
@@ -186,11 +238,15 @@ the mockup are not copied.
   replaced by dense list/board, detail drawer, popover, and dialog surfaces.
 - **Preserved:** dense host/side-panel hierarchy, header/notice/lane strip/
   toolbar/footer order, list and board views, detail stages and tabs, popovers
-  and dialogs, narrow collapse, footer sync, Archived lane, current layout and
+  and dialogs, narrow collapse, single version footer without sync, Archived lane, current layout and
   state coverage, WCAG contrast pairs, and accessibility target rules. No
   retired or legacy view is present.
 - **Untouched:** the TUI and standalone board app artifacts and previews remain
-  as committed; product code, tests, runtime, and persistence are unchanged.
+  as committed; the board GUI implementation adopts the reviewed board tokens
+  and components while TUI and standalone app implementation remain unchanged.
+  The reviewed `.fig` artifacts are not edited by implementation changes; the
+  192 px minimum column height, data-projected CI/Merge stage values, and
+  44 px mobile dialog targets are recorded implementation behavior refinements.
 
 ## Mapping the seven UI design principle groups
 
@@ -254,8 +310,7 @@ The 30 failing checks were:
 After the rebuild, the same suite reported **48 total, 0 failed** (48 passed;
 nodes 3195, texts 1354, frames 1217, component sets 20, bound paints 2856, raw
 paints 0, color variables 51). The red/green evidence is reproducible with
-`openpencil eval <file> --stdin --json` on the committed sources (design-only,
-no product tests or Python).
+`openpencil eval <file> --stdin --json` on the committed sources.
 
 ## Post-edit verification results
 
@@ -306,12 +361,11 @@ its committed preview byte-for-byte with `cmp`.
   product body copy; all product-surface body copy is left aligned and held to
   45–75 ch; the board artifact maps all mockup raw type, control, radius, weight,
   and hex values to the reviewed system.
-- **Rollout:** this design-only change replaces the Fleet board source, its four
-  previews, and the board design documentation together; the TUI and standalone
-  app sources and previews are untouched. Product GUI, TUI, and standalone app
-  implementation and baseline updates follow from these reviewed artifacts in
-  separate implementation work; the TUI cell/full-row exception requires no
-  further approval.
+- **Rollout:** the reviewed Fleet board artifact supplies the tokens,
+  components, targets, and states adopted by the active zero-build board GUI;
+  its four previews and design documentation remain the review source of truth.
+  The TUI and standalone app sources and previews are untouched, and the TUI
+  cell/full-row exception requires no further approval.
 - **Review method:** all twelve 1× previews were exported from the committed
   sources and reviewed for hierarchy, spacing, alignment, contrast, wrapping,
   clipping, overflow, and state coverage; the four rebuilt board previews were

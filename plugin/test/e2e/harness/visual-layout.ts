@@ -86,6 +86,7 @@ const COLUMN_KEY = /^fleet-column-(backlog|ready|doing|review|blocked|done|cance
 const CARD_KEY = /^fleet-card-T-\d+$/
 const CHIP_KEY = /^fleet-card-badge-/
 const COLUMN_ROW_KEY = "fleet-columns"
+const LANE_STRIP_KEY = "fleet-lanes"
 const CONTAINER_KEYS = new Set([
     "host-panel",
     "host-dialog-board",
@@ -119,6 +120,31 @@ function within(inner: VisualRect, outer: VisualRect, tolerance: number): boolea
     )
 }
 
+function clips(overflow: string | undefined): boolean {
+    return overflow === "hidden" || overflow === "auto" || overflow === "scroll"
+}
+
+function visibleRect(elements: Map<string, VisualElement>, element: VisualElement): VisualRect {
+    let rect = element.rect
+    let key = element.parentKey
+    while (key) {
+        const parent = elements.get(key)
+        if (!parent) break
+        if (clips(parent.overflowX)) {
+            const left = Math.max(rect.x, parent.rect.x)
+            const rightEdge = Math.min(right(rect), right(parent.rect))
+            rect = { ...rect, x: left, width: Math.max(0, rightEdge - left) }
+        }
+        if (clips(parent.overflowY)) {
+            const top = Math.max(rect.y, parent.rect.y)
+            const bottomEdge = Math.min(bottom(rect), bottom(parent.rect))
+            rect = { ...rect, y: top, height: Math.max(0, bottomEdge - top) }
+        }
+        key = parent.parentKey
+    }
+    return rect
+}
+
 function overlaps(a: VisualRect, b: VisualRect, tolerance: number): boolean {
     const width = Math.min(right(a), right(b)) - Math.max(a.x, b.x)
     const height = Math.min(bottom(a), bottom(b)) - Math.max(a.y, b.y)
@@ -144,9 +170,10 @@ function nearestContainer(elements: Map<string, VisualElement>, element: VisualE
 }
 
 function insideHorizontalScroller(elements: Map<string, VisualElement>, element: VisualElement): boolean {
-    return ancestorKeys(elements, element).some(
-        (key) => key === COLUMN_ROW_KEY && isHorizontalScroller(elements.get(key)),
-    )
+    return ancestorKeys(elements, element).some((key) => {
+        if (key !== COLUMN_ROW_KEY && key !== LANE_STRIP_KEY) return false
+        return isHorizontalScroller(elements.get(key))
+    })
 }
 
 /**
@@ -370,7 +397,7 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
             for (let second = first + 1; second < leaves.length; second += 1) {
                 const a = leaves[first]
                 const b = leaves[second]
-                if (!overlaps(a.rect, b.rect, tolerance)) continue
+                if (!overlaps(visibleRect(elements, a), visibleRect(elements, b), tolerance)) continue
                 const aInsideB = ancestorKeys(elements, a).includes(b.key)
                 const bInsideA = ancestorKeys(elements, b).includes(a.key)
                 if (aInsideB || bInsideA) continue

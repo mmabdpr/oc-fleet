@@ -1342,6 +1342,8 @@ public sealed class InstalledPanelCheckTests
                 }
             }
 
+            nodes.Add(Node("button", "List", "fleet-view-list"));
+            nodes.Add(Node("button", "Board", "fleet-view-board"));
             nodes.Add(Node("text", "Backlog", "column-backlog"));
             nodes.Add(Node("text", "Ready", "column-ready"));
             nodes.Add(Node("text", "In progress", "column-doing"));
@@ -3353,6 +3355,7 @@ public sealed class InstalledPanelCheckTests
             "observed=tabs-popup layout=Tabs route_source=selected-tab route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000",
             runLog,
             StringComparison.Ordinal);
+        Assert.Contains("fleet-view-board", fixture.Drive.ClickedNodeIds);
         Assert.Contains("fleet-switch-view", fixture.Drive.ClickedNodeIds);
         Assert.DoesNotContain("background-action", fixture.Drive.ClickedNodeIds);
     }

@@ -67,7 +67,8 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
 - `fixtures/plugin-host.js` maps the `@opencode/ui` layout props the GUI uses
   (`"full"`, numeric and percentage sizes, `minW`, `shrink`, `grow`, `gap`, `pad`,
   `border`, `radius`, `clip`, `scrollX`, `scrollY`, `wrap`, `align`, text
-  properties including `textAlign`, button variant/pressed/loading) to CSS and
+  properties including `lineHeight` and `textAlign`, button
+  variant/pressed/loading) to CSS and
   supports deterministic states through query parameters:
   `mode=side|popup|no-shell-tab|no-session|error`, `width=<px>` (default 623); removed or unknown modes fail closed instead of falling back to a default layout,
   `placement=mobile`, `state=loading|error`, the opt-in loop scenarios
@@ -78,7 +79,7 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   the shell a definite viewport-bounded height so the sidebar and board dialog
   flex into the space below the command bar; taller windows keep their existing
   sizing. The loop parameters
-  return a running loop session with an orchestrator parent so the GUI
+  return a running Fleet loop with an orchestrator parent so the GUI
   scenarios prove the toolbar has no loop or orchestrator buttons while the
   Fleet actions menu still offers the orchestrator entry; the default loop
   reply stays idle. It emulates CSS box
@@ -105,11 +106,11 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   Mobile asserts `mobile` placement at 500px and whole columns in one row: one
   476px column from the responsive formula, same vertical position, left to
   right, `overflowX: auto` with `scrollWidth > clientWidth`, no wrap.
-- Long-list toolbar: a populated fixture with 18 long-title Done tasks is checked
-  at 360px, 500px, and 623px. The analyzer reports no layout violations, the
-  `Restart loop` control stays inside the toolbar row (wrapping at 360px and
-  500px, single row at 623px), columns remain in one horizontal row, all 18
-  Done cards render, and the panel and Done card list keep their vertical scroll
+- Long-list header and board view: a populated fixture with 18 long-title Done
+  tasks is checked at 360px, 500px, and 623px after switching to Board view.
+  The analyzer reports no layout violations, the Fleet loop chip stays inside
+  the header bounds, columns remain in one horizontal row, all 18 Done cards
+  render, and the panel and Done card list keep their vertical scroll
   configuration.
 - Task detail: `gui-side-task-detail` (overlay `host-dialog-task` with the board
   mounted: `fleet-columns` and `host-dialog-task-frame` present) and
@@ -178,29 +179,29 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   scenario). Host dismissal
   tests verify `onDismiss` clears the detail state, removes the overlay, and
   restores the board popup in the narrow layout.
-- **Task detail opens on its description, with one header row.** When the dialog
-  opens, the description is visible without scrolling, and the title, Back,
-  Refresh, and Close share one row even when the title wraps.
+- **Task detail opens with its top action bar above the title and description
+  visible.** When the dialog opens, back, previous/next, change request
+  reference, refresh, actions, and close share the pinned top bar above the
+  title, and the Overview description is visible without scrolling.
   `desktop-workflow.test.tsx` asserts both in the sidebar and popup layouts
-  against a task with a long acceptance list and checkpoint log, and separately
-  wheel-scrolls the dialog to its last attachment. The 360px narrow popup task
-  detail and glossary scenarios are covered by `visual-regression.test.tsx`.
-  Earlier checks read field text and confirmed the overlay existed, but not
-  where anything sat, so they passed while the description opened below the
-  visible dialog area and the header actions wrapped away from the title.
-- **Risk and size badges use reviewed semantic tokens.** The semantic host
-  risk-tone mapping resolves standard risk to `status-info`
-  (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),
-  trivial to `status-success` (`rgb(152, 195, 121)`), and unclassified to
-  `text-weak` (`rgb(154, 160, 166)`); the `gui-tokens` baseline records these
-  resolved host colors. Browser-rendered badges keep CSS variable fallbacks from
-  the mockup dark palette (`var(--text-link, #829ff2)`,
-  `var(--text-danger, #e4716c)`, `var(--text-success, #69b582)`,
-  `var(--text-weak, #737373)`) for hosts without those variables. Risk badges
-  render a visible border; badge text stays 10px in bordered, rounded, padded
-  rows, while the rest of the card metadata is 12px, with size text in the weak
-  text token and priority text in the base text token. State-based view tests
-  assert the semantic host risk roles and the CSS token fallbacks.
+  against a task with a long acceptance list and checkpoint log, switches to
+  the Reviews, Activity, and Files tabs to assert their content, and separately
+  wheel-scrolls the Files tab to its last attachment. The 360px narrow popup
+  task detail and glossary scenarios are covered by
+  `visual-regression.test.tsx`.
+- **Risk and size badges use reviewed semantic tokens.** The board model maps
+  standard risk to the `status-info` token, risky to `status-danger`, trivial
+  to `status-success`, and unclassified to `text-weak`; the browser fixture
+  resolves those dark-theme roles to sRGB (`rgb(111, 200, 255)`,
+  `rgb(255, 141, 143)`, `rgb(124, 221, 147)`, `rgb(181, 191, 203)`), and
+  the `gui-tokens` baseline records those resolved colors. The view renders
+  risk badge text with the semantic `riskTone` token as its color (the model
+  also keeps a `riskColor` CSS-variable field for state assertions), and a dedicated
+  browser check compares every fixture dark-theme CSS variable against the
+  OKLCH roles in `PANEL_DESIGN_TOKENS`. Risk badges render a visible subtle
+  border; badge text uses the 12 px metadata size in bordered, 4 px-radius,
+  4 px-padded rows, while the rest of the card metadata is 12 px, with size text
+  in the weak text token and priority text in the base text token.
 - **The Fleet TUI uses the flat mockup hierarchy directly.** State-based render
   tests load the active `./tui` package export (`plugin/src/tui.tsx`) through the
   owned plugin host ports and assert borderless lanes and cards (no border
@@ -219,17 +220,62 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   keyboard sort/filter/view/refresh, attachment selection, logging, and dialogs
   through the owned host ports. External PTY interaction, workflow, and visual
   suites run only in the selected VM.
-- **The current implementation visual language is pinned directly
-  (pre-adoption).** State-based tests check
-  the exported panel design tokens (dark and light palettes, 13/1.45 body,
-  14/600 board header, 17/600 detail title, 13/600 column titles, 13/500 card
-  titles, 12 metadata, 6/8/10/12/16 spacing, 8px cards, 6px control corners,
-  hairline border, and 272/12/16/12 column math). Contract tests check the view
-  props for the same scale, title-first cards, one grouped diagnostics row, and
-  preserved controls. Real-browser tests in
-  `gui-presentation-regression.test.tsx` assert the computed typography, card
-  surface, spacing, toolbar hierarchy, and detail hierarchy after opening the
-  packaged GUI in the isolated browser fixture.
+- **The active GUI adopts the reviewed design tokens directly.**
+  `plugin/gui/board-model.js` owns `PANEL_DESIGN_TOKENS` as the single source:
+  the 51 OKLCH semantic roles (26 dark, 25 light), type scale 12/14/16/20/25/31
+  with line heights 18/20/24/24/30/36, weights 400/600/700, spacing
+  4/8/12/16/24/32/48/64, radii 4/8/12, two elevation levels, 40 px desktop and
+  44 px touch targets, the 272/12/16/12 column math, and the eight-state
+  interaction contract. `gui/init.js` injects those tokens into
+  `createPsychoscriptHost`, which passes them to `createView(tokens)`;
+  `gui/view.js` has no `require` and no ESLint allowance. State-based tests
+  check the token values, column math, and projected list/board/detail models;
+  contract tests check the header loop chip and stage menu, load label, paired
+  notice action, All-plus-seven lane strip with inert Archived, Search/Filter/
+  Sort/List/Board toolbar, collapsed Done/Cancelled list groups, row and board
+  card fields, single version footer without sync, detail top bar, four stage
+  cards, next-action card, switching Overview/Reviews/Activity/Files tabs,
+  two-column properties, per-lane tag filter detail and visible filtered lanes,
+  humanized review labels, lane-scoped previous/next order, loop chip loading
+  and disabled states during ticks/restarts, square 40 px compact desktop icon
+  controls, narrow header icons and omitted diagnostics, loading/empty/error/
+  no-match cards, canonical "Fleet loop" copy, and the absence of banned
+  aliases. Collaboration tests through the owned view and controller
+  ports render default, disabled, loading, empty, and error states, show that
+  view/lane/group/tab/filter/sort and menu cancel actions make zero bridge calls; Filter count and Clear filters include per-lane tag filters
+  or only reuse existing commands/queries, and observe their output. Real-browser
+  tests in `gui-presentation-regression.test.tsx` assert the computed
+  typography and exact line heights, spacing, 40 px desktop control heights,
+  square 40 px compact desktop icon controls and 44 × 44 px mobile touch
+  targets, 192 px minimum column height at short panel
+  heights, card surface, header/notice/toolbar hierarchy, one-row lane strip,
+  detail hierarchy, delivery stage values, default/active/hover/focus states,
+  and that every fixture dark-theme CSS color resolves from
+  `PANEL_DESIGN_TOKENS`. The fixture also defines the reviewed hover, active,
+  and focus-visible CSS colors for computed-style probes; those fixture rules
+  prove focusability and reviewed state wiring, not real OpenCode host styling.
+  Real host hover, active, and focus styling is not automatically verified. Host
+  text nodes map to the closest `@opencode/ui` semantic token; product code
+  does not hardcode raw hex fallbacks. Mobile placement applies 44 × 44 px
+  targets to every board, detail, and text-dialog button; a dialog opened before
+  the mobile panel render keeps 40 px targets. Scope and intentional limits:
+  List is the default view with Board switching columns; Done and Cancelled
+  start collapsed unless filtered or selected as a lane; lane, view, group,
+  risk-filter, and tab state live only in controller memory; All plus seven
+  lanes and an inert Archived entry stay in one horizontal strip; detail stages
+  project task/delivery data with "—" only without delivery; the next-action
+  button opens Task actions; narrow widths at or below 520 px omit load bars,
+  size badges, and footer engine/protocol text and use icon actions and "+";
+  host dialogs stand in for anchored or context menus; there are no keyboard
+  shortcuts, Undo toasts, inline search, tag search input, Run architect
+  action, external change request link, Archived list or count, sync time, or
+  add-task form; wide actions stay text for accessible names; container nodes
+  have no surface fill prop so cards use border, radius, and padding. The GUI view uses the canonical
+  "Fleet loop" name. Installed-panel real-host
+  checks cover shipped Desktop labels, selecting Board before scrolling, task
+  dialog, popup, narrow popup, focus, and scroll behavior; container fill,
+  status-warn color, and touch-target rendering on real host nodes are not
+  directly measured there and are covered by fixture/token tests.
 
 ### Reference mockups and reviewed design artifacts
 
@@ -250,16 +296,12 @@ results, and the sole approved TUI cell/full-row target exception to reviewed
 evidence. Design changes must update these `.fig` artifacts and their previews
 before implementation code or visual baselines change.
 
-The current product GUI, TUI, and standalone app code and the baseline tests
-listed above predate this reviewed design pass and are unchanged by the
-design-only revision; the existing mockup-based assertions in this document
-describe that current implementation baseline, not the reviewed design. Their
-adoption is tracked as follow-up board work. When it lands, update the affected
-real-host interaction, structural, and visual baseline tests through the
-reviewed update workflow below using the reviewed `.fig` artifacts, approved
-exceptions, and `docs/UI-DESIGN-EVIDENCE.md` as the source of truth; never
-silently normalize a regression or copy reference mockup values into the
-reviewed contract.
+The active Fleet board GUI implementation, its structural/interaction tests,
+and its GUI visual baselines follow the reviewed `.fig` artifacts, approved
+exceptions, and `docs/UI-DESIGN-EVIDENCE.md`. Update affected real-host
+interaction, structural, and visual baseline tests through the reviewed update
+workflow below; never silently normalize a regression or copy reference mockup
+values into the reviewed contract.
 
 ### Red-first and selected-VM Desktop verification
 
@@ -278,10 +320,14 @@ selected VM command `bash scripts/oc-fleet-vm.sh run --guest-root
   implementation; the same suites passed after the mockup view and token
   changes.
 
-The reviewed design pass added later is design-only; its red/green proof is the
-OpenPencil eval, lint, export, and compare evidence in
-`docs/UI-DESIGN-EVIDENCE.md`, not product test failures. Product code and
-baselines change only in follow-up implementation work.
+The reviewed board token adoption was also developed red-first: contract and
+state tests were updated to reviewed spacing, type, weights, radii, targets,
+OKLCH roles, semantic risk variables with no raw fallback, lane strip, footer,
+and detail stages/tabs before implementation, failed against the old view and
+model, and passed after the single board-model token source, model projection,
+view, and fixture token mapping landed. The selected VM `--suite e2e` and
+`--suite visual` runs passed, and GUI baselines were regenerated only through
+the reviewed update workflow with the note recorded in `review.json`.
 
 The same selected VM command runs the installed-panel suite for the actual
 OpenCode Desktop 2.6.1 renderer:
@@ -408,7 +454,7 @@ explicit review note that explains the design change, for example:
 bash scripts/oc-fleet-vm.sh run \
   --guest-root /var/tmp/oc-fleet-ui \
   --update-baselines \
-  --review-note "Flat borderless TUI with gutter/glyph cards and AA host tokens; SVGs are monochrome so contrast is state-tested"
+  --review-note "Reviewed Fleet board OKLCH roles, quantized type/spacing/radii, targets, lane strip, footer, and detail stages with refreshed layout baselines"
 ```
 
 The runner executes `plugin/test/e2e/run-visual-regression.mjs --update` with the

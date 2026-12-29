@@ -300,7 +300,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const url = `${emptyServer.url}/?mode=side`
 
             // Act
-            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-empty-backlog"])
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-empty-title"])
 
             // Assert
             await expectGuiBaseline("gui-side-empty", capture)
@@ -348,7 +348,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const capture = await captureGui(wideHost, url, [
                 "fleet-title",
                 "fleet-card-T-0301",
-                "fleet-card-blocked-T-0301",
+                "fleet-card-reason-T-0301",
             ])
 
             // Assert
@@ -396,8 +396,9 @@ describe("Desktop Fleet GUI visual layout regression", () => {
 
             // Act
             const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
-                await host.clickKey("fleet-sort-backlog")
+                await host.clickKey("fleet-sort")
                 await host.waitForKey("host-select-dialog")
+                await waitForGuiText(host, "host-select-title", "Sort · Last changed")
             })
 
             // Assert
@@ -428,7 +429,10 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const url = `${populatedServer.url}/?mode=side&width=500&placement=mobile`
 
             // Act
-            const capture = await captureGui(narrowHost, url, ["fleet-title", "fleet-card-T-0101"])
+            const capture = await captureGui(narrowHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-view-board")
+                await host.waitForKey("fleet-columns")
+            })
 
             // Assert
             expect(await narrowHost.attribute("host-panel", "data-placement")).toBe("mobile")
@@ -453,22 +457,25 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it.each([360, 500, 623])(
-        "keeps the wrapped long-list toolbar and Restart loop control visible at %ipx without layout violations",
+        "keeps the wrapped long-list header and Fleet loop control visible at %ipx without layout violations",
         async (width) => {
             // Arrange
             const host = width === 623 ? wideHost : narrowHost
             const url = `${longServer.url}/?mode=side&width=${width}`
             await host.navigate(url)
             await host.clickKey("host-command-open")
-            for (const key of ["fleet-title", "fleet-restart-loop", "fleet-card-T-0501"]) await host.waitForKey(key)
+            for (const key of ["fleet-title", "fleet-card-T-0101"]) await host.waitForKey(key)
+            await host.clickKey("fleet-view-board")
+            await host.waitForKey("fleet-columns")
+            await host.waitForKey("fleet-column-done")
 
             // Act
             const geometry = await host.evaluate<VisualGeometry>(GUI_GEOMETRY_EXPRESSION)
 
             // Assert
             expect(analyzeGuiLayout(geometry)).toEqual([])
-            const actions = await host.rect("fleet-actions")
-            const restart = await host.rect("fleet-restart-loop")
+            const header = await host.rect("fleet-header")
+            const loop = await host.rect("fleet-loop")
             const backlog = await host.rect("fleet-column-backlog")
             const ready = await host.rect("fleet-column-ready")
             const doneColumn = await host.evaluate<{ cards: number; overflowY: string }>(
@@ -487,14 +494,12 @@ describe("Desktop Fleet GUI visual layout regression", () => {
                     return { overflowY: getComputedStyle(el).overflowY }
                 })()`,
             )
-            expect(restart.width).toBeGreaterThan(0)
-            expect(restart.height).toBeGreaterThan(0)
-            if (width < 623) expect(actions.height).toBeGreaterThan(restart.height + 1)
-            else expect(actions.height).toBeLessThanOrEqual(restart.height + 1)
-            expect(restart.x).toBeGreaterThanOrEqual(actions.x)
-            expect(restart.x + restart.width).toBeLessThanOrEqual(actions.x + actions.width + 1)
-            expect(restart.y).toBeGreaterThanOrEqual(actions.y)
-            expect(restart.y + restart.height).toBeLessThanOrEqual(actions.y + actions.height + 1)
+            expect(loop.width).toBeGreaterThan(0)
+            expect(loop.height).toBeGreaterThan(0)
+            expect(loop.x).toBeGreaterThanOrEqual(header.x)
+            expect(loop.x + loop.width).toBeLessThanOrEqual(header.x + header.width + 1)
+            expect(loop.y).toBeGreaterThanOrEqual(header.y)
+            expect(loop.y + loop.height).toBeLessThanOrEqual(header.y + header.height + 1)
             expect(Math.abs(ready.y - backlog.y)).toBeLessThanOrEqual(1)
             expect(ready.x).toBeGreaterThan(backlog.x)
             expect(doneColumn.cards).toBe(18)
@@ -511,7 +516,15 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const url = `${populatedServer.url}/?mode=popup&width=623`
 
             // Act
-            const capture = await captureGui(wideHost, url, ["host-dialog-board", "fleet-title", "fleet-card-T-0101"])
+            const capture = await captureGui(
+                wideHost,
+                url,
+                ["host-dialog-board", "fleet-title", "fleet-card-T-0101"],
+                async (host) => {
+                    await host.clickKey("fleet-view-board")
+                    await host.waitForKey("fleet-columns")
+                },
+            )
 
             // Assert
             await expectGuiBaseline("gui-popup", capture)
@@ -631,7 +644,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
 
             // Assert
             expect(await wideHost.text("fleet-detail-title")).toBe("Backlog alpha")
-            expect(await wideHost.exists("fleet-columns")).toBe(true)
+            expect(await wideHost.exists("fleet-list")).toBe(true)
             expect(await wideHost.exists("host-dialog-task-frame")).toBe(true)
             await expectGuiBaseline("gui-side-task-detail", capture)
         },
@@ -673,7 +686,10 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const url = `${populatedServer.url}/?mode=side&layout=broken`
 
             // Act
-            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"])
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-view-board")
+                await host.waitForKey("fleet-columns")
+            })
             const violations = analyzeGuiLayout(capture.geometry)
 
             // Assert
@@ -694,7 +710,10 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             const url = `${populatedServer.url}/?mode=side&layout=stacked`
 
             // Act
-            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"])
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-view-board")
+                await host.waitForKey("fleet-columns")
+            })
             const violations = analyzeGuiLayout(capture.geometry)
 
             // Assert
@@ -910,7 +929,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
             expect(await wideHost.exists("fleet-open-loop")).toBe(false)
             expect(await wideHost.exists("fleet-open-orchestrator")).toBe(false)
-            expect(await wideHost.text("fleet-tick-line")).toBe("needs tick: no")
+            expect(await wideHost.text("fleet-loop")).toBe("○ No Fleet loop")
         },
         TEST_TIMEOUT_MS,
     )
@@ -929,7 +948,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
             expect(await wideHost.exists("fleet-open-loop")).toBe(false)
             expect(await wideHost.exists("fleet-open-orchestrator")).toBe(false)
-            expect(await wideHost.text("fleet-tick-line")).toContain("loop running")
+            expect(await wideHost.text("fleet-loop")).toContain("Fleet loop running")
         },
         TEST_TIMEOUT_MS,
     )
@@ -948,7 +967,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
             expect(await wideHost.exists("fleet-open-loop")).toBe(false)
             expect(await wideHost.exists("fleet-open-orchestrator")).toBe(false)
-            expect(await wideHost.text("fleet-tick-line")).toContain("loop running")
+            expect(await wideHost.text("fleet-loop")).toContain("Fleet loop running")
         },
         TEST_TIMEOUT_MS,
     )

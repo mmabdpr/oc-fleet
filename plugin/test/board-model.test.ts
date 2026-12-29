@@ -729,25 +729,32 @@ unitCases("riskRole", (risk: string | undefined) => model.riskRole(risk), [
 ])
 
 unitCases("riskColor", (risk: string | undefined) => model.riskColor(risk), [
-    { name: "risky", input: "risky", expected: "var(--text-danger, #e4716c)" },
-    { name: "standard", input: "standard", expected: "var(--text-link, #829ff2)" },
-    { name: "trivial", input: "trivial", expected: "var(--text-success, #69b582)" },
-    { name: "high", input: "high", expected: "var(--text-weak, #737373)" },
-    { name: "low", input: "low", expected: "var(--text-weak, #737373)" },
-    { name: "undefined", input: undefined, expected: "var(--text-weak, #737373)" },
+    { name: "risky", input: "risky", expected: "var(--status-danger)" },
+    { name: "standard", input: "standard", expected: "var(--status-info)" },
+    { name: "trivial", input: "trivial", expected: "var(--status-success)" },
+    { name: "high", input: "high", expected: "var(--text-weak)" },
+    { name: "low", input: "low", expected: "var(--text-weak)" },
+    { name: "undefined", input: undefined, expected: "var(--text-weak)" },
 ])
 
-test("design tokens: exposes the mockup palette, type scale, spacing, radius, and column math", () => {
+test("design tokens: exposes reviewed OKLCH roles, type scale, spacing, radius, targets, and states", () => {
     // Arrange
     const tokens = (
         model as unknown as {
             PANEL_DESIGN_TOKENS: {
                 palette: { dark: Record<string, string>; light: Record<string, string> }
+                roles: { dark: Record<string, string>; light: Record<string, string> }
                 typography: Record<string, Record<string, number>>
+                type: { scale: number[]; weights: number[]; lineHeights: Record<string, number> }
                 spacing: Record<string, number>
                 radius: Record<string, number>
+                radiusScale: number[]
                 border: { hairline: number }
                 column: Record<string, number>
+                columnsMinHeight: number
+                targets: { desktop: number; touch: number }
+                elevation: { card: number; overlay: number }
+                interaction: Record<string, Record<string, string | number>>
             }
         }
     ).PANEL_DESIGN_TOKENS
@@ -756,61 +763,79 @@ test("design tokens: exposes the mockup palette, type scale, spacing, radius, an
     const contract = {
         dark: tokens.palette.dark,
         light: tokens.palette.light,
+        roles: { dark: Object.keys(tokens.roles.dark).length, light: Object.keys(tokens.roles.light).length },
         typography: tokens.typography,
+        typeScale: tokens.type.scale,
+        weights: tokens.type.weights,
+        lineHeights: tokens.type.lineHeights,
         spacing: tokens.spacing,
         radius: tokens.radius,
+        radiusScale: tokens.radiusScale,
         hairline: tokens.border.hairline,
         column: tokens.column,
+        columnsMinHeight: tokens.columnsMinHeight,
+        targets: tokens.targets,
+        elevation: tokens.elevation,
+        states: Object.keys(tokens.interaction),
     }
 
     // Assert
     assert.deepEqual(contract.dark, {
-        bg: "#0c0c0c",
-        panel: "#161616",
-        raise: "#1d1d1d",
-        pop: "#222222",
-        line: "#ffffff12",
-        lineStrong: "#ffffff22",
-        text: "#ececec",
-        textMuted: "#a3a3a3",
-        textWeak: "#737373",
-        run: "#d6a04c",
-        review: "#829ff2",
-        danger: "#e4716c",
-        success: "#69b582",
-        solid: "#ececec",
-        onSolid: "#141414",
+        bg: "oklch(0.16 0.02 258)",
+        panel: "oklch(0.20 0.02 258)",
+        raise: "oklch(0.24 0.022 258)",
+        pop: "oklch(0.24 0.022 258)",
+        line: "oklch(0.36 0.025 258)",
+        lineStrong: "oklch(0.60 0.04 255)",
+        text: "oklch(0.95 0.01 250)",
+        textMuted: "oklch(0.80 0.02 252)",
+        textWeak: "oklch(0.70 0.025 252)",
+        run: "oklch(0.52 0.20 258)",
+        review: "oklch(0.80 0.12 240)",
+        danger: "oklch(0.78 0.15 20)",
+        success: "oklch(0.82 0.14 150)",
+        solid: "oklch(0.52 0.20 258)",
+        onSolid: "oklch(0.99 0 0)",
     })
     assert.deepEqual(contract.light, {
-        bg: "#e9e9e9",
-        panel: "#fcfcfc",
-        raise: "#f3f3f3",
-        pop: "#ffffff",
-        line: "#00000014",
-        lineStrong: "#00000026",
-        text: "#191919",
-        textMuted: "#575757",
-        textWeak: "#808080",
-        run: "#9a6a12",
-        review: "#3b5fc4",
-        danger: "#b8433f",
-        success: "#2f7d4a",
-        solid: "#1a1a1a",
-        onSolid: "#ffffff",
+        bg: "oklch(0.97 0.008 250)",
+        panel: "oklch(1 0 0)",
+        raise: "oklch(1 0 0)",
+        pop: "oklch(1 0 0)",
+        line: "oklch(0.88 0.015 250)",
+        lineStrong: "oklch(0.58 0.03 255)",
+        text: "oklch(0.22 0.03 258)",
+        textMuted: "oklch(0.42 0.03 255)",
+        textWeak: "oklch(0.50 0.03 255)",
+        run: "oklch(0.50 0.20 258)",
+        review: "oklch(0.48 0.15 250)",
+        danger: "oklch(0.47 0.15 25)",
+        success: "oklch(0.47 0.12 150)",
+        solid: "oklch(0.50 0.20 258)",
+        onSolid: "oklch(1 0 0)",
     })
+    assert.deepEqual(contract.roles, { dark: 26, light: 25 })
     assert.deepEqual(contract.typography, {
-        body: { size: 13, lineHeight: 1.45 },
-        header: { size: 14, weight: 600 },
-        detailTitle: { size: 17, weight: 600 },
-        columnTitle: { size: 13, weight: 600 },
-        cardTitle: { size: 13, weight: 500 },
-        meta: { size: 12 },
-        sectionTitle: { size: 12, weight: 500 },
+        body: { size: 14, lineHeight: 20 },
+        header: { size: 20, lineHeight: 24, weight: 600 },
+        detailTitle: { size: 25, lineHeight: 30, weight: 600 },
+        columnTitle: { size: 16, lineHeight: 24, weight: 600 },
+        cardTitle: { size: 14, lineHeight: 20, weight: 600 },
+        meta: { size: 12, lineHeight: 18 },
+        sectionTitle: { size: 14, lineHeight: 20, weight: 600 },
     })
-    assert.deepEqual(contract.spacing, { xs: 6, sm: 8, md: 10, lg: 12, xl: 16 })
-    assert.deepEqual(contract.radius, { card: 8, control: 6, chip: 3 })
+    assert.deepEqual(contract.typeScale, [12, 14, 16, 20, 25, 31])
+    assert.deepEqual(contract.weights, [400, 600, 700])
+    assert.deepEqual(contract.lineHeights, { 12: 18, 14: 20, 16: 24, 20: 24, 25: 30, 31: 36 })
+    assert.deepEqual(contract.spacing, { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32, xxxl: 48, xxxxl: 64 })
+    assert.deepEqual(contract.radius, { card: 8, control: 8, chip: 4, overlay: 12 })
+    assert.deepEqual(contract.radiusScale, [4, 8, 12])
     assert.equal(contract.hairline, 1)
     assert.deepEqual(contract.column, { minWidth: 272, gap: 12, pad: 16, compactPad: 12 })
+    assert.equal(contract.columnsMinHeight, 192)
+    assert.deepEqual(contract.targets, { desktop: 40, touch: 44 })
+    assert.deepEqual(contract.elevation, { card: 1, overlay: 2 })
+    assert.deepEqual(contract.states, ["default", "hover", "focus", "active", "disabled", "loading", "empty", "error"])
 })
 
 unitCases("riskTone", (risk: string | undefined) => model.riskTone(risk), [
@@ -959,7 +984,7 @@ unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
                 checks_total: 3,
                 checks_pending: 1,
                 checks_failing: 4,
-                review_state: "approved",
+                review_state: "fleet_approved",
                 merged: true,
                 stack_parent_id: "T-0000",
                 stack_order: 2,
@@ -1201,8 +1226,8 @@ unitCases(
                 blocked_reason: "waiting",
                 delivery: {
                     pull_request_number: 42,
-                    checks_state: "passing",
-                    review_state: "approved",
+                    checks_state: "success",
+                    review_state: "fleet_approved",
                     stack_parent_id: "T-0000",
                     stack_order: 2,
                     base_branch: "dev",
@@ -1214,8 +1239,8 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "var(--text-link, #829ff2)",
-                flags: "worker · deps 1 · review 1/2 · lease expired · integrated · PR #42 · CI passing · review approved · base dev · stack T-0000 #2",
+                riskColor: "var(--status-info)",
+                flags: "worker · review 1/2 · lease expired · integrated · CI success · review approved · base dev · stack T-0000 #2",
                 blocked: "Blocked: waiting",
             },
         },
@@ -1228,7 +1253,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "var(--text-link, #829ff2)",
+                riskColor: "var(--status-info)",
                 flags: "",
                 blocked: "Cancelled: duplicate",
             },
@@ -1245,7 +1270,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "var(--text-link, #829ff2)",
+                riskColor: "var(--status-info)",
                 flags: "waiting for quota",
                 blocked: "",
             },
@@ -1259,7 +1284,7 @@ unitCases(
                 size: "",
                 risk: "",
                 priority: "",
-                riskColor: "var(--text-weak, #737373)",
+                riskColor: "var(--text-weak)",
                 flags: "",
                 blocked: "",
             },
@@ -1273,7 +1298,7 @@ unitCases(
                 size: "S",
                 risk: "risky",
                 priority: "P0",
-                riskColor: "var(--text-danger, #e4716c)",
+                riskColor: "var(--status-danger)",
                 flags: "",
                 blocked: "",
             },
@@ -1287,13 +1312,13 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "var(--text-link, #829ff2)",
+                riskColor: "var(--status-info)",
                 flags: "",
                 blocked: "",
             },
         },
         {
-            name: "handles a PR without review state and a review count without approvals",
+            name: "handles a change request without review state and a review count without approvals",
             input: task("T-0001", {
                 review_count: 1,
                 delivery: { pull_request_number: 7 },
@@ -1304,8 +1329,8 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "var(--text-link, #829ff2)",
-                flags: "review 0/1 · PR #7 · CI ? · review ?",
+                riskColor: "var(--status-info)",
+                flags: "review 0/1 · CI ? · review ?",
                 blocked: "",
             },
         },
@@ -1595,12 +1620,12 @@ const fullDetailTask = task("T-0001", {
     delivery: {
         url: "https://example.test/pr/1",
         pull_request_number: 7,
-        checks_state: "passing",
+        checks_state: "success",
         checks_passing: 2,
         checks_total: 3,
         checks_pending: 1,
         checks_failing: 0,
-        review_state: "approved",
+        review_state: "fleet_approved",
     },
     sync_reference: "#24",
     attachments: [
@@ -1740,7 +1765,7 @@ test("detailSections renders every optional section and trims activity to the la
     assert.deepEqual(byKey.get("reviews")?.lines, ["APPROVE primary · looks good"])
     assert.deepEqual(byKey.get("verification")?.lines, ["PASS · tests pass"])
     assert.deepEqual(byKey.get("delivery")?.lines, [
-        "#7 · CI 2/3 passing · review approved · merge ?",
+        "#7 · CI 2/3 success · review approved · merge ?",
         "CI ███████░░░ 2/3  https://example.test/pr/1",
         "2/3 passing · 1 pending · 0 failing · review approved · merge ?",
     ])
@@ -1788,7 +1813,7 @@ test("detailSections renders full delivery facts in the Delivery section includi
             checks_total: 2,
             checks_pending: 0,
             checks_failing: 0,
-            review_state: "approved",
+            review_state: "fleet_approved",
             merged: true,
             stack_parent_id: "T-0000",
             stack_order: 1,
@@ -1805,7 +1830,7 @@ test("detailSections renders full delivery facts in the Delivery section includi
             key: "delivery",
             title: "Delivery",
             lines: [
-                "PR · CI 1/2 ? · review approved · merge ?",
+                "change request · CI 1/2 ? · review approved · merge ?",
                 "CI █████░░░░░ 1/2",
                 "1/2 passing · 0 pending · 0 failing · review approved · merge MERGED",
                 "base dev · stack T-0000 #1",
@@ -1841,7 +1866,7 @@ test("detailSections falls back for delivery placeholders and events without met
             key: "delivery",
             title: "Delivery",
             lines: [
-                "PR · CI 0/0 ? · review ? · merge ?",
+                "change request · CI 0/0 ? · review ? · merge ?",
                 "CI ░░░░░░░░░░ —",
                 "0/0 passing · 0 pending · 0 failing · review ? · merge ?",
             ],
@@ -1879,7 +1904,7 @@ unitCases(
             expected: {
                 title: "Known",
                 statusLine: "doing · P2 · M/standard",
-                riskColor: "var(--text-link, #829ff2)",
+                riskColor: "var(--status-info)",
                 statusColor: "status-info",
                 canBack: true,
                 trailLength: 2,
@@ -1915,7 +1940,7 @@ unitCases(
             expected: {
                 title: "Task T-0001",
                 statusLine: "ready · P2 · ?/?",
-                riskColor: "var(--text-weak, #737373)",
+                riskColor: "var(--text-weak)",
                 statusColor: "text-base",
                 canBack: false,
                 trailLength: 1,
@@ -1998,7 +2023,7 @@ unitCases(
                 tasks: [],
             },
             expected: {
-                reviewSummary: "0/0 approvals · verification required",
+                reviewSummary: "verification required",
                 links: [{ label: "Parent", value: "T-0002", linkId: "T-0002" }],
             },
         },
@@ -2008,7 +2033,7 @@ unitCases(
                 detail: { id: "T-0001", task: task("T-0001"), history: [], loading: false, error: "" },
                 tasks: [],
             },
-            expected: { reviewSummary: "0/0 approvals", links: [] },
+            expected: { reviewSummary: "—", links: [] },
         },
         {
             name: "does not link a task to itself as its own parent",
@@ -2022,10 +2047,116 @@ unitCases(
                 },
                 tasks: [],
             },
-            expected: { reviewSummary: "0/0 approvals", links: [] },
+            expected: { reviewSummary: "—", links: [] },
         },
     ],
 )
+
+unitCases(
+    "detailModel delivery stages",
+    (input: { detail: BoardState["detail"]; tasks: BoardTask[] }) => {
+        const projected = model.detailModel(input.detail, input.tasks)
+        return {
+            ciSummary: projected?.ciSummary,
+            mergeSummary: projected?.mergeSummary,
+        }
+    },
+    [
+        {
+            name: "projects CI passing counts and merge state from delivery",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", {
+                        delivery: {
+                            checks_state: "success",
+                            checks_passing: 2,
+                            checks_total: 3,
+                            merged: true,
+                        } as unknown as BoardTask["delivery"],
+                    }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: { ciSummary: "2/3 success", mergeSummary: "Merged" },
+        },
+        {
+            name: "projects mergeable fallback when delivery is not merged",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", {
+                        delivery: {
+                            checks_state: "failure",
+                            checks_passing: 1,
+                            checks_total: 2,
+                            mergeable: "MERGEABLE",
+                        } as unknown as BoardTask["delivery"],
+                    }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: { ciSummary: "1/2 failure", mergeSummary: "MERGEABLE" },
+        },
+        {
+            name: "handles an incomplete delivery payload and merge-state fallback",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", {
+                        delivery: { merge_state: "BLOCKED" } as unknown as BoardTask["delivery"],
+                    }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: { ciSummary: "0/0 ?", mergeSummary: "BLOCKED" },
+        },
+        {
+            name: "uses an em dash merge fallback for an empty delivery payload",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", { delivery: {} as unknown as BoardTask["delivery"] }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: { ciSummary: "0/0 ?", mergeSummary: "—" },
+        },
+        {
+            name: "uses em dash placeholders only without delivery",
+            input: {
+                detail: { id: "T-0001", task: task("T-0001"), history: [], loading: false, error: "" },
+                tasks: [],
+            },
+            expected: { ciSummary: "—", mergeSummary: "—" },
+        },
+    ],
+)
+
+test("boardModel records touch targets in the memo version when requested", () => {
+    // Arrange
+    const state = widthState({ placement: "popup", touchTargets: true })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3:touch")
+    assert.equal(projected.touchTargets, true)
+    assert.equal(projected.placement, "popup")
+})
 
 unitCases(
     "preferredView",
@@ -2099,6 +2230,11 @@ test("initialBoardState returns the idle in-process board projection", () => {
         placement: "side",
         error: "",
         notice: "",
+        displayView: "list",
+        lane: "",
+        collapsed: ["done", "cancelled"],
+        riskFilter: false,
+        detailTab: "overview",
     }
 
     // Act
@@ -2106,6 +2242,39 @@ test("initialBoardState returns the idle in-process board projection", () => {
 
     // Assert
     assert.deepEqual(state, expected)
+})
+
+test("boardModel projects canonical Fleet loop status for paused, running, idle, and absent loops", () => {
+    // Arrange
+    const cases = [
+        {
+            name: "paused",
+            overrides: { status: { paused: true }, loop: { session: "ses_loop", running: true } },
+            expected: "Fleet loop paused",
+        },
+        {
+            name: "running",
+            overrides: { status: { paused: false }, loop: { session: "ses_loop", running: true } },
+            expected: "Fleet loop running",
+        },
+        {
+            name: "idle",
+            overrides: { status: { paused: false }, loop: { session: "ses_loop", running: false } },
+            expected: "Fleet loop idle",
+        },
+        { name: "absent", overrides: { status: { paused: false }, loop: null }, expected: "No Fleet loop" },
+    ]
+
+    // Act
+    const actual = cases.map(
+        (entry) => (project(readyState(entry.overrides as never), 0) as unknown as { loopStatus: string }).loopStatus,
+    )
+
+    // Assert
+    assert.deepEqual(
+        actual,
+        cases.map((entry) => entry.expected),
+    )
 })
 
 test("boardModel projects an idle unloaded board", () => {
@@ -2119,7 +2288,7 @@ test("boardModel projects an idle unloaded board", () => {
     assert.equal(projected.version, "0:0")
     assert.equal(projected.canAct, false)
     assert.equal(projected.versionLabel, "")
-    assert.equal(projected.loadingText, "loading…")
+    assert.equal(projected.loadingText, "Loading board…")
     assert.equal(projected.columns.length, 7)
     assert.equal(projected.columns[0]?.loading, true)
     assert.equal(projected.columns[0]?.countText, "…")
@@ -2173,7 +2342,8 @@ test("boardModel projects a loaded mobile board with filters, detail, rules, and
     const projected = project(state, 5)
 
     // Assert
-    assert.equal(projected.version, "2:5")
+    assert.equal(projected.version, "2:5:touch")
+    assert.equal(projected.touchTargets, true)
     assert.equal(projected.compact, true)
     assert.equal(projected.placement, "mobile")
     assert.equal(projected.canAct, true)
@@ -2408,7 +2578,7 @@ test("boardModel projects the active filter query and match count", () => {
     assert.equal(projected.filterActive, true)
     assert.equal(projected.matchCount, 1)
     assert.equal(projected.filterCountText, "1 match")
-    assert.equal(projected.filterSummary, "worker · 1 match")
+    assert.equal(projected.filterSummary, "Search: worker · 1 match")
     assert.equal(projected.columns[1]?.items.length, 1)
 })
 
@@ -2539,14 +2709,15 @@ test("boardModel keeps compact-width columns just below the compact threshold", 
 
 test("boardModel keeps non-compact columns at the compact threshold", () => {
     // Arrange
-    const state = widthState({ width: 488 })
+    const state = widthState({ width: 521 })
 
     // Act
     const projected = boardLayoutModel(state, 3)
 
     // Assert
     assert.equal(projected.compact, false)
-    assert.deepEqual(projected.layout, { columnWidth: 456, gap: 12, width: 488, visibleColumns: 1 })
+    assert.equal(projected.version, "2:3:521")
+    assert.deepEqual(projected.layout, { columnWidth: 489, gap: 12, width: 521, visibleColumns: 1 })
 })
 
 test("boardModel fits three whole columns in a wide side panel", () => {
@@ -2620,7 +2791,8 @@ test("boardModel fits two whole compact columns for mobile placement with a pane
     const projected = boardLayoutModel(state, 3)
 
     // Assert
-    assert.equal(projected.version, "2:3:623")
+    assert.equal(projected.version, "2:3:623:touch")
+    assert.equal(projected.touchTargets, true)
     assert.equal(projected.compact, true)
     assert.deepEqual(projected.layout, { columnWidth: 293, gap: 12, width: 623, visibleColumns: 2 })
 })
@@ -3060,12 +3232,12 @@ const deliveryParityCases: Array<{ name: string; input: BoardTask["delivery"] }>
         input: {
             url: "https://example.test/pr/1",
             pull_request_number: 7,
-            checks_state: "passing",
+            checks_state: "success",
             checks_passing: 2,
             checks_total: 3,
             checks_pending: 1,
             checks_failing: 4,
-            review_state: "approved",
+            review_state: "fleet_approved",
             merged: true,
             stack_parent_id: "T-0000",
             stack_order: 2,
@@ -3074,11 +3246,11 @@ const deliveryParityCases: Array<{ name: string; input: BoardTask["delivery"] }>
     },
     {
         name: "merged timestamp",
-        input: { merged_at: "2026-01-02T03:04:05Z", mergeable: "CLEAN" } as unknown as BoardTask["delivery"],
+        input: { merged_at: "2026-01-02T03:04:05Z", mergeable: "MERGEABLE" } as unknown as BoardTask["delivery"],
     },
     {
         name: "merged without timestamp",
-        input: { merged: true, merge_state: "BLOCKED" } as unknown as BoardTask["delivery"],
+        input: { merged: true, merge_state: "BLOCKED" },
     },
 ]
 
@@ -3091,9 +3263,24 @@ for (const entry of deliveryParityCases) {
         const actual = model.deliveryView(entry.input)
 
         // Assert
-        assert.deepEqual(actual, expected)
+        const canonicalSummary =
+            expected && !entry.input?.pull_request_number
+                ? `change request · ${expected.summary.split(" · ").slice(1).join(" · ")}`
+                : expected?.summary
+        assert.deepEqual(actual, expected && { ...expected, summary: canonicalSummary })
     })
 }
+
+test("deliverySummary uses canonical change request wording for an empty delivery payload", () => {
+    // Arrange
+    const empty = {}
+
+    // Act
+    const summary = model.deliverySummary(empty)
+
+    // Assert
+    assert.equal(summary, "change request · CI 0/0 ? · review ? · merge ?")
+})
 
 test("deliverySummary falls back when no delivery payload is present", () => {
     // Arrange
@@ -3291,7 +3478,7 @@ test("detailModel colors a risk wrapped in invisible characters like its visible
     const actual = model.detailModel(detail, [invisibleRisk])
 
     // Assert
-    assert.equal((actual as unknown as { riskColor: string }).riskColor, "var(--text-danger, #e4716c)")
+    assert.equal((actual as unknown as { riskColor: string }).riskColor, "var(--status-danger)")
 })
 
 test("detailModel projects attachment controls and counts", () => {
@@ -3716,6 +3903,7 @@ test("boardModel applies search AND board tag filters AND column tag filters", (
     assert.equal(projected.showTagControls, true)
     assert.equal(projected.boardTagLabel, "Tags: #GUI")
     assert.equal(ready?.tagLabel, "#1")
+    assert.equal(projected.filterButtonLabel, "Filter 2")
 })
 
 test("boardModel keeps tagged cards aside from untagged cards and collapses long tag lists", () => {
@@ -3768,8 +3956,9 @@ test("boardModel reports an empty column when tag filters exclude its tasks", ()
     assert.equal(ready?.empty, true)
     assert.equal(ready?.emptyText, "No matches")
     assert.equal(projected.matchCount, 0)
-    assert.equal(projected.filterActive, false)
+    assert.equal(projected.filterActive, true)
     assert.equal(projected.tagFilterActive, true)
+    assert.equal(projected.noMatch, true)
 })
 
 test("boardModel leaves input tasks and tag filters unchanged", () => {
@@ -3907,6 +4096,97 @@ test("CARD_TAG_WIDTH is the chip line width", () => {
     assert.equal(actual, expected)
 })
 
+test("cardModel exposes changeRequest and omits duplicate dependency and change-request flags", () => {
+    // Arrange
+    const input = task("T-0001", {
+        owner: "worker",
+        deps: ["T-0000"],
+        delivery: { pull_request_number: 42, checks_state: "success", review_state: "fleet_approved" },
+    })
+
+    // Act
+    const actual = model.cardModel(input)
+
+    // Assert
+    assert.equal(actual.changeRequest, "#42")
+    assert.equal(actual.deps, "1 dep")
+    assert.equal(actual.flags, "worker · CI success · review approved")
+    assert.equal("pr" in actual, false)
+})
+
+test("detailModel exposes changeRequest instead of a pr field", () => {
+    // Arrange
+    const taskWithDelivery = task("T-0001", {
+        delivery: { pull_request_number: 42, checks_state: "success", review_state: "fleet_approved" },
+    })
+
+    // Act
+    const projected = model.detailModel(
+        { id: "T-0001", task: taskWithDelivery, history: [], loading: false, error: "" },
+        [taskWithDelivery],
+    )
+
+    // Assert
+    assert.equal(projected?.changeRequest, "#42")
+    assert.equal("pr" in (projected ?? {}), false)
+})
+
+test("boardModel includes per-lane tags in filter detail and keeps filtered lanes visible", () => {
+    // Arrange
+    const state = readyState({
+        tasks: [
+            task("T-0001", { status: "ready", tags: ["core"] }),
+            task("T-0002", { status: "doing", tags: ["bug"] }),
+        ],
+        tagFilters: { board: ["core"], lanes: { doing: ["bug"] } },
+    })
+
+    // Act
+    const projected = project(state, 1)
+
+    // Assert
+    assert.equal(projected.filterDetail, "Tags: #core · In progress: #bug")
+    assert.equal(projected.listColumns?.map((column) => column.id).join(","), "ready,doing")
+    assert.equal(projected.listColumns?.find((column) => column.id === "doing")?.emptyText, "No matches")
+    assert.equal(projected.listColumns?.find((column) => column.id === "doing")?.collapsed, false)
+})
+
+test("taskOrder limits adjacent task navigation to the selected lane", () => {
+    // Arrange
+    const state = {
+        tasks: [
+            task("T-0001", { status: "ready" }),
+            task("T-0002", { status: "doing" }),
+            task("T-0003", { status: "ready" }),
+        ],
+        lane: "ready",
+    }
+
+    // Act
+    const order = model.taskOrder(state)
+
+    // Assert
+    assert.deepEqual(order, ["T-0001", "T-0003"])
+})
+
+test("boardModel detail navigation follows the selected lane", () => {
+    // Arrange
+    const readyTask = task("T-0001", { status: "ready" })
+    const doingTask = task("T-0002", { status: "doing" })
+    const state = readyState({
+        tasks: [readyTask, doingTask],
+        lane: "ready",
+        detail: { id: "T-0001", task: readyTask, history: [], loading: false, error: "" },
+    })
+
+    // Act
+    const projected = project(state, 1)
+
+    // Assert
+    assert.equal(projected.detail?.canNext, false)
+    assert.equal(projected.detail?.nextId, "")
+})
+
 test("cardModel projects a collapsed tag line for a tagged task", () => {
     // Arrange
     const input = task("T-0001", { tags: ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"] })
@@ -3940,4 +4220,389 @@ test("cardTagLine matches the shared chip line for a tagged task", () => {
 
     // Assert
     assert.equal(actual, sharedTagChipLine(tags, 32))
+})
+
+unitCases<string, string>("statusLabel", (status: string) => model.statusLabel(status), [
+    { name: "falls back to the visible custom status", input: "custom", expected: "custom" },
+    { name: "uses an em dash for a blank status", input: "", expected: "—" },
+])
+
+unitCases<string, string>("statusGlyph", (status: string) => model.statusGlyph(status), [
+    { name: "uses the default glyph for an unknown status", input: "custom", expected: "○" },
+])
+
+unitCases<BoardTask, string | undefined>("cardModel", (input: BoardTask) => model.cardModel(input).status, [
+    {
+        name: "defaults a missing status to an empty string",
+        input: { id: "T-0001", title: "No status" } as never,
+        expected: "",
+    },
+    {
+        name: "preserves a custom status",
+        input: task("T-0009", { status: "custom", title: "Custom" }),
+        expected: "custom",
+    },
+])
+
+type NextAction = { title: string; detail: string; actionLabel: string } | null
+
+unitCases<BoardTask | null, NextAction>(
+    "detailNextAction",
+    (input: BoardTask | null) => model.detailNextAction(input),
+    [
+        { name: "returns null for a missing task", input: null, expected: null },
+        {
+            name: "describes backlog tasks",
+            input: task("T-0001", { status: "backlog" }),
+            expected: {
+                title: "Backlog",
+                detail: "Move this task to ready when work can begin.",
+                actionLabel: "Task actions",
+            },
+        },
+        {
+            name: "describes ready tasks",
+            input: task("T-0001", { status: "ready" }),
+            expected: {
+                title: "Ready to start",
+                detail: "Claim this task to begin work.",
+                actionLabel: "Task actions",
+            },
+        },
+        {
+            name: "names the owner of a doing task",
+            input: task("T-0001", { status: "doing", owner: "worker" }),
+            expected: { title: "Work in progress", detail: "Owned by worker.", actionLabel: "Task actions" },
+        },
+        {
+            name: "notes a doing task without an owner",
+            input: task("T-0001", { status: "doing" }),
+            expected: { title: "Work in progress", detail: "No owner assigned.", actionLabel: "Task actions" },
+        },
+        {
+            name: "asks for verification before review when required",
+            input: task("T-0001", { status: "review", verify_required: true, verified: false }),
+            expected: {
+                title: "Awaiting review",
+                detail: "Complete verification, then record a review or finish.",
+                actionLabel: "Task actions",
+            },
+        },
+        {
+            name: "describes review without verification",
+            input: task("T-0001", { status: "review", verify_required: false }),
+            expected: {
+                title: "Awaiting review",
+                detail: "Record a review or finish when approved.",
+                actionLabel: "Task actions",
+            },
+        },
+        {
+            name: "shows a blocked reason",
+            input: task("T-0001", { status: "blocked", blocked_reason: "waiting" }),
+            expected: { title: "Blocked", detail: "waiting", actionLabel: "Task actions" },
+        },
+        {
+            name: "falls back for a blocked task without a reason",
+            input: task("T-0001", { status: "blocked" }),
+            expected: {
+                title: "Blocked",
+                detail: "Resolve the blocker to continue.",
+                actionLabel: "Task actions",
+            },
+        },
+        {
+            name: "describes done tasks",
+            input: task("T-0001", { status: "done" }),
+            expected: { title: "Done", detail: "No further action needed.", actionLabel: "Task actions" },
+        },
+        {
+            name: "shows a cancellation reason",
+            input: task("T-0001", { status: "cancelled", blocked_reason: "obsolete" }),
+            expected: { title: "Cancelled", detail: "obsolete", actionLabel: "Task actions" },
+        },
+        {
+            name: "falls back for a cancelled task without a reason",
+            input: task("T-0001", { status: "cancelled" }),
+            expected: { title: "Cancelled", detail: "This task is cancelled.", actionLabel: "Task actions" },
+        },
+        {
+            name: "falls back for an unknown status",
+            input: task("T-0001", { status: "custom" }),
+            expected: {
+                title: "Next step",
+                detail: "Open Task actions to continue.",
+                actionLabel: "Task actions",
+            },
+        },
+    ],
+)
+
+type StageEntry = { value: string; tone: string }
+
+function stageSnapshot(stages: ReturnType<BoardModelModule["taskStages"]>): Record<string, StageEntry> {
+    return Object.fromEntries(stages.map((stage) => [stage.id, { value: stage.value, tone: stage.tone }]))
+}
+
+unitCases<BoardTask | null, Record<string, StageEntry>>(
+    "taskStages",
+    (input: BoardTask | null) => stageSnapshot(model.taskStages(input)),
+    [
+        {
+            name: "uses em dashes for a missing task",
+            input: null,
+            expected: {
+                work: { value: "—", tone: "" },
+                ci: { value: "—", tone: "" },
+                review: { value: "—", tone: "" },
+                merge: { value: "—", tone: "" },
+            },
+        },
+        {
+            name: "marks failing checks, blocked review, and conflicting merge",
+            input: task("T-0001", {
+                status: "doing",
+                delivery: {
+                    checks_state: "failure",
+                    review_state: "fleet_blocked",
+                    mergeable: "CONFLICTING",
+                },
+            }),
+            expected: {
+                work: { value: "In progress", tone: "run" },
+                ci: { value: "0/0 failure", tone: "bad" },
+                review: { value: "blocked", tone: "bad" },
+                merge: { value: "CONFLICTING", tone: "bad" },
+            },
+        },
+        {
+            name: "marks pending checks, pending review, and dirty merge",
+            input: task("T-0002", {
+                status: "done",
+                delivery: { checks_state: "pending", review_state: "pending", merge_state: "DIRTY" },
+            }),
+            expected: {
+                work: { value: "Done", tone: "ok" },
+                ci: { value: "0/0 pending", tone: "run" },
+                review: { value: "pending", tone: "rev" },
+                merge: { value: "DIRTY", tone: "bad" },
+            },
+        },
+        {
+            name: "marks clean checks, approved review, and mergeable delivery",
+            input: task("T-0003", {
+                status: "done",
+                delivery: { checks_state: "success", review_state: "fleet_approved", mergeable: "MERGEABLE" },
+            }),
+            expected: {
+                work: { value: "Done", tone: "ok" },
+                ci: { value: "0/0 success", tone: "ok" },
+                review: { value: "approved", tone: "ok" },
+                merge: { value: "MERGEABLE", tone: "ok" },
+            },
+        },
+        {
+            name: "leaves absent delivery states neutral and unknown merge in review",
+            input: task("T-0004", {
+                status: "ready",
+                delivery: { checks_state: "none", mergeable: "UNKNOWN" },
+            }),
+            expected: {
+                work: { value: "Ready", tone: "" },
+                ci: { value: "0/0 none", tone: "" },
+                review: { value: "—", tone: "" },
+                merge: { value: "UNKNOWN", tone: "rev" },
+            },
+        },
+        {
+            name: "treats a blocked merge state as blocked even when mergeable",
+            input: task("T-0005", {
+                status: "review",
+                delivery: { mergeable: "MERGEABLE", merge_state: "BLOCKED" },
+            }),
+            expected: {
+                work: { value: "Review", tone: "" },
+                ci: { value: "0/0 ?", tone: "" },
+                review: { value: "—", tone: "rev" },
+                merge: { value: "MERGEABLE", tone: "bad" },
+            },
+        },
+        {
+            name: "treats an unstable merge state as blocked",
+            input: task("T-0006", {
+                status: "review",
+                delivery: { merge_state: "UNSTABLE" },
+            }),
+            expected: {
+                work: { value: "Review", tone: "" },
+                ci: { value: "0/0 ?", tone: "" },
+                review: { value: "—", tone: "rev" },
+                merge: { value: "UNSTABLE", tone: "bad" },
+            },
+        },
+        {
+            name: "marks merged delivery complete despite a blocked merge state",
+            input: task("T-0007", {
+                status: "done",
+                delivery: { merged: true, merge_state: "BLOCKED" },
+            }),
+            expected: {
+                work: { value: "Done", tone: "ok" },
+                ci: { value: "0/0 ?", tone: "" },
+                review: { value: "—", tone: "" },
+                merge: { value: "Merged", tone: "ok" },
+            },
+        },
+        {
+            name: "reports verified review when verification is required",
+            input: task("T-0001", {
+                status: "ready",
+                review_count: 0,
+                verify_required: true,
+                verified: true,
+            }),
+            expected: {
+                work: { value: "Ready", tone: "" },
+                ci: { value: "—", tone: "" },
+                review: { value: "verified", tone: "" },
+                merge: { value: "—", tone: "" },
+            },
+        },
+    ],
+)
+
+test("detailModel handles a blank detail id", () => {
+    // Arrange
+    const detail: BoardState["detail"] = { id: "", task: null, history: [], loading: false, error: "" }
+
+    // Act
+    const actual = model.detailModel(detail, [])
+
+    // Assert
+    assert.equal(actual?.canPrev, false)
+})
+
+test("taskOrder tolerates missing state", () => {
+    // Arrange
+    const state = {}
+
+    // Act
+    const order = model.taskOrder(state)
+
+    // Assert
+    assert.deepEqual(order, [])
+})
+
+test("applyBoardSort resets to the default order", () => {
+    // Arrange
+    const sort = defaultSortFixture()
+
+    // Act
+    const reset = model.applyBoardSort(sort, "default")
+
+    // Assert
+    assert.equal(reset.active, undefined)
+    assert.deepEqual(reset.columns, {})
+})
+
+test("flipBoardSort flips from the default sort when active sort is missing", () => {
+    // Arrange
+    const state: BoardSortState = { sync: true, columns: {}, active: undefined }
+
+    // Act
+    const flipped = model.flipBoardSort(state)
+
+    // Assert
+    assert.equal(flipped.active?.key, "updated")
+    assert.equal(flipped.active?.direction, "asc")
+})
+
+test("boardModel honours a valid lane filter", () => {
+    // Arrange
+    const tasks = [task("T-0001", { status: "ready", updated_at: "2026-01-02T00:00:00Z" })]
+    const laneState = readyState({ tasks, lane: "ready" })
+
+    // Act
+    const readyOnly = project(laneState, 0)
+
+    // Assert
+    assert.equal(readyOnly.lane, "ready")
+    assert.deepEqual(
+        readyOnly.listColumns!.map((column) => column.id),
+        ["ready"],
+    )
+    assert.deepEqual(
+        readyOnly.boardColumns!.map((column) => column.id),
+        ["ready"],
+    )
+})
+
+test("boardModel rejects an unknown lane filter", () => {
+    // Arrange
+    const tasks = [task("T-0001", { status: "ready", updated_at: "2026-01-02T00:00:00Z" })]
+    const invalidLane = readyState({ tasks, lane: "custom" })
+
+    // Act
+    const allLanes = project(invalidLane, 0)
+
+    // Assert
+    assert.equal(allLanes.lane, "")
+    assert.equal(allLanes.listColumns!.length, 1)
+})
+
+test("boardModel handles a blank plugin version", () => {
+    // Arrange
+    const tasks = [task("T-0001", { status: "ready", updated_at: "2026-01-02T00:00:00Z" })]
+    const blankVersion = readyState({
+        tasks,
+        status: {
+            paused: false,
+            counts: { ready: 1 },
+            wip: { load: 0, max_load: 4 },
+            needs_tick: false,
+            reasons: [],
+            plugin_version: "   ",
+            engine_version: "1.0.0",
+            engine_protocol: 4,
+        },
+    })
+
+    // Act
+    const version = project(blankVersion, 0)
+
+    // Assert
+    assert.equal(version.footerVersion, "plugin ? · engine 1.0.0 · protocol 4")
+})
+
+test("boardModel projects the forced popup view button label", () => {
+    // Arrange
+    const base = readyState({ tasks: [task("T-0001", { status: "ready" })] })
+
+    // Act
+    const forced = project({ ...base, viewForced: true } as never, 0)
+
+    // Assert
+    assert.equal(forced.viewButtonLabel, "Popup only")
+})
+
+test("boardModel projects the compact view button label", () => {
+    // Arrange
+    const base = readyState({ tasks: [task("T-0001", { status: "ready" })] })
+
+    // Act
+    const compact = project({ ...base, placement: "mobile" }, 0)
+
+    // Assert
+    assert.equal(compact.viewButtonLabel, "⤢")
+})
+
+test("boardModel projects the popup view button label", () => {
+    // Arrange
+    const base = readyState({ tasks: [task("T-0001", { status: "ready" })] })
+
+    // Act
+    const popup = project({ ...base, viewMode: "popup", placement: "popup", width: 623 } as never, 0)
+
+    // Assert
+    assert.equal(popup.viewButtonLabel, "Side panel")
 })

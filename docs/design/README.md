@@ -16,11 +16,9 @@ product UI changes derive from:
 
 The seven UI design principles and the evidence mapping live in
 [`docs/UI-DESIGN-EVIDENCE.md`](../UI-DESIGN-EVIDENCE.md). All artifacts use
-synthetic workspace, task, rule, and glossary content only. They do not change
-product UI, tests, runtime, persistence, or visual baselines; reverting a design
-artifact commit has no runtime effect. Current product implementation and
-baselines predate this reviewed design pass, and adopting the reviewed tokens,
-targets, and states is tracked as follow-up board work.
+synthetic workspace, task, rule, and glossary content only. The active Fleet
+board GUI implementation derives its tokens and visual components from the
+reviewed board artifact, and its visual baselines follow that design.
 
 ## Reference mockups
 
@@ -118,7 +116,7 @@ retired view.
 
 | Frame name | Preview | Dimensions | Purpose |
 | --- | --- | --- | --- |
-| `fleet-board-side-panel` | [`fleet-board-side-panel.png`](fleet-board-side-panel.png) | 1536 × 2532 | Host shell, dense list panel with header, loop and capacity controls, notice bar, lane strip including Archived, search and view toolbar, grouped task rows, footer sync, board view, and task detail drawer with stages, next action, and tabs |
+| `fleet-board-side-panel` | [`fleet-board-side-panel.png`](fleet-board-side-panel.png) | 1536 × 2532 | Host shell, dense list panel with header, loop and capacity controls, notice bar, lane strip including Archived, search and view toolbar, grouped task rows, single version footer without sync, board view, and task detail drawer with stages, next action, and tabs |
 | `fleet-board-popup` | [`fleet-board-popup.png`](fleet-board-popup.png) | 1536 × 2056 | Compact popup list and detail panels, anchored loop/filter/task/capacity/sort/lane-sort popovers, toasts with Undo, command palette, add-task validation, restart loop, and keyboard shortcuts dialogs |
 | `fleet-board-narrow-popup` | [`fleet-board-narrow-popup.png`](fleet-board-narrow-popup.png) | 1536 × 1312 | Narrow popup list with collapsed secondary labels and icon-only Add task, narrow detail overlay, and loading, empty, error with Retry, paused, and no-matches states |
 | `fleet-board-components` | [`fleet-board-components.png`](fleet-board-components.png) | 1536 × 4350 | 51 OKLCH swatches, spacing scale, light and dark theme specimens, 60/30/10 proportion, grayscale-first hierarchy, ranked information architecture, 40 px and 44 × 44 targets, two elevation levels, six-item navigation specimen, eight-state interaction contract, and 20 component sets |
@@ -142,9 +140,9 @@ retired view.
   action, utility controls stay quiet, desktop controls are at least 40 px tall,
   and touch specimens are 44 × 44 px. Every status, risk, severity, size, and
   rule-severity token pairs its color with a text label and glyph.
-- Narrow widths collapse secondary labels, footer diagnostics, load bars, and
-  priority suffixes, replace Add task with its icon, and keep the board usable
-  at popup and narrow-popup sizes. System states cover populated, loading,
+- Narrow widths omit load bars, size badges, and footer engine/protocol text,
+  keep the status glyph beside a wrapping title, replace Add task with "+",
+  and keep the board usable at popup and narrow-popup sizes. System states cover populated, loading,
   empty, no matches with Clear filters, error with Retry, paused with reason,
   command palette, add-task validation, restart confirmation, shortcuts, and
   toasts with Undo.
@@ -164,11 +162,11 @@ artifact maps the mockup onto the reviewed system as follows:
   surfaces.
 - **Preserved:** the dense host/side-panel information architecture, header and
   notice hierarchy, lane strip, list/board toggle, detail stages and tabs,
-  popover and dialog coverage, footer sync, narrow collapse, Archived lane,
+  popover and dialog coverage, single version footer without sync, narrow collapse, Archived lane,
   current layout/state coverage, contrast pairs, and accessibility targets.
 - **Untouched:** the TUI and standalone board app artifacts keep their existing
-  sources and previews; this board revision changes design artifacts and their
-  documentation only.
+  sources and previews; the board GUI implementation adopts the reviewed board
+  artifact while those surfaces remain unchanged.
 
 ## Fleet TUI design artifact
 
@@ -233,6 +231,58 @@ footer. All eight lanes (Backlog, Ready, In progress, Review, Blocked, Done,
 Cancelled, Archived) remain in one horizontal row and never wrap or stack. The
 app uses the same 51 Theme variables and quantized Inter / JetBrains Mono
 scales as the board and TUI artifacts.
+
+## Active GUI implementation scope
+
+The active board GUI implements the reviewed tokens and components as a
+presentation-only view over existing board read models. The header carries the
+Fleet board title, Fleet loop chip and menu, capacity load bars with a details
+dialog, refresh, popup/side switch, Fleet actions, and Add task; the notice bar
+pairs ready counts with Run tick or a paused reason with Resume. The lane strip
+stays one horizontally scrollable row with All plus the seven active lanes and
+an inert Archived entry. Search opens the existing filter prompt, Filter offers
+tags and Risky only, Sort offers the existing sort choices, and List/Board
+switches the presentation view. List is the default; Done and Cancelled start
+collapsed unless filtered or selected as a lane. Rows and board cards show the
+status glyph, title, priority/size, reference, stage rail, change request
+reference, status, dependencies, risk, tags, block reason, and existing card
+flags for owner, review approvals, lease expiry, quota wait, integration,
+delivery CI state, humanized review state, and stack position without
+duplicating dependency or change request metadata. Each lane header also keeps
+its per-lane tag filter, sort choice, and direction flip controls; board-wide
+tags and sort linking use the Filter and Sort dialogs, per-lane tags appear in
+the filter detail, and filtered lanes remain visible with a No matches label.
+The Fleet loop chip shows loading and disabled state during ticks and restarts.
+
+Detail shows Back, previous/next, change request reference, refresh, actions,
+and close above the title, four stage cards projecting task status, engine
+delivery states (CI success, failure, pending, or none; engine review states
+fleet_approved, fleet_blocked, or pending displayed as approved, blocked, or
+pending; blocked, dirty, unstable, or conflicting merge state before
+MERGEABLE), and "—" only without delivery, a factual next-action card
+whose button opens Task actions, and Overview/Reviews/Activity/Files tabs that
+switch in controller memory. Previous/Next follow the selected lane order.
+Overview has Summary and a two-column Properties grid alongside dependencies
+and acceptance criteria. Narrow widths at or below 520 px omit the
+load bars, size badge, and footer engine/protocol text, keep the status glyph
+beside a title that wraps in its own shrinking box, use icon header actions and
+"+", and show loading, empty, error with Retry, and no-match with Clear filters
+cards. The footer shows the plugin version once without sync status.
+Desktop controls are at least 40 px high and compact icon controls keep square
+40 px targets, while mobile placement applies 44 × 44 px targets to every
+board, detail, and text-dialog button; a dialog opened before the mobile
+panel render keeps 40 px targets. Board columns keep a 192 px minimum height
+with per-column scrolling.
+
+Presentation state (view, lane, collapsed groups, risk filter, detail tab) lives
+only in controller memory and makes no bridge calls. Intentional limits: host
+dialogs stand in for anchored or context menus; there are no keyboard shortcuts,
+Undo toasts, inline search, tag search input, Run architect action, external
+change request link, Archived list or count, sync time, or add-task form; wide
+actions stay text for accessible names while narrow icon glyphs have no
+aria-label because the host node contract exposes none; container nodes have no
+surface fill prop, so card surfaces use border, radius, and padding. The
+reviewed `.fig` artifacts are unchanged. GUI copy uses canonical "Fleet loop".
 
 ## Component and state contract
 
@@ -334,10 +384,10 @@ with source changes and never hand-edited.
   byte-identical re-export checks are the reproducible evidence. Open the
   committed `.fig` files in OpenPencil Desktop on an unlocked console after any
   visual edit.
-- The editable sources are design evidence only. Product implementation and
-  visual baseline adoption remain follow-up work after this review; do not claim
-  product tests verify the reviewed visual language until that work lands.
+- The editable sources are the design source of truth. The Fleet board GUI
+  implementation and its visual baselines follow these reviewed tokens,
+  components, targets, and states.
 - Host-owned controls, fonts, focus rendering, and motion must follow host
   semantics in product code. If a host exposes fewer semantic tokens than the
-  reviewed roles, map to the closest role and record the fallback rather than
-  hardcoding color values.
+  reviewed roles, map to the closest role rather than hardcoding color values;
+  host text mapping uses the closest @opencode/ui semantic color token.

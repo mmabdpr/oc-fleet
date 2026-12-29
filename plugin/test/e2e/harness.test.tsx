@@ -3493,7 +3493,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
             title = fixture.browser.document.querySelector('[data-key="fleet-title"]')?.textContent ?? null
             cards = Array.from(
                 fixture.browser.document.querySelectorAll(
-                    '[data-key="fleet-column-backlog"] [data-key^="fleet-card-"]',
+                    '[data-key="fleet-column-cards-backlog"] [data-key^="fleet-card-"]',
                 ),
             )
                 .map((element) => (element as HTMLElement).dataset.key ?? "")
@@ -3518,10 +3518,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         )) as HTMLButtonElement
         open.click()
         await waitForFixtureElement(fixture.browser, '[data-key="fleet-card-T-0101"]')
-        const sort = (await waitForFixtureElement(
-            fixture.browser,
-            '[data-key="fleet-sort-backlog"]',
-        )) as HTMLButtonElement
+        const sort = (await waitForFixtureElement(fixture.browser, '[data-key="fleet-sort"]')) as HTMLButtonElement
         let title: string | null
         let dialogOpen: boolean
         try {
@@ -3537,7 +3534,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         }
 
         // Assert
-        expect(title).toBe("Sort Backlog")
+        expect(title).toBe("Sort · Last changed")
         expect(dialogOpen).toBe(true)
     })
 
@@ -3565,7 +3562,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
 
             // Observe
             overlayPresent = fixture.browser.document.querySelector('[data-key="host-dialog-task"]') !== null
-            columnsPresent = fixture.browser.document.querySelector('[data-key="fleet-columns"]') !== null
+            columnsPresent = fixture.browser.document.querySelector('[data-key="fleet-list"]') !== null
         } finally {
             fixture.close()
         }
@@ -3811,7 +3808,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
             await waitForFixtureElement(fixture.browser, '[data-key="fleet-card-T-0101"]')
             const toggle = (await waitForFixtureElement(
                 fixture.browser,
-                '[data-key="fleet-sort-link"]',
+                '[data-key="fleet-group-toggle-ready"]',
             )) as HTMLButtonElement
             const before = toggle.textContent
             fixtureHost(fixture.browser).toast.Show({ title: "Saved" })
@@ -3820,7 +3817,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
             toggle.click()
 
             // Assert
-            expect(fixture.browser.document.querySelector('[data-key="fleet-sort-link"]')).toBe(toggle)
+            expect(fixture.browser.document.querySelector('[data-key="fleet-group-toggle-ready"]')).toBe(toggle)
             expect(toggle.textContent).not.toBe(before)
         } finally {
             fixture.close()

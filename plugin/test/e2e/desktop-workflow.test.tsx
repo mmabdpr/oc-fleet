@@ -128,20 +128,24 @@ type DetailGeometry = {
     bodyBottom: number
     descriptionBottom: number
     lastAttachmentBottom: number
-    actionsBesideTitle: boolean
+    actionsAboveTitle: boolean
+    headerTop: number
 }
 
 const DETAIL_GEOMETRY = `(() => {
   const rect = (key) => document.querySelector('[data-key="' + key + '"]').getBoundingClientRect()
   const body = document.querySelector('[data-key="fleet-detail-body"]')
   const title = rect("fleet-detail-title")
-  const actions = ["fleet-detail-back", "fleet-detail-refresh", "fleet-detail-close"].map(rect)
+  const actions = ["fleet-detail-back", "fleet-detail-prev", "fleet-detail-next", "fleet-detail-refresh", "fleet-detail-actions", "fleet-detail-close"].map(rect)
+  const attachment = document.querySelector('[data-key="fleet-attachment-A-0102-2"]')
+  const description = document.querySelector('[data-key="fleet-detail-line-description-0"]')
   return {
     scrollTop: body.scrollTop,
     bodyBottom: body.getBoundingClientRect().bottom,
-    descriptionBottom: rect("fleet-detail-line-description-0").bottom,
-    lastAttachmentBottom: rect("fleet-attachment-A-0102-2").bottom,
-    actionsBesideTitle: actions.every((action) => action.top < title.bottom && action.bottom > title.top && action.left >= title.right - 1),
+    descriptionBottom: description ? description.getBoundingClientRect().bottom : 0,
+    lastAttachmentBottom: attachment ? attachment.getBoundingClientRect().bottom : 0,
+    actionsAboveTitle: actions.every((action) => action.bottom <= title.top + 1),
+    headerTop: rect("fleet-detail-header").top,
   }
 })()`
 
@@ -221,8 +225,9 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                         (value) => value === "Backlog beta",
                     ),
                 ).toBe("Backlog beta")
-                expect(await host.text("fleet-detail-status")).toBe("backlog")
-                expect(await host.text("fleet-detail-chip-priority")).toBe("P30")
+                expect(await host.text("fleet-detail-status")).toBe("Backlog")
+                expect(await host.text("fleet-detail-meta-label-0")).toBe("Priority")
+                expect(await host.text("fleet-detail-meta-value-0")).toBe("P30")
                 expect(await host.text("fleet-detail-line-acceptance-0")).toBe(
                     "Acceptance: verify isolated fixture workflow",
                 )
@@ -270,13 +275,17 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 expect(onOpen.descriptionBottom, "description is visible without scrolling").toBeLessThanOrEqual(
                     onOpen.bodyBottom,
                 )
-                expect(onOpen.actionsBesideTitle, "Back, Refresh and Close share the title row").toBe(true)
+                expect(onOpen.actionsAboveTitle, "detail actions sit in the top bar above the title").toBe(true)
                 expect(await host.text("fleet-detail-line-description-1")).toBe("Rich description second line")
                 expect(await host.text("fleet-detail-touch-1")).toContain("plugin/gui/board-model.js")
+                expect(await host.exists("fleet-detail-link-dependencies-1")).toBe(true)
+                expect(await host.exists("fleet-detail-next-card")).toBe(true)
+                await host.clickKey("fleet-detail-tab-reviews")
+                expect(await host.text("fleet-detail-line-reviews-0")).toBe("APPROVE primary · Reads well")
+                await host.clickKey("fleet-detail-tab-activity")
                 expect(await host.text("fleet-detail-checkpoint-time-0")).toBe("2026-01-02 03:04:05")
                 expect(await host.text("fleet-detail-checkpoint-time-2")).toBe("2026-01-02 05:06:07")
-                expect(await host.exists("fleet-detail-link-dependencies-1")).toBe(true)
-                expect(await host.text("fleet-detail-line-reviews-0")).toBe("APPROVE primary · Reads well")
+                await host.clickKey("fleet-detail-tab-files")
                 expect(await host.text("fleet-attachment-name-A-0102-2")).toBe("notes.txt")
                 failed = false
             } finally {
@@ -306,6 +315,9 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await host.clickKey("host-command-open")
                 await host.waitForKey("fleet-card-T-0102")
                 await host.clickKey("fleet-card-T-0102")
+                await host.waitForKey("fleet-detail-title")
+                await host.waitForKey("fleet-detail-line-description-0")
+                await host.clickKey("fleet-detail-tab-files")
                 await host.waitForKey("fleet-attachment-name-A-0102-2")
 
                 // Act
@@ -487,10 +499,10 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await host.clickKey("fleet-run")
 
                 // Assert
-                await host.waitForKey("fleet-notice")
+                await host.waitForKey("fleet-notice-message")
                 expect(
                     await waitUntil(
-                        () => host.text("fleet-notice"),
+                        () => host.text("fleet-notice-message"),
                         (value) => value.includes("tick started"),
                     ),
                 ).toContain("tick started")
@@ -523,9 +535,13 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await openBoard(host, server)
 
                 // Act
-                await host.clickKey("fleet-pause")
+                await host.clickKey("fleet-loop")
+                await host.waitForKey("host-select-dialog")
+                await host.waitForKey("host-select-option-1")
+                await host.clickKey("host-select-option-1")
 
                 // Assert
+                await host.waitForKey("fleet-pause")
                 expect(
                     await waitUntil(
                         () => host.text("fleet-pause"),
@@ -534,16 +550,16 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 ).toBe("Resume")
                 expect(
                     await waitUntil(
-                        () => host.text("fleet-counts"),
-                        (value) => value.includes("PAUSED") && value.includes("paused by workflow fixture"),
+                        () => host.text("fleet-notice-title"),
+                        (value) => value === "Fleet loop paused.",
                     ),
-                ).toContain("PAUSED")
+                ).toBe("Fleet loop paused.")
                 expect(
                     await waitUntil(
-                        () => host.text("fleet-tick-line"),
-                        (value) => value.includes("needs tick: suppressed"),
+                        () => host.text("fleet-notice-text"),
+                        (value) => value === "paused by workflow fixture",
                     ),
-                ).toContain("needs tick: suppressed")
+                ).toBe("paused by workflow fixture")
                 const snapshot = boardPort.snapshot()
                 expect(snapshot.controls).toMatchObject({ paused: true, pauseCalls: 1 })
                 expect(snapshot.status).toMatchObject({ paused: true, paused_reason: "paused by workflow fixture" })
@@ -574,7 +590,11 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 server.clearRpcCalls()
 
                 // Act
-                await host.clickKey("fleet-restart-loop")
+                await host.clickKey("fleet-loop")
+                await host.waitForKey("host-select-option-2")
+                await host.clickKey("host-select-option-2")
+                await host.waitForKey("host-confirm-dialog")
+                await host.clickKey("host-confirm-confirm")
 
                 // Assert
                 await host.waitForKey("host-toast")
@@ -590,10 +610,10 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 ).toBe(true)
                 expect(
                     await waitUntil(
-                        () => host.text("fleet-tick-line"),
-                        (value) => value.includes("loop running"),
+                        () => host.text("fleet-loop"),
+                        (value) => value.includes("Fleet loop running"),
                     ),
-                ).toContain("loop running")
+                ).toContain("Fleet loop running")
                 expect(boardPort.snapshot().loop).toEqual({
                     paused: false,
                     ticks: 0,
@@ -627,11 +647,15 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await host.clickKey("host-command-open")
                 await host.waitForKey("host-dialog-board")
                 await host.waitForKey("fleet-card-T-0101")
-                await host.waitForKey("fleet-restart-loop")
+                await host.waitForKey("fleet-loop")
                 server.clearRpcCalls()
 
                 // Act
-                await host.clickKey("fleet-restart-loop")
+                await host.clickKey("fleet-loop")
+                await host.waitForKey("host-select-option-2")
+                await host.clickKey("host-select-option-2")
+                await host.waitForKey("host-confirm-dialog")
+                await host.clickKey("host-confirm-confirm")
 
                 // Assert
                 await host.waitForKey("host-toast")
@@ -647,10 +671,10 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 ).toBe(true)
                 expect(
                     await waitUntil(
-                        () => host.text("fleet-tick-line"),
-                        (value) => value.includes("loop running"),
+                        () => host.text("fleet-loop"),
+                        (value) => value.includes("Fleet loop running"),
                     ),
-                ).toContain("loop running")
+                ).toContain("Fleet loop running")
                 await captureStage(host, artifacts, "restart-loop-popup", "Loop restarted from the popup toolbar")
                 failed = false
             } finally {
@@ -712,7 +736,7 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 ).toBe("T-0102 claimed")
                 expect(await waitForCards(host, "doing", ["T-0102"])).toEqual(["T-0102"])
                 expect(await waitForCards(host, "backlog", ["T-0103", "T-0101"])).toEqual(["T-0103", "T-0101"])
-                expect(await host.text("fleet-card-flags-T-0102")).toBe("tui")
+                expect(await host.text("fleet-card-status-T-0102")).toBe("In progress")
                 const snapshot = boardPort.snapshot()
                 expect(snapshot.tasks.find((task) => task.id === "T-0102")).toMatchObject({
                     status: "doing",

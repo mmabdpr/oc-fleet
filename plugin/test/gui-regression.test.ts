@@ -53,6 +53,7 @@ type MockupDesignTokens = {
     radius: Record<string, number>
     border: { hairline: number }
     column: { minWidth: number; gap: number; pad: number; compactPad: number }
+    columnsMinHeight: number
 }
 type RegressionModelModule = BoardModelModule & {
     boardModel(state: BoardState, signalVersion: number): RegressionModel
@@ -68,6 +69,10 @@ type RegressionModelModule = BoardModelModule & {
 }
 
 const regressionModel = loadPsychoscript<RegressionModelModule>(psychoscriptPath("board-model.js"))
+
+function boardView() {
+    return viewModule.createView(regressionModel.PANEL_DESIGN_TOKENS)
+}
 
 const richTask: BoardTask = {
     id: "T-0001",
@@ -158,86 +163,123 @@ test("regression: board model uses one full-width column when the popup width is
     assert.deepEqual(projected.layout, { columnWidth: "full", gap: 12, width: 0, visibleColumns: 1 })
 })
 
-test("mockup: board design tokens carry the dark and light palette, type scale, spacing, and radius", () => {
+test("mockup: board design tokens carry reviewed OKLCH roles, type scale, spacing, radius, targets, and states", () => {
     // Arrange
-    const tokens = regressionModel.PANEL_DESIGN_TOKENS
+    const tokens = regressionModel.PANEL_DESIGN_TOKENS as unknown as MockupDesignTokens & {
+        roles: { dark: Record<string, string>; light: Record<string, string> }
+        type: { scale: number[]; weights: number[]; lineHeights: Record<string, number> }
+        radiusScale: number[]
+        targets: { desktop: number; touch: number }
+        elevation: { card: number; overlay: number }
+        interaction: Record<string, Record<string, string | number>>
+    }
 
     // Act
     const contract = {
-        dark: {
-            bg: tokens.palette.dark.bg,
-            panel: tokens.palette.dark.panel,
-            raise: tokens.palette.dark.raise,
-            text: tokens.palette.dark.text,
-            textMuted: tokens.palette.dark.textMuted,
-            textWeak: tokens.palette.dark.textWeak,
-            run: tokens.palette.dark.run,
-            review: tokens.palette.dark.review,
-            danger: tokens.palette.dark.danger,
-            success: tokens.palette.dark.success,
-        },
-        light: {
-            bg: tokens.palette.light.bg,
-            panel: tokens.palette.light.panel,
-            raise: tokens.palette.light.raise,
-            text: tokens.palette.light.text,
-            textMuted: tokens.palette.light.textMuted,
-            textWeak: tokens.palette.light.textWeak,
-            run: tokens.palette.light.run,
-            review: tokens.palette.light.review,
-            danger: tokens.palette.light.danger,
-            success: tokens.palette.light.success,
-        },
+        dark: tokens.palette.dark,
+        light: tokens.palette.light,
+        rolesDarkCount: Object.keys(tokens.roles.dark).length,
+        rolesLightCount: Object.keys(tokens.roles.light).length,
+        typeScale: tokens.type.scale,
+        weights: tokens.type.weights,
+        lineHeights: tokens.type.lineHeights,
         body: tokens.typography.body,
         header: tokens.typography.header,
         detailTitle: tokens.typography.detailTitle,
+        columnTitle: tokens.typography.columnTitle,
         cardTitle: tokens.typography.cardTitle,
         meta: tokens.typography.meta,
+        sectionTitle: tokens.typography.sectionTitle,
         spacing: tokens.spacing,
         radius: tokens.radius,
+        radiusScale: tokens.radiusScale,
         hairline: tokens.border.hairline,
         column: tokens.column,
+        columnsMinHeight: tokens.columnsMinHeight,
+        targets: tokens.targets,
+        elevation: tokens.elevation,
+        states: Object.keys(tokens.interaction),
+        interaction: {
+            hover: tokens.interaction.hover?.surface,
+            focus: tokens.interaction.focus?.outline,
+            active: tokens.interaction.active?.surface,
+            disabled: tokens.interaction.disabled?.text,
+            loading: tokens.interaction.loading?.border,
+            empty: tokens.interaction.empty?.text,
+            error: tokens.interaction.error?.recovery,
+        },
     }
 
     // Assert
-    assert.deepEqual(contract, {
-        dark: {
-            bg: "#0c0c0c",
-            panel: "#161616",
-            raise: "#1d1d1d",
-            text: "#ececec",
-            textMuted: "#a3a3a3",
-            textWeak: "#737373",
-            run: "#d6a04c",
-            review: "#829ff2",
-            danger: "#e4716c",
-            success: "#69b582",
-        },
-        light: {
-            bg: "#e9e9e9",
-            panel: "#fcfcfc",
-            raise: "#f3f3f3",
-            text: "#191919",
-            textMuted: "#575757",
-            textWeak: "#808080",
-            run: "#9a6a12",
-            review: "#3b5fc4",
-            danger: "#b8433f",
-            success: "#2f7d4a",
-        },
-        body: { size: 13, lineHeight: 1.45 },
-        header: { size: 14, weight: 600 },
-        detailTitle: { size: 17, weight: 600 },
-        cardTitle: { size: 13, weight: 500 },
-        meta: { size: 12 },
-        spacing: { xs: 6, sm: 8, md: 10, lg: 12, xl: 16 },
-        radius: { card: 8, control: 6, chip: 3 },
-        hairline: 1,
-        column: { minWidth: 272, gap: 12, pad: 16, compactPad: 12 },
+    assert.deepEqual(contract.dark, {
+        bg: "oklch(0.16 0.02 258)",
+        panel: "oklch(0.20 0.02 258)",
+        raise: "oklch(0.24 0.022 258)",
+        pop: "oklch(0.24 0.022 258)",
+        line: "oklch(0.36 0.025 258)",
+        lineStrong: "oklch(0.60 0.04 255)",
+        text: "oklch(0.95 0.01 250)",
+        textMuted: "oklch(0.80 0.02 252)",
+        textWeak: "oklch(0.70 0.025 252)",
+        run: "oklch(0.52 0.20 258)",
+        review: "oklch(0.80 0.12 240)",
+        danger: "oklch(0.78 0.15 20)",
+        success: "oklch(0.82 0.14 150)",
+        solid: "oklch(0.52 0.20 258)",
+        onSolid: "oklch(0.99 0 0)",
     })
+    assert.deepEqual(contract.light, {
+        bg: "oklch(0.97 0.008 250)",
+        panel: "oklch(1 0 0)",
+        raise: "oklch(1 0 0)",
+        pop: "oklch(1 0 0)",
+        line: "oklch(0.88 0.015 250)",
+        lineStrong: "oklch(0.58 0.03 255)",
+        text: "oklch(0.22 0.03 258)",
+        textMuted: "oklch(0.42 0.03 255)",
+        textWeak: "oklch(0.50 0.03 255)",
+        run: "oklch(0.50 0.20 258)",
+        review: "oklch(0.48 0.15 250)",
+        danger: "oklch(0.47 0.15 25)",
+        success: "oklch(0.47 0.12 150)",
+        solid: "oklch(0.50 0.20 258)",
+        onSolid: "oklch(1 0 0)",
+    })
+    assert.equal(contract.rolesDarkCount, 26)
+    assert.equal(contract.rolesLightCount, 25)
+    assert.deepEqual(contract.typeScale, [12, 14, 16, 20, 25, 31])
+    assert.deepEqual(contract.weights, [400, 600, 700])
+    assert.deepEqual(contract.lineHeights, { 12: 18, 14: 20, 16: 24, 20: 24, 25: 30, 31: 36 })
+    assert.deepEqual(contract.body, { size: 14, lineHeight: 20 })
+    assert.deepEqual(contract.header, { size: 20, lineHeight: 24, weight: 600 })
+    assert.deepEqual(contract.detailTitle, { size: 25, lineHeight: 30, weight: 600 })
+    assert.deepEqual(contract.columnTitle, { size: 16, lineHeight: 24, weight: 600 })
+    assert.deepEqual(contract.cardTitle, { size: 14, lineHeight: 20, weight: 600 })
+    assert.deepEqual(contract.meta, { size: 12, lineHeight: 18 })
+    assert.deepEqual(contract.sectionTitle, { size: 14, lineHeight: 20, weight: 600 })
+    assert.deepEqual(contract.spacing, { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32, xxxl: 48, xxxxl: 64 })
+    assert.deepEqual(contract.radius, { card: 8, control: 8, chip: 4, overlay: 12 })
+    assert.deepEqual(contract.radiusScale, [4, 8, 12])
+    assert.equal(contract.hairline, 1)
+    assert.deepEqual(contract.column, { minWidth: 272, gap: 12, pad: 16, compactPad: 12 })
+    assert.equal(contract.columnsMinHeight, 192)
+    assert.deepEqual(contract.targets, { desktop: 40, touch: 44 })
+    assert.deepEqual(contract.elevation, { card: 1, overlay: 2 })
+    assert.deepEqual(contract.states, ["default", "hover", "focus", "active", "disabled", "loading", "empty", "error"])
+    assert.deepEqual(contract.interaction, {
+        hover: "surface-hover",
+        focus: "focus-ring",
+        active: "accent-soft",
+        disabled: "text-muted",
+        loading: "border-control",
+        empty: "text-weak",
+        error: "Retry",
+    })
+    for (const value of Object.values(tokens.spacing)) assert.ok([4, 8, 12, 16, 24, 32, 48, 64].includes(value))
+    for (const value of Object.values(tokens.radius)) assert.ok([4, 8, 12].includes(value))
 })
 
-test("mockup: board view applies the mockup type hierarchy, spacing, and card surface", () => {
+test("mockup: board view applies reviewed type hierarchy, spacing, targets, and surface", () => {
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
@@ -250,33 +292,441 @@ test("mockup: board view applies the mockup type hierarchy, spacing, and card su
         engine_version: "0.1.0",
         engine_protocol: 1,
     }
-    const model = regressionModel.boardModel({ ...boardState({ status }), width: 623, placement: "side" }, 3)
+    const model = regressionModel.boardModel(
+        { ...boardState({ status, displayView: "board" }), width: 623, placement: "side" },
+        3,
+    )
 
     // Act
-    const node = viewModule.renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
 
     // Assert
-    assert.equal(findUiNode(node, "fleet-title")?.props.size, 14)
+    assert.equal(findUiNode(node, "fleet-title")?.props.size, 20)
     assert.equal(findUiNode(node, "fleet-title")?.props.weight, 600)
-    assert.equal(findUiNode(node, "fleet-directory")?.props.size, 12)
-    assert.equal(findUiNode(node, "fleet-counts")?.props.size, 12)
-    assert.equal(findUiNode(node, "fleet-actions")?.props.gap, 3)
-    assert.equal(findUiNode(node, "fleet-diagnostics")?.props.gap, 8)
-    assert.equal(findUiNode(node, "fleet-load")?.props.size, 12)
-    assert.equal(findUiNode(node, "fleet-tick-line")?.props.size, 12)
-    assert.equal(findUiNode(node, "fleet-column-header-ready")?.props.gap, 6)
-    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.gap, 6)
-    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.pad, 6)
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.gap, 6)
+    assert.equal(findUiNode(node, "fleet-title")?.props.lineHeight, 24)
+    assert.equal(findUiNode(node, "fleet-loop")?.props.text, "○ No Fleet loop")
+    assert.equal(findUiNode(node, "fleet-run")?.props.minH, 40)
+    assert.equal(findUiNode(node, "fleet-header")?.props.gap, 8)
+    assert.equal(findUiNode(node, "fleet-toolbar")?.props.gap, 8)
+    const lanes = findUiNode(node, "fleet-lanes")
+    assert.equal(lanes?.props.wrap, false)
+    assert.equal(lanes?.props.scrollX, true)
+    assert.equal(lanes?.props.clip, true)
+    assert.equal(lanes?.props.minW, 0)
+    assert.equal(lanes?.props.shrink, false)
+    assert.equal(lanes?.props.gap, 8)
+    assert.deepEqual(
+        lanes?.children?.map((child) => child.props.key),
+        [
+            "fleet-lane-all",
+            "fleet-lane-doing",
+            "fleet-lane-review",
+            "fleet-lane-blocked",
+            "fleet-lane-ready",
+            "fleet-lane-backlog",
+            "fleet-lane-done",
+            "fleet-lane-cancelled",
+            "fleet-lane-archived",
+        ],
+    )
+    assert.equal(findUiNode(node, "fleet-lane-archived-label")?.text, "Archived")
+    assert.equal(findUiNode(node, "fleet-footer-sync"), undefined)
+    assert.equal(findUiNode(node, "fleet-footer-version")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-footer-version")?.props.color, "text-weak")
+    assert.equal(findUiNode(node, "fleet-column-header-ready")?.props.gap, 4)
+    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.gap, 4)
+    assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.pad, 4)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.gap, 4)
     const card = findUiNode(node, "fleet-card-T-0001")
-    assert.equal(card?.props.gap, 6)
-    assert.equal(card?.props.pad, 10)
+    assert.equal(card?.props.gap, 4)
+    assert.equal(card?.props.pad, 12)
     assert.equal(card?.props.border, "border-weak")
     assert.equal(card?.props.radius, 8)
-    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.size, 13)
-    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.weight, 500)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.size, 14)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.weight, 600)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.lineHeight, 20)
     assert.equal(findUiNode(node, "fleet-card-id-T-0001")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-card-id-T-0001")?.props.lineHeight, 18)
     assert.equal(findUiNode(node, "fleet-card-top-T-0001")?.props.gap, 8)
+    assert.equal(findUiNode(node, "fleet-card-badge-size-T-0001")?.props.pad, 4)
+    assert.equal(findUiNode(node, "fleet-card-badge-size-T-0001")?.props.radius, 4)
+    assert.equal(findUiNode(node, "fleet-card-size-T-0001")?.props.size, 12)
+})
+
+test("mockup: board view applies reviewed line heights and active detail tab hierarchy", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = boardState({
+        detail: {
+            id: "T-0001",
+            task: richTask,
+            history: [],
+            loading: false,
+            error: "",
+        },
+    })
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = boardView().renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(detail, "fleet-detail-title")?.props.size, 25)
+    assert.equal(findUiNode(detail, "fleet-detail-title")?.props.lineHeight, 30)
+    const status = findUiNode(detail, "fleet-detail-status")
+    assert.equal(status?.props.lineHeight, 18)
+    assert.equal(findUiNode(detail, "fleet-detail-meta-label-0")?.props.lineHeight, 18)
+    for (const tab of ["overview", "reviews", "activity", "files"]) {
+        const node = findUiNode(detail, `fleet-detail-tab-${tab}`)
+        assert.equal(node?.props.minH, 40, tab)
+        assert.equal(node?.props.minW, 40, tab)
+    }
+    assert.deepEqual(
+        findUiNode(detail, "fleet-detail-meta-row-0")?.children?.map((child) => child.props.key),
+        ["fleet-detail-meta-0", "fleet-detail-meta-1"],
+    )
+    assert.deepEqual(
+        findUiNode(detail, "fleet-detail-meta-row-1")?.children?.map((child) => child.props.key),
+        ["fleet-detail-meta-2", "fleet-detail-meta-3"],
+    )
+    const overview = findUiNode(detail, "fleet-detail-tab-label-overview")
+    assert.equal(overview?.text, "Overview")
+    assert.equal(overview?.props.color, "text-base")
+    assert.equal(overview?.props.weight, 600)
+    for (const label of ["reviews", "activity", "files"]) {
+        const tab = findUiNode(detail, `fleet-detail-tab-label-${label}`)
+        assert.equal(tab?.props.color, "text-weak")
+        assert.equal(tab?.props.weight, 400)
+        assert.equal(tab?.props.lineHeight, 20)
+    }
+})
+
+test("mockup: narrow rows keep glyph beside a wrapping title and render card flags", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const flagged: BoardTask = {
+        ...richTask,
+        owner: "worker",
+        deps: ["T-0000"],
+        delivery: {
+            pull_request_number: 42,
+            checks_state: "success",
+            review_state: "fleet_blocked",
+        },
+    }
+    const state = { ...boardState({ tasks: [flagged, standardTask] }), placement: "popup" as const, width: 360 }
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-card-top-T-0001")?.props.wrap, false)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.minW, 0)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.grow, 1)
+    assert.equal(findUiNode(node, "fleet-card-flags-T-0001")?.text, "worker · CI success · review blocked")
+})
+
+test("mockup: mobile detail tabs use 44px touch targets", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = {
+        ...boardState({ detail: { id: "T-0001", task: richTask, history: [], loading: false, error: "" } }),
+        placement: "mobile" as const,
+        width: 360,
+    }
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = boardView().renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    for (const tab of ["overview", "reviews", "activity", "files"]) {
+        const node = findUiNode(detail, `fleet-detail-tab-${tab}`)
+        assert.equal(node?.props.minH, 44, tab)
+        assert.equal(node?.props.minW, 44, tab)
+    }
+})
+
+test("mockup: detail stages project delivery CI and Merge and omit the duplicate review summary", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const uiFixture = createFakeView()
+    const deliveryTask: BoardTask = {
+        ...richTask,
+        delivery: {
+            checks_state: "success",
+            checks_passing: 2,
+            checks_total: 3,
+            merged: true,
+        },
+    }
+    const state = boardState({ detail: { id: "T-0001", task: deliveryTask, history: [], loading: false, error: "" } })
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = boardView().renderTaskDetail(ui, uiFixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-ci")?.text, "2/3 success")
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-merge")?.text, "Merged")
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-review")?.text, "—")
+    assert.equal(findUiNode(detail, "fleet-detail-review-summary"), undefined)
+})
+
+test("mockup: detail stages use em dash only without delivery", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const uiFixture = createFakeView()
+    const state = boardState({ detail: { id: "T-0001", task: richTask, history: [], loading: false, error: "" } })
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = boardView().renderTaskDetail(ui, uiFixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-ci")?.text, "—")
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-merge")?.text, "—")
+})
+
+function collectButtons(node: UiNodeLike | null | undefined): UiNodeLike[] {
+    if (!node) return []
+    const own = node.type === "button" ? [node] : []
+    return [...own, ...(node.children ?? []).flatMap((child) => collectButtons(child))]
+}
+
+test("mockup: mobile placement renders every board button at 44x44px", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = { ...boardState(), placement: "mobile" as const, width: 623 }
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    const buttons = collectButtons(node)
+    assert.ok(buttons.length > 0)
+    for (const button of buttons) {
+        assert.equal(button.props.minH, 44, String(button.props.key))
+        assert.equal(button.props.minW, 44, String(button.props.key))
+    }
+})
+
+test("mockup: desktop placement renders every board button at 40px", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = { ...boardState(), placement: "side" as const, width: 623 }
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    const buttons = collectButtons(node)
+    assert.ok(buttons.length > 0)
+    for (const button of buttons) assert.equal(button.props.minH, 40, String(button.props.key))
+})
+
+test("mockup: mobile placement renders detail buttons at 44x44px", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = {
+        ...boardState({
+            detail: { id: "T-0001", task: richTask, history: [], loading: false, error: "" },
+        }),
+        placement: "mobile" as const,
+        width: 623,
+    }
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = boardView().renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    const buttons = collectButtons(detail)
+    assert.ok(buttons.some((button) => button.props.key === "fleet-detail-close"))
+    for (const button of buttons) {
+        assert.equal(button.props.minH, 44, String(button.props.key))
+        assert.equal(button.props.minW, 44, String(button.props.key))
+    }
+})
+
+test("mockup: mobile placement renders text dialog buttons at 44x44px", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+
+    // Act
+    const text = boardView().renderTextDialog(
+        ui,
+        fixture.view,
+        { title: "Context", body: "line", touchTargets: true },
+        { close: () => {} },
+    )
+
+    // Assert
+    const buttons = collectButtons(text)
+    assert.ok(buttons.some((button) => button.props.key === "fleet-text-close"))
+    for (const button of buttons) {
+        assert.equal(button.props.minH, 44, String(button.props.key))
+        assert.equal(button.props.minW, 44, String(button.props.key))
+    }
+})
+
+test("AAA collaboration: host adapter renders default board controls and single-row lane strip", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
+    const model = regressionModel.boardModel({ ...boardState(), width: 623, placement: "side" }, 3)
+
+    // Act
+    const node = host.renderBoard(createFakeView().view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-run")?.props.disabled, false)
+    assert.equal(findUiNode(node, "fleet-run")?.props.loading, false)
+    assert.equal(findUiNode(node, "fleet-loop")?.props.disabled, false)
+    const lanes = findUiNode(node, "fleet-lanes")
+    assert.deepEqual(
+        {
+            wrap: lanes?.props.wrap,
+            scrollX: lanes?.props.scrollX,
+            clip: lanes?.props.clip,
+            minW: lanes?.props.minW,
+            shrink: lanes?.props.shrink,
+            gap: lanes?.props.gap,
+        },
+        { wrap: false, scrollX: true, clip: true, minW: 0, shrink: false, gap: 8 },
+    )
+})
+
+test("AAA collaboration: host adapter renders disabled and loading control states", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
+    const model = regressionModel.boardModel(
+        {
+            ...boardState({ phase: "idle", busy: true, restarting: true, refreshing: true }),
+            width: 623,
+            placement: "side",
+        },
+        3,
+    )
+
+    // Act
+    const node = host.renderBoard(createFakeView().view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-run")?.props.disabled, true)
+    assert.equal(findUiNode(node, "fleet-run")?.props.loading, true)
+    assert.equal(findUiNode(node, "fleet-loop")?.props.disabled, true)
+    assert.equal(findUiNode(node, "fleet-loop")?.props.loading, true)
+    assert.equal(findUiNode(node, "fleet-refresh")?.props.loading, true)
+    assert.equal(findUiNode(node, "fleet-add")?.props.disabled, true)
+    assert.equal(findUiNode(node, "fleet-restart-loop"), undefined)
+})
+
+test("AAA collaboration: host adapter renders empty column state", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
+    const model = regressionModel.boardModel(
+        { ...boardState({ tasks: [], loaded: true }), width: 623, placement: "side" },
+        3,
+    )
+
+    // Act
+    const node = host.renderBoard(createFakeView().view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-empty-title")?.text, "Empty")
+    assert.equal(findUiNode(node, "fleet-empty-text")?.props.color, "text-weak")
+    assert.equal(findUiNode(node, "fleet-empty-add")?.props.text, "Add task")
+})
+
+test("AAA collaboration: host adapter renders error explanation with Retry recovery", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
+    const model = regressionModel.boardModel(
+        { ...boardState({ error: "Board read failed" }), width: 623, placement: "side" },
+        3,
+    )
+
+    // Act
+    const node = host.renderBoard(createFakeView().view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-error-text")?.text, "Board read failed")
+    assert.equal(findUiNode(node, "fleet-error-text")?.props.color, "status-danger")
+    assert.equal(findUiNode(node, "fleet-retry")?.props.text, "Retry")
+})
+
+test("AAA collaboration: lane strip includes Archived while active columns stay seven lanes", () => {
+    // Arrange
+    const tasks = [
+        { ...richTask, id: "T-0001", status: "ready" },
+        { ...standardTask, id: "T-0002", status: "archived", archived_at: "2026-01-01T00:00:00Z" },
+    ]
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const model = regressionModel.boardModel({ ...boardState({ tasks }), width: 623, placement: "side" }, 3)
+
+    // Act
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-card-T-0001") !== undefined, true)
+    assert.equal(findUiNode(node, "fleet-column-archived"), undefined)
+    assert.equal(findUiNode(node, "fleet-lane-archived-label")?.text, "Archived")
+})
+
+test("AAA interaction: archived tasks stay out of active lanes and the Archived strip entry is inert", () => {
+    // Arrange
+    const tasks = [
+        { ...richTask, id: "T-0001", status: "ready" },
+        { ...standardTask, id: "T-0002", status: "archived", archived_at: "2026-01-01T00:00:00Z" },
+    ]
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const model = regressionModel.boardModel({ ...boardState({ tasks }), width: 623, placement: "side" }, 3)
+
+    // Act
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.ok(findUiNode(node, "fleet-card-T-0001"))
+    assert.equal(findUiNode(node, "fleet-card-T-0002"), undefined)
+    assert.equal(findUiNode(node, "fleet-column-archived"), undefined)
+    assert.equal(findUiNode(node, "fleet-lane-archived")?.props.onPress, undefined)
+    assert.equal(findUiNode(node, "fleet-lane-archived-label")?.text, "Archived")
 })
 
 test("regression: board model restores the four semantic risk tones", () => {
@@ -288,10 +738,10 @@ test("regression: board model restores the four semantic risk tones", () => {
 
     // Assert
     assert.deepEqual(colors, [
-        "var(--text-danger, #e4716c)",
-        "var(--text-link, #829ff2)",
-        "var(--text-success, #69b582)",
-        "var(--text-weak, #737373)",
+        "var(--status-danger)",
+        "var(--status-info)",
+        "var(--status-success)",
+        "var(--text-weak)",
     ])
 })
 
@@ -304,7 +754,7 @@ test("regression: task detail model exposes semantic risk and status colors", ()
 
     // Assert
     assert.ok(projected)
-    assert.equal(projected.riskColor, "var(--text-link, #829ff2)")
+    assert.equal(projected.riskColor, "var(--status-info)")
     assert.equal(projected.statusColor, "status-info")
 })
 
@@ -312,11 +762,14 @@ test("regression: board view renders side-by-side columns in a horizontal scroll
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
-    const model = regressionModel.boardModel({ ...boardState(), width: 623, placement: "side" }, 3)
+    const model = regressionModel.boardModel(
+        { ...boardState({ displayView: "board" }), width: 623, placement: "side" },
+        3,
+    )
     const handlers = {} as BoardViewHandlers
 
     // Act
-    const node = viewModule.renderBoard(ui, fixture.view, model, handlers)
+    const node = boardView().renderBoard(ui, fixture.view, model, handlers)
 
     // Assert
     const columns = findUiNode(node, "fleet-columns")
@@ -337,17 +790,20 @@ test("regression: board row scrolls horizontally only and each column list scrol
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
-    const model = regressionModel.boardModel({ ...boardState(), width: 623, placement: "side" }, 3)
+    const model = regressionModel.boardModel(
+        { ...boardState({ displayView: "board" }), width: 623, placement: "side" },
+        3,
+    )
 
     // Act
-    const node = viewModule.renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
 
     // Assert
     const columns = findUiNode(node, "fleet-columns")
     assert.equal(columns?.props.scrollX, true)
     assert.equal(columns?.props.scrollY, undefined)
     assert.equal(columns?.props.h, "full")
-    assert.equal(columns?.props.minH, 0)
+    assert.equal(columns?.props.minH, 192)
     for (const id of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]) {
         const column = findUiNode(node, `fleet-column-${id}`)
         assert.equal(column?.props.h, "full")
@@ -366,11 +822,14 @@ test("regression: board view falls back to one full-width column when layout geo
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
-    const model = regressionModel.boardModel({ ...boardState(), width: 623, placement: "side" }, 3)
+    const model = regressionModel.boardModel(
+        { ...boardState({ displayView: "board" }), width: 623, placement: "side" },
+        3,
+    )
     const layoutless = { ...model, layout: undefined } as unknown as BoardModel
 
     // Act
-    const node = viewModule.renderBoard(ui, fixture.view, layoutless, {} as BoardViewHandlers)
+    const node = boardView().renderBoard(ui, fixture.view, layoutless, {} as BoardViewHandlers)
 
     // Assert
     assert.equal(findUiNode(node, "fleet-columns")?.props.gap, 12)
@@ -389,6 +848,7 @@ test("regression: board rendering keeps task detail out of the board region", ()
     const ui = createFakeUi()
     const boardFixture = createFakeView()
     const state = boardState({
+        displayView: "board",
         detail: {
             id: "T-0001",
             task: richTask,
@@ -401,7 +861,7 @@ test("regression: board rendering keeps task detail out of the board region", ()
     const handlers = {} as BoardViewHandlers
 
     // Act
-    const board = viewModule.renderBoard(ui, boardFixture.view, model, handlers)
+    const board = boardView().renderBoard(ui, boardFixture.view, model, handlers)
 
     // Assert
     assert.ok(findUiNode(board, "fleet-columns"))
@@ -425,7 +885,7 @@ test("regression: task detail rendering produces a separate overlay without boar
     const handlers = {} as BoardViewHandlers
 
     // Act
-    const detail = viewModule.renderTaskDetail(ui, detailFixture.view, model, handlers)
+    const detail = boardView().renderTaskDetail(ui, detailFixture.view, model, handlers)
 
     // Assert
     assert.ok(findUiNode(detail, "fleet-detail"))
@@ -442,7 +902,7 @@ test("regression: task detail keeps its header pinned outside the scrolling body
     const model = regressionModel.boardModel(state, 3)
 
     // Act
-    const detail = viewModule.renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
+    const detail = boardView().renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
 
     // Assert
     const body = findUiNode(detail, "fleet-detail-body")
@@ -456,7 +916,12 @@ test("regression: host adapter opens an owned task detail dialog", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
     const ui = createFakeUi()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, ui, createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        ui,
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
 
     // Act
     host.taskDialog.open({ sessionId: "ses_child", directory: "/repo" })
@@ -472,7 +937,12 @@ test("regression: host adapter closes an owned task detail dialog", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
     const ui = createFakeUi()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, ui, createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        ui,
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
     host.taskDialog.open({ sessionId: "ses_child", directory: "/repo" })
     fixture.dialogCalls.length = 0
 
@@ -487,7 +957,12 @@ test("regression: host adapter renders task detail through the view adapter", ()
     // Arrange
     const fixture = createPsychoscriptHostFixture()
     const ui = createFakeUi()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, ui, createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        ui,
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
     const state = boardState({
         detail: {
             id: "T-0001",
@@ -512,15 +987,6 @@ test("regression: host adapter renders task detail through the view adapter", ()
 // view adapter with a recording ui fake.
 
 type UiNodeLike = ReturnType<typeof createFakeUi>["col"] extends (...args: never[]) => infer R ? R : never
-type TextDialogView = {
-    renderTextDialog(
-        ui: ReturnType<typeof createFakeUi>,
-        view: ReturnType<typeof createFakeView>["view"],
-        data: { title?: string; body?: string },
-        handlers: { close: () => void },
-    ): UiNodeLike | null
-}
-const textView = viewModule as unknown as TextDialogView
 
 function scrollers(node: UiNodeLike | null | undefined): UiNodeLike[] {
     if (!node) return []
@@ -540,7 +1006,7 @@ test("dialog scrolling: the task detail body is focusable so the keyboard scroll
     const model = regressionModel.boardModel(state, 3)
 
     // Act
-    const detail = viewModule.renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
+    const detail = boardView().renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
 
     // Assert
     assert.equal(findUiNode(detail, "fleet-detail-body")?.props.focusable, true)
@@ -553,7 +1019,7 @@ test("dialog scrolling: the board panel is focusable so the keyboard scrolls it"
     const model = regressionModel.boardModel(boardState(), 3)
 
     // Act
-    const board = viewModule.renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+    const board = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
 
     // Assert
     assert.equal(findUiNode(board, "fleet-panel")?.props.focusable, true)
@@ -566,7 +1032,7 @@ test("dialog scrolling: a long text page keeps its title and close action outsid
     const body = Array.from({ length: 120 }, (_, index) => `line ${index}`).join("\n")
 
     // Act
-    const page = textView.renderTextDialog(ui, fixture.view, { title: "Sync plan", body }, { close: () => {} })
+    const page = boardView().renderTextDialog(ui, fixture.view, { title: "Sync plan", body }, { close: () => {} })
 
     // Assert
     assert.ok(page)
@@ -587,7 +1053,12 @@ test("dialog scrolling: closing a text page runs the close handler", () => {
     const ui = createFakeUi()
     const fixture = createFakeView()
     let closed = 0
-    const page = textView.renderTextDialog(ui, fixture.view, { title: "T", body: "b" }, { close: () => (closed += 1) })
+    const page = boardView().renderTextDialog(
+        ui,
+        fixture.view,
+        { title: "T", body: "b" },
+        { close: () => (closed += 1) },
+    )
     const close = findUiNode(page, "fleet-text-close")
 
     // Act
@@ -603,41 +1074,38 @@ test("dialog scrolling: a text page without a title or body still renders", () =
     const fixture = createFakeView()
 
     // Act
-    const page = textView.renderTextDialog(ui, fixture.view, {}, { close: () => {} })
+    const page = boardView().renderTextDialog(ui, fixture.view, {}, { close: () => {} })
 
     // Assert
     assert.equal(scrollers(page).length, 1)
 })
 
-test("dialog scrolling guardrail: every exported page renderer is built through the shared body", () => {
+test("dialog scrolling guardrail: every created view page renderer is built through the shared body", () => {
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
+    const view = boardView()
     const detailState = boardState({ detail: { id: "T-0001", task: richTask, history: [], loading: false, error: "" } })
     const pages: Record<string, () => UiNodeLike | null> = {
         renderBoard: () =>
-            viewModule.renderBoard(
-                ui,
-                fixture.view,
-                regressionModel.boardModel(boardState(), 3),
-                {} as BoardViewHandlers,
-            ),
+            view.renderBoard(ui, fixture.view, regressionModel.boardModel(boardState(), 3), {} as BoardViewHandlers),
         renderTaskDetail: () =>
-            viewModule.renderTaskDetail(
+            view.renderTaskDetail(
                 ui,
                 fixture.view,
                 regressionModel.boardModel(detailState, 3),
                 {} as BoardViewHandlers,
             ),
-        renderTextDialog: () =>
-            textView.renderTextDialog(ui, fixture.view, { title: "T", body: "b" }, { close: () => {} }),
+        renderTextDialog: () => view.renderTextDialog(ui, fixture.view, { title: "T", body: "b" }, { close: () => {} }),
     }
 
     // Act
     const rendered = Object.fromEntries(Object.entries(pages).map(([name, render]) => [name, render()]))
-    const exported = Object.keys(viewModule).sort()
+    const moduleExports = Object.keys(viewModule).sort()
+    const exported = Object.keys(view).sort()
 
     // Assert
+    assert.deepEqual(moduleExports, ["createView"])
     assert.deepEqual(exported, Object.keys(pages).sort())
     for (const name of exported) {
         const roots = scrollers(rendered[name])
@@ -651,7 +1119,12 @@ test("dialog scrolling guardrail: every exported page renderer is built through 
 test("dialog scrolling: closing a long alert page restores the previous dialog", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
     host.taskDialog.open({ sessionId: "ses_child", directory: "/repo" })
     fixture.dialogCalls.length = 0
     const body = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n")
@@ -674,7 +1147,12 @@ test("dialog scrolling: closing a long alert page restores the previous dialog",
 test("dialog scrolling: a long alert with no dialog open closes the text page and resolves", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
     const body = "x".repeat(2000)
     const pending = host.dialogs.alert({ title: "Context", body })
 
@@ -692,7 +1170,12 @@ test("dialog scrolling: a long alert with no dialog open closes the text page an
 test("dialog scrolling: a host dismissal of the text page resolves the alert without closing again", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
     const pending = host.dialogs.alert({ title: "Context", body: "x".repeat(2000) })
 
     // Act
@@ -709,7 +1192,12 @@ test("dialog scrolling: a host dismissal of the text page resolves the alert wit
 test("dialog scrolling: a second long alert settles the first before it opens", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
     const first = host.dialogs.alert({ title: "First", body: "x".repeat(2000) })
 
     // Act
@@ -729,7 +1217,12 @@ test("dialog scrolling: a second long alert settles the first before it opens", 
 test("dialog scrolling: closing with no text page open does nothing", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
     const text = (host as unknown as { textDialog: { close(): void } }).textDialog
 
     // Act
@@ -742,7 +1235,12 @@ test("dialog scrolling: closing with no text page open does nothing", () => {
 test("dialog scrolling: dismissing with no text page open does nothing", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
     const text = (host as unknown as { textDialog: { dismiss(): void } }).textDialog
 
     // Act
@@ -755,7 +1253,12 @@ test("dialog scrolling: dismissing with no text page open does nothing", () => {
 test("dialog scrolling: a short alert with body still uses the host alert", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
 
     // Act
     await host.dialogs.alert({ title: "Not due", body: "Not due" })
@@ -770,7 +1273,12 @@ test("dialog scrolling: a short alert with body still uses the host alert", asyn
 test("dialog scrolling: a short alert without body still uses the host alert", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
 
     // Act
     await host.dialogs.alert({ title: "No body" })
@@ -814,7 +1322,12 @@ test("the dialog scrolling audit table lists every dialog page", () => {
 test("dialog scrolling: a host dismissal of the text page reopens the dialog it replaced", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const host = hostModule.createPsychoscriptHost(
+        fixture.ctx,
+        createFakeUi(),
+        createFakeTask().task,
+        regressionModel.PANEL_DESIGN_TOKENS,
+    )
     host.taskDialog.open({ sessionId: "ses_main", directory: "/repo" })
     const pending = host.dialogs.alert({ title: "Context", body: "x".repeat(2000) })
 
