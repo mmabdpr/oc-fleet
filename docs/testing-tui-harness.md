@@ -222,13 +222,21 @@ under `artifacts/installed-panel`, collected by the runner into
 `artifacts/ui-vm/<run-id>/artifacts/installed-panel`. Review the screenshots and
 observed lines for clipping, spacing, contrast, expected route/view-action state,
 plugin version/stamp, Desktop package version (2.6.1 arm64), and verified
-teardown result. The harness fails closed and writes `failure=` evidence when
-attestation fails, the guest proof is wrong, the server or Drive endpoint does
-not become ready or fails its handshake, required UI nodes or snapshots are
-missing, scroll or task overlay checks fail, `fleet_init` does not create the
-board, the installed engine rejects `fleet_init` or seeded tasks, required
-screenshots are missing or invalid, the rename input or selected route cannot be
-observed, or teardown or evidence collection cannot be completed.
+teardown result. Preflight attestation and the guest OS, architecture, package,
+launcher, and tool probes run before the evidence directory or isolated profile
+is created. A preflight failure stops the harness with an error diagnostic and
+writes no `failure=` record or evidence files, though the harness still emits
+the no-launch teardown receipt so the runner can discard its owned guest state.
+After preflight, the harness fails closed and records `failure=` in `run.log`
+when the server or Drive endpoint does not become ready or fails its handshake,
+required UI nodes or snapshots are missing, scroll or task overlay checks fail,
+`fleet_init` does not create the board, the installed engine rejects `fleet_init`
+or seeded tasks, required screenshots are missing or invalid, the rename input
+or selected route cannot be observed, or teardown or evidence collection cannot
+be completed. If failure evidence itself cannot be written, the run fails with
+`write run evidence failed` instead of reporting success. See
+[OpenCode Desktop and installed-panel verification](testing-vm-runner.md#opencode-desktop-and-installed-panel-verification)
+for the runner's preflight and evidence behavior.
 
 ## Coverage boundaries
 
