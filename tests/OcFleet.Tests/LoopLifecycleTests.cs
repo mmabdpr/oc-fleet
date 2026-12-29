@@ -180,6 +180,9 @@ public sealed class LoopLifecycleCollaborationTests
 
 public sealed class FileLoopLifecycleStoreContractTests : IDisposable
 {
+    private const string CorruptDiagnostic =
+        "loop/lifecycle.json is corrupt; repair it and restart the engine";
+
     private readonly string _root = Directory.CreateTempSubdirectory("lifecycle").FullName;
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
@@ -194,6 +197,7 @@ public sealed class FileLoopLifecycleStoreContractTests : IDisposable
         LoopLifecycleCheckpoint read = store.Read();
 
         Assert.Equal(new LoopLifecycleCheckpoint(), read);
+        Assert.Null(read.Diagnostic);
     }
 
     [Fact]
@@ -206,20 +210,99 @@ public sealed class FileLoopLifecycleStoreContractTests : IDisposable
         LoopLifecycleCheckpoint read = store.Read();
 
         Assert.Equal(new LoopLifecycleCheckpoint("ses_a", null, 0), read);
+        Assert.Null(read.Diagnostic);
     }
 
     [Theory]
     [InlineData("not json")]
+    [InlineData("")]
     [InlineData("null")]
-    public void UnreadableRecordReadsAsEmpty(string content)
+    [InlineData("[]")]
+    [InlineData("42")]
+    [InlineData("{\"placement\":123}")]
+    [InlineData("{\"generation\":\"abc\"}")]
+    [InlineData("{\"fenced\":\"ses_a\"}")]
+    public void CorruptRecordReportsDiagnosticAndIsPreserved(string content)
     {
+        // Arrange
         Directory.CreateDirectory(FleetRoot.LoopDir(_root));
         File.WriteAllText(FilePath, content);
+        byte[] before = File.ReadAllBytes(FilePath);
         var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
 
+        // Act
         LoopLifecycleCheckpoint read = store.Read();
 
-        Assert.Equal(new LoopLifecycleCheckpoint(), read);
+        // Assert
+        Assert.Equal(new LoopLifecycleCheckpoint { Diagnostic = CorruptDiagnostic }, read);
+        Assert.True(before.SequenceEqual(File.ReadAllBytes(FilePath)));
+    }
+
+    [Fact]
+    public void CorruptFileReadUsesOnlyTheReadPort()
+    {
+        // Arrange
+        Directory.CreateDirectory(FleetRoot.LoopDir(_root));
+        File.WriteAllText(FilePath, "not json");
+        var files = new RecordingFileSystem();
+        var store = new FileLoopLifecycleStore(_root, files);
+
+        // Act
+        LoopLifecycleCheckpoint read = store.Read();
+
+        // Assert
+        Assert.Equal(CorruptDiagnostic, read.Diagnostic);
+        Assert.Equal([$"read:{FilePath}"], files.Calls);
+    }
+
+    [Fact]
+    public void StoredDiagnosticFieldIsIgnored()
+    {
+        // Arrange
+        Directory.CreateDirectory(FleetRoot.LoopDir(_root));
+        File.WriteAllText(FilePath, "{\"placement\":\"ses_a\",\"diagnostic\":\"injected\"}");
+        var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
+
+        // Act
+        LoopLifecycleCheckpoint read = store.Read();
+
+        // Assert
+        Assert.Null(read.Diagnostic);
+        Assert.Equal("ses_a", read.Placement);
+    }
+
+    [Fact]
+    public void MissingFileStillWritesThroughTheLifecycle()
+    {
+        // Arrange
+        var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
+        var lifecycle = new LoopLifecycle(store, store);
+
+        // Act
+        var applied = lifecycle.Transition(0, "ses_a", null);
+
+        // Assert
+        Assert.True(applied);
+        LoopLifecycleCheckpoint reloaded = store.Read();
+        Assert.Equal(("ses_a", 1L, null), (reloaded.Placement, reloaded.Generation, reloaded.Diagnostic));
+    }
+
+    [Fact]
+    public void LegacyFileStillWritesThroughTheLifecycle()
+    {
+        // Arrange
+        Directory.CreateDirectory(FleetRoot.LoopDir(_root));
+        File.WriteAllText(FilePath, "{\"placement\":\"ses_a\",\"generation\":2}");
+        var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
+        var lifecycle = new LoopLifecycle(store, store);
+
+        // Act
+        var applied = lifecycle.Transition(2, "ses_b", null);
+
+        // Assert
+        Assert.True(applied);
+        LoopLifecycleCheckpoint reloaded = store.Read();
+        Assert.Equal(("ses_b", 3L, null), (reloaded.Placement, reloaded.Generation, reloaded.Diagnostic));
     }
 
     [Fact]
@@ -229,7 +312,38 @@ public sealed class FileLoopLifecycleStoreContractTests : IDisposable
 
         store.Save(new LoopLifecycleCheckpoint("ses_a", "ses_b", 7));
 
-        Assert.Equal(new LoopLifecycleCheckpoint("ses_a", "ses_b", 7), store.Read());
+        LoopLifecycleCheckpoint read = store.Read();
+        Assert.Equal(new LoopLifecycleCheckpoint("ses_a", "ses_b", 7), read);
+        Assert.Null(read.Diagnostic);
+    }
+
+    [Fact]
+    public void SavedLifecycleFileHasNoDiagnosticKey()
+    {
+        // Arrange
+        var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
+        var lifecycle = new LoopLifecycle(store, store);
+
+        // Act
+        _ = lifecycle.Transition(0, "ses_a", null);
+
+        // Assert
+        Assert.DoesNotContain("\"diagnostic\"", File.ReadAllText(FilePath), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(store.Read().Diagnostic);
+    }
+
+    [Fact]
+    public void SavingACheckpointNeverPersistsItsDiagnostic()
+    {
+        // Arrange
+        var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
+
+        // Act
+        store.Save(new LoopLifecycleCheckpoint("ses_a", null, 1) { Diagnostic = "ignored" });
+
+        // Assert
+        Assert.DoesNotContain("diagnostic", File.ReadAllText(FilePath), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(store.Read().Diagnostic);
     }
 
     [Fact]
@@ -921,6 +1035,122 @@ public sealed class LoopLifecycleQuotaStopStateTests
 
         // Assert
         Assert.Equal(new QuotaStopIntent("stop_1", "ses_a"), lifecycle.PendingQuotaStop);
+    }
+}
+
+// Test kind: collaboration tests for corrupt lifecycle files through the
+// owned lifecycle store and filesystem ports.
+public sealed class LoopLifecycleCorruptFileCollaborationTests
+{
+    private const string CorruptDiagnostic =
+        "loop/lifecycle.json is corrupt; repair it and restart the engine";
+
+    private static readonly Dictionary<string, Action<LoopLifecycle, long>> Mutators = new(StringComparer.Ordinal)
+    {
+        ["Transition"] = (lifecycle, generation) => lifecycle.Transition(generation, "ses_x", null),
+        ["Reserve"] = (lifecycle, generation) => lifecycle.Reserve(generation, "create_2"),
+        ["Resolve"] = (lifecycle, generation) => lifecycle.Resolve(generation, "create_1", "ses_new"),
+        ["Release"] = (lifecycle, generation) => lifecycle.Release(generation, "create_1"),
+        ["ClearCandidate"] = (lifecycle, generation) => lifecycle.ClearCandidate(generation),
+        ["Fence"] = (lifecycle, _) => lifecycle.Fence("ses_x"),
+        ["Place"] = (lifecycle, _) => lifecycle.Place("ses_x"),
+        ["RecordQuotaStop"] = (lifecycle, generation) => lifecycle.RecordQuotaStop(generation, "stop_2", "ses_b"),
+        ["AckQuotaStop"] = (lifecycle, generation) => lifecycle.AckQuotaStop(generation, "stop_1"),
+    };
+
+    public static TheoryData<string, bool> CorruptMutators => BuildMutators();
+
+    private static TheoryData<string, bool> BuildMutators()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var mutator in Mutators.Keys)
+        {
+            data.Add(mutator, false);
+            data.Add(mutator, true);
+        }
+
+        return data;
+    }
+
+    private static void Mutate(LoopLifecycle lifecycle, string mutator, long generation) =>
+        Mutators[mutator](lifecycle, generation);
+
+    [Theory]
+    [MemberData(nameof(CorruptMutators))]
+    public void EveryMutatorRefusesWithoutSavingOnACorruptLifecycle(string mutator, bool stale)
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(
+            new LoopLifecycleCheckpoint("ses_a", "ses_b", 3, "create_1", ["ses_old"], PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a"))
+            {
+                Diagnostic = CorruptDiagnostic,
+            });
+        LoopLifecycle lifecycle = store.Open();
+        long generation = stale ? 2 : 3;
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => Mutate(lifecycle, mutator, generation));
+
+        // Assert
+        Assert.Equal(("loop_lifecycle_corrupt", CorruptDiagnostic), (error.Code, error.Message));
+        Assert.Empty(store.Saves);
+        Assert.Equal(
+            (CorruptDiagnostic, "ses_a", "ses_b", 3L, "create_1"),
+            (lifecycle.Diagnostic, lifecycle.Placement, lifecycle.Candidate, lifecycle.Generation, lifecycle.PendingCreate));
+    }
+
+    [Fact]
+    public void CorruptDiagnosticIsExposedApartFromTheNormalizedState()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(
+            new LoopLifecycleCheckpoint("ses_a", "ses_b", 3) { Diagnostic = CorruptDiagnostic });
+
+        // Act
+        LoopLifecycle lifecycle = store.Open();
+
+        // Assert
+        Assert.Equal(
+            (CorruptDiagnostic, "ses_a", "ses_b", 3L),
+            (lifecycle.Diagnostic, lifecycle.Placement, lifecycle.Candidate, lifecycle.Generation));
+        Assert.Equal((1, 0), (store.Reads, store.Saves.Count));
+    }
+
+    [Theory]
+    [MemberData(nameof(CorruptMutators))]
+    public void CorruptFileRefusesTheMutatorWithoutWritingOrChangingTheFile(string mutator, bool stale)
+    {
+        // Arrange
+        var root = Directory.CreateTempSubdirectory("lifecycle-corrupt").FullName;
+        try
+        {
+            Directory.CreateDirectory(FleetRoot.LoopDir(root));
+            var path = Path.Combine(FleetRoot.LoopDir(root), "lifecycle.json");
+            File.WriteAllText(path, "not json");
+            byte[] before = File.ReadAllBytes(path);
+            var files = new RecordingFileSystem();
+            var store = new FileLoopLifecycleStore(root, files);
+            LoopLifecycle lifecycle = new(store, store);
+            long generation = stale ? 99 : 0;
+
+            // Act
+            FleetException error = Assert.Throws<FleetException>(() => Mutate(lifecycle, mutator, generation));
+
+            // Assert
+            Assert.Equal("loop_lifecycle_corrupt", error.Code);
+            Assert.Contains("loop/lifecycle.json", error.Message, StringComparison.Ordinal);
+            Assert.Contains("repair", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("restart", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.True(before.SequenceEqual(File.ReadAllBytes(path)));
+            Assert.DoesNotContain(
+                files.Calls,
+                call => call.StartsWith("write:", StringComparison.Ordinal)
+                    || call.StartsWith("move:", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 }
 
