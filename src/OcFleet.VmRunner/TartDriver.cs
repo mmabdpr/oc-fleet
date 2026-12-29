@@ -351,6 +351,13 @@ internal sealed class TartDriver(
     public void Start()
     {
         RequireVerified();
+        _ = ReadReceipt(out bool foreignHome);
+        if (foreignHome)
+        {
+            throw new DriverUnavailableException(
+                $"refusing to start the selected clone '{policy.Selected}' because its local ownership receipt belongs to another Tart home");
+        }
+
         if (CloneExists())
         {
             DeleteReceipt();
@@ -552,8 +559,11 @@ internal sealed class TartDriver(
         return Path.Combine(receiptDirectory, "clone-" + safe + ".receipt");
     }
 
-    private Receipt? ReadReceipt()
+    private Receipt? ReadReceipt() => ReadReceipt(out _);
+
+    private Receipt? ReadReceipt(out bool foreignHome)
     {
+        foreignHome = false;
         var path = ReceiptPath();
         string content;
         try
@@ -577,7 +587,13 @@ internal sealed class TartDriver(
             throw new DriverUnavailableException($"cannot read the local clone ownership receipt: {error.Message}");
         }
 
-        return ParseReceipt(content);
+        Receipt? receipt = ParseReceipt(content);
+        if (receipt is null)
+        {
+            foreignHome = true;
+        }
+
+        return receipt;
     }
 
     private Receipt? ParseReceipt(string content)
@@ -687,7 +703,7 @@ internal sealed class TartDriver(
             var value = mac.GetString();
             return string.IsNullOrWhiteSpace(value) ? null : value;
         }
-        catch (JsonException)
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
             return null;
         }

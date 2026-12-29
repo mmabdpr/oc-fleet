@@ -342,6 +342,8 @@ public sealed partial class StaticGuardrailTests
     [Theory]
     [InlineData(".fleet/vm-audit/")]
     [InlineData("run --keep")]
+    [InlineData("stopped or absent")]
+    [InlineData("only when the primary append fails")]
     public void VmRunnerDocsDocumentAuditLogLocationAndKeptRunProvisioning(string required)
     {
         // Arrange
