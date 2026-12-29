@@ -3373,6 +3373,208 @@ public sealed class ProcessTartTests
         Assert.Equal(explicitHome, home);
     }
 
+    private static FileStream LockCloneConfig(string configPath) =>
+        new(configPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+    // Test kind: collaboration test between Tart adapter and fake process port with a real locked config file. A running clone may hold config.json open while start verifies identity.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void TartDriverStartRecordsStartedStateWhileStartHandlerLeavesCloneConfigLocked()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        var configPath = workspace.PathFor($"tart/vms/{Selected}/config.json");
+        var heldLocks = new List<FileStream>();
+        process.RunHandler = request =>
+        {
+            if (request.AuditAction == "start")
+            {
+                heldLocks.Add(LockCloneConfig(configPath));
+                return new ProcessResult(0, [], []);
+            }
+
+            return IsStatusRequest(request)
+                ? StatusResult()
+                : new ProcessResult(0, [], []);
+        };
+        try
+        {
+            // Act
+            driver.Start();
+        }
+        finally
+        {
+            foreach (FileStream heldLock in heldLocks)
+            {
+                heldLock.Dispose();
+            }
+        }
+
+        // Assert
+        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=started", receipt, StringComparison.Ordinal);
+        Assert.Contains("identity=test-identity", receipt, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary integration test over the local filesystem lock and Tart adapter identity read.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void TartDriverHasOwnedCloneReportsTrueWhileOwnedCloneConfigIsLocked()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        driver.Start();
+        process.RunHandler = _ => new ProcessResult(0, [], []);
+        using var heldLock = LockCloneConfig(workspace.PathFor($"tart/vms/{Selected}/config.json"));
+
+        // Act
+        var owned = driver.HasOwnedClone();
+
+        // Assert
+        Assert.True(owned);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port with a real locked config file.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void TartDriverStopMarksStoppedWhileOwnedCloneConfigIsLocked()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        driver.Start();
+        process.RunHandler = request => request.AuditAction switch
+        {
+            "stop-verify" => StatusResult((Selected, "stopped")),
+            _ => new ProcessResult(0, [], []),
+        };
+        using var heldLock = LockCloneConfig(workspace.PathFor($"tart/vms/{Selected}/config.json"));
+        process.Requests.Clear();
+
+        // Act
+        driver.Stop();
+
+        // Assert
+        Assert.Equal(["stop", Selected], process.Requests[0].Arguments);
+        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=stopped", receipt, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port with a real locked config file.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void TartDriverDeleteDispatchesDeleteAndRemovesReceiptWhileOwnedCloneConfigIsLocked()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        driver.Start();
+        process.RunHandler = _ => new ProcessResult(0, [], []);
+        using var heldLock = LockCloneConfig(workspace.PathFor($"tart/vms/{Selected}/config.json"));
+        process.Requests.Clear();
+
+        // Act
+        driver.Delete();
+
+        // Assert
+        Assert.Equal(["delete", Selected], process.Requests[0].Arguments);
+        Assert.False(File.Exists(workspace.PathFor($"receipts/clone-{Selected}.receipt")));
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port with a real locked config file.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void TartDriverStopRefusesLockedForeignCloneIdentityWithoutDispatchingStop()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        driver.Start();
+        process.RunHandler = _ => new ProcessResult(0, [], []);
+        var configPath = workspace.PathFor($"tart/vms/{Selected}/config.json");
+        File.WriteAllText(configPath, "{\"macAddress\":\"foreign-identity\"}");
+        using var heldLock = LockCloneConfig(configPath);
+        process.Requests.Clear();
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Stop());
+
+        // Assert
+        Assert.Contains("without a local ownership receipt", error.Message, StringComparison.Ordinal);
+        Assert.Empty(process.Requests);
+    }
+
+    // Test kind: contract test at the host clone config boundary with a real locked config file; malformed identity fails closed.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void TartDriverHasCloneReceiptRejectsLockedMalformedCloneIdentityConfig()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        driver.Start();
+        process.RunHandler = _ => new ProcessResult(0, [], []);
+        var configPath = workspace.PathFor($"tart/vms/{Selected}/config.json");
+        File.WriteAllText(configPath, "not json");
+        using var heldLock = LockCloneConfig(configPath);
+
+        // Act
+        var receipt = driver.HasCloneReceipt();
+
+        // Assert
+        Assert.False(receipt);
+    }
+
+    // Test kind: contract test at the host clone config boundary; missing clone directory fails closed.
+    [Fact]
+    public void TartDriverHasOwnedCloneRejectsMissingCloneDirectory()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        driver.Start();
+        process.RunHandler = _ => new ProcessResult(0, [], []);
+        Directory.Delete(workspace.PathFor($"tart/vms/{Selected}"), recursive: true);
+
+        // Act
+        var owned = driver.HasOwnedClone();
+
+        // Assert
+        Assert.False(owned);
+    }
+
     private static byte[] CreateTar(string name, string content)
     {
         using var stream = new MemoryStream();

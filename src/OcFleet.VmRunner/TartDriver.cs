@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 
 namespace OcFleet.VmRunner;
 
@@ -168,7 +170,7 @@ internal static class TartState
     }
 }
 
-internal sealed class TartDriver(
+internal sealed partial class TartDriver(
     VmPolicy policy,
     IProcessPort process,
     string receiptDirectory,
@@ -688,7 +690,7 @@ internal sealed class TartDriver(
         string content;
         try
         {
-            content = File.ReadAllText(path);
+            content = ReadCloneIdentityConfig(path);
         }
         catch (FileNotFoundException)
         {
@@ -725,6 +727,38 @@ internal sealed class TartDriver(
             return null;
         }
     }
+
+    // A running Tart clone may hold config.json open, so .NET's sharing check
+    // fails; fall back to a read-only open(2) that ignores advisory file locks.
+    // Parsing and ownership checks still fail closed on missing or malformed data.
+    private static string ReadCloneIdentityConfig(string path)
+    {
+        try
+        {
+            return File.ReadAllText(path);
+        }
+        catch (IOException error) when (error is not FileNotFoundException and not DirectoryNotFoundException)
+        {
+            return ReadFileWithNativeOpen(path);
+        }
+    }
+
+    private static string ReadFileWithNativeOpen(string path)
+    {
+        var descriptor = NativeOpen(path, 0);
+        if (descriptor < 0)
+        {
+            throw new IOException($"open failed with errno {Marshal.GetLastPInvokeError()}");
+        }
+
+        using var handle = new SafeFileHandle((nint)descriptor, ownsHandle: true);
+        using FileStream stream = new(handle, FileAccess.Read);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int NativeOpen(string path, int flags);
 
     private void WriteReceipt(string state, string identity)
     {
