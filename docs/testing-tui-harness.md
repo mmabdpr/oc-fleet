@@ -160,6 +160,14 @@ Runner support for live installed-panel verification is tracked in
 provisioning and launcher setup for this suite have not been ported to the
 maintained clone workflow; do not run the click-through against the host or
 follow Linux-specific guest package, display-bus, or launcher instructions.
+The suite requires an Ubuntu 26.04 arm64 guest; the reserved Tart base
+`ui-test-base` is not documented as Ubuntu, no live installed-panel pass exists
+yet, and the suite is not ported to or verified on the maintained clone
+workflow. The C# runner isolation guard used by the runner CLI and the
+installed-panel check accepts the `Apple Virtualization Generic Platform` DMI
+value, which is unverified in a live guest until a live pass captures it. The
+plugin harness isolation guard (`runtime-isolation.ts`) keeps its own vendor
+list and does not accept this DMI value.
 
 When a supported guest setup is available, the guarded `installed-panel` suite
 must attest the installed-panel surface before any profile write, then install

@@ -177,6 +177,79 @@ public sealed class GuestGuardTests
     }
 
     // Test kind: state-based unit test.
+    [Fact]
+    public void GuestGuardAcceptsTartAppleVirtualizationDmiWithoutHypervisorOrCpuFlag()
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Probe.FileReader = path => path switch
+        {
+            "/sys/class/dmi/id/product_name" => "Apple Virtualization Generic Platform\n",
+            "/proc/cpuinfo" => "flags : none",
+            _ => null,
+        };
+        GuestGuard guard = fixture.Build();
+
+        // Act
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
+
+        // Assert
+        Assert.Equal(0, result.ExitCode);
+        Assert.Null(result.StandardError);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void GuestGuardRefusesTartAppleVirtualizationDmiWithNonRootOwnedSocket()
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Probe.FileReader = path => path switch
+        {
+            "/sys/class/dmi/id/product_name" => "Apple Virtualization Generic Platform\n",
+            "/proc/cpuinfo" => "flags : none",
+            _ => null,
+        };
+        fixture.Facts.Info = new SocketInfo(true, true, 1);
+        fixture.Facts.Uid = 501;
+        fixture.Facts.Writable = false;
+        GuestGuard guard = fixture.Build();
+
+        // Act
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
+
+        // Assert
+        Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
+        Assert.Contains("not owned by root", result.StandardError, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("MacBookPro16,1")]
+    [InlineData("Mac14,2")]
+    [InlineData("Apple Inc.")]
+    [InlineData("ThinkPad")]
+    public void GuestGuardRefusesPhysicalOrNonVirtualDmiWithoutOtherSignals(string product)
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Probe.FileReader = path => path switch
+        {
+            "/sys/class/dmi/id/product_name" => product,
+            "/proc/cpuinfo" => "flags : none",
+            _ => null,
+        };
+        GuestGuard guard = fixture.Build();
+
+        // Act
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
+
+        // Assert
+        Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
+        Assert.Contains("does not report a virtualized guest", result.StandardError, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData(null, "missing")]
     [InlineData("", "missing")]
