@@ -28,6 +28,7 @@ internal sealed partial class GuestGuard(
         "virtualbox",
         "kvm",
         "google compute",
+        "apple virtualization",
         "virtual machine",
     ];
 

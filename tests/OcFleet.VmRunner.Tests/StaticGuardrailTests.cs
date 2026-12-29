@@ -175,6 +175,8 @@ public sealed partial class StaticGuardrailTests
         // Arrange
         var root = RepositoryRoot();
         var paths = Directory.EnumerateFiles(Path.Combine(root, "src", "OcFleet.VmRunner"), "*.cs", SearchOption.TopDirectoryOnly)
+            .Append(Path.Combine(root, "docs", "TESTING.md"))
+            .Append(Path.Combine(root, "docs", "testing-tui-harness.md"))
             .Append(Path.Combine(root, "docs", "testing-vm-runner.md"));
 
         // Act

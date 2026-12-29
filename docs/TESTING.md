@@ -351,65 +351,53 @@ the supplier.
 
 Real UI interaction, end-to-end, and screenshot-capture tests (any test that
 launches a browser, OpenCode Desktop, or a terminal TUI) run only inside the
-single selected assigned Parallels test VM, never against the user's live
+single selected assigned Tart test clone, never against the user's live
 desktop, browser, terminal, OpenCode session, config, or `drafts.sqlite`, and
-never against any VM outside the assigned allowlist. Only the three assigned VMs
-may ever be contacted; use exactly one selected VM; every VM interaction goes
-through the fail-closed allowlist guard, which rejects any other target before
-Parallels is invoked, and every run writes a durable local audit log. The gate
-fails if it is about to launch a host UI process, attach to the user's running UI,
-or target a VM that is not the selected allowed VM. Do not run real UI tests
-during host or unit test work. VM names and logs stay in gitignored local state;
-tracked files use placeholders. The policy file, template (`selectedId`
-migration), dry run, audit trail, guest attestation, and suites are documented in
-[testing-vm-runner.md](testing-vm-runner.md#selected-vm-policy-and-allowlist).
+never against any VM outside the assigned allowlist. Only the three assigned
+clones may ever be contacted; use exactly one selected clone; the runner clones
+the reserved immutable base `ui-test-base` into that clone and never boots the
+base itself. Every VM interaction goes through the fail-closed allowlist guard,
+which rejects any other target before `tart-ui` is invoked, and every run
+writes a durable local audit log. The gate fails if it is about to launch a
+host UI process, attach to the user's running UI, or target a clone that is not
+the selected allowed clone. Do not run real UI tests during host or unit test
+work. Clone names and logs stay in gitignored local state; tracked files use
+placeholders. The policy file, policy example, dry run, audit trail, guest
+attestation, and suites are documented in
+[testing-vm-runner.md](testing-vm-runner.md#selected-clone-policy-and-allowlist).
 Hosted CI never runs real UI suites.
 
-### VM reuse and run lock
+### Clone reuse and run ownership
 
-The VM runner queries the selected VM power state (read-only) before booting:
+The VM runner owns every clone it creates through a durable local receipt and
+checks the selected clone's power state before touching it:
 
-- A running VM is reused as-is and left running afterwards.
-- A stopped VM is started, and a suspended or paused VM is resumed. The runner
-  stops only a VM it started or resumed itself.
-- If the start or resume command fails but a fresh read-only state query shows
-  the VM running (it was started by someone else in between), the runner reuses
-  it and never stops it; any other state surfaces the original failure.
-- Any other or unrecognized state fails closed, naming the state.
+- A running selected clone is reused only when the durable started receipt
+  proves this runner created and isolation-started that clone. The VM listing
+  alone is not proof of ownership, and a running clone without a started receipt
+  is refused.
+- An absent clone is created with `tart-ui new` from the reserved base
+  `ui-test-base`. A stopped clone under the selected name that this runner owns
+  with a matching receipt is deleted and recreated from the base; when stale run
+  ownership records are still pending cleanup, the run fails instead. An unowned
+  clone, or one whose identity does not match the receipt, is refused. The
+  clone starts headless with clipboard, USB accessories, audio, host sharing,
+  and graphics disabled, using softnet with guest-to-host traffic blocked.
+- Suspended, paused, and unknown power states are unsupported and fail closed;
+  the runner never resumes a clone.
+- After a run that started the clone, teardown stops it only when the run is not
+  kept, its ownership record was cleared, no other active run exists, no
+  unresolved ownership records remain, and a matching receipt is present.
+  Active or pending leases and kept runs leave the clone untouched. Cleanup
+  holds and pending installed-panel teardown keep the ownership record and guest
+  state; `recover` reports them as pending instead of clearing them.
+- Distinct runs on the same clone coexist with distinct guest roots, temporary
+  directories, and isolation channels; there is no global serialization. Each
+  run holds its own ownership record keyed by the selected clone, while a
+  per-clone power gate serializes only start and stop decisions.
 
-Only one run may use the VM at a time, even across separate checkouts that
-allowlist the same VM. The run takes an exclusive host-local lock keyed by the
-selected VM identity (stored under the user state directory, outside any
-project root) before touching the VM; a second concurrent run fails immediately
-with a message that the run lock is held. A storage failure while opening the lock
-file is reported separately as a lock storage error, not as contention. The lock is
-released when the run ends or its process exits, so a crashed run leaves no stale
-lock. The CLI receives the lock as an injected port; tests use an isolated lock.
-The agent is launched after synchronous guest setup; it starts only after its own
-process id is durably recorded in a run-specific file, and the launch fails if
-registration does not complete. Before the agent is launched, the run persists an in-use marker beside the lock
-file while holding the lock; if the marker cannot be written the agent is not
-launched, and an unreadable marker makes the VM unavailable. Agent teardown runs
-in its own cleanup step even when artifact collection fails unexpectedly: it
-stops the recorded process only if its command line still carries the run
-identifier (re-probed before every signal, including the forced kill), and the
-marker is removed only after the exit is verified. A confirmed absent process or
-a process id reused by an unrelated process counts as stopped; a failed process
-probe, a surviving agent, or an empty or invalid record is a failure that keeps
-the record and the marker. A probe that exits 1 counts as absence only when it
-also wrote nothing to stderr; its stderr text is included in the failure. A
-missing record is accepted only when the launch finished and reported that
-registration failed after removing the agent, or when the launch was never
-dispatched (no agent teardown runs and the marker was never written); after a
-timed-out or otherwise ambiguous launch the guest shell may still register an
-agent, so a missing record keeps the marker and the VM blocked. The
-teardown is audited under its own action, with the same recovery-log fallback as
-VM stop. Because the marker is persisted, a crash, a failed teardown, or an
-audit failure keeps later runs out even after the lock is released: they refuse
-to start until an operator checks the guest and removes the marker named in the
-error. Lock errors other than contention (permission denial, directory creation) are reported
-as an unavailable lock. An unsupported VM status is reported
-with its sanitized text, and malformed hypervisor output is reported separately.
+The full lifecycle, receipt identity binding, recovery, and teardown rules live
+in [testing-vm-runner.md](testing-vm-runner.md#clone-lifecycle-and-ownership).
 
 ## UI test requirements
 

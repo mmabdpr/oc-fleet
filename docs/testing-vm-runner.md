@@ -100,7 +100,7 @@ tart-ui exec -i SELECTED zsh -lc COMMAND
 Guest commands that run project suites must verify disposable-VM isolation:
 
 - The `OC_FLEET_UI_ISOLATION=vm` marker is required.
-- The guest must report a supported kernel virtualization signal (macOS hypervisor sysctl or Linux DMI/hypervisor/CPU signals).
+- The guest must report a supported kernel virtualization signal (macOS hypervisor sysctl or Linux DMI/hypervisor/CPU signals). For Linux DMI the C# runner isolation guard matches a fixed list of virtualization vendor phrases in `product_name`, including `Apple Virtualization Generic Platform` through the `apple virtualization` phrase. A non-virtual DMI value does not match; the runner guard refuses only when no matching DMI phrase, hypervisor file, or CPU flag is present. The Apple Virtualization DMI signal is unverified in a live guest until a live installed-panel pass captures the actual guest value, and a mismatch still requires a hypervisor file or CPU flag or the runner guard refuses. The plugin harness isolation guard (`plugin/test/e2e/harness/runtime-isolation.ts`) keeps its own vendor list and does not accept this DMI value, so it refuses a Tart Linux guest that relies on it alone.
 - The isolation channel socket must be a root-owned socket in a non-writable directory, and the current guest user must be non-root.
 - A nonce challenge is sent over the channel and the returned attestation must match the nonce, the run id, and an absolute repository path.
 - The command starting directory must be inside the canonical repository path.
@@ -119,6 +119,10 @@ Refusals exit with code 3 and print guidance; successful verification prints a s
 - `xcodegen`.
 
 Every probe is audited as a provision step with a satisfied or missing outcome.
+
+## Installed-panel suite
+
+`run --suite installed-panel` verifies the installed Desktop host in the guest and requires an Ubuntu 26.04 arm64 guest. The reserved `ui-test-base` base image is not documented as Ubuntu, and no Ubuntu Tart base or live installed-panel pass has been proven; the installed-panel suite is not ported to or verified on the maintained clone workflow and must never run against the host. A live pass must also capture the guest DMI value for the isolation guard: the `Apple Virtualization Generic Platform` DMI signal is unverified in a live guest, and a mismatch still needs a hypervisor file or CPU flag or the runner guard refuses.
 
 ## Concurrency, recovery, and audit
 
