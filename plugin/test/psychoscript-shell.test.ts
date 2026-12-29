@@ -518,16 +518,19 @@ test("refresh surfaces an actionable timeout when the engine does not answer", a
     assert.match(state.error, /Choose Retry/)
 })
 
-test("runTick calls only the command port and reports the started session", async () => {
+test("runTick parents the tick to the session and reports a canonical success notice", async () => {
     // Arrange
     const { controller, recorder } = await readyController()
 
     // Act
-    const state = await controller.runTick()
+    const state = await controller.runTick("ses_parent")
 
     // Assert
-    assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
+    assert.deepEqual(recorder.calls, [
+        { port: "command", method: "tick", args: ["/repo", { force: true, parent: "ses_parent" }] },
+    ])
     assert.equal(state.notice, "tick started")
+    assert.equal(state.noticeVariant, "success")
     assert.equal(state.busy, false)
     assert.equal(state.error, "")
 })
@@ -544,19 +547,35 @@ test("the controller requires a publicText policy", () => {
     assert.throws(create, /requires bridge query\/command ports, an onChange callback, and a publicText policy/)
 })
 
-test("runTick reports a started tick without a session", async () => {
+test("runTick omits the parent option when no parent session is given", async () => {
     // Arrange
-    const recorder = bridgeRecorder({ tick: async () => ({ started: true }) })
+    const recorder = bridgeRecorder({ tick: async () => ({ started: true, session: "ses_loop" }) })
     const { controller } = await readyController(recorder)
 
     // Act
     const state = await controller.runTick()
 
     // Assert
+    assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
     assert.equal(state.notice, "tick started")
+    assert.equal(state.noticeVariant, "success")
 })
 
-test("runTick reports the server reason when the tick cannot start", async () => {
+test("runTick omits the parent option when the parent session is blank", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({ tick: async () => ({ started: true, session: "ses_loop" }) })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.runTick("   ")
+
+    // Assert
+    assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
+    assert.equal(state.notice, "tick started")
+    assert.equal(state.noticeVariant, "success")
+})
+
+test("runTick reports the server reason as a warning when the tick cannot start", async () => {
     // Arrange
     const recorder = bridgeRecorder({
         tick: async () => ({ started: false, reason: "a fleet tick is already running" }),
@@ -568,9 +587,10 @@ test("runTick reports the server reason when the tick cannot start", async () =>
 
     // Assert
     assert.equal(state.notice, "a fleet tick is already running")
+    assert.equal(state.noticeVariant, "warning")
 })
 
-test("runTick falls back to a generic notice when no reason is returned", async () => {
+test("runTick falls back to a generic warning notice when no reason is returned", async () => {
     // Arrange
     const recorder = bridgeRecorder({ tick: async () => ({ started: false }) })
     const { controller } = await readyController(recorder)
@@ -580,6 +600,7 @@ test("runTick falls back to a generic notice when no reason is returned", async 
 
     // Assert
     assert.equal(state.notice, "tick was not started")
+    assert.equal(state.noticeVariant, "warning")
 })
 
 test("runTick hides an internal tick reason behind the generic notice", async () => {
@@ -594,6 +615,7 @@ test("runTick hides an internal tick reason behind the generic notice", async ()
 
     // Assert
     assert.equal(state.notice, "tick was not started")
+    assert.equal(state.noticeVariant, "warning")
 })
 
 test("refresh hides internal details from a displayed error", async () => {
@@ -934,7 +956,7 @@ test("guardrail: the shell and bridge never route ensure through the query port"
     assert.deepEqual(violations, [])
 })
 
-test("resumeFleet reports the effective pause with its reason as a default notice", async () => {
+test("resumeFleet reports the effective pause with its reason as a warning notice", async () => {
     // Arrange
     const recorder = bridgeRecorder({
         resume: async () => ({ paused: true, paused_reason: " peak hours " }),
@@ -946,10 +968,10 @@ test("resumeFleet reports the effective pause with its reason as a default notic
 
     // Assert
     assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused: peak hours")
-    assert.equal((state as { noticeVariant?: string }).noticeVariant, "default")
+    assert.equal(state.noticeVariant, "warning")
 })
 
-test("resumeFleet reports the effective pause without a reason when none is given", async () => {
+test("resumeFleet reports the effective pause without a reason as a warning notice", async () => {
     // Arrange
     const recorder = bridgeRecorder({ resume: async () => ({ paused: true }) })
     const { controller } = await readyController(recorder)
@@ -959,6 +981,7 @@ test("resumeFleet reports the effective pause without a reason when none is give
 
     // Assert
     assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused.")
+    assert.equal(state.noticeVariant, "warning")
 })
 
 test("resumeFleet hides an internal pause reason while keeping the paused notice", async () => {
@@ -985,4 +1008,5 @@ test("a resume that returns nothing is treated as resumed", async () => {
 
     // Assert
     assert.equal(state.notice, "fleet resumed")
+    assert.equal(state.noticeVariant, undefined)
 })

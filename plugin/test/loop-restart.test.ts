@@ -30,8 +30,18 @@ const cases: ReadonlyArray<readonly [string, LoopRestartReply, RestartToastVaria
         "default",
         "Fleet loop already replaced. Nothing was changed.",
     ],
-    ["busy", { action: "busy", next_step: "Retry." }, "default", "Another Fleet loop operation is running. Try again."],
-    ["no session", { action: "no_session" }, "default", "No Fleet loop is running. Run a tick first."],
+    [
+        "busy",
+        { action: "busy", next_step: "Retry." },
+        "default",
+        "Another Fleet loop operation is running. Try again.",
+    ],
+    [
+        "no session",
+        { action: "no_session", next_step: "Run a tick first." },
+        "default",
+        "No Fleet loop is running. Run a tick first.",
+    ],
     [
         "failure with error",
         { action: "failed", error: "boom", next_step: "Retry." },
@@ -39,12 +49,23 @@ const cases: ReadonlyArray<readonly [string, LoopRestartReply, RestartToastVaria
         "Fleet loop restart failed. Check Fleet loop status, then try again.",
     ],
     [
-        "failure with action only",
-        { action: "config-error" },
+        "config error",
+        { action: "config-error", error: "invalid loop model", next_step: "Check config." },
+        "error",
+        "Fleet loop restart failed. Check the Fleet loop model configuration.",
+    ],
+    [
+        "unknown action",
+        { action: "mystery", error: "boom" },
         "error",
         "Fleet loop restart failed. Check Fleet loop status, then try again.",
     ],
-    ["empty reply", {}, "error", "Fleet loop restart failed. Check Fleet loop status, then try again."],
+    [
+        "empty reply",
+        {},
+        "error",
+        "Fleet loop restart failed. Check Fleet loop status, then try again.",
+    ],
 ]
 
 for (const [name, reply, variant, text] of cases) {
@@ -59,6 +80,34 @@ for (const [name, reply, variant, text] of cases) {
         assert.deepEqual(toast, { text, variant })
     })
 }
+
+test("shared restart mapper treats a null reply as a restart failure", () => {
+    // Arrange
+    const input = null
+
+    // Act
+    const toast = loopRestartToast(input)
+
+    // Assert
+    assert.deepEqual(toast, {
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        variant: "error",
+    })
+})
+
+test("active GUI restart mapper treats a null reply as a restart failure", () => {
+    // Arrange
+    const input = null
+
+    // Act
+    const toast = guiBoardModel.loopRestartToast(input)
+
+    // Assert
+    assert.deepEqual(toast, {
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        variant: "error",
+    })
+})
 
 // Test kind: state-based unit tests for the active GUI mapper cases.
 for (const [name, reply, variant, text] of cases) {

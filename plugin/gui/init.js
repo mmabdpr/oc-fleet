@@ -10,7 +10,7 @@
  */
 
 /**
- * @typedef {"default" | "success" | "error"} NotifyVariant
+ * @typedef {"default" | "success" | "warning" | "error"} NotifyVariant
  */
 
 /**
@@ -335,17 +335,42 @@
  */
 
 /**
+ * @typedef {object} ShellLoopState
+ * @property {boolean} paused
+ * @property {number} ticks
+ * @property {string} [parent]
+ */
+
+/**
+ * @typedef {object} ShellState
+ * @property {"idle" | "loading" | "ready" | "error"} phase
+ * @property {string} directory
+ * @property {boolean} initialized
+ * @property {ShellLoopState | null} loop
+ * @property {string} notice
+ * @property {NotifyVariant} [noticeVariant]
+ * @property {string} error
+ * @property {boolean} busy
+ * @property {number} version
+ */
+
+/**
  * @typedef {"side" | "mobile" | "popup"} Placement
  */
 
 /**
  * @typedef {object} ShellPorts
  * @property {BridgeApi} bridge
- * @property {(state: unknown) => void} onChange
+ * @property {(state: ShellState) => void} onChange
  */
 
 /**
  * @typedef {object} ShellController
+ * @property {() => ShellState} state
+ * @property {(directory: unknown) => Promise<ShellState>} refresh
+ * @property {(parent?: string) => Promise<ShellState>} runTick
+ * @property {() => Promise<ShellState>} pauseFleet
+ * @property {() => Promise<ShellState>} resumeFleet
  */
 
 /**
@@ -359,7 +384,7 @@
  * @property {(directory: string) => Promise<unknown>} refresh
  * @property {() => Promise<unknown>} backgroundRefresh
  * @property {(session: SessionRef | null) => Promise<unknown>} focus
- * @property {() => Promise<unknown>} runTick
+ * @property {(session?: SessionRef | null) => Promise<unknown>} runTick
  * @property {() => Promise<unknown>} pauseFleet
  * @property {() => Promise<unknown>} resumeFleet
  * @property {(session: SessionRef) => Promise<unknown>} restartLoop

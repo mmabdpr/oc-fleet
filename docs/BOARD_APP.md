@@ -20,10 +20,8 @@ the acceptance proof.
 The app design is read-only and exposes no write actions: all eight canonical
 lanes stay in one horizontal row, task detail is a modal overlay, and Refresh
 retries the read path without mutating the board. The current implementation in
-`apps/board-prototype/` predates this reviewed design pass and is unchanged by
-the design-only revision; adopting the reviewed tokens, targets, and states is
-tracked as follow-up board work. The current implementation remains the active
-read-only client until that follow-up lands.
+`apps/board-prototype/` is the active read-only client. It does not implement all
+reviewed tokens, targets, and states.
 
 ## Architecture
 
@@ -242,6 +240,6 @@ A NativeAOT publish of the solution is still blocked during analysis of `OcFleet
 
 ## Stack selection
 
-The implemented app uses **Avalonia**, a mature MIT-licensed native .NET UI stack with native desktop backends for macOS, Windows, and Linux, Skia-rendered controls, Fluent theming, and a clean adapter seam that keeps UI APIs out of the framework-neutral Core project. Avalonia was preferred over alternatives such as AwAUI and Uno Platform because its desktop packages and project templates are aligned, its widget and accessibility foundation is established, and its MIT-licensed Skia backend runs natively on all three desktop targets; AwAUI's widget and accessibility maturity was unverified, and Uno Platform's stable WinUI and desktop host package versions were not aligned when evaluated. The current client uses Avalonia 12.1.2; its eight-lane fixture has verified native Linux guest launch, rendering, interaction, measurement, and packaged smoke launch, while the earlier six-lane fixture was verified locally on macOS. Distribution packaging for macOS, Windows, and Linux is provided by the packaging script and release workflow described above; Windows native launch and packaged smoke require a Windows host or guest because the VM runner provisions macOS and Linux guests only, and code signing and accessibility verification remain follow-up work.
+The implemented app uses **Avalonia**, a mature MIT-licensed native .NET UI stack with native desktop backends for macOS, Windows, and Linux, Skia-rendered controls, Fluent theming, and a clean adapter seam that keeps UI APIs out of the framework-neutral Core project. Avalonia was preferred over alternatives such as AwAUI and Uno Platform because its desktop packages and project templates are aligned, its widget and accessibility foundation is established, and its MIT-licensed Skia backend runs natively on all three desktop targets; AwAUI's widget and accessibility maturity was unverified, and Uno Platform's stable WinUI and desktop host package versions were not aligned when evaluated. The current client uses Avalonia 12.1.2; its eight-lane fixture has verified native Linux guest launch, rendering, interaction, measurement, and packaged smoke launch, while the earlier six-lane fixture was verified locally on macOS. Distribution packaging for macOS, Windows, and Linux is provided by the packaging script and release workflow described above; Windows native launch and packaged smoke require a Windows host or guest because the VM runner provisions macOS and Linux guests only. Code signing is not configured, and accessibility is not verified.
 
 The app deliberately stops at read-only board viewing: columns, cards, counts, filtering, sorting/synced sorting, task detail, safe refresh, and bounded resource use. Board actions, sync editing, full TUI parity, code signing, and accessibility verification remain outside this slice.

@@ -19,10 +19,11 @@ export interface LoopRestartReply {
 }
 
 /** Pure mapping from a restart reply to the toast the board shows. */
-export function loopRestartToast(reply: LoopRestartReply): { text: string; variant: RestartToastVariant } {
-    switch (reply.action) {
+export function loopRestartToast(reply: LoopRestartReply | null): { text: string; variant: RestartToastVariant } {
+    const source = reply ?? {}
+    switch (source.action) {
         case "restarted":
-            return reply.retirement_failed
+            return source.retirement_failed
                 ? {
                       text: "Fleet loop restarted. The previous Fleet loop could not be retired.",
                       variant: "default",
@@ -34,6 +35,11 @@ export function loopRestartToast(reply: LoopRestartReply): { text: string; varia
             return { text: "Another Fleet loop operation is running. Try again.", variant: "default" }
         case "no_session":
             return { text: "No Fleet loop is running. Run a tick first.", variant: "default" }
+        case "config-error":
+            return {
+                text: "Fleet loop restart failed. Check the Fleet loop model configuration.",
+                variant: "error",
+            }
         default:
             return {
                 text: "Fleet loop restart failed. Check Fleet loop status, then try again.",

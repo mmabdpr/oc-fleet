@@ -50,7 +50,7 @@ function resumeOutcome(result, publicText) {
         notice: reason
             ? `Manual pause cleared. Auto ticks remain paused: ${reason}`
             : "Manual pause cleared. Auto ticks remain paused.",
-        variant: "default",
+        variant: "warning",
     }
 }
 
@@ -60,9 +60,9 @@ function failAction(state, message) {
 
 function tickNotice(result, publicText) {
     if (result.started) {
-        return "tick started"
+        return { notice: "tick started", variant: "success" }
     }
-    return publicText(result.reason, "tick was not started")
+    return { notice: publicText(result.reason, "tick was not started"), variant: "warning" }
 }
 
 function actionGuard(state) {
@@ -147,9 +147,11 @@ function createShellController(ports) {
             return state
         },
         refresh,
-        runTick() {
+        runTick(parentSession) {
             return perform(async (directory) => {
-                const result = await bridge.command.tick(directory, { force: true })
+                const parent = typeof parentSession === "string" ? parentSession.trim() : ""
+                const options = parent ? { force: true, parent } : { force: true }
+                const result = await bridge.command.tick(directory, options)
                 return tickNotice(result, publicText)
             })
         },

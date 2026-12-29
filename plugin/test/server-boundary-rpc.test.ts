@@ -17,6 +17,7 @@ import {
 import { nodeFilesystem } from "../src/ports.ts"
 import { loadPluginVersion } from "../src/version.ts"
 import {
+    AGENT_MODEL_CONFIG,
     PARENT,
     ROOT,
     createHarness,
@@ -149,6 +150,130 @@ test("ensure returns the engine payload with the plugin version", async () => {
         assert.equal(Object.hasOwn(result, "loading_log"), false)
     } finally {
         h.runCleanup()
+    }
+})
+
+// Test kind: collaboration test between RPC status ingress, the injected root
+// query, and the engine port. A session running in a managed worktree reads
+// status under the main board key.
+test("RPC status from a managed worktree resolves to the main board key", async () => {
+    // Arrange
+    const mainRoot = "/repo"
+    const worktreeRoot = "/worktree"
+    const h = await harness({
+        root: mainRoot,
+        boardRoot: {
+            async resolve(location) {
+                const directory = typeof location.directory === "string" ? location.directory.trim() : ""
+                if (directory === worktreeRoot) return { ok: true, root: mainRoot, worktree: true }
+                return { ok: true, root: directory, worktree: false }
+            },
+        },
+        configByRoot: { [mainRoot]: AGENT_MODEL_CONFIG },
+    })
+    try {
+        h.setEngine("status", () => ({ initialized: true, root: mainRoot }))
+
+        // Act
+        const response = (await h.handlers().call({ root: worktreeRoot, method: "status" })) as {
+            result: Record<string, unknown>
+        }
+
+        // Assert
+        const statusCall = h.engineCalls.findLast((call) => call.method === "status")
+        assert.equal(statusCall?.root, mainRoot)
+        assert.equal(response.result.initialized, true)
+        assert.equal(response.result.plugin_version, PLUGIN_VERSION)
+        assert.equal(
+            h.engineCalls.some((call) => call.root === worktreeRoot),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// Test kind: collaboration test between RPC command ingress, the injected root
+// query, and the engine port. A worktree command targets the main board.
+test("RPC command from a managed worktree targets the main board key", async () => {
+    // Arrange
+    const mainRoot = "/repo"
+    const worktreeRoot = "/worktree"
+    const h = await harness({
+        root: mainRoot,
+        boardRoot: {
+            async resolve(location) {
+                const directory = typeof location.directory === "string" ? location.directory.trim() : ""
+                if (directory === worktreeRoot) return { ok: true, root: mainRoot, worktree: true }
+                return { ok: true, root: directory, worktree: false }
+            },
+        },
+        configByRoot: { [mainRoot]: AGENT_MODEL_CONFIG },
+    })
+    try {
+        h.setEngine("ensure", () => ({
+            ok: true,
+            root: mainRoot,
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+            restarted: false,
+        }))
+
+        // Act
+        const result = (await h.handlers().ensure({ root: worktreeRoot })) as Record<string, unknown>
+
+        // Assert
+        const ensureCall = h.engineCalls.findLast((call) => call.method === "ensure")
+        assert.equal(ensureCall?.root, mainRoot)
+        assert.equal(result.plugin_version, PLUGIN_VERSION)
+        assert.equal(
+            h.engineCalls.some((call) => call.root === worktreeRoot),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// Test kind: collaboration test between RPC resolution failure and the engine
+// and storage ports. A failed root resolution dispatches no board call and
+// reports no location or session identifier.
+test("RPC resolution failure dispatches no board call and hides the location", async () => {
+    // Arrange
+    const mainRoot = "/repo"
+    const secretRoot = "/secret/worktree"
+    const h = await harness({
+        root: mainRoot,
+        boardRoot: {
+            async resolve(location) {
+                const directory = typeof location.directory === "string" ? location.directory.trim() : ""
+                if (directory === secretRoot) return { ok: false, reason: "managed_without_linkage" }
+                return { ok: true, root: directory, worktree: false }
+            },
+        },
+    })
+    try {
+        const before = h.engineCalls.length
+
+        // Act
+        const pending = h.handlers().call({ root: secretRoot, method: "status" })
+
+        // Assert
+        await assert.rejects(pending, (error: unknown) => {
+            assert.ok(error instanceof Error)
+            assert.match(error.message, /board root is unavailable \(managed_without_linkage\)/)
+            assert.equal(error.message.includes(secretRoot), false)
+            return true
+        })
+        assert.equal(h.engineCalls.length, before)
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+    } finally {
+        h.runCleanup()
+        await flush()
     }
 })
 
@@ -2776,13 +2901,10 @@ test("tick records the startup-applied routing fingerprint for a trailing-slash 
         // Assert
         assert.equal(result.started, true)
         assert.equal(
-            h.storage.values.get(loopRoutingMarkerKey(spelledRoot)),
+            h.storage.values.get(loopRoutingMarkerKey(ROOT)),
             routingFingerprint(resolveAgentModels(ROUTED_CONFIG)),
         )
-        assert.equal(
-            h.storage.values.get(loopModelMarkerKey(spelledRoot)),
-            serializeAppliedModel(CONFIGURED_LOOP_MODEL),
-        )
+        assert.equal(h.storage.values.get(loopModelMarkerKey(ROOT)), serializeAppliedModel(CONFIGURED_LOOP_MODEL))
     } finally {
         h.runCleanup()
         await h.flush()

@@ -15,8 +15,25 @@ const tuiTestInterop = {
     },
 }
 
+// vite-plugin-solid compiles the TSX with Babel before Vite's esbuild pass.
+// esbuild then reads tsconfig's jsx: "preserve" together with the line-1
+// @jsxImportSource pragma in the TUI source and warns that an import source
+// requires the automatic transform. Pin esbuild to the automatic OpenTUI
+// runtime the compiled output already uses so the pass stays consistent.
+const openTuiJsxTransform = {
+    name: "opentui-jsx-transform",
+    config() {
+        return {
+            esbuild: {
+                jsx: "automatic" as const,
+                jsxImportSource: "@opentui/solid",
+            },
+        }
+    },
+}
+
 export default defineConfig({
-    plugins: [tuiTestInterop, solid()],
+    plugins: [tuiTestInterop, solid(), openTuiJsxTransform],
     test: {
         environment: "jsdom",
         include: ["test/**/*.test.tsx"],

@@ -888,10 +888,44 @@ test("runTick forces a tick through the command port and reloads the board", asy
     assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true } }])
     assert.deepEqual(harness.calls.notify.at(-1), {
         text: "tick started",
-        variant: "default",
+        variant: "success",
     })
     assert.equal(state.loaded, true)
     assert.equal(harness.calls.query.filter((call) => call.method === "board_tasks").length, 2)
+})
+
+test("runTick without a menu session parents the tick to the focused session", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialStateOverrides: { sessionId: "ses_focus" } })
+
+    // Act
+    await harness.controller.runTick()
+
+    // Assert
+    assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true, parent: "ses_focus" } }])
+})
+
+test("runTick prefers an explicit menu session over the focused board session", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialStateOverrides: { sessionId: "ses_focus" } })
+
+    // Act
+    await harness.controller.runTick({ id: "ses_menu", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true, parent: "ses_menu" } }])
+})
+
+test("runTick omits a blank menu session parent and sends only the forced tick", async () => {
+    // Arrange
+    const harness = await readyHarness()
+
+    // Act
+    await harness.controller.runTick({ id: "   ", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true } }])
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "tick started", variant: "success" })
 })
 
 test("runTick reports a tick failure and does not reload the board", async () => {
@@ -906,7 +940,7 @@ test("runTick reports a tick failure and does not reload the board", async () =>
     assert.equal(harness.calls.query.filter((call) => call.method === "board_tasks").length, 1)
 })
 
-test("runTick surfaces a not-started reason as a default notice", async () => {
+test("runTick surfaces a not-started reason as a warning notice", async () => {
     // Arrange
     const harness = await readyHarness({ tickResult: { started: false, reason: "busy" } })
 
@@ -914,7 +948,18 @@ test("runTick surfaces a not-started reason as a default notice", async () => {
     await harness.controller.runTick()
 
     // Assert
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "busy", variant: "default" })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "busy", variant: "warning" })
+})
+
+test("runTick uses the generic warning notice when a tick does not start without a reason", async () => {
+    // Arrange
+    const harness = await readyHarness({ tickResult: { started: false } })
+
+    // Act
+    await harness.controller.runTick()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "tick was not started", variant: "warning" })
 })
 
 test("pauseFleet requires a ready workspace", async () => {
@@ -929,9 +974,9 @@ test("pauseFleet requires a ready workspace", async () => {
     assert.equal(harness.calls.pause.length, 0)
 })
 
-test("pauseFleet pauses ticks and reloads board state", async () => {
+test("pauseFleet sends only the root command even with a focused session and reloads board state", async () => {
     // Arrange
-    const harness = await readyHarness()
+    const harness = await readyHarness({ initialStateOverrides: { sessionId: "ses_focus" } })
 
     // Act
     const state = await harness.controller.pauseFleet()
@@ -954,9 +999,9 @@ test("pauseFleet reports a shell failure", async () => {
     assert.deepEqual(harness.calls.notify.at(-1), { text: "pause denied", variant: "error" })
 })
 
-test("resumeFleet resumes ticks through the command port", async () => {
+test("resumeFleet sends only the root command even with a focused session and resumes ticks", async () => {
     // Arrange
-    const harness = await readyHarness()
+    const harness = await readyHarness({ initialStateOverrides: { sessionId: "ses_focus" } })
 
     // Act
     await harness.controller.resumeFleet()
@@ -966,7 +1011,7 @@ test("resumeFleet resumes ticks through the command port", async () => {
     assert.deepEqual(harness.calls.notify.at(-1), { text: "Auto ticks resumed.", variant: "success" })
 })
 
-test("resumeFleet notices instead of claiming a resume while a scheduled pause still holds", async () => {
+test("resumeFleet notices with a warning instead of claiming a resume while a scheduled pause still holds", async () => {
     // Arrange
     const harness = await readyHarness({
         resumeResult: { paused: true, paused_reason: "peak hours 01:00-04:00 UTC" },
@@ -978,7 +1023,7 @@ test("resumeFleet notices instead of claiming a resume while a scheduled pause s
     // Assert
     assert.deepEqual(harness.calls.notify.at(-1), {
         text: "Manual pause cleared. Auto ticks remain paused: peak hours 01:00-04:00 UTC",
-        variant: "default",
+        variant: "warning",
     })
 })
 
@@ -994,7 +1039,7 @@ test("resumeFleet hides internal pause reasons from the public notice", async ()
     // Assert
     assert.deepEqual(harness.calls.notify.at(-1), {
         text: "Manual pause cleared. Auto ticks remain paused.",
-        variant: "default",
+        variant: "warning",
     })
 })
 
@@ -1123,7 +1168,7 @@ const restartReplyCases: Array<{
     {
         name: "config-error",
         reply: { ok: false, action: "config-error", error: "invalid loop model" },
-        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        text: "Fleet loop restart failed. Check the Fleet loop model configuration.",
         variant: "error",
         loopSession: "ses_loop",
     },
@@ -6033,7 +6078,7 @@ test("showLoad alerts without status with zero bridge calls", async () => {
     assert.equal(zeroWrites(harness), true)
 })
 
-test("loopMenu Run tick dispatches the existing tick command", async () => {
+test("loopMenu Run tick parents the tick to the menu session", async () => {
     // Arrange
     const harness = await readyHarness({ selects: ["tick"] })
     clearCalls(harness)
@@ -6042,12 +6087,51 @@ test("loopMenu Run tick dispatches the existing tick command", async () => {
     await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
 
     // Assert
-    assert.equal(harness.calls.tick.length, 1)
+    assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true, parent: "ses_main" } }])
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "tick started", variant: "success" })
     assert.equal(harness.calls.command.length, 0)
     assert.equal(
         harness.calls.selects.at(-1)?.options?.some((option) => option.label === "Restart Fleet loop…"),
         true,
     )
+})
+
+test("loopMenu Run tick falls back to the focused session when the menu session has no id", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["tick"],
+        initialStateOverrides: { sessionId: "ses_focus" },
+    })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true, parent: "ses_focus" } }])
+})
+
+test("loopMenu shows canonical Fleet loop labels and dispatches nothing on cancel", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: [undefined] })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(harness.calls.selects, [
+        {
+            title: "Fleet loop",
+            options: [
+                { value: "tick", label: "Run tick" },
+                { value: "pause", label: "Pause Fleet loop" },
+                { value: "restart", label: "Restart Fleet loop…" },
+                { value: "open", label: "Open Fleet loop" },
+            ],
+        },
+    ])
+    assert.equal(zeroWrites(harness), true)
 })
 
 test("loopMenu Pause dispatches the existing pause command", async () => {
@@ -6059,7 +6143,8 @@ test("loopMenu Pause dispatches the existing pause command", async () => {
     await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
 
     // Assert
-    assert.equal(harness.calls.pause.length, 1)
+    assert.deepEqual(harness.calls.pause, ["/repo"])
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Auto ticks paused.", variant: "success" })
 })
 
 test("loopMenu Open opens the existing Fleet loop with zero bridge calls", async () => {
@@ -6102,8 +6187,9 @@ test("loopMenu Restart confirmation dispatches the existing restart command", as
     await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
 
     // Assert
-    assert.equal(harness.calls.restartLoop.length, 1)
-    assert.equal(harness.calls.restartLoop[0]?.root, "/repo")
+    assert.deepEqual(harness.calls.restartLoop, [
+        { root: "/repo", options: { expectedSession: "ses_child", parent: "ses_main" } },
+    ])
 })
 
 test("loopMenu is ignored while restarting", async () => {

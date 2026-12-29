@@ -116,8 +116,16 @@
  */
 
 /**
+ * @typedef {"default" | "success" | "error" | "loading"} ToastVariant
+ */
+
+/**
+ * @typedef {"default" | "success" | "warning" | "error"} NoticeVariant
+ */
+
+/**
  * @typedef {object} ToastService
- * @property {(spec: { title: string, variant?: string }) => unknown} Show
+ * @property {(spec: { title: string, variant?: ToastVariant, icon?: string }) => unknown} Show
  */
 
 /**
@@ -182,7 +190,7 @@
  *   every: (callback: () => void, ms: number) => Timer,
  *   once: (callback: () => void, ms: number) => Timer,
  * }} timers
- * @property {(text: string, variant?: string) => void} notify
+ * @property {(text: string, variant?: NoticeVariant) => void} notify
  * @property {() => RoutedSession | null} routedSession
  * @property {() => void} togglePanel
  * @property {(data: OpenSessionData) => void} openSide
@@ -469,10 +477,26 @@ function createPsychoscriptHost(ctx, ui, task, tokens) {
         },
         /**
          * @param {string} text
-         * @param {string} [variant]
+         * @param {NoticeVariant} [variant]
          */
         notify(text, variant) {
-            Toast.Show({ title: text, variant })
+            // The Desktop toast contract supports only default, success, error,
+            // and loading. Warning severity is represented by a default toast
+            // with the app's warning icon so idle-tick and still-paused notices
+            // keep their tone instead of being rejected by the host.
+            switch (variant) {
+                case "success":
+                    Toast.Show({ title: text, variant: "success" })
+                    return
+                case "error":
+                    Toast.Show({ title: text, variant: "error" })
+                    return
+                case "warning":
+                    Toast.Show({ title: text, variant: "default", icon: "warning" })
+                    return
+                default:
+                    Toast.Show({ title: text, variant: "default" })
+            }
         },
         routedSession() {
             const routed = Sessions.Routed()

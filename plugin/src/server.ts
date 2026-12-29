@@ -4,7 +4,10 @@ import { Plugin } from "@opencode/plugin"
 import { captureAttachment } from "./attachment-capture.ts"
 import type { BoardAttachmentCommand } from "./attachment-capture.ts"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
-import { engineFor } from "./engine.ts"
+import { boardRootErrorMessage } from "./board-root.ts"
+import type { BoardRootQuery } from "./board-root.ts"
+import { nodeBoardRootQuery } from "./board-root-node.ts"
+import { engineFor, isReadMethod } from "./engine.ts"
 import { PluginLog, pluginLogToken, tracedPort } from "./plugin-log.ts"
 import type { PluginLogOrigin, PluginLogRecord, PluginLogTimer, PluginLogTransportResult } from "./plugin-log.ts"
 import {
@@ -147,8 +150,8 @@ interface ToolEditor {
 type ToolHandler = (input: unknown, context: { sessionID?: string }) => Promise<{ content: string }>
 
 interface FleetToolHandlers {
-    readonly runTool: (name: string) => ToolHandler
-    readonly runSyncTool: (name: string) => ToolHandler
+    readonly runTool: (name: string, enroll?: boolean) => ToolHandler
+    readonly runSyncTool: (name: string, enroll?: boolean) => ToolHandler
 }
 
 /**
@@ -312,6 +315,7 @@ export interface MaintenanceLease {
 
 /** Injected collaborators and process ports for the plugin server. */
 export interface FleetServerDeps {
+    boardRoot: BoardRootQuery
     engine(projectRoot: string): FleetEnginePort
     /** Raw `.fleet/config.json` text, or undefined when the file does not exist. */
     config(projectRoot: string): string | undefined
@@ -361,6 +365,14 @@ function stripCapabilities(value: object): Record<string, unknown> {
 const TASK_TAGS_CAPABILITY = "task_tags"
 const TASK_TAGS_UPGRADE_MESSAGE =
     "the running oc-fleet engine does not support task tags; engine upgrade needed (rebuild and reinstall the engine and plugin together)"
+
+// Long-running read methods that are not in the engine's short-read retry set
+// still never enroll a ticker when reached through the call bridge.
+const EXTRA_READ_CALL_METHODS = new Set(["doctor", "export", "open_attachment", "ping", "sync_plan"])
+
+function isQueryCallMethod(method: string): boolean {
+    return isReadMethod(method) || EXTRA_READ_CALL_METHODS.has(method)
+}
 
 /** True when the call carries tag inputs that an older engine would silently ignore. */
 function usesTaskTags(name: string, params: JsonObject): boolean {
@@ -438,11 +450,16 @@ function rpcHandlers(handlers: FleetServerRpcHandlers): FleetServerRpcHandlers {
 
 export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDeps): Promise<() => void> {
     const consoleOutput: FleetServerDeps["console"] = createConsoleOutput(deps.console)
-    const canonicalRoot = ctx.location.project?.canonical
-    let root = ctx.location.directory
-    if (canonicalRoot) {
-        root = canonicalRoot
+    const resolution = await deps.boardRoot.resolve({
+        directory: ctx.location.directory,
+        canonical: ctx.location.project?.canonical,
+    })
+    if (!resolution.ok) {
+        consoleOutput.error(`[oc-fleet] cannot resolve the board root: ${boardRootErrorMessage(resolution.reason)}`)
+        return () => undefined
     }
+    const root = resolution.root
+    const ownsTicker = !resolution.worktree
     const session = createSessionClient(ctx.session)
     const pluginLog: FleetPluginLog =
         deps.pluginLog ??
@@ -515,9 +532,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // The all-role routing fingerprint this instance applied for each root. A
     // loop created after startup records this instead of resolving config, so
     // an unapplied configuration is never reported as the applied routing.
-    // The plugin's own project is seeded under both the canonical root and the
-    // session directory because the two can differ (a symlinked checkout or a
-    // worktree-backed session) while one agent transform serves both.
+    // Only the resolved board root is seeded; a worktree session reads the main
+    // board's routing through the same resolved key.
     const appliedRoutingByRoot = new Map<string, string>()
     const tickRunningByRoot = new Map<string, boolean>()
     // The loop session whose tick turn is in flight for each root, and every
@@ -527,9 +543,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const retiredSessions = new Set<string>()
     const maintainingByRoot = new Set<string>()
     const maintenanceFailures = new Map<string, { failures: number; retryAt: number; lastError: string }>()
-    const tickRoots = new Set<string>([root])
+    // A worktree instance serves the main board without owning its poll timer
+    // or enrolling any path in the ticker set.
+    const tickRoots = new Set<string>(ownsTicker ? [root] : [])
     const rememberRoot = (projectRoot: string): string => {
-        tickRoots.add(projectRoot)
+        if (ownsTicker) {
+            tickRoots.add(projectRoot)
+        }
         return projectRoot
     }
     let disposed = false
@@ -611,18 +631,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             const fingerprint = routingFingerprint(routing)
             appliedRoutingByRoot.set(routingRootKey(root), fingerprint)
-            // Loop creation looks the applied routing up by the root it creates
-            // the loop for, and tool sessions report `location.directory`. Seed
-            // that spelling too so a canonical/session-root mismatch still finds
-            // the fingerprint this instance applied. A genuinely different root
-            // that this instance did not apply routing for stays unseeded.
-            const directoryRoot = ctx.location.directory.trim()
-            if (directoryRoot.length > 0) {
-                appliedRoutingByRoot.set(routingRootKey(directoryRoot), fingerprint)
-            }
             // Seed the status fingerprint only when this root already has a tracked
-            // loop; a fresh root records it when the tick creates the loop.
-            if (await hasTrackedLoop(root)) {
+            // loop; a fresh root records it when the tick creates the loop. A
+            // worktree instance reads main routing but does not write the marker.
+            if (ownsTicker && (await hasTrackedLoop(root))) {
                 try {
                     await ctx.storage.set(loopRoutingMarkerKey(root), fingerprint)
                 } catch (error) {
@@ -2162,30 +2174,41 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             : { paused: false }
     }
 
-    const rpcRoot = (input: unknown): string => {
+    const rpcDirectory = (input: unknown): string => {
         if (typeof input === "object" && input !== null && "root" in input) {
             const value = (input as { root?: unknown }).root
             if (typeof value === "string" && value.trim().length > 0) {
-                return rememberRoot(value.trim())
+                return value.trim()
             }
         }
         throw new Error("fleet RPC request is missing its project root")
     }
 
-    const logRootFor = (input: unknown): string => {
-        try {
-            return rpcRoot(input)
-        } catch {
-            return root
+    const resolveRoot = async (directory: string): Promise<string> => {
+        const resolution = await deps.boardRoot.resolve({ directory })
+        if (!resolution.ok) {
+            throw new Error(boardRootErrorMessage(resolution.reason))
         }
+        return resolution.root
     }
 
-    const traceRpc = <T>(method: string, handler: (input: unknown) => T | Promise<T>) => {
+    const rpcRoot = async (input: unknown, enroll: boolean): Promise<string> => {
+        const projectRoot = await resolveRoot(rpcDirectory(input))
+        return enroll ? rememberRoot(projectRoot) : projectRoot
+    }
+
+    const traceRpc = <T>(
+        method: string,
+        enroll: boolean,
+        handler: (input: unknown, projectRoot: string) => T | Promise<T>,
+    ) => {
         return async (input: unknown): Promise<T> => {
-            const logRoot = logRootFor(input)
             const started = deps.clock.now()
+            let logRoot = root
             try {
-                const result = await handler(input)
+                const projectRoot = await rpcRoot(input, enroll)
+                logRoot = projectRoot
+                const result = await handler(input, projectRoot)
                 emit(
                     logRoot,
                     "plugin.rpc.call",
@@ -2211,8 +2234,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
-    const acceptLogBatch = (origin: "gui" | "tui", input: unknown): { accepted: number } => {
-        const projectRoot = rpcRoot(input)
+    const acceptLogBatch = (origin: "gui" | "tui", projectRoot: string, input: unknown): { accepted: number } => {
         const records = (input as { records?: unknown }).records
         if (!Array.isArray(records) || records.length > 64) {
             throw new Error("fleet log batch requires an array of at most 64 records")
@@ -2227,8 +2249,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const registration = await ctx.rpc.register(
         FleetRpc,
         rpcHandlers({
-            ping: traceRpc("ping", async (input) => {
-                const projectRoot = rpcRoot(input)
+            ping: traceRpc("ping", false, async (_input, projectRoot) => {
                 try {
                     const ping = await enginePort(projectRoot).ping(projectRoot)
                     return {
@@ -2250,19 +2271,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     }
                 }
             }),
-            ensure: traceRpc("ensure", async (input) => {
-                const projectRoot = rpcRoot(input)
-                return withPluginVersion(
-                    stripCapabilities(await enginePort(projectRoot).ensure(projectRoot)),
-                    pluginVersion,
-                )
-            }),
-            call: traceRpc("call", async (input) => {
+            ensure: traceRpc("ensure", true, async (_input, projectRoot) =>
+                withPluginVersion(stripCapabilities(await enginePort(projectRoot).ensure(projectRoot)), pluginVersion),
+            ),
+            call: traceRpc("call", false, async (input, projectRoot) => {
                 const { method, params } = input as { method: string; params?: JsonObject }
                 if (method === "log_ingest" || method === "gui_log" || method === "tui_log") {
                     throw methodNotCallable(method)
                 }
-                const projectRoot = rpcRoot(input)
+                if (!isQueryCallMethod(method)) {
+                    rememberRoot(projectRoot)
+                }
                 let result: unknown
                 if (method === "ensure") {
                     result = withPluginVersion(
@@ -2283,26 +2302,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 }
                 return { result }
             }),
-            gui_log: traceRpc("gui_log", (input) => acceptLogBatch("gui", input)),
-            tui_log: traceRpc("tui_log", (input) => acceptLogBatch("tui", input)),
-            tick: traceRpc("tick", async (input) => {
+            gui_log: traceRpc("gui_log", true, (input, projectRoot) => acceptLogBatch("gui", projectRoot, input)),
+            tui_log: traceRpc("tui_log", true, (input, projectRoot) => acceptLogBatch("tui", projectRoot, input)),
+            tick: traceRpc("tick", true, async (input, projectRoot) => {
                 const { force, parent } = input as { force?: boolean; parent?: string }
-                const projectRoot = rpcRoot(input)
                 return await runTick(projectRoot, force ?? false, parent)
             }),
-            pause: traceRpc("pause", async (input) => {
-                return await pauseFleet(rpcRoot(input))
-            }),
-            resume: traceRpc("resume", async (input) => {
-                return await resumeFleet(rpcRoot(input))
-            }),
-            loop: traceRpc("loop", async (input) => {
-                const projectRoot = rpcRoot(input)
-                return await loopInfo(projectRoot)
-            }),
-            restart_loop: traceRpc("restart_loop", async (input) => {
+            pause: traceRpc("pause", true, async (_input, projectRoot) => await pauseFleet(projectRoot)),
+            resume: traceRpc("resume", true, async (_input, projectRoot) => await resumeFleet(projectRoot)),
+            loop: traceRpc("loop", false, async (_input, projectRoot) => await loopInfo(projectRoot)),
+            restart_loop: traceRpc("restart_loop", true, async (input, projectRoot) => {
                 const { expected_session: expected, parent } = input as { expected_session?: string; parent?: string }
-                const projectRoot = rpcRoot(input)
                 const result = await restartLoopFor(projectRoot, parent, expected)
                 // A replaced loop may have orphaned workers; reconcile them now.
                 const owners = result.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
@@ -2328,16 +2338,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             : undefined
 
     const sessionRoot = async (requestSession: string): Promise<string> => {
+        let info: Awaited<ReturnType<SessionClient["get"]>>
         try {
-            const info = await session.get(requestSession)
-            const directory = info.location?.directory
-            if (typeof directory === "string" && directory.trim().length > 0) {
-                return rememberRoot(directory.trim())
-            }
+            info = await session.get(requestSession)
         } catch {
-            // Fall through to the explicit error below.
+            throw new Error("fleet tool session has no project root")
         }
-        throw new Error(`fleet tool session ${requestSession} has no project root`)
+        const directory = info.location?.directory
+        if (typeof directory !== "string" || directory.trim().length === 0) {
+            throw new Error("fleet tool session has no project root")
+        }
+        return await resolveRoot(directory.trim())
     }
 
     const pauseOrResumeTool = async (
@@ -2522,7 +2533,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const toolResult = async (
         method: string,
         params: JsonObject,
-        requestSession?: string,
+        requestSession: string | undefined,
+        enroll: boolean,
     ): Promise<{ content: string }> => {
         const name = method
         try {
@@ -2530,6 +2542,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 throw new Error("fleet tool request is missing its session")
             }
             const projectRoot = await sessionRoot(requestSession)
+            if (enroll) {
+                rememberRoot(projectRoot)
+            }
             const special = await specialToolResult(name, projectRoot, params, requestSession)
             if (special) {
                 return special
@@ -2541,15 +2556,20 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const runTool =
-        (name: string) =>
+        (name: string, enroll = false) =>
         async (input: unknown, context: { sessionID?: string }): Promise<{ content: string }> =>
-            await toolResult(name, (input ?? {}) as JsonObject, context.sessionID)
+            await toolResult(name, (input ?? {}) as JsonObject, context.sessionID, enroll)
 
     const runSyncTool =
-        (name: string) =>
+        (name: string, enroll = false) =>
         async (input: unknown, context: { sessionID?: string }): Promise<{ content: string }> => {
             try {
-                return await toolResult(name, normalizeRemoteBoard((input ?? {}) as JsonObject), context.sessionID)
+                return await toolResult(
+                    name,
+                    normalizeRemoteBoard((input ?? {}) as JsonObject),
+                    context.sessionID,
+                    enroll,
+                )
             } catch (error) {
                 return { content: `fleet error: ${message(error)}` }
             }
@@ -2577,40 +2597,44 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
     }
 
-    const timer = deps.setInterval(() => {
-        for (const projectRoot of tickRoots) {
-            void claimTicker(projectRoot).then((claimed) => {
-                if (claimed) {
-                    // The stall poll runs before and independent of the tick, so a
-                    // wedged turn that blocks every new tick is still recovered.
-                    void watchLoopStall(projectRoot, loopStallDeps).catch((error: unknown) => {
-                        consoleOutput.error(`[oc-fleet] loop stall watch: ${message(error)}`)
-                    })
-                    void settleCandidateOnce(projectRoot)
-                        .then(() => runTick(projectRoot))
-                        .catch((error: unknown) => {
-                            consoleOutput.error(`[oc-fleet] tick loop: ${message(error)}`)
+    let timer: FleetInterval | undefined
+    if (ownsTicker) {
+        timer = deps.setInterval(() => {
+            for (const projectRoot of tickRoots) {
+                void claimTicker(projectRoot).then((claimed) => {
+                    if (claimed) {
+                        // The stall poll runs before and independent of the tick, so a
+                        // wedged turn that blocks every new tick is still recovered.
+                        void watchLoopStall(projectRoot, loopStallDeps).catch((error: unknown) => {
+                            consoleOutput.error(`[oc-fleet] loop stall watch: ${message(error)}`)
                         })
-                    return
-                }
-                // A denied claim means the engine is paused or another live
-                // ticker owns the loop. Only the paused path needs maintenance;
-                // the live owner bounds context through tick admission.
-                void maintainPausedLoopContext(projectRoot).catch((error: unknown) => {
-                    consoleOutput.error(`[oc-fleet] paused context maintenance: ${message(error)}`)
+                        void settleCandidateOnce(projectRoot)
+                            .then(() => runTick(projectRoot))
+                            .catch((error: unknown) => {
+                                consoleOutput.error(`[oc-fleet] tick loop: ${message(error)}`)
+                            })
+                        return
+                    }
+                    // A denied claim means the engine is paused or another live
+                    // ticker owns the loop. Only the paused path needs maintenance;
+                    // the live owner bounds context through tick admission.
+                    void maintainPausedLoopContext(projectRoot).catch((error: unknown) => {
+                        consoleOutput.error(`[oc-fleet] paused context maintenance: ${message(error)}`)
+                    })
                 })
-            })
-        }
-    }, POLL_MS)
-
-    consoleOutput.info(
-        `[oc-fleet] ready for ${root}; board loop every ${String(POLL_MS / 1000)}s; ` +
-            `rpc=${registration ? "ok" : "missing"}`,
-    )
+            }
+        }, POLL_MS)
+        consoleOutput.info(
+            `[oc-fleet] ready for ${root}; board loop every ${String(POLL_MS / 1000)}s; ` +
+                `rpc=${registration ? "ok" : "missing"}`,
+        )
+    } else {
+        consoleOutput.info(`[oc-fleet] ready for ${root}; worktree session; rpc=${registration ? "ok" : "missing"}`)
+    }
 
     return () => {
         disposed = true
-        deps.clearInterval(timer)
+        if (timer !== undefined) deps.clearInterval(timer)
         void guardRegistration?.dispose()
         for (const projectRoot of tickRoots) {
             void releaseTicker(projectRoot)
@@ -2632,6 +2656,7 @@ const nodePluginLog = new PluginLog({
 })
 
 export const serverDeps: FleetServerDeps = {
+    boardRoot: nodeBoardRootQuery,
     engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts, pluginLog: nodePluginLog }),
     pluginLog: nodePluginLog,
     config: (projectRoot) => readProjectConfig(nodeEnginePorts.filesystem, projectRoot),
@@ -2799,7 +2824,8 @@ interface FleetToolQueryHandlers {
 
 /** Bind the command tool executors from the host handler factories. */
 function fleetCommandHandlers(handlers: FleetToolHandlers): FleetToolCommandHandlers {
-    const { runTool, runSyncTool } = handlers
+    const runTool = (name: string) => handlers.runTool(name, true)
+    const runSyncTool = (name: string) => handlers.runSyncTool(name, true)
     return {
         fleet_init: runTool("fleet_init"),
         fleet_model_recover: runTool("fleet_model_recover"),
@@ -2866,7 +2892,8 @@ function fleetCommandHandlers(handlers: FleetToolHandlers): FleetToolCommandHand
 
 /** Bind the query tool executors from the host handler factories. */
 function fleetQueryHandlers(handlers: FleetToolHandlers): FleetToolQueryHandlers {
-    const { runTool, runSyncTool } = handlers
+    const runTool = (name: string) => handlers.runTool(name, false)
+    const runSyncTool = (name: string) => handlers.runSyncTool(name, false)
     return {
         fleet_board: runTool("fleet_board"),
         fleet_status: runTool("fleet_status"),

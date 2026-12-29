@@ -1454,6 +1454,11 @@ function loopRestartToast(reply) {
             return { text: "Another Fleet loop operation is running. Try again.", variant: "default" }
         case "no_session":
             return { text: "No Fleet loop is running. Run a tick first.", variant: "default" }
+        case "config-error":
+            return {
+                text: "Fleet loop restart failed. Check the Fleet loop model configuration.",
+                variant: "error",
+            }
         default:
             return {
                 text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
