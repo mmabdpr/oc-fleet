@@ -52,19 +52,29 @@ function createBoardController(ports) {
         EMPTY_GLOSSARY,
         EMPTY_RULES,
         TASK_ACTION_LABELS,
+        applyBoardSort,
         applyColumnSort,
         availableTaskActions,
         columnSort,
+        countsLine,
+        directionHint,
         orchestratorId,
+        flipBoardSort,
         flipColumnSort,
         initialBoardState,
+        loadLine,
         loopRestartToast,
         message,
         preferredView,
         sortChoiceOptions,
         sortDialogTitle,
+        sortKeyLabel,
+        sortLinkLabel,
+        taskOrder,
+        tickLine,
         toggledView,
         toggleSortSync,
+        versionLabel,
         withBoardTagInput,
         withColumnTagInput,
     } = ports.model
@@ -356,7 +366,7 @@ function createBoardController(ports) {
     async function add() {
         const root = requireRoot()
         if (!root) return snapshot()
-        const title = await ports.dialogs.prompt({ title: "Add task", placeholder: "Thin vertical slice" })
+        const title = await ports.dialogs.prompt({ title: "Add task", placeholder: "Task title" })
         if (typeof title !== "string" || title.trim().length === 0) return snapshot()
         const acceptance = await ports.dialogs.prompt({
             title: "Acceptance criteria",
@@ -399,7 +409,137 @@ function createBoardController(ports) {
     }
 
     function clearFilter() {
-        return setFilter("")
+        board = {
+            ...board,
+            filter: "",
+            tagFilters: { board: [], lanes: {} },
+            riskFilter: false,
+            lane: "",
+        }
+        publish()
+        return snapshot()
+    }
+
+    function setDisplayView(mode) {
+        board = { ...board, displayView: mode === "board" ? "board" : "list" }
+        publish()
+        return snapshot()
+    }
+
+    function setLane(lane) {
+        const valid = BOARD_COLUMNS.some((column) => column.id === lane)
+        board = { ...board, lane: valid ? (board.lane === lane ? "" : lane) : "" }
+        publish()
+        return snapshot()
+    }
+
+    function toggleGroup(column) {
+        if (!BOARD_COLUMNS.some((item) => item.id === column)) return snapshot()
+        const current = Array.isArray(board.collapsed) ? board.collapsed : ["done", "cancelled"]
+        const collapsed = current.includes(column) ? current.filter((item) => item !== column) : [...current, column]
+        board = { ...board, collapsed }
+        publish()
+        return snapshot()
+    }
+
+    function setDetailTab(tab) {
+        board = { ...board, detailTab: tab }
+        publish()
+        return snapshot()
+    }
+
+    function toggleRiskFilter() {
+        board = { ...board, riskFilter: !board.riskFilter }
+        publish()
+        return snapshot()
+    }
+
+    async function filterMenu() {
+        const tagsActive = Boolean(board.tagFilters && board.tagFilters.board.length > 0)
+        const options = [
+            { value: "tags", label: tagsActive ? "Tags… (active)" : "Tags…" },
+            { value: "risky", label: board.riskFilter ? "Risky only ✓" : "Risky only" },
+        ]
+        if (tagsActive || board.riskFilter || board.filter || board.lane) {
+            options.push({ value: "clear", label: "Clear filters" })
+        }
+        const choice = await ports.dialogs.select({ title: "Filter", options })
+        if (typeof choice !== "string") return snapshot()
+        if (choice === "tags") return chooseBoardTags()
+        if (choice === "risky") return toggleRiskFilter()
+        if (choice === "clear") return clearFilter()
+        return snapshot()
+    }
+
+    async function sortMenu() {
+        const sort = board.sort
+        const active = sort.active
+        const activeKey = active ? active.key : "default"
+        const options = sortChoiceOptions().map((item) => ({
+            value: item.id,
+            label: item.id === activeKey ? `${item.label} ✓` : item.label,
+        }))
+        if (active) {
+            options.push({ value: "reverse", label: `Reverse direction (${directionHint(active.direction)})` })
+        }
+        options.push({ value: "link", label: sortLinkLabel(sort.sync) })
+        const choice = await ports.dialogs.select({
+            title: `Sort · ${sortKeyLabel(active ? active.key : "default")}`,
+            options,
+        })
+        if (typeof choice !== "string") return snapshot()
+        if (choice === "link") return toggleSync()
+        if (choice === "reverse") {
+            board = { ...board, sort: flipBoardSort(sort) }
+            publish()
+            return snapshot()
+        }
+        board = { ...board, sort: applyBoardSort(sort, choice) }
+        publish()
+        return snapshot()
+    }
+
+    async function showLoad() {
+        const state = snapshot()
+        const status = state.status
+        if (!status) {
+            await ports.dialogs.alert({ title: "Board details", body: "No board status available yet." })
+            return snapshot()
+        }
+        const lines = [
+            countsLine(status),
+            loadLine(status),
+            tickLine(status, state.loop),
+            versionLabel(status),
+            state.directory ? `Workspace: ${state.directory}` : "No workspace",
+        ]
+        await ports.dialogs.alert({ title: "Board details", body: lines.join("\n") })
+        return snapshot()
+    }
+
+    async function loopMenu(session) {
+        const paused = Boolean(board.status && board.status.paused)
+        const options = [
+            { value: "tick", label: "Run tick" },
+            { value: "pause", label: paused ? "Resume Fleet loop" : "Pause Fleet loop" },
+            { value: "restart", label: "Restart loop…" },
+            { value: "open", label: "Open Fleet loop" },
+        ]
+        const choice = await ports.dialogs.select({ title: "Fleet loop", options })
+        if (typeof choice !== "string") return snapshot()
+        if (choice === "tick") return runTick()
+        if (choice === "pause") return togglePause()
+        if (choice === "open") return openLoop()
+        if (choice === "restart") {
+            try {
+                await confirmRequired("Restart Fleet loop", "The Fleet loop is replaced. Tasks stay where they are.")
+            } catch (error) {
+                if (error === CANCELLED) return snapshot()
+                throw error
+            }
+            return restartLoop(session)
+        }
+        return snapshot()
     }
 
     async function chooseBoardTags() {
@@ -703,6 +843,7 @@ function createBoardController(ports) {
             rules: { ...board.rules, open: false },
             glossary: { ...board.glossary, open: false },
             detail: { id, history, task: null, loading: true, error: "" },
+            detailTab: board.detail.id === id ? board.detailTab : "overview",
         }
         publish()
         if (!wasOpen) ports.taskDialog.open({ sessionId: board.sessionId, directory })
@@ -737,6 +878,16 @@ function createBoardController(ports) {
     function jumpDetail(id, index) {
         if (id === board.detail.id) return Promise.resolve(snapshot())
         return loadDetail(id, board.detail.history.slice(0, index))
+    }
+
+    function stepDetail(direction) {
+        if (!board.detail.id) return Promise.resolve(snapshot())
+        const order = taskOrder(board)
+        const index = order.indexOf(board.detail.id)
+        if (index < 0) return Promise.resolve(snapshot())
+        const target = order[index + (direction === "prev" ? -1 : 1)]
+        if (!target) return Promise.resolve(snapshot())
+        return loadDetail(target, board.detail.history)
     }
 
     function refreshDetail() {
@@ -1707,6 +1858,14 @@ function createBoardController(ports) {
         search,
         setFilter,
         clearFilter,
+        setDisplayView,
+        setLane,
+        toggleGroup,
+        setDetailTab,
+        filterMenu,
+        sortMenu,
+        showLoad,
+        loopMenu,
         chooseBoardTags,
         chooseColumnTags,
         chooseSort,
@@ -1729,6 +1888,7 @@ function createBoardController(ports) {
         openLinkedTask,
         backDetail,
         jumpDetail,
+        stepDetail,
         refreshDetail,
         closeDetail,
         dismissDetail,

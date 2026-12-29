@@ -498,10 +498,11 @@ test("the idle panel renders board controls through the host UI adapter", () => 
     assert.equal(node.props.key, "fleet-panel")
     assert.equal(node.props.pad, 16)
     assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
-    assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
+    assert.equal(findUiNode(node, "fleet-loop")?.props.text, "○ No Fleet loop")
     assert.equal(findUiNode(node, "fleet-refresh")?.props.disabled, false)
-    assert.equal(findUiNode(node, "fleet-run")?.props.disabled, true)
-    assert.equal(findUiNode(node, "fleet-column-loading-ready")?.text, "loading…")
+    assert.equal(findUiNode(node, "fleet-add")?.props.disabled, true)
+    assert.equal(findUiNode(node, "fleet-loading-title")?.text, "Loading")
+    assert.equal(findUiNode(node, "fleet-loading-text")?.text, "Loading board…")
 })
 
 test("a mobile panel render uses compact spacing", () => {
@@ -528,7 +529,7 @@ test("a mobile panel render passes touch targets into the board memo and control
 
     // Assert
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:623:touch" }])
-    for (const key of ["fleet-run", "fleet-sort-link", "fleet-sort-ready"]) {
+    for (const key of ["fleet-refresh", "fleet-filter", "fleet-sort", "fleet-view-list"]) {
         assert.equal(findUiNode(node, key)?.props.minH, 44, key)
     }
 })
@@ -544,8 +545,8 @@ test("a mobile panel render passes touch targets to the board popup dialog", () 
 
     // Assert
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:touch" }])
-    assert.equal(findUiNode(node, "fleet-run")?.props.minH, 44)
-    assert.equal(findUiNode(node, "fleet-sort-link")?.props.minH, 44)
+    assert.equal(findUiNode(node, "fleet-refresh")?.props.minH, 44)
+    assert.equal(findUiNode(node, "fleet-filter")?.props.minH, 44)
 })
 
 test("a mobile panel render passes touch targets to the text dialog", () => {
@@ -575,31 +576,37 @@ test("a desktop panel render clears touch targets for dialogs", () => {
     assert.equal(findUiNode(node, "fleet-text-close")?.props.minH, 40)
 })
 
-test("a panel render passes its supported width into responsive column geometry", () => {
+test("a panel render passes its supported width into the list layout", async () => {
     // Arrange
-    const { panel } = startPlugin()
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { panel } = await startedPlugin(fixture)
     const viewFixture = createFakeView()
 
     // Act
     const node = panel.render(viewFixture.view, props)
 
     // Assert
-    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:623" }])
+    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "4:4:623" }])
     assert.equal(node?.props.key, "fleet-panel")
     assert.equal(node?.props.minW, 0)
     assert.equal(node?.props.shrink, true)
     assert.equal(node?.props.clip, true)
-    const columns = findUiNode(node, "fleet-columns")
-    assert.equal(columns?.props.wrap, undefined)
-    assert.equal(columns?.props.scrollX, true)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 289)
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 289)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.minW, 289)
+    assert.ok(findUiNode(node, "fleet-list"))
+    assert.ok(findUiNode(node, "fleet-card-T-0001"))
+    assert.equal(findUiNode(node, "fleet-columns"), undefined)
+    assert.equal(findUiNode(node, "fleet-lanes")?.props.scrollX, true)
+    assert.equal(findUiNode(node, "fleet-lanes")?.props.shrink, false)
+    assert.equal(findUiNode(node, "fleet-add")?.props.text, "Add task")
 })
 
-test("a narrow panel render keeps fixed-width columns in a horizontal scroll row", () => {
+test("a narrow panel render keeps a compact horizontal lane strip", async () => {
     // Arrange
-    const { panel } = startPlugin()
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { panel } = await startedPlugin(fixture)
     const viewFixture = createFakeView()
     const narrowProps: PsychoscriptPanelProps = { ...props, width: 360 }
 
@@ -607,11 +614,13 @@ test("a narrow panel render keeps fixed-width columns in a horizontal scroll row
     const node = panel.render(viewFixture.view, narrowProps)
 
     // Assert
-    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:360" }])
+    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "4:4:360" }])
     assert.equal(node?.props.pad, 12)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 336)
-    assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, undefined)
-    assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, true)
+    assert.equal(findUiNode(node, "fleet-lanes")?.props.wrap, false)
+    assert.equal(findUiNode(node, "fleet-lanes")?.props.scrollX, true)
+    assert.ok(findUiNode(node, "fleet-list"))
+    assert.equal(findUiNode(node, "fleet-load")?.props.text, "0/1")
+    assert.equal(findUiNode(node, "fleet-add")?.props.text, "+")
 })
 
 test("a panel render falls back to the last focused session directory when props are empty", async () => {
@@ -624,7 +633,9 @@ test("a panel render falls back to the last focused session directory when props
     const node = panel.render(createFakeView().view, { ...props, sessionId: "", directory: "" })
 
     // Assert
-    assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
+    assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
+    assert.equal(findUiNode(node, "fleet-missing"), undefined)
+    assert.ok(findUiNode(node, "fleet-lanes"))
 })
 
 test("focusing the panel schedules a refresh task and a low-frequency background timer", () => {
@@ -873,7 +884,21 @@ test("the panel refresh button schedules a workspace refresh through the host bo
 
 test("the panel Run tick button sends a forced tick command through the host boundary", async () => {
     // Arrange
-    const { fixture, task, panel } = await startedPlugin()
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            status: {
+                result: {
+                    paused: false,
+                    needs_tick: true,
+                    reasons: ["dirty"],
+                    counts: { ready: 1, doing: 0, review: 0, blocked: 0, done: 0 },
+                    wip: { load: 0, max_load: 4, mode: "auto" },
+                    capacity: { reason: "ok" },
+                },
+            },
+        }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
 
     // Act
@@ -889,13 +914,16 @@ test("the panel Run tick button sends a forced tick command through the host bou
     assert.equal(rpcMethods(fixture).includes("board_tasks"), true)
 })
 
-test("the panel Pause button sends a pause command and toasts success", async () => {
+test("the Fleet loop menu Pause item sends a pause command and toasts success", async () => {
     // Arrange
-    const { fixture, task, panel } = await startedPlugin()
+    const fixture = createPsychoscriptHostFixture({
+        dialog: { select: dialogSelecting("pause", (options) => (options.title === "Fleet loop" ? "pause" : null)) },
+    })
+    const { task, panel } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-pause")
+    await activateButton(panel, task, "fleet-loop")
 
     // Assert
     assert.equal(rpcMethods(fixture).includes("pause"), true)
@@ -999,7 +1027,7 @@ test("the clear filter button updates the in-process projection without host req
     assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("the sort button opens the sort choice dialog without sending a write request", async () => {
+test("the sort menu opens and applies a sort choice without sending a write request", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         dialog: {
@@ -1013,35 +1041,43 @@ test("the sort button opens the sort choice dialog without sending a write reque
     fixture.dialogCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-sort-ready")
+    await activateButton(panel, task, "fleet-sort")
 
     // Assert
     assert.equal(fixture.dialogCalls.filter((call) => call.kind === "select").length, 1)
     assert.equal(fixture.rpcCalls.length, 0)
+    const node = renderedNode(panel)
+    assert.equal(findUiNode(node, "fleet-sort")?.props.text, "Priority")
 })
 
-test("the flip sort button updates the in-process projection without host requests", async () => {
+test("the sort menu reverse action updates the in-process projection without host requests", async () => {
     // Arrange
-    const { fixture, task, panel } = await startedPlugin()
+    const fixture = createPsychoscriptHostFixture({
+        dialog: { select: () => "reverse" },
+    })
+    const { task, panel } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
     const signalFires = fixture.signalFires()
 
     // Act
-    await activateButton(panel, task, "fleet-sort-flip-ready")
+    await activateButton(panel, task, "fleet-sort")
 
     // Assert
     assert.equal(fixture.signalFires() > signalFires, true)
     assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("the sort-link button updates the in-process projection without host requests", async () => {
+test("the sort menu link action updates the in-process projection without host requests", async () => {
     // Arrange
-    const { fixture, task, panel } = await startedPlugin()
+    const fixture = createPsychoscriptHostFixture({
+        dialog: { select: () => "link" },
+    })
+    const { task, panel } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
     const signalFires = fixture.signalFires()
 
     // Act
-    await activateButton(panel, task, "fleet-sort-link")
+    await activateButton(panel, task, "fleet-sort")
 
     // Assert
     assert.equal(fixture.signalFires() > signalFires, true)
@@ -1540,6 +1576,7 @@ test("the detail trail button selecting the open task does not query the show bo
     })
     const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
+    await activateDetailButton(detailDialog, task, "fleet-detail-tab-activity")
     fixture.rpcCalls.length = 0
 
     // Act
@@ -1591,6 +1628,7 @@ test("the add attachment button prompts and dispatches attach_file through the c
     })
     const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
+    await activateDetailButton(detailDialog, task, "fleet-detail-tab-files")
     fixture.rpcCalls.length = 0
 
     // Act
@@ -1611,6 +1649,7 @@ test("the open attachment button queries open_attachment and shows an alert", as
     })
     const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
+    await activateDetailButton(detailDialog, task, "fleet-detail-tab-files")
     fixture.rpcCalls.length = 0
     fixture.dialogCalls.length = 0
 
@@ -1636,6 +1675,7 @@ test("the remove attachment button confirms and dispatches remove_attachment thr
     })
     const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
+    await activateDetailButton(detailDialog, task, "fleet-detail-tab-files")
     fixture.rpcCalls.length = 0
 
     // Act
@@ -1739,12 +1779,16 @@ test("the packaged GUI sidebar Restart loop button restarts the loop, names the 
                 return { ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" }
             },
         }),
+        dialog: {
+            select: (options: Record<string, unknown>) => (options.title === "Fleet loop" ? "restart" : null),
+            confirm: () => true,
+        },
     })
     const { task, panel } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-restart-loop")
+    await activateButton(panel, task, "fleet-loop")
 
     // Assert
     assert.deepEqual(
@@ -1775,13 +1819,17 @@ test("the packaged GUI popup Restart loop button sends restart_loop and toasts t
             loop: { paused: false, running: true, ticks: 3, session: "ses_loop" },
             restart_loop: { ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" },
         }),
+        dialog: {
+            select: (options: Record<string, unknown>) => (options.title === "Fleet loop" ? "restart" : null),
+            confirm: () => true,
+        },
     })
     const { task, dialog, command } = startPlugin(fixture)
     await runCommand(command("open"), task)
     fixture.rpcCalls.length = 0
 
     // Act
-    await activateDialogButton(dialog, task, "fleet-restart-loop", { sessionId: "ses_main", directory: "/repo" })
+    await activateDialogButton(dialog, task, "fleet-loop", { sessionId: "ses_main", directory: "/repo" })
 
     // Assert
     assert.deepEqual(
@@ -1794,51 +1842,41 @@ test("the packaged GUI popup Restart loop button sends restart_loop and toasts t
     })
 })
 
-test("the Restart loop button shows loading and blocks repeat presses while a restart is in flight", async () => {
+test("the Fleet loop menu restart cancel sends no request", async () => {
     // Arrange
-    let resolveRestart: (value: unknown) => void = () => {}
-    const restartPromise = new Promise((resolve) => {
-        resolveRestart = resolve
-    })
     const fixture = createPsychoscriptHostFixture({
         routed,
         tabs: [{ sessionId: "ses_main" }],
         rpc: rpcWith({
             loop: { paused: false, running: true, ticks: 3, session: "ses_loop" },
-            restart_loop: () => restartPromise,
         }),
+        dialog: {
+            select: (options: Record<string, unknown>) => (options.title === "Fleet loop" ? "restart" : null),
+            confirm: () => false,
+        },
     })
     const { task, panel } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
-    const view = createFakeView().view
-    const button = findUiNode(renderedNode(panel, view), "fleet-restart-loop")
-    const onPress = button?.props.onPress
-    if (typeof onPress !== "function") throw new Error("missing Restart loop button")
 
     // Act
-    onPress()
-    const pending = task.runNext()
-    await Promise.resolve()
-    onPress()
-    await task.runNext()
-    const busyButton = findUiNode(renderedNode(panel, view), "fleet-restart-loop")
-    resolveRestart({ ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" })
-    await pending
-    await task.runAll()
+    await activateButton(panel, task, "fleet-loop")
 
     // Assert
-    assert.equal(busyButton?.props.disabled, true)
-    assert.equal(busyButton?.props.loading, true)
-    assert.equal(fixture.rpcCalls.filter((call) => call.method === "restart_loop").length, 1)
-    assert.deepEqual(fixture.toastCalls.at(-1), {
-        title: "Loop restarted. New session ses_new.",
-        variant: "success",
-    })
+    assert.equal(
+        fixture.dialogCalls.some((call) => call.kind === "confirm"),
+        true,
+    )
+    assert.equal(fixture.rpcCalls.filter((call) => call.method === "restart_loop").length, 0)
+    assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("the popup dialog renderer keeps compact full-width columns in a horizontal row", async () => {
+test("the popup dialog renderer uses compact list layout by default", async () => {
     // Arrange
-    const fixture = createPsychoscriptHostFixture({ routed, tabs: [] })
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [],
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
     const { task, dialog, command } = startPlugin(fixture)
     await runCommand(command("open"), task)
     const viewFixture = createFakeView()
@@ -1850,17 +1888,13 @@ test("the popup dialog renderer keeps compact full-width columns in a horizontal
     assert.equal(node?.props.key, "fleet-panel")
     assert.equal(viewFixture.memos[0]?.key, "fleet-panel")
     assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
-    assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
+    assert.equal(findUiNode(node, "fleet-add")?.props.text, "+")
+    assert.equal(findUiNode(node, "fleet-refresh")?.props.text, "↻")
     assert.equal(node?.props.pad, 12)
-    assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, undefined)
-    assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, true)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, "full")
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.minW, 0)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.shrink, false)
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, "full")
-    const columns = findUiNode(node, "fleet-columns")
-    assert.equal(findUiNode(node, "fleet-scroll-cue")?.text, "Scroll sideways for more columns")
-    assert.equal(findUiNode(columns, "fleet-scroll-cue"), undefined)
+    assert.ok(findUiNode(node, "fleet-list"))
+    assert.ok(findUiNode(node, "fleet-card-T-0001"))
+    assert.equal(findUiNode(node, "fleet-columns"), undefined)
+    assert.equal(findUiNode(node, "fleet-footer-version")?.text, "plugin ?")
 })
 
 test("the popup dialog renderer falls back to an empty session when data is missing", () => {
@@ -1872,7 +1906,9 @@ test("the popup dialog renderer falls back to an empty session when data is miss
 
     // Assert
     assert.equal(node?.props.key, "fleet-panel")
-    assert.equal(findUiNode(node, "fleet-directory")?.text, "No workspace")
+    assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
+    assert.equal(findUiNode(node, "fleet-add")?.props.disabled, true)
+    assert.equal(findUiNode(node, "fleet-directory"), undefined)
 })
 
 test("the task detail dialog renderer falls back to an empty session when data is missing", () => {
@@ -2352,11 +2388,12 @@ test("the host adapter hide tag controls and chips without tags", async () => {
     assert.equal(findUiNode(node, "fleet-card-tags-T-0001"), undefined)
 })
 
-test("the board tag control prompts for tags without host requests", async () => {
+test("the filter menu Tags item prompts for tags without host requests", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         rpc: rpcWith({ board_tasks: { result: [{ ...sampleTask, tags: ["core", "ui"] }] } }),
         dialog: {
+            select: (options: Record<string, unknown>) => (options.title === "Filter" ? "tags" : null),
             prompt() {
                 return "core"
             },
@@ -2367,7 +2404,7 @@ test("the board tag control prompts for tags without host requests", async () =>
     fixture.dialogCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-tag-filter")
+    await activateButton(panel, task, "fleet-filter")
 
     // Assert
     const prompts = fixture.dialogCalls.filter((call) => call.kind === "prompt")
@@ -2379,86 +2416,40 @@ test("the board tag control prompts for tags without host requests", async () =>
     })
     assert.equal(fixture.rpcCalls.length, 0)
     const node = renderedNode(panel)
-    assert.equal(findUiNode(node, "fleet-tag-filter")?.props.text, "Tags: #core")
+    assert.equal(findUiNode(node, "fleet-filter")?.props.text, "Filter 1")
+    assert.equal(findUiNode(node, "fleet-filter")?.props.pressed, true)
     assert.equal(findUiNode(node, "fleet-card-tags-T-0001")?.text, "#core #ui")
 })
 
-test("the column tag control prompts for tags without host requests", async () => {
+test("the filter menu Risky only item narrows cards without host requests", async () => {
     // Arrange
+    const riskyTask = { ...sampleTask, id: "T-0002", title: "Risky task", risk: "risky" }
     const fixture = createPsychoscriptHostFixture({
-        rpc: rpcWith({ board_tasks: { result: [{ ...sampleTask, tags: ["core", "ui"] }] } }),
+        rpc: rpcWith({ board_tasks: { result: [sampleTask, riskyTask] } }),
         dialog: {
-            prompt() {
-                return "ui"
-            },
+            select: (options: Record<string, unknown>) => (options.title === "Filter" ? "risky" : null),
         },
     })
     const { task, panel } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
-    fixture.dialogCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-tag-ready")
+    await activateButton(panel, task, "fleet-filter")
 
     // Assert
-    const prompts = fixture.dialogCalls.filter((call) => call.kind === "prompt")
-    assert.equal(prompts.length, 1)
-    assert.deepEqual(prompts[0]?.options, {
-        title: "Filter Ready by tags",
-        placeholder: "tags, separated by spaces or commas",
-        initial: undefined,
-    })
     assert.equal(fixture.rpcCalls.length, 0)
     const node = renderedNode(panel)
-    assert.equal(findUiNode(node, "fleet-tag-ready")?.props.text, "#1")
-    assert.equal(findUiNode(node, "fleet-card-tags-T-0001")?.text, "#core #ui")
+    assert.equal(findUiNode(node, "fleet-filter")?.props.text, "Filter 1")
+    assert.equal(findUiNode(node, "fleet-filter")?.props.pressed, true)
+    assert.equal(findUiNode(node, "fleet-card-T-0001"), undefined)
+    assert.ok(findUiNode(node, "fleet-card-T-0002"))
 })
 
 test("the host adapter renderBoard delegates to the @opencode/ui view adapter", () => {
     // Arrange
     const { host } = createHost()
     const viewFixture = createFakeView()
-    const model: BoardModel = {
-        version: "1:1",
-        placement: "side",
-        touchTargets: false,
-        compact: false,
-        layout: { columnWidth: 272, gap: 12, width: 0 },
-        directory: "/repo",
-        sessionId: "ses_main",
-        phase: "ready",
-        missing: false,
-        loaded: true,
-        refreshing: false,
-        busy: false,
-        restarting: false,
-        canAct: true,
-        paused: false,
-        filter: "",
-        filterActive: false,
-        tagFilters: { board: [], lanes: {} },
-        tagFilterActive: false,
-        showTagControls: false,
-        boardTagLabel: "Tags",
-        sync: true,
-        syncLabel: "Link sorts: on",
-        viewMode: "side",
-        viewLabel: "Popup",
-        counts: "",
-        versionLabel: "plugin 0.8.23 · engine 0.8.1 · protocol 12",
-        load: "",
-        tick: "",
-        loadingText: "loading…",
-        error: "",
-        notice: "",
-        hasLoop: false,
-        orchestrator: "",
-        orchestratorLabel: "Open orchestrator",
-        columns: [],
-        detail: null,
-        rules: null,
-        glossary: null,
-    }
+    const model: BoardModel = boardModelModule.boardModel({ ...boardModelModule.initialBoardState(), version: 0 }, 0)
     const noop = () => {}
     const handlers: BoardViewHandlers = {
         refresh: noop,
@@ -2506,9 +2497,9 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
     assert.equal(rendered?.props.key, "fleet-panel")
     assert.equal(rendered?.props.minW, 0)
     assert.equal(rendered?.props.shrink, true)
-    assert.equal(findUiNode(rendered, "fleet-columns")?.props.wrap, undefined)
-    assert.equal(findUiNode(rendered, "fleet-columns")?.props.scrollX, true)
-    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "1:1" }])
+    assert.equal(findUiNode(rendered, "fleet-title")?.text, "Fleet board")
+    assert.equal(findUiNode(rendered, "fleet-loading-title")?.text, "Loading")
+    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0" }])
 })
 
 test("the host adapter taskDialog port opens the task detail dialog", () => {
@@ -2786,4 +2777,75 @@ test("the text dialog renders an empty page when it opens without data", () => {
 
     // Assert
     assert.ok(node && findUiNode(node, "fleet-text-header"))
+})
+
+test("the capacity load control opens board details without bridge requests", async () => {
+    // Arrange
+    const { fixture, task, panel } = await startedPlugin()
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-load")
+
+    // Assert
+    assert.equal(fixture.dialogCalls.at(-1)?.kind, "alert")
+    assert.equal(fixture.dialogCalls.at(-1)?.options?.title, "Board details")
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the List and Board controls switch presentation view without bridge requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-view-board")
+
+    // Assert
+    assert.ok(findUiNode(renderedNode(panel), "fleet-columns"))
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("lane and group controls update presentation state without bridge requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-lane-ready")
+    await activateButton(panel, task, "fleet-group-toggle-ready")
+
+    // Assert
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the detail next control opens the adjacent task through the existing show query", async () => {
+    // Arrange
+    const second = { ...sampleTask, id: "T-0002", title: "Second task" }
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            board_tasks: { result: [sampleTask, second] },
+            show: (call: RpcCallRecord) => ({
+                result: (call.input.params as Record<string, unknown>).id === "T-0002" ? second : sampleTask,
+            }),
+        }),
+    })
+    const { task, panel, detailDialog } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateDetailButton(detailDialog, task, "fleet-detail-next")
+
+    // Assert
+    assert.deepEqual(
+        fixture.rpcCalls.filter((call) => call.method === "call").map((call) => call.input),
+        [{ root: "/repo", method: "show", params: { id: "T-0002", reviews: true } }],
+    )
 })

@@ -474,6 +474,11 @@ function bootFixtureHost(factoryTable, manifest) {
             "status-danger": "#ff8d8f",
             "status-warn": "#fac547",
             "status-neutral": "#b5bfcb",
+            "status-info-bg": "#0e2c3f",
+            "status-success-bg": "#15301b",
+            "status-danger-bg": "#421b1c",
+            "status-warn-bg": "#342707",
+            scrim: "#010204",
         }
 
         /**

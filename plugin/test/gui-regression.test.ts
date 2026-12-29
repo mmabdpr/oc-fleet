@@ -292,7 +292,10 @@ test("mockup: board view applies reviewed type hierarchy, spacing, targets, and 
         engine_version: "0.1.0",
         engine_protocol: 1,
     }
-    const model = regressionModel.boardModel({ ...boardState({ status }), width: 623, placement: "side" }, 3)
+    const model = regressionModel.boardModel(
+        { ...boardState({ status, displayView: "board" }), width: 623, placement: "side" },
+        3,
+    )
 
     // Act
     const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
@@ -301,16 +304,10 @@ test("mockup: board view applies reviewed type hierarchy, spacing, targets, and 
     assert.equal(findUiNode(node, "fleet-title")?.props.size, 20)
     assert.equal(findUiNode(node, "fleet-title")?.props.weight, 600)
     assert.equal(findUiNode(node, "fleet-title")?.props.lineHeight, 24)
-    assert.equal(findUiNode(node, "fleet-directory")?.props.size, 12)
-    assert.equal(findUiNode(node, "fleet-directory")?.props.lineHeight, 18)
-    assert.equal(findUiNode(node, "fleet-counts")?.props.size, 12)
-    assert.equal(findUiNode(node, "fleet-counts")?.props.lineHeight, 18)
-    assert.equal(findUiNode(node, "fleet-loop-status")?.text, "No Fleet loop")
-    assert.equal(findUiNode(node, "fleet-actions")?.props.gap, 4)
+    assert.equal(findUiNode(node, "fleet-loop")?.props.text, "○ No Fleet loop")
     assert.equal(findUiNode(node, "fleet-run")?.props.minH, 40)
-    assert.equal(findUiNode(node, "fleet-diagnostics")?.props.gap, 8)
-    assert.equal(findUiNode(node, "fleet-load")?.props.size, 12)
-    assert.equal(findUiNode(node, "fleet-tick-line")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-header")?.props.gap, 8)
+    assert.equal(findUiNode(node, "fleet-toolbar")?.props.gap, 8)
     const lanes = findUiNode(node, "fleet-lanes")
     assert.equal(lanes?.props.wrap, false)
     assert.equal(lanes?.props.scrollX, true)
@@ -321,19 +318,21 @@ test("mockup: board view applies reviewed type hierarchy, spacing, targets, and 
     assert.deepEqual(
         lanes?.children?.map((child) => child.props.key),
         [
-            "fleet-lane-backlog",
-            "fleet-lane-ready",
+            "fleet-lane-all",
             "fleet-lane-doing",
             "fleet-lane-review",
             "fleet-lane-blocked",
+            "fleet-lane-ready",
+            "fleet-lane-backlog",
             "fleet-lane-done",
             "fleet-lane-cancelled",
             "fleet-lane-archived",
         ],
     )
-    assert.equal(findUiNode(node, "fleet-lane-archived")?.text, "Archived")
-    assert.equal(findUiNode(node, "fleet-footer-sync")?.text, "Link sorts: on")
-    assert.equal(findUiNode(node, "fleet-footer-sync")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-lane-archived-label")?.text, "Archived")
+    assert.equal(findUiNode(node, "fleet-footer-sync"), undefined)
+    assert.equal(findUiNode(node, "fleet-footer-version")?.props.size, 12)
+    assert.equal(findUiNode(node, "fleet-footer-version")?.props.color, "text-weak")
     assert.equal(findUiNode(node, "fleet-column-header-ready")?.props.gap, 4)
     assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.gap, 4)
     assert.equal(findUiNode(node, "fleet-column-cards-ready")?.props.pad, 4)
@@ -378,12 +377,12 @@ test("mockup: board view applies reviewed line heights and active detail tab hie
     const status = findUiNode(detail, "fleet-detail-status")
     assert.equal(status?.props.lineHeight, 18)
     assert.equal(findUiNode(detail, "fleet-detail-meta-label-0")?.props.lineHeight, 18)
-    const overview = findUiNode(detail, "fleet-detail-tab-overview")
+    const overview = findUiNode(detail, "fleet-detail-tab-label-overview")
     assert.equal(overview?.text, "Overview")
     assert.equal(overview?.props.color, "text-base")
     assert.equal(overview?.props.weight, 600)
     for (const label of ["reviews", "activity", "files"]) {
-        const tab = findUiNode(detail, `fleet-detail-tab-${label}`)
+        const tab = findUiNode(detail, `fleet-detail-tab-label-${label}`)
         assert.equal(tab?.props.color, "text-weak")
         assert.equal(tab?.props.weight, 400)
         assert.equal(tab?.props.lineHeight, 20)
@@ -412,7 +411,7 @@ test("mockup: detail stages project delivery CI and Merge and omit the duplicate
     // Assert
     assert.equal(findUiNode(detail, "fleet-detail-stage-value-ci")?.text, "2/3 passing")
     assert.equal(findUiNode(detail, "fleet-detail-stage-value-merge")?.text, "Merged")
-    assert.equal(findUiNode(detail, "fleet-detail-stage-value-review")?.text, "0/0 approvals")
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-review")?.text, "—")
     assert.equal(findUiNode(detail, "fleet-detail-review-summary"), undefined)
 })
 
@@ -521,7 +520,7 @@ test("AAA collaboration: host adapter renders default board controls and single-
     // Assert
     assert.equal(findUiNode(node, "fleet-run")?.props.disabled, false)
     assert.equal(findUiNode(node, "fleet-run")?.props.loading, false)
-    assert.equal(findUiNode(node, "fleet-pause")?.props.disabled, false)
+    assert.equal(findUiNode(node, "fleet-loop")?.props.disabled, false)
     const lanes = findUiNode(node, "fleet-lanes")
     assert.deepEqual(
         {
@@ -560,10 +559,9 @@ test("AAA collaboration: host adapter renders disabled and loading control state
     // Assert
     assert.equal(findUiNode(node, "fleet-run")?.props.disabled, true)
     assert.equal(findUiNode(node, "fleet-run")?.props.loading, true)
-    assert.equal(findUiNode(node, "fleet-restart-loop")?.props.disabled, true)
-    assert.equal(findUiNode(node, "fleet-restart-loop")?.props.loading, true)
-    assert.equal(findUiNode(node, "fleet-pause")?.props.disabled, true)
-    assert.equal(findUiNode(node, "fleet-loading")?.children?.[0]?.text, model.loadingText)
+    assert.equal(findUiNode(node, "fleet-refresh")?.props.loading, true)
+    assert.equal(findUiNode(node, "fleet-add")?.props.disabled, true)
+    assert.equal(findUiNode(node, "fleet-restart-loop"), undefined)
 })
 
 test("AAA collaboration: host adapter renders empty column state", () => {
@@ -584,9 +582,9 @@ test("AAA collaboration: host adapter renders empty column state", () => {
     const node = host.renderBoard(createFakeView().view, model, {} as BoardViewHandlers)
 
     // Assert
-    const empty = findUiNode(node, "fleet-empty-ready")
-    assert.equal(empty?.text, "No tasks")
-    assert.equal(empty?.props.color, "text-weak")
+    assert.equal(findUiNode(node, "fleet-empty-title")?.text, "Empty")
+    assert.equal(findUiNode(node, "fleet-empty-text")?.props.color, "text-weak")
+    assert.equal(findUiNode(node, "fleet-empty-add")?.props.text, "Add task")
 })
 
 test("AAA collaboration: host adapter renders error explanation with Retry recovery", () => {
@@ -628,24 +626,28 @@ test("AAA collaboration: lane strip includes Archived while active columns stay 
     // Assert
     assert.equal(findUiNode(node, "fleet-card-T-0001") !== undefined, true)
     assert.equal(findUiNode(node, "fleet-column-archived"), undefined)
-    assert.equal(findUiNode(node, "fleet-lane-archived")?.text, "Archived")
+    assert.equal(findUiNode(node, "fleet-lane-archived-label")?.text, "Archived")
 })
 
-test("AAA interaction: archived tasks partition out of active board lanes", () => {
+test("AAA interaction: archived tasks stay out of active lanes and the Archived strip entry is inert", () => {
     // Arrange
     const tasks = [
         { ...richTask, id: "T-0001", status: "ready" },
         { ...standardTask, id: "T-0002", status: "archived", archived_at: "2026-01-01T00:00:00Z" },
     ]
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const model = regressionModel.boardModel({ ...boardState({ tasks }), width: 623, placement: "side" }, 3)
 
     // Act
-    const archived = modelModule.columnTasksFor(tasks, "archived", "", modelModule.NO_TAG_FILTERS)
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
 
     // Assert
-    assert.deepEqual(
-        archived.map((task) => task.id),
-        ["T-0002"],
-    )
+    assert.ok(findUiNode(node, "fleet-card-T-0001"))
+    assert.equal(findUiNode(node, "fleet-card-T-0002"), undefined)
+    assert.equal(findUiNode(node, "fleet-column-archived"), undefined)
+    assert.equal(findUiNode(node, "fleet-lane-archived")?.props.onPress, undefined)
+    assert.equal(findUiNode(node, "fleet-lane-archived-label")?.text, "Archived")
 })
 
 test("regression: board model restores the four semantic risk tones", () => {
@@ -681,7 +683,10 @@ test("regression: board view renders side-by-side columns in a horizontal scroll
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
-    const model = regressionModel.boardModel({ ...boardState(), width: 623, placement: "side" }, 3)
+    const model = regressionModel.boardModel(
+        { ...boardState({ displayView: "board" }), width: 623, placement: "side" },
+        3,
+    )
     const handlers = {} as BoardViewHandlers
 
     // Act
@@ -706,7 +711,10 @@ test("regression: board row scrolls horizontally only and each column list scrol
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
-    const model = regressionModel.boardModel({ ...boardState(), width: 623, placement: "side" }, 3)
+    const model = regressionModel.boardModel(
+        { ...boardState({ displayView: "board" }), width: 623, placement: "side" },
+        3,
+    )
 
     // Act
     const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
@@ -735,7 +743,10 @@ test("regression: board view falls back to one full-width column when layout geo
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
-    const model = regressionModel.boardModel({ ...boardState(), width: 623, placement: "side" }, 3)
+    const model = regressionModel.boardModel(
+        { ...boardState({ displayView: "board" }), width: 623, placement: "side" },
+        3,
+    )
     const layoutless = { ...model, layout: undefined } as unknown as BoardModel
 
     // Act
@@ -758,6 +769,7 @@ test("regression: board rendering keeps task detail out of the board region", ()
     const ui = createFakeUi()
     const boardFixture = createFakeView()
     const state = boardState({
+        displayView: "board",
         detail: {
             id: "T-0001",
             task: richTask,

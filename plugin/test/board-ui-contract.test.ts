@@ -7,6 +7,7 @@ import {
     createFakeUi,
     createFakeView,
     createPsychoscriptHostFixture,
+    findUiNode,
     loadPsychoscript,
     psychoscriptPath,
     type BoardModel,
@@ -146,4 +147,129 @@ test("@opencode/ui node failures surface unchanged through the host adapter boun
     // Assert
     assert.ok(failure instanceof BoardUiNodeUnavailableError)
     assert.equal(failure.message, "@opencode/ui button node unavailable")
+})
+
+function redHandlers(): BoardViewHandlers {
+    return emptyHandlers()
+}
+
+function reviewState(overrides: Record<string, unknown> = {}) {
+    const base = modelModule.initialBoardState()
+    return {
+        ...base,
+        version: 1,
+        phase: "ready",
+        directory: "/repo",
+        initialized: true,
+        loaded: true,
+        tasks: [
+            {
+                id: "T-0001",
+                title: "Ready task",
+                status: "ready",
+                priority: 2,
+                size: "M",
+                risk: "risky",
+                tags: ["ui"],
+                blocked_reason: "waiting on review",
+                deps: ["T-0000"],
+            },
+            {
+                id: "T-0002",
+                title: "Doing task",
+                status: "doing",
+                priority: 1,
+                size: "S",
+                risk: "standard",
+                owner: "worker",
+            },
+            { id: "T-0003", title: "Done task", status: "done", priority: 3, size: "L", risk: "trivial" },
+        ],
+        status: {
+            paused: false,
+            counts: { ready: 1, doing: 1, review: 0, blocked: 0, done: 1 },
+            wip: { load: 1, max_load: 4, mode: "auto" },
+            capacity: { reason: "ok" },
+            needs_tick: true,
+            plugin_version: "0.8.23",
+            engine_version: "0.8.1",
+            engine_protocol: 12,
+        },
+        loop: { session: "ses_child", running: true, parent: "ses_parent" },
+        ...overrides,
+    }
+}
+
+function modelForState(overrides: Record<string, unknown> = {}) {
+    return modelModule.boardModel(reviewState(overrides) as never, 0)
+}
+
+test("red: reviewed side panel header has loop chip, load bars, ready notice, and no old action row", () => {
+    const rendered = viewModule
+        .createView(modelModule.PANEL_DESIGN_TOKENS)
+        .renderBoard(createFakeUi(), createFakeView().view, modelForState(), redHandlers())
+    assert.ok(findUiNode(rendered, "fleet-loop"))
+    assert.match(String(findUiNode(rendered, "fleet-loop")?.props.text), /Fleet loop running/)
+    assert.match(String(findUiNode(rendered, "fleet-load")?.props.text), /1\/4/)
+    assert.equal(findUiNode(rendered, "fleet-notice-title")?.text, "1 ready task")
+    assert.equal(findUiNode(rendered, "fleet-notice-text")?.text, "can start now")
+    assert.equal(findUiNode(rendered, "fleet-run")?.props.text, "Run tick")
+    assert.equal(findUiNode(rendered, "fleet-actions"), undefined)
+    assert.equal(findUiNode(rendered, "fleet-loop-status"), undefined)
+})
+
+test("red: list default collapses done and shows reviewed row fields", () => {
+    const rendered = viewModule
+        .createView(modelModule.PANEL_DESIGN_TOKENS)
+        .renderBoard(createFakeUi(), createFakeView().view, modelForState(), redHandlers())
+    assert.ok(findUiNode(rendered, "fleet-group-toggle-done"))
+    assert.equal(findUiNode(rendered, "fleet-card-T-0003"), undefined)
+    assert.ok(findUiNode(rendered, "fleet-card-glyph-T-0001"))
+    assert.ok(findUiNode(rendered, "fleet-card-rail-T-0001-work"))
+    assert.ok(findUiNode(rendered, "fleet-card-rail-T-0001-merge"))
+    assert.ok(findUiNode(rendered, "fleet-card-reason-T-0001"))
+    assert.ok(findUiNode(rendered, "fleet-filter"))
+    assert.ok(findUiNode(rendered, "fleet-sort"))
+    assert.equal(findUiNode(rendered, "fleet-view-list")?.props.pressed, true)
+    assert.equal(findUiNode(rendered, "fleet-view-board")?.props.pressed, false)
+    const lanes = findUiNode(rendered, "fleet-lanes")
+    const archived = findUiNode(rendered, "fleet-lane-archived")
+    assert.equal(archived?.type, "row")
+    assert.equal(findUiNode(rendered, "fleet-lane-archived-label")?.text, "Archived")
+    assert.equal(lanes?.props.scrollX, true)
+})
+
+test("red: detail shows stage cards, next action, interactive tabs, and two-column properties", () => {
+    const rendered = viewModule.createView(modelModule.PANEL_DESIGN_TOKENS).renderTaskDetail(
+        createFakeUi(),
+        createFakeView().view,
+        modelForState({
+            detail: { id: "T-0001", task: reviewState().tasks[0], history: [], loading: false, error: "" },
+        }),
+        redHandlers(),
+    )
+    assert.ok(findUiNode(rendered, "fleet-detail-stage-card-work"))
+    assert.ok(findUiNode(rendered, "fleet-detail-stage-card-ci"))
+    assert.ok(findUiNode(rendered, "fleet-detail-next-title"))
+    assert.equal(findUiNode(rendered, "fleet-detail-next-action")?.props.text, "Task actions")
+    assert.ok(findUiNode(rendered, "fleet-detail-tab-reviews"))
+    assert.ok(findUiNode(rendered, "fleet-detail-properties"))
+    assert.ok(findUiNode(rendered, "fleet-detail-prev"))
+    assert.ok(findUiNode(rendered, "fleet-detail-next-card"))
+    assert.ok(findUiNode(rendered, "fleet-detail-actions"))
+})
+
+test("red: narrow layout omits bars, size, engine and protocol and uses icon actions", () => {
+    const rendered = viewModule
+        .createView(modelModule.PANEL_DESIGN_TOKENS)
+        .renderBoard(
+            createFakeUi(),
+            createFakeView().view,
+            modelForState({ placement: "popup", width: 360 }),
+            redHandlers(),
+        )
+    assert.doesNotMatch(String(findUiNode(rendered, "fleet-load")?.props.text), /▮|▯/)
+    assert.equal(findUiNode(rendered, "fleet-add")?.props.text, "+")
+    assert.equal(findUiNode(rendered, "fleet-card-size-T-0001"), undefined)
+    assert.doesNotMatch(String(findUiNode(rendered, "fleet-footer-version")?.text), /engine|protocol/)
 })

@@ -70,6 +70,7 @@ type HarnessOptions = {
     prompts?: Array<string | null | undefined>
     selects?: Array<string | null | undefined>
     confirms?: boolean[]
+    confirmError?: Error
     showResult?: (id: string) => BoardTask | null
     initialStateOverrides?: Partial<BoardState>
 }
@@ -109,6 +110,7 @@ function createBoardHarness(options: HarnessOptions = {}) {
                 : options.loop,
         restartError: options.restartError,
         restartGate: options.restartGate,
+        confirmError: options.confirmError,
         restartResult: options.restartResult ?? {
             ok: true,
             action: "restarted",
@@ -283,6 +285,7 @@ function createBoardHarness(options: HarnessOptions = {}) {
             },
             async confirm(confirm) {
                 calls.confirms.push(confirm)
+                if (config.confirmError) throw config.confirmError
                 return confirmQueue.shift() ?? false
             },
             async alert(alert) {
@@ -5562,4 +5565,624 @@ test("tag filters survive a board refresh", async () => {
     // Assert
     assert.equal(state.loaded, true)
     assert.deepEqual(state.tagFilters, tagFilters)
+})
+
+function zeroWrites(harness: ReturnType<typeof createBoardHarness>): boolean {
+    return (
+        harness.calls.query.length === 0 &&
+        harness.calls.command.length === 0 &&
+        harness.calls.tick.length === 0 &&
+        harness.calls.pause.length === 0 &&
+        harness.calls.resume.length === 0 &&
+        harness.calls.restartLoop.length === 0 &&
+        harness.calls.ensure.length === 0 &&
+        harness.calls.openSide.length === 0 &&
+        harness.calls.openPopup.length === 0
+    )
+}
+
+function clearCalls(harness: ReturnType<typeof createBoardHarness>): void {
+    harness.calls.query.length = 0
+    harness.calls.command.length = 0
+    harness.calls.tick.length = 0
+    harness.calls.pause.length = 0
+    harness.calls.resume.length = 0
+    harness.calls.restartLoop.length = 0
+    harness.calls.ensure.length = 0
+    harness.calls.openSide.length = 0
+    harness.calls.openPopup.length = 0
+}
+
+test("setDisplayView switches between list and board in controller memory with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.setDisplayView("board")
+
+    // Assert
+    assert.equal(state.displayView, "board")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("setLane selects and toggles a lane filter with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    clearCalls(harness)
+
+    // Act
+    const selected = harness.controller.setLane("ready")
+
+    // Assert
+    assert.equal(selected.lane, "ready")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("setLane on the active lane clears it with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialStateOverrides: { lane: "ready" } })
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.setLane("ready")
+
+    // Assert
+    assert.equal(state.lane, "")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("setLane ignores unknown lanes with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialStateOverrides: { lane: "ready" } })
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.setLane("custom")
+
+    // Assert
+    assert.equal(state.lane, "")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("toggleGroup collapses and expands done with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    clearCalls(harness)
+
+    // Act
+    const collapsed = harness.controller.toggleGroup("done")
+
+    // Assert
+    assert.equal(collapsed.collapsed?.includes("done"), false)
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("toggleGroup expands done with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialStateOverrides: { collapsed: [] } })
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.toggleGroup("done")
+
+    // Assert
+    assert.equal(state.collapsed?.includes("done"), true)
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("toggleGroup ignores unknown columns with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.toggleGroup("custom")
+
+    // Assert
+    assert.deepEqual(state.collapsed, ["done", "cancelled"])
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("setDetailTab switches the open detail tab with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.setDetailTab("files")
+
+    // Assert
+    assert.equal(state.detailTab, "files")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("clearFilter clears query, tags, risk, and lane with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: {
+            filter: "worker",
+            tagFilters: { board: ["gui"], lanes: { ready: ["core"] } },
+            riskFilter: true,
+            lane: "ready",
+        },
+    })
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.clearFilter()
+
+    // Assert
+    assert.equal(state.filter, "")
+    assert.deepEqual(state.tagFilters, { board: [], lanes: {} })
+    assert.equal(state.riskFilter, false)
+    assert.equal(state.lane, "")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("filterMenu Risky only toggles the risk filter with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["risky"] })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.filterMenu()
+
+    // Assert
+    assert.equal(harness.calls.selects.at(-1)?.title, "Filter")
+    assert.equal(state.riskFilter, true)
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("filterMenu Clear filters resets in-memory filters with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["clear"],
+        initialStateOverrides: { filter: "worker", riskFilter: true },
+    })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.filterMenu()
+
+    // Assert
+    assert.equal(state.filter, "")
+    assert.equal(state.riskFilter, false)
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("filterMenu cancel keeps filters with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: [undefined], initialStateOverrides: { riskFilter: true } })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.filterMenu()
+
+    // Assert
+    assert.equal(state.riskFilter, true)
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("filterMenu Tags prompts for tags and keeps zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["tags"], prompts: ["core ui"] })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.filterMenu()
+
+    // Assert
+    assert.deepEqual(state.tagFilters?.board, ["core", "ui"])
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("sortMenu applies a sort key with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["priority"] })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.sortMenu()
+
+    // Assert
+    assert.equal(state.sort.active?.key, "priority")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("sortMenu reverse flips the direction with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["reverse"] })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.sortMenu()
+
+    // Assert
+    assert.equal(state.sort.active?.direction, "asc")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("sortMenu link toggles sync with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["link"] })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.sortMenu()
+
+    // Assert
+    assert.equal(state.sort.sync, false)
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("sortMenu cancel keeps the sort with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: [undefined] })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.sortMenu()
+
+    // Assert
+    assert.equal(state.sort.active?.key, "updated")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("showLoad alerts board details with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.showLoad()
+
+    // Assert
+    const alert = harness.calls.alerts.at(-1)
+    assert.equal(alert?.title, "Board details")
+    assert.match(String(alert?.body), /Workspace: \/repo/)
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("showLoad alerts without status with zero bridge calls", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.showLoad()
+
+    // Assert
+    assert.equal(harness.calls.alerts.at(-1)?.body, "No board status available yet.")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("loopMenu Run tick dispatches the existing tick command", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["tick"] })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.equal(harness.calls.tick.length, 1)
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("loopMenu Pause dispatches the existing pause command", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["pause"] })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.equal(harness.calls.pause.length, 1)
+})
+
+test("loopMenu Open opens the existing Fleet loop with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["open"] })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(harness.calls.tabs, ["ses_child"])
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("loopMenu Restart cancel makes zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["restart"], confirms: [false] })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(harness.calls.confirms.at(-1), {
+        title: "Restart Fleet loop",
+        body: "The Fleet loop is replaced. Tasks stay where they are.",
+    })
+    assert.equal(harness.calls.restartLoop.length, 0)
+    assert.equal(harness.calls.query.length, 0)
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("loopMenu Restart confirmation dispatches the existing restart command", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["restart"], confirms: [true] })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.equal(harness.calls.restartLoop.length, 1)
+    assert.equal(harness.calls.restartLoop[0]?.root, "/repo")
+})
+
+test("loopMenu cancel keeps the loop untouched with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: [undefined] })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("stepDetail next opens the adjacent task through the existing show query", async () => {
+    // Arrange
+    const tasks = [
+        defaultTask({ id: "T-0001", updated_at: "2026-01-04T00:00:00Z" }),
+        defaultTask({ id: "T-0002", title: "Second", updated_at: "2026-01-03T00:00:00Z" }),
+    ]
+    const harness = await readyHarness({ tasks })
+    await harness.controller.openTask("T-0001")
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.stepDetail("next")
+
+    // Assert
+    assert.equal(state.detail.id, "T-0002")
+    assert.deepEqual(
+        harness.calls.query.map((call) => ({ method: call.method, params: call.params })),
+        [{ method: "show", params: { id: "T-0002", reviews: true } }],
+    )
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("stepDetail prev at the first task makes zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.stepDetail("prev")
+
+    // Assert
+    assert.equal(state.detail.id, "T-0001")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("setFilter accepts a string query", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.setFilter("worker")
+
+    // Assert
+    assert.equal(state.filter, "worker")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("stepDetail without an open task makes zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.stepDetail("next")
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("stepDetail ignores an open task missing from the current order with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-9999")
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.stepDetail("next")
+
+    // Assert
+    assert.equal(state.detail.id, "T-9999")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("setFilter treats non-string input as an empty query", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialStateOverrides: { filter: "worker" } })
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.setFilter(42)
+
+    // Assert
+    assert.equal(state.filter, "")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("setDisplayView falls back to list for unknown modes with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialStateOverrides: { displayView: "board" } })
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.setDisplayView("grid")
+
+    // Assert
+    assert.equal(state.displayView, "list")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("toggleGroup uses the default collapsed lanes when state is missing", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialStateOverrides: { collapsed: undefined as never } })
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.toggleGroup("ready")
+
+    // Assert
+    assert.deepEqual(state.collapsed, ["done", "cancelled", "ready"])
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("filterMenu marks active tags in the offered options", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: [undefined],
+        initialStateOverrides: { tagFilters: { board: ["gui"], lanes: {} } },
+    })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.filterMenu()
+
+    // Assert
+    assert.equal(harness.calls.selects.at(-1)?.options?.[0]?.label, "Tags… (active)")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("filterMenu ignores an unknown choice with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["other"] })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.filterMenu()
+
+    // Assert
+    assert.equal(state.filter, "")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("sortMenu labels the default order when no active sort exists", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: [undefined],
+        initialStateOverrides: { sort: { sync: true, columns: {}, active: undefined } },
+    })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.sortMenu()
+
+    // Assert
+    assert.equal(harness.calls.selects.at(-1)?.title, "Sort · Default order")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("showLoad reports when no workspace directory is available", async () => {
+    // Arrange
+    const harness = createBoardHarness({
+        initialStateOverrides: {
+            status: { paused: false, counts: { ready: 0 }, wip: { load: 0, max_load: 1 } },
+        },
+    })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.showLoad()
+
+    // Assert
+    assert.match(String(harness.calls.alerts.at(-1)?.body), /No workspace/)
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("loopMenu offers Resume when the Fleet loop is paused", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: [undefined],
+        status: { paused: true, counts: {} },
+    })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.equal(harness.calls.selects.at(-1)?.options?.[1]?.label, "Resume Fleet loop")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("loopMenu ignores an unknown choice with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["other"] })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("loopMenu restart propagates an unexpected confirmation failure", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["restart"],
+        confirmError: new Error("confirm failed"),
+    })
+    clearCalls(harness)
+
+    // Act
+    const pending = harness.controller.loopMenu({ id: "ses_main", directory: "/repo" })
+
+    // Assert
+    await assert.rejects(pending, /confirm failed/)
+    assert.equal(harness.calls.restartLoop.length, 0)
+})
+
+test("jumpDetail ignores an out-of-range history index with zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.jumpDetail("T-0001", -1)
+
+    // Assert
+    assert.equal(state.detail.id, "T-0001")
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("refreshDetail without an open task makes zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.refreshDetail()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.equal(zeroWrites(harness), true)
 })

@@ -2023,7 +2023,7 @@ unitCases(
                 tasks: [],
             },
             expected: {
-                reviewSummary: "0/0 approvals · verification required",
+                reviewSummary: "verification required",
                 links: [{ label: "Parent", value: "T-0002", linkId: "T-0002" }],
             },
         },
@@ -2033,7 +2033,7 @@ unitCases(
                 detail: { id: "T-0001", task: task("T-0001"), history: [], loading: false, error: "" },
                 tasks: [],
             },
-            expected: { reviewSummary: "0/0 approvals", links: [] },
+            expected: { reviewSummary: "—", links: [] },
         },
         {
             name: "does not link a task to itself as its own parent",
@@ -2047,7 +2047,7 @@ unitCases(
                 },
                 tasks: [],
             },
-            expected: { reviewSummary: "0/0 approvals", links: [] },
+            expected: { reviewSummary: "—", links: [] },
         },
     ],
 )
@@ -2230,6 +2230,11 @@ test("initialBoardState returns the idle in-process board projection", () => {
         placement: "side",
         error: "",
         notice: "",
+        displayView: "list",
+        lane: "",
+        collapsed: ["done", "cancelled"],
+        riskFilter: false,
+        detailTab: "overview",
     }
 
     // Act
@@ -2283,7 +2288,7 @@ test("boardModel projects an idle unloaded board", () => {
     assert.equal(projected.version, "0:0")
     assert.equal(projected.canAct, false)
     assert.equal(projected.versionLabel, "")
-    assert.equal(projected.loadingText, "loading…")
+    assert.equal(projected.loadingText, "Loading board…")
     assert.equal(projected.columns.length, 7)
     assert.equal(projected.columns[0]?.loading, true)
     assert.equal(projected.columns[0]?.countText, "…")
@@ -2573,7 +2578,7 @@ test("boardModel projects the active filter query and match count", () => {
     assert.equal(projected.filterActive, true)
     assert.equal(projected.matchCount, 1)
     assert.equal(projected.filterCountText, "1 match")
-    assert.equal(projected.filterSummary, "worker · 1 match")
+    assert.equal(projected.filterSummary, "Search: worker · 1 match")
     assert.equal(projected.columns[1]?.items.length, 1)
 })
 
@@ -2704,14 +2709,15 @@ test("boardModel keeps compact-width columns just below the compact threshold", 
 
 test("boardModel keeps non-compact columns at the compact threshold", () => {
     // Arrange
-    const state = widthState({ width: 488 })
+    const state = widthState({ width: 521 })
 
     // Act
     const projected = boardLayoutModel(state, 3)
 
     // Assert
     assert.equal(projected.compact, false)
-    assert.deepEqual(projected.layout, { columnWidth: 456, gap: 12, width: 488, visibleColumns: 1 })
+    assert.equal(projected.version, "2:3:521")
+    assert.deepEqual(projected.layout, { columnWidth: 489, gap: 12, width: 521, visibleColumns: 1 })
 })
 
 test("boardModel fits three whole columns in a wide side panel", () => {
@@ -3934,8 +3940,9 @@ test("boardModel reports an empty column when tag filters exclude its tasks", ()
     assert.equal(ready?.empty, true)
     assert.equal(ready?.emptyText, "No matches")
     assert.equal(projected.matchCount, 0)
-    assert.equal(projected.filterActive, false)
+    assert.equal(projected.filterActive, true)
     assert.equal(projected.tagFilterActive, true)
+    assert.equal(projected.noMatch, true)
 })
 
 test("boardModel leaves input tasks and tag filters unchanged", () => {
@@ -4106,4 +4113,188 @@ test("cardTagLine matches the shared chip line for a tagged task", () => {
 
     // Assert
     assert.equal(actual, sharedTagChipLine(tags, 32))
+})
+
+test("board model helpers cover unknown statuses and every next action", () => {
+    // Arrange
+    const custom = task("T-0009", { status: "custom", title: "Custom" })
+    const make = (overrides: Record<string, unknown>) => model.detailNextAction({ ...task("T-0001", {}), ...overrides })
+
+    // Act
+    const actual = {
+        statusLabel: model.statusLabel("custom"),
+        statusLabelBlank: model.statusLabel(""),
+        statusGlyph: model.statusGlyph("custom"),
+        cardStatus: model.cardModel({ id: "T-0001", title: "No status" } as never).status,
+        reviewVerified: model.taskStages({
+            ...task("T-0001", {}),
+            review_count: 0,
+            verify_required: true,
+            verified: true,
+        })[2]?.value,
+        backlog: make({ status: "backlog" }),
+        doingOwner: make({ status: "doing", owner: "worker" }),
+        doingNoOwner: make({ status: "doing" }),
+        reviewVerify: make({ status: "review", verify_required: true, verified: false }),
+        reviewNoVerify: make({ status: "review", verify_required: false }),
+        blockedReason: make({ status: "blocked", blocked_reason: "waiting" }),
+        blockedNoReason: make({ status: "blocked" }),
+        done: make({ status: "done" }),
+        cancelledReason: make({ status: "cancelled", blocked_reason: "obsolete" }),
+        cancelledNoReason: make({ status: "cancelled" }),
+        fallback: make({ status: "custom" }),
+        nullAction: model.detailNextAction(null),
+        customCardStatus: model.cardModel(custom).status,
+    }
+
+    // Assert
+    assert.equal(actual.statusLabel, "custom")
+    assert.equal(actual.statusLabelBlank, "—")
+    assert.equal(actual.statusGlyph, "○")
+    assert.equal(actual.cardStatus, "")
+    assert.equal(actual.customCardStatus, "custom")
+    assert.equal(actual.reviewVerified, "verified")
+    assert.equal(actual.backlog!.title, "Ready to start")
+    assert.equal(actual.doingOwner!.detail, "Owned by worker.")
+    assert.equal(actual.doingNoOwner!.detail, "No owner assigned.")
+    assert.equal(actual.reviewVerify!.title, "Awaiting review")
+    assert.match(actual.reviewVerify!.detail, /Complete verification/)
+    assert.match(actual.reviewNoVerify!.detail, /Record a review/)
+    assert.equal(actual.blockedReason!.detail, "waiting")
+    assert.equal(actual.blockedNoReason!.detail, "Resolve the blocker to continue.")
+    assert.equal(actual.done!.title, "Done")
+    assert.equal(actual.cancelledReason!.detail, "obsolete")
+    assert.equal(actual.cancelledNoReason!.detail, "This task is cancelled.")
+    assert.equal(actual.fallback!.title, "Next step")
+    assert.equal(actual.nullAction, null)
+})
+
+test("taskStages covers null tasks, failing checks, blocked reviews, and merge fallbacks", () => {
+    // Arrange
+    const nullStages = model.taskStages(null)
+    const failing = model.taskStages(
+        task("T-0001", {
+            status: "doing",
+            delivery: { checks_state: "failing", review_state: "blocked", mergeable: "clean" } as never,
+        }),
+    )
+    const dirty = model.taskStages(
+        task("T-0002", {
+            status: "done",
+            delivery: { checks_state: "pending", review_state: "pending", merge_state: "dirty" } as never,
+        }),
+    )
+    const clean = model.taskStages(
+        task("T-0003", {
+            status: "done",
+            delivery: { checks_state: "passing", review_state: "approved", mergeable: "clean" } as never,
+        }),
+    )
+
+    // Act
+    const actual = {
+        nullWork: nullStages[0]?.value,
+        nullCi: nullStages[1]?.value,
+        nullMerge: nullStages[3]?.value,
+        failingCi: failing[1]?.tone,
+        failingReview: failing[2]?.tone,
+        cleanMerge: failing[3]?.tone,
+        dirtyMerge: dirty[3]?.tone,
+        otherCheck: dirty[1]?.tone,
+        otherReview: dirty[2]?.tone,
+        passingCi: clean[1]?.tone,
+    }
+
+    // Assert
+    assert.equal(actual.nullWork, "—")
+    assert.equal(actual.nullCi, "—")
+    assert.equal(actual.nullMerge, "—")
+    assert.equal(actual.failingCi, "bad")
+    assert.equal(actual.failingReview, "bad")
+    assert.equal(actual.cleanMerge, "ok")
+    assert.equal(actual.dirtyMerge, "bad")
+    assert.equal(actual.otherCheck, "run")
+    assert.equal(actual.otherReview, "rev")
+    assert.equal(actual.passingCi, "ok")
+})
+
+test("detailModel handles a blank detail id and taskOrder tolerates missing state", () => {
+    // Arrange
+    const blankDetail = model.detailModel({ id: "", task: null, history: [], loading: false, error: "" }, [])
+
+    // Act
+    const order = model.taskOrder({})
+
+    // Assert
+    assert.equal(blankDetail!.canPrev, false)
+    assert.deepEqual(order, [])
+})
+
+test("board sort helpers handle default order, missing active sort, and balanced helpers", () => {
+    // Arrange
+    const sort = model.defaultSortState()
+
+    // Act
+    const reset = model.applyBoardSort(sort, "default")
+    const flipped = model.flipBoardSort({ sync: true, columns: {}, active: undefined })
+
+    // Assert
+    assert.equal(reset.active, undefined)
+    assert.deepEqual(reset.columns, {})
+    assert.equal(flipped.active?.key, "updated")
+    assert.equal(flipped.active?.direction, "asc")
+})
+
+test("boardModel honours lane filters, rejects unknown lanes, and handles blank plugin versions", () => {
+    // Arrange
+    const tasks = [task("T-0001", { status: "ready", updated_at: "2026-01-02T00:00:00Z" })]
+    const laneState = readyState({ tasks, lane: "ready" })
+    const invalidLane = readyState({ tasks, lane: "custom" })
+    const blankVersion = readyState({
+        tasks,
+        status: {
+            paused: false,
+            counts: { ready: 1 },
+            wip: { load: 0, max_load: 4 },
+            needs_tick: false,
+            reasons: [],
+            plugin_version: "   ",
+            engine_version: "1.0.0",
+            engine_protocol: 4,
+        },
+    })
+
+    // Act
+    const readyOnly = project(laneState, 0)
+    const allLanes = project(invalidLane, 0)
+    const version = project(blankVersion, 0)
+
+    // Assert
+    assert.equal(readyOnly.lane, "ready")
+    assert.deepEqual(
+        readyOnly.listColumns!.map((column) => column.id),
+        ["ready"],
+    )
+    assert.deepEqual(
+        readyOnly.boardColumns!.map((column) => column.id),
+        ["ready"],
+    )
+    assert.equal(allLanes.lane, "")
+    assert.equal(allLanes.listColumns!.length, 1)
+    assert.equal(version.footerVersion, "plugin ? · engine 1.0.0 · protocol 4")
+})
+
+test("boardModel projects view button labels for forced popup, compact, and popup modes", () => {
+    // Arrange
+    const base = readyState({ tasks: [task("T-0001", { status: "ready" })] })
+
+    // Act
+    const forced = project({ ...base, viewForced: true } as never, 0)
+    const compact = project({ ...base, placement: "mobile" }, 0)
+    const popup = project({ ...base, viewMode: "popup", placement: "popup", width: 623 } as never, 0)
+
+    // Assert
+    assert.equal(forced.viewButtonLabel, "Popup only")
+    assert.equal(compact.viewButtonLabel, "⤢")
+    assert.equal(popup.viewButtonLabel, "Side panel")
 })

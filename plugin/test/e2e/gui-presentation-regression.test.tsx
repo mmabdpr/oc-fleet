@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { runInNewContext } from "node:vm"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
@@ -204,7 +205,7 @@ const COLUMN_LAYOUT_PROBE = `(() => {
     } : null,
     geometry,
     layout: ${GUI_GEOMETRY_EXPRESSION},
-    controls: ["fleet-lanes", "fleet-diagnostics", "fleet-footer", "fleet-sort-controls", "fleet-directory", "fleet-counts"].map((key) => {
+    controls: ["fleet-lanes", "fleet-toolbar", "fleet-footer", "fleet-header", "fleet-load"].map((key) => {
       const el = document.querySelector('[data-key="' + key + '"]')
       const rect = el ? el.getBoundingClientRect() : null
       return { key, present: Boolean(el), display: el ? getComputedStyle(el).display : "", height: rect ? rect.height : 0 }
@@ -243,6 +244,44 @@ const LANE_STRIP_PROBE = `(() => {
 
 // Short enough that three stacked backlog cards cannot fit under the header.
 const SHORT_VIEWPORT_HEIGHT = 330
+
+function loadDesignTokens(): { roles: { dark: Record<string, string> } } {
+    const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../gui/board-model.js"), "utf8")
+    const box: { exports: unknown } = { exports: {} }
+    runInNewContext(source, { module: box, exports: box.exports })
+    return (box.exports as { PANEL_DESIGN_TOKENS: { roles: { dark: Record<string, string> } } }).PANEL_DESIGN_TOKENS
+}
+
+const designTokens = loadDesignTokens()
+
+function oklchHex(value: string): string {
+    const match = /oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)/.exec(value)
+    if (!match) throw new Error(`not an oklch color: ${value}`)
+    const lightness = Number(match[1])
+    const chroma = Number(match[2])
+    const hue = (Number(match[3]) * Math.PI) / 180
+    const a = chroma * Math.cos(hue)
+    const b = chroma * Math.sin(hue)
+    const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    const m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    const s = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3
+    const channels = [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+    ]
+    const gamma = (channel: number) => {
+        const clamped = Math.max(0, Math.min(1, channel))
+        return clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055
+    }
+    return `#${channels
+        .map((channel) =>
+            Math.round(gamma(channel) * 255)
+                .toString(16)
+                .padStart(2, "0"),
+        )
+        .join("")}`
+}
 
 async function interactionProbe(
     host: DesktopGuiHost,
@@ -294,6 +333,13 @@ async function openPanel(host: DesktopGuiHost, url: string): Promise<void> {
     await host.clickKey("host-command-open")
     await host.waitForKey("fleet-title")
     await host.waitForKey("fleet-card-T-0101")
+}
+
+async function openBoardView(host: DesktopGuiHost, url: string): Promise<void> {
+    await openPanel(host, url)
+    await host.clickKey("fleet-view-board")
+    await host.waitForKey("fleet-columns")
+    await host.waitForKey("fleet-column-cards-done")
 }
 
 function initialLaneBounds(probe: ColumnProbe): {
@@ -428,12 +474,13 @@ describe(
         it("keeps every board column side by side in a horizontally scrollable row", async () => {
             // Arrange
             await host.navigate(`${populatedServer.url}/?mode=side`)
+            await host.waitForKey("host-command-open")
+            await host.clickKey("host-command-open")
+            await host.waitForKey("fleet-card-T-0101")
 
             // Act
-            await host.clickKey("host-command-open")
-
-            // Assert
-            await host.waitForKey("fleet-card-T-0101")
+            await host.clickKey("fleet-view-board")
+            await host.waitForKey("fleet-columns")
             const probe = await host.evaluate<ColumnProbe | null>(COLUMN_LAYOUT_PROBE)
             expect(probe).not.toBeNull()
             if (!probe) return
@@ -484,11 +531,12 @@ describe(
             expect(probe.overflowY).toBe("hidden")
             expect(probe.gap).toBe("8px")
             expect(probe.lanes.map((lane) => lane.key)).toEqual([
-                "fleet-lane-backlog",
-                "fleet-lane-ready",
+                "fleet-lane-all",
                 "fleet-lane-doing",
                 "fleet-lane-review",
                 "fleet-lane-blocked",
+                "fleet-lane-ready",
+                "fleet-lane-backlog",
                 "fleet-lane-done",
                 "fleet-lane-cancelled",
                 "fleet-lane-archived",
@@ -504,17 +552,17 @@ describe(
             }
         })
 
-        it("applies the mockup type scale, spacing, card surface, and toolbar hierarchy in the rendered panel", async () => {
+        it("applies the reviewed type scale, spacing, surface, header, notice, and toolbar hierarchy in the rendered panel", async () => {
             // Arrange
-            await openPanel(host, `${populatedServer.url}/?mode=side`)
+            await openBoardView(host, `${populatedServer.url}/?mode=side`)
 
             // Act
             const probe = await host.evaluate<{
                 title: { size: string; weight: string; lineHeight: string }
-                directory: { size: string; lineHeight: string }
-                counts: { size: string; lineHeight: string }
-                actions: { gap: string; keys: string[]; labels: string[]; minHeight: number }
-                diagnostics: { count: number; gap: string; sizes: string[]; insideColumns: boolean }
+                footer: { size: string; weight: string; lineHeight: string }
+                header: { gap: string; keys: string[]; labels: string[]; minHeight: number }
+                notice: { keys: string[]; labels: string[]; title: { size: string; weight: string } }
+                toolbar: { gap: string; keys: string[]; labels: string[]; minHeight: number }
                 columns: { gap: string; headerGap: string }
                 list: { gap: string; padding: string }
                 column: { gap: string }
@@ -531,29 +579,34 @@ describe(
                     weight: style(el)?.fontWeight || "",
                     lineHeight: style(el)?.lineHeight || "",
                   })
-                  const actions = byKey("fleet-actions")
-                  const buttons = actions ? Array.from(actions.querySelectorAll("button")) : []
-                  const diagnostics = byKey("fleet-diagnostics")
-                  const diagnosticsTexts = diagnostics ? Array.from(diagnostics.querySelectorAll('[data-role="text"]')) : []
+                  const buttons = (el) => (el ? Array.from(el.querySelectorAll("button")) : [])
+                  const keys = (el) => (el ? Array.from(el.children).map((child) => child.dataset.key || child.tagName) : [])
+                  const header = byKey("fleet-header")
+                  const headerButtons = buttons(header)
+                  const notice = byKey("fleet-notice")
+                  const toolbar = byKey("fleet-toolbar")
+                  const toolbarButtons = buttons(toolbar)
                   const card = byKey("fleet-card-T-0101")
                   const cardStyle = style(card)
-                  const cardTitle = byKey("fleet-card-title-T-0101")
-                  const directChildren = diagnostics ? Array.from(diagnostics.children).map((el) => el.dataset.key || el.tagName) : []
                   return {
                     title: font(byKey("fleet-title")),
-                    directory: font(byKey("fleet-directory")),
-                    counts: font(byKey("fleet-counts")),
-                    actions: {
-                      gap: style(actions)?.gap || "",
-                      keys: buttons.map((el) => el.dataset.key || ""),
-                      labels: buttons.map((el) => (el.textContent || "").trim()),
-                      minHeight: buttons[0] ? buttons[0].getBoundingClientRect().height : 0,
+                    footer: font(byKey("fleet-footer-version")),
+                    header: {
+                      gap: style(header)?.gap || "",
+                      keys: keys(header),
+                      labels: headerButtons.map((el) => (el.textContent || "").trim()),
+                      minHeight: headerButtons[0] ? headerButtons[0].getBoundingClientRect().height : 0,
                     },
-                    diagnostics: {
-                      count: directChildren.length > 0 ? 1 : 0,
-                      gap: style(diagnostics)?.gap || "",
-                      sizes: diagnosticsTexts.map((el) => style(el)?.fontSize || ""),
-                      insideColumns: Boolean(byKey("fleet-columns")?.contains(diagnostics)),
+                    notice: {
+                      keys: keys(notice),
+                      labels: buttons(notice).map((el) => (el.textContent || "").trim()),
+                      title: font(byKey("fleet-notice-title")),
+                    },
+                    toolbar: {
+                      gap: style(toolbar)?.gap || "",
+                      keys: keys(toolbar),
+                      labels: toolbarButtons.map((el) => (el.textContent || "").trim()),
+                      minHeight: toolbarButtons[0] ? toolbarButtons[0].getBoundingClientRect().height : 0,
                     },
                     columns: {
                       gap: style(byKey("fleet-columns"))?.gap || "",
@@ -571,7 +624,7 @@ describe(
                       borderWidth: cardStyle?.borderTopWidth || "",
                       borderStyle: cardStyle?.borderTopStyle || "",
                     },
-                    cardTitle: font(cardTitle),
+                    cardTitle: font(byKey("fleet-card-title-T-0101")),
                     cardId: font(byKey("fleet-card-id-T-0101")),
                     cardTop: { gap: style(byKey("fleet-card-top-T-0101"))?.gap || "" },
                   }
@@ -580,27 +633,31 @@ describe(
 
             // Assert
             expect(probe.title).toEqual({ size: "20px", weight: "600", lineHeight: "24px" })
-            expect(probe.directory).toEqual({ size: "12px", weight: "400", lineHeight: "18px" })
-            expect(probe.counts).toEqual({ size: "12px", weight: "400", lineHeight: "18px" })
-            expect(probe.actions.gap).toBe("4px")
-            expect(probe.actions.minHeight).toBeGreaterThanOrEqual(40)
-            expect(probe.actions.keys).toEqual([
+            expect(probe.footer).toEqual({ size: "12px", weight: "400", lineHeight: "18px" })
+            expect(probe.header.gap).toBe("8px")
+            expect(probe.header.minHeight).toBeGreaterThanOrEqual(40)
+            expect(probe.header.keys).toEqual([
+                "fleet-title",
+                "fleet-loop",
+                "fleet-load",
                 "fleet-refresh",
                 "fleet-switch-view",
-                "fleet-run",
-                "fleet-pause",
-                "fleet-restart-loop",
-                "fleet-add",
                 "fleet-fleet-actions",
-                "fleet-search",
+                "fleet-add",
             ])
-            expect(probe.actions.labels).toContain("Run tick")
-            expect(probe.actions.labels).toContain("Add task")
-            expect(probe.diagnostics.count).toBe(1)
-            expect(probe.diagnostics.gap).toBe("8px")
-            expect(probe.diagnostics.sizes.length).toBeGreaterThan(0)
-            expect(new Set(probe.diagnostics.sizes)).toEqual(new Set(["12px"]))
-            expect(probe.diagnostics.insideColumns).toBe(false)
+            expect(probe.header.labels).toEqual(expect.arrayContaining(["Refresh", "Fleet actions", "Add task"]))
+            expect(probe.notice.title).toEqual({ size: "14px", weight: "600", lineHeight: "20px" })
+            expect(probe.notice.labels).toContain("Run tick")
+            expect(probe.toolbar.gap).toBe("8px")
+            expect(probe.toolbar.minHeight).toBeGreaterThanOrEqual(40)
+            expect(probe.toolbar.keys).toEqual([
+                "fleet-search",
+                "fleet-filter",
+                "fleet-sort",
+                "fleet-view-list",
+                "fleet-view-board",
+            ])
+            expect(probe.toolbar.labels).toEqual(expect.arrayContaining(["Search", "Filter", "List", "Board"]))
             expect(probe.columns.gap).toBe("12px")
             expect(probe.columns.headerGap).toBe("4px")
             expect(probe.list).toEqual({ gap: "4px", padding: "4px" })
@@ -628,7 +685,7 @@ describe(
             const probe = await host.evaluate<{
                 title: { size: string; weight: string; lineHeight: string }
                 status: { size: string; lineHeight: string }
-                statusBox: { radius: string; borderWidth: string }
+                nextCard: { radius: string; borderWidth: string; padding: string }
                 metaLabel: { size: string; color: string; lineHeight: string }
                 sectionHeading: { size: string; weight: string; color: string; lineHeight: string }
                 description: { size: string; lineHeight: string }
@@ -647,9 +704,10 @@ describe(
                   return {
                     title: font(byKey("fleet-detail-title")),
                     status: font(byKey("fleet-detail-status")),
-                    statusBox: {
-                      radius: style(byKey("fleet-detail-chip-box-status"))?.borderRadius || "",
-                      borderWidth: style(byKey("fleet-detail-chip-box-status"))?.borderTopWidth || "",
+                    nextCard: {
+                      radius: style(byKey("fleet-detail-next-card"))?.borderRadius || "",
+                      borderWidth: style(byKey("fleet-detail-next-card"))?.borderTopWidth || "",
+                      padding: style(byKey("fleet-detail-next-card"))?.padding || "",
                     },
                     metaLabel: font(byKey("fleet-detail-meta-label-0")),
                     sectionHeading: font(byKey("fleet-detail-section-description")),
@@ -673,7 +731,7 @@ describe(
                 color: "rgb(234, 239, 245)",
                 lineHeight: "18px",
             })
-            expect(probe.statusBox).toEqual({ radius: "4px", borderWidth: "1px" })
+            expect(probe.nextCard).toEqual({ radius: "8px", borderWidth: "1px", padding: "12px" })
             expect(probe.metaLabel).toEqual({
                 size: "12px",
                 weight: "400",
@@ -701,7 +759,7 @@ describe(
             await openPanel(host, `${populatedServer.url}/?mode=side`)
 
             // Act
-            const style = await interactionProbe(host, "fleet-pause")
+            const style = await interactionProbe(host, "fleet-add")
 
             // Assert
             expect(style).toMatchObject({
@@ -715,32 +773,32 @@ describe(
         it("applies the reviewed active interaction state while pressed", async () => {
             // Arrange
             await openPanel(host, `${populatedServer.url}/?mode=side`)
-            await host.pressKey("fleet-pause")
+            await host.pressKey("fleet-add")
             try {
                 // Act
-                const style = await interactionProbe(host, "fleet-pause")
+                const style = await interactionProbe(host, "fleet-add")
 
                 // Assert
                 expect(style.backgroundColor).toBe("rgb(26, 46, 76)")
                 expect(style.borderTopColor).toBe("rgb(0, 97, 216)")
             } finally {
-                await host.releaseKey("fleet-pause")
+                await host.releaseKey("fleet-add")
             }
         })
 
         it("applies the reviewed hover interaction state after release", async () => {
             // Arrange
             await openPanel(host, `${populatedServer.url}/?mode=side`)
-            await host.pressKey("fleet-pause")
+            await host.pressKey("fleet-add")
 
             // Act
-            await host.releaseKey("fleet-pause")
+            await host.releaseKey("fleet-add")
 
             // Assert
             await expect
-                .poll(async () => (await interactionProbe(host, "fleet-pause")).backgroundColor)
+                .poll(async () => (await interactionProbe(host, "fleet-add")).backgroundColor)
                 .toBe("rgb(33, 41, 53)")
-            const hover = await interactionProbe(host, "fleet-pause")
+            const hover = await interactionProbe(host, "fleet-add")
             expect(hover.backgroundColor).toBe("rgb(33, 41, 53)")
             expect(hover.borderTopColor).toBe("rgb(112, 130, 152)")
         })
@@ -777,7 +835,7 @@ describe(
                 const computed = getComputedStyle(el)
                 return { color: computed.color, weight: computed.fontWeight }
               }
-              return { overview: style("fleet-detail-tab-overview"), reviews: style("fleet-detail-tab-reviews") }
+              return { overview: style("fleet-detail-tab-label-overview"), reviews: style("fleet-detail-tab-label-reviews") }
             })()`)
 
             // Assert
@@ -823,7 +881,7 @@ describe(
             )
 
             // Assert
-            expect(buttons.some((button) => button.key === "fleet-run")).toBe(true)
+            expect(buttons.some((button) => button.key === "fleet-refresh")).toBe(true)
             for (const button of buttons) {
                 expect(button.height, button.key).toBeGreaterThanOrEqual(44)
                 expect(button.width, button.key).toBeGreaterThanOrEqual(44)
@@ -878,16 +936,16 @@ describe(
             )
 
             // Assert
-            expect(buttons.some((button) => button.key === "fleet-run")).toBe(true)
-            expect(buttons.some((button) => button.key === "fleet-sort-link")).toBe(true)
+            expect(buttons.some((button) => button.key === "fleet-refresh")).toBe(true)
+            expect(buttons.some((button) => button.key === "fleet-view-board")).toBe(true)
             for (const button of buttons) expect(button.height, button.key).toBeGreaterThanOrEqual(40)
-            expect(buttons.find((button) => button.key === "fleet-run")?.height).toBe(40)
+            expect(buttons.find((button) => button.key === "fleet-refresh")?.height).toBe(40)
         })
 
         for (const mode of ["side", "popup"] as const) {
             it(`keeps columns usable and reviewed controls visible in the ${mode} layout at short height`, async () => {
                 // Arrange
-                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}`)
+                await openBoardView(shortHost, `${longColumnServer.url}/?mode=${mode}`)
                 await scrollColumnsIntoView(shortHost)
 
                 // Act
@@ -955,7 +1013,7 @@ describe(
 
             it(`scrolls sideways to reach the final lane in the ${mode} layout`, async () => {
                 // Arrange
-                await openPanel(host, `${populatedServer.url}/?mode=${mode}`)
+                await openBoardView(host, `${populatedServer.url}/?mode=${mode}`)
 
                 // Act
                 const reached = await host.evaluate<{
@@ -977,7 +1035,7 @@ describe(
 
             it(`wheels only the long column's cards and keeps headers in view in the ${mode} layout`, async () => {
                 // Arrange
-                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}`)
+                await openBoardView(shortHost, `${longColumnServer.url}/?mode=${mode}`)
                 await shortHost.evaluate<boolean>(SCROLL_DONE_INTO_VIEW)
                 const before = await shortHost.evaluate<PerColumnProbe>(PER_COLUMN_PROBE)
                 const diagnostic = JSON.stringify(before.geometry)
@@ -1044,8 +1102,26 @@ describe(
             await host.waitForKey("fleet-detail-title")
             await expect.poll(() => host.text("fleet-detail-title")).toBe("Backlog alpha")
             expect(await host.exists("fleet-detail")).toBe(true)
-            expect(await host.exists("fleet-columns")).toBe(true)
+            expect(await host.exists("fleet-list")).toBe(true)
             expect(await host.exists("fleet-rules-panel")).toBe(false)
+        })
+
+        it("resolves browser fixture colors from the reviewed PANEL_DESIGN_TOKENS dark roles", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+            const roles = designTokens.roles.dark
+            const names = Object.keys(roles)
+
+            // Act
+            const variables = await host.evaluate<Record<string, string>>(`(() => {
+              const style = getComputedStyle(document.documentElement)
+              return Object.fromEntries(${JSON.stringify(names)}.map((name) => [name, style.getPropertyValue("--" + name).trim().toLowerCase()]))
+            })()`)
+
+            // Assert
+            for (const name of names) {
+                expect(variables[name], name).toBe(oklchHex(roles[name]))
+            }
         })
 
         it("renders standard and risky indicators with distinct semantic colors", async () => {

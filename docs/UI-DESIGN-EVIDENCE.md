@@ -161,20 +161,28 @@ loading states; cards, columns, and dialogs record focus/blocked/empty/error
 states. In the active GUI, collaboration tests through the owned view and host
 ports render default, disabled, loading, empty, and error states and observe
 their output, while guarded browser tests assert default, hover, active, and
-focus computed CSS. Scope limits for this presentation-only slice: detail
-Work, CI, Review, and Merge stages project the task status, delivery
-passing/total and merge state, and approval summary; CI and Merge use "—" only
-when no delivery exists. Overview/Reviews/Activity/Files tabs are static labels
-with no tab switching, and Archived is a lane-strip entry with no archived
-board column or lane switching. Engine-owned loop restart copy remains on the
-engine module outside this GUI slice; GUI copy uses canonical "Fleet loop" and
-omits banned aliases. At short panel heights the board columns keep a 192 px
-minimum height while the panel scrolls, the lane strip, diagnostics, sort
-controls, directory, counts, and footer stay rendered instead of hidden, and
-each card list keeps its own vertical scroll. Mobile placement applies 44 px
-touch targets to every board, detail, and text-dialog button while desktop
-controls remain 40 px; a dialog opened before the mobile panel render keeps
-40 px targets because the placement is known only after the panel render.
+focus computed CSS. Detail Work, CI, Review, and Merge stages project the task
+status, delivery passing/total and merge state, and approval summary; CI and
+Merge use "—" only when no delivery exists. Overview, Reviews, Activity, and
+Files tabs switch in controller memory, with Overview (two-column properties),
+Reviews, Activity, and Files contents. The presentation view defaults to a
+collapsed-Done/Cancelled list with Board view available; the lane strip carries
+All plus seven lanes and an inert Archived entry. Presentation state (view,
+lane, collapsed groups, risk filter, detail tab) lives only in controller memory
+without bridge calls. Engine-owned loop restart copy remains on the engine
+module outside this GUI; GUI copy uses canonical "Fleet loop" and omits banned
+aliases. At short panel heights board columns keep a 192 px minimum height
+while the panel scrolls, and each card list keeps its own vertical scroll.
+Mobile placement applies 44 × 44 px touch targets to every board, detail, and
+text-dialog button while desktop controls remain 40 px; a dialog opened before
+the mobile panel render keeps 40 px targets because the placement is known only
+after the panel render. Intentional limits: host dialogs stand in for anchored
+or context menus; there are no keyboard shortcuts, Undo toasts, inline search,
+tag search input, Run architect action, external change request link, Archived
+list or count, sync time, or add-task form; wide actions stay text for
+accessible names; container nodes have no surface fill prop so card surfaces
+use border, radius, and padding; the narrow layout omits load bars, size
+badges, and footer engine/protocol text and uses icon header actions and "+".
 
 Layout coverage is preserved across the supported surfaces:
 
@@ -222,7 +230,7 @@ the mockup are not copied.
 - **Untouched:** the TUI and standalone board app artifacts and previews remain
   as committed; the board GUI implementation adopts the reviewed board tokens
   and components while TUI and standalone app implementation remain unchanged.
-  The reviewed `.fig` artifacts are not edited by implementation slices; the
+  The reviewed `.fig` artifacts are not edited by implementation changes; the
   192 px minimum column height, data-projected CI/Merge stage values, and
   44 px mobile dialog targets are recorded implementation behavior refinements.
 

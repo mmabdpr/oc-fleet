@@ -137,6 +137,25 @@ const BOARD_COLUMNS = Object.freeze([
     { id: "cancelled", title: "Cancelled" },
 ])
 
+const LANE_ORDER = Object.freeze(["doing", "review", "blocked", "ready", "backlog", "done", "cancelled"])
+
+const DETAIL_TABS = Object.freeze([
+    { id: "overview", label: "Overview" },
+    { id: "reviews", label: "Reviews" },
+    { id: "activity", label: "Activity" },
+    { id: "files", label: "Files" },
+])
+
+const STATUS_GLYPHS = Object.freeze({
+    backlog: "◌",
+    ready: "○",
+    doing: "◐",
+    review: "◕",
+    blocked: "⊘",
+    done: "●",
+    cancelled: "✕",
+})
+
 const SORT_CHOICES = Object.freeze([
     { id: "default", label: "Default order", short: "Sort" },
     { id: "priority", label: "Priority", short: "P" },
@@ -179,7 +198,7 @@ const EMPTY_GLOSSARY = Object.freeze({ open: false, terms: Object.freeze([]), lo
 
 const COLUMN_GAP = 12
 const COLUMN_WIDTH = 272
-const COMPACT_MAX_WIDTH = 488
+const COMPACT_MAX_WIDTH = 520
 const COMPACT_PANEL_PAD = 12
 const PANEL_PAD = 16
 
@@ -940,6 +959,9 @@ function detailSections(task, tasks) {
     if (task.sync_reference) {
         sections.push({ key: "sync", title: "Remote sync", lines: [task.sync_reference] })
     }
+    if (task.touches && task.touches.length > 0) {
+        sections.push({ key: "files", title: "Files", lines: task.touches.map((touch) => `• ${touch}`) })
+    }
     if (task.acceptance)
         sections.push({ key: "acceptance", title: "Acceptance criteria", lines: task.acceptance.split("\n") })
     const entries = checkpointEntries(task.checkpoint)
@@ -1063,9 +1085,23 @@ function cardModel(task) {
     }
     const stack = deliveryStack(task.delivery)
     if (stack) flags.push(stack)
+    const delivery = task.delivery
+    const tags = taskTags(task)
+    const stages = taskStages(task)
+    const status = task.status || ""
     return {
         id: task.id,
         title: task.title,
+        status,
+        statusLabel: statusLabel(status),
+        statusColor: statusTone(status),
+        statusText: statusLabel(status),
+        glyph: statusGlyph(status),
+        pr: delivery && delivery.pull_request_number ? `#${delivery.pull_request_number}` : "",
+        deps: task.deps && task.deps.length > 0 ? `${task.deps.length} dep${task.deps.length === 1 ? "" : "s"}` : "",
+        tagsLine: tags.length > 0 ? tags.map((tag) => `#${tag}`).join(" ") : "",
+        stages,
+        rail: stages.map((stage) => ({ id: stage.id, glyph: "▬", color: stage.color })),
         size: visibleText(task.size),
         risk: visibleText(task.risk),
         riskColor: riskColor(visibleText(task.risk)),
@@ -1143,10 +1179,139 @@ function detailMetaModel(task, currentId) {
     }))
 }
 
+function statusLabel(status) {
+    const match = BOARD_COLUMNS.find((column) => column.id === status)
+    return match ? match.title : visibleText(status) || "—"
+}
+
+function statusGlyph(status) {
+    return STATUS_GLYPHS[status] || "○"
+}
+
+function stageTone(tone) {
+    switch (tone) {
+        case "ok":
+            return "status-success"
+        case "bad":
+            return "status-danger"
+        case "run":
+            return "status-warn"
+        case "rev":
+            return "status-info"
+        default:
+            return "text-muted"
+    }
+}
+
 function detailReviewSummary(task) {
-    const approvals = `${task.approvals || 0}/${task.review_count || 0} approvals`
-    if (!task.verify_required) return approvals
-    return `${approvals} · ${task.verified ? "verified" : "verification required"}`
+    if (task.review_count > 0) {
+        const approvals = `${task.approvals || 0}/${task.review_count} approvals`
+        if (!task.verify_required) return approvals
+        return `${approvals} · ${task.verified ? "verified" : "verification required"}`
+    }
+    if (task.delivery && task.delivery.review_state) return task.delivery.review_state
+    if (task.verify_required) return task.verified ? "verified" : "verification required"
+    return "—"
+}
+
+function taskStages(task) {
+    const delivery = task && task.delivery
+    const status = task ? task.status : ""
+    const checks = delivery ? delivery.checks_state : ""
+    const reviewState = delivery ? delivery.review_state : ""
+    const workTone =
+        status === "done" || Boolean(task && task.integrated_at) || (delivery && delivery.pull_request_number)
+            ? "ok"
+            : status === "doing"
+              ? "run"
+              : ""
+    const ciTone = !delivery
+        ? ""
+        : checks === "passing"
+          ? "ok"
+          : checks === "failing" || checks === "failure" || checks === "error"
+            ? "bad"
+            : "run"
+    const reviewTone =
+        reviewState === "approved"
+            ? "ok"
+            : reviewState === "blocked" || reviewState === "changes_requested"
+              ? "bad"
+              : reviewState
+                ? "rev"
+                : status === "review"
+                  ? "rev"
+                  : ""
+    const mergeable = delivery ? delivery.mergeable : ""
+    const mergeState = delivery ? delivery.merge_state : ""
+    const mergeTone = !delivery
+        ? ""
+        : delivery.merged
+          ? "ok"
+          : mergeable === "MERGEABLE" || mergeable === "clean"
+            ? "ok"
+            : mergeState === "dirty" || mergeState === "blocked" || mergeState === "unstable"
+              ? "bad"
+              : "rev"
+    const review = task ? detailReviewSummary(task) : "—"
+    return [
+        { id: "work", label: "Work", value: statusLabel(status), tone: workTone, color: stageTone(workTone) },
+        {
+            id: "ci",
+            label: "CI",
+            value: task ? detailCiSummary(task) : "—",
+            tone: ciTone,
+            color: stageTone(ciTone),
+        },
+        { id: "review", label: "Review", value: review, tone: reviewTone, color: stageTone(reviewTone) },
+        {
+            id: "merge",
+            label: "Merge",
+            value: task ? detailMergeSummary(task) : "—",
+            tone: mergeTone,
+            color: stageTone(mergeTone),
+        },
+    ]
+}
+
+function detailNextAction(task) {
+    if (!task) return null
+    switch (task.status) {
+        case "backlog":
+        case "ready":
+            return { title: "Ready to start", detail: "Claim this task to begin work.", actionLabel: "Task actions" }
+        case "doing":
+            return {
+                title: "Work in progress",
+                detail: task.owner ? `Owned by ${task.owner}.` : "No owner assigned.",
+                actionLabel: "Task actions",
+            }
+        case "review":
+            return {
+                title: "Awaiting review",
+                detail:
+                    task.verify_required && !task.verified
+                        ? "Complete verification, then record a review or finish."
+                        : "Record a review or finish when approved.",
+                actionLabel: "Task actions",
+            }
+        case "blocked":
+            return {
+                title: "Blocked",
+                detail: task.blocked_reason || "Resolve the blocker to continue.",
+                actionLabel: "Task actions",
+            }
+        case "done":
+            return { title: "Done", detail: "No further action needed.", actionLabel: "Task actions" }
+        case "cancelled":
+            return {
+                title: "Cancelled",
+                detail: task.blocked_reason || "This task is cancelled.",
+                actionLabel: "Task actions",
+            }
+        default:
+            return { title: "Next step", detail: "Open Task actions to continue.", actionLabel: "Task actions" }
+    }
 }
 
 function detailCiSummary(task) {
@@ -1161,10 +1326,13 @@ function detailMergeSummary(task) {
     return delivery.merged ? "Merged" : delivery.mergeable || delivery.merge_state || "—"
 }
 
-function detailModel(detail, tasks) {
+function detailModel(detail, tasks, order, activeTab) {
     const task = detail.task
     const sections = task ? detailSections(task, tasks) : []
     const metaGroups = task ? detailMetaModel(task, detail.id) : []
+    const ids = Array.isArray(order) ? order : tasks.map((item) => item.id)
+    const index = detail.id ? ids.indexOf(detail.id) : -1
+    const tab = DETAIL_TABS.some((item) => item.id === activeTab) ? activeTab : "overview"
     return {
         id: detail.id,
         loading: detail.loading,
@@ -1173,8 +1341,12 @@ function detailModel(detail, tasks) {
         statusLine: task
             ? `${task.status} · P${task.priority} · ${visibleText(task.size) || "?"}/${visibleText(task.risk) || "?"}`
             : "",
+        statusLabel: task ? statusLabel(task.status) : "",
+        glyph: task ? statusGlyph(task.status) : "",
         chips: task ? detailChips(task) : [],
-        reviewSummary: task ? detailReviewSummary(task) : "",
+        stages: task ? taskStages(task) : [],
+        nextAction: task ? detailNextAction(task) : null,
+        reviewSummary: task ? detailReviewSummary(task) : "—",
         ciSummary: task ? detailCiSummary(task) : "—",
         mergeSummary: task ? detailMergeSummary(task) : "—",
         riskColor: task ? riskColor(visibleText(task.risk)) : "text-base",
@@ -1197,6 +1369,13 @@ function detailModel(detail, tasks) {
                 : [],
         trail: detailTrail(detail.history, detail.id, tasks),
         canBack: detail.history.length > 0,
+        prevId: index > 0 ? ids[index - 1] : "",
+        nextId: index >= 0 && index < ids.length - 1 ? ids[index + 1] : "",
+        canPrev: index > 0,
+        canNext: index >= 0 && index < ids.length - 1,
+        tabs: DETAIL_TABS.map((item) => ({ id: item.id, label: item.label, active: item.id === tab })),
+        activeTab: tab,
+        pr: task && task.delivery && task.delivery.pull_request_number ? `#${task.delivery.pull_request_number}` : "",
     }
 }
 
@@ -1254,13 +1433,22 @@ function initialBoardState() {
         placement: "side",
         error: "",
         notice: "",
+        displayView: "list",
+        lane: "",
+        collapsed: ["done", "cancelled"],
+        riskFilter: false,
+        detailTab: "overview",
     }
+}
+
+function isCompactLayout(placement, width) {
+    return placement === "mobile" || (width > 0 && width <= COMPACT_MAX_WIDTH) || (placement === "popup" && width === 0)
 }
 
 function boardLayout(state, placement) {
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
     if (width === 0) return { columnWidth: "full", gap: COLUMN_GAP, width, visibleColumns: 1 }
-    const compact = placement === "mobile" || placement === "popup" || width < COMPACT_MAX_WIDTH
+    const compact = isCompactLayout(placement, width)
     const pad = compact ? COMPACT_PANEL_PAD : PANEL_PAD
     const available = Math.max(1, width - 2 * pad)
     const visibleColumns = Math.max(1, Math.floor((available + COLUMN_GAP) / (COLUMN_WIDTH + COLUMN_GAP)))
@@ -1268,16 +1456,50 @@ function boardLayout(state, placement) {
     return { columnWidth, gap: COLUMN_GAP, width, visibleColumns }
 }
 
+function riskMatches(task, riskFilter) {
+    return !riskFilter || visibleText(task.risk) === "risky"
+}
+
+function orderedColumnTasks(tasks, column, filter, tagFilters, riskFilter, sort) {
+    const activeSort = columnSort(sort.columns, column)
+    const matched = columnTasksFor(tasks, column, filter, tagFilters).filter((task) => riskMatches(task, riskFilter))
+    return sortTasks(matched, activeSort)
+}
+
+function taskOrder(state) {
+    const filter = state.filter || ""
+    const tagFilters = state.tagFilters || NO_TAG_FILTERS
+    const riskFilter = Boolean(state.riskFilter)
+    const sort = state.sort || defaultSortState()
+    const tasks = state.tasks || []
+    return BOARD_COLUMNS.flatMap((column) =>
+        orderedColumnTasks(tasks, column.id, filter, tagFilters, riskFilter, sort).map((task) => task.id),
+    )
+}
+
+function applyBoardSort(state, choice, direction) {
+    if (choice === "default") return { ...state, active: undefined, columns: {} }
+    const sort = { key: choice, direction: direction || defaultDirection(choice) }
+    return { ...state, active: sort, columns: sortedColumns(sort, state.columns) }
+}
+
+function flipBoardSort(state) {
+    const current = state.active || DEFAULT_SORT
+    const sort = { ...current, direction: otherDirection(current.direction) }
+    return { ...state, active: sort, columns: sortedColumns(sort, state.columns) }
+}
+
 function boardModel(state, signalVersion) {
     const status = state.status
     const loop = state.loop
     const filter = state.filter || ""
     const filterQuery = filter.trim()
-    const filterActive = filterQuery.length > 0
     const tasks = state.tasks || []
     const tagFilters = state.tagFilters || NO_TAG_FILTERS
     const tagFilterActive =
         tagFilters.board.length > 0 || Object.values(tagFilters.lanes).some((tags) => (tags ?? []).length > 0)
+    const riskFilter = Boolean(state.riskFilter)
+    const filterActive = filterQuery.length > 0 || tagFilterActive || riskFilter
     const showTagControls = tasks.some((task) => taskTags(task).length > 0) || tagFilterActive
     const boardTagLabel = boardTagButtonLabel(tagFilters)
     const sort = state.sort || defaultSortState()
@@ -1285,13 +1507,21 @@ function boardModel(state, signalVersion) {
     const missing = Boolean(state.fleetMissing) && state.phase !== "loading"
     const loading = !state.loaded && !error && !missing
     const columnError = !state.loaded && Boolean(error)
+    const displayView = state.displayView === "board" ? "board" : "list"
+    const validLane = BOARD_COLUMNS.some((column) => column.id === state.lane) ? state.lane : ""
+    const collapsedList = Array.isArray(state.collapsed) ? state.collapsed : ["done", "cancelled"]
+    const detailTab = DETAIL_TABS.some((item) => item.id === state.detailTab) ? state.detailTab : "overview"
+    const taskCounts = {}
+    for (const task of tasks) taskCounts[task.status] = (taskCounts[task.status] || 0) + 1
     let matchCount = 0
     const columns = BOARD_COLUMNS.map((column) => {
         const activeSort = columnSort(sort.columns, column.id)
         const items = state.loaded
-            ? sortTasks(columnTasksFor(tasks, column.id, filter, tagFilters), activeSort).map(cardModel)
+            ? orderedColumnTasks(tasks, column.id, filter, tagFilters, riskFilter, sort).map(cardModel)
             : []
         matchCount += items.length
+        const totalCount = state.loaded ? taskCounts[column.id] || 0 : 0
+        const collapsed = collapsedList.includes(column.id) && !filterActive && validLane !== column.id
         return {
             id: column.id,
             title: column.title,
@@ -1300,20 +1530,26 @@ function boardModel(state, signalVersion) {
             direction: activeSort ? directionHint(activeSort.direction) : "",
             hasSort: Boolean(activeSort),
             items,
+            totalCount,
             countText: loading ? "…" : columnError ? "—" : String(items.length),
+            laneCountText: loading ? "…" : columnError ? "—" : String(totalCount),
+            collapsed,
             empty: !loading && items.length === 0,
-            emptyText: columnError ? "Unavailable" : filterActive || tagFilterActive ? "No matches" : "No tasks",
+            emptyText: columnError ? "Unavailable" : filterActive ? "No matches" : "No tasks",
             error: columnError,
             loading,
         }
     })
+    const listColumns = columns.filter((column) => (validLane ? column.id === validLane : column.items.length > 0))
+    const boardColumns = validLane ? columns.filter((column) => column.id === validLane) : columns
     const placement = state.placement || "side"
     const touchTargets = Boolean(state.touchTargets) || placement === "mobile"
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
-    const compact = placement === "mobile" || placement === "popup" || (width > 0 && width < COMPACT_MAX_WIDTH)
+    const compact = isCompactLayout(placement, width)
     const layout = boardLayout(state, placement)
     const layoutSuffix = layout.width > 0 ? `:${layout.width}` : ""
-    const detail = state.detail && state.detail.id ? detailModel(state.detail, tasks) : null
+    const order = columns.flatMap((column) => column.items.map((item) => item.id))
+    const detail = state.detail && state.detail.id ? detailModel(state.detail, tasks, order, detailTab) : null
     const rules = state.rules && state.rules.open ? rulesModel(state.rules) : null
     const glossary = state.glossary && state.glossary.open ? glossaryModel(state.glossary) : null
     const viewMode = state.viewMode || "side"
@@ -1326,14 +1562,83 @@ function boardModel(state, signalVersion) {
               ? "Fleet loop running"
               : "Fleet loop idle"
           : "No Fleet loop"
+    const loopGlyph = loop && loop.session && loop.running && !paused ? "●" : "○"
+    const loopChipLabel = `${loopGlyph} ${loopStatus}`
+    const readyCount =
+        status && status.counts && Number.isFinite(status.counts.ready)
+            ? status.counts.ready
+            : state.loaded
+              ? tasks.filter((task) => task.status === "ready").length
+              : 0
+    const activeFilterCount = (tagFilters.board.length > 0 ? 1 : 0) + (riskFilter ? 1 : 0)
+    const filterButtonLabel = activeFilterCount > 0 ? `Filter ${activeFilterCount}` : "Filter"
+    const filterDetail = [
+        filterQuery ? `Search: ${filterQuery}` : "",
+        tagFilters.board.length > 0 ? `Tags: ${tagFilters.board.map((tag) => `#${tag}`).join(" ")}` : "",
+        riskFilter ? "Risky only" : "",
+    ]
+        .filter(Boolean)
+        .join(" · ")
     const filterCountText = state.loaded ? `${matchCount} ${matchCount === 1 ? "match" : "matches"}` : error ? "—" : "…"
+    const canAct =
+        Boolean(state.loaded) &&
+        !state.busy &&
+        state.phase === "ready" &&
+        Boolean(state.directory) &&
+        Boolean(state.initialized) &&
+        !state.fleetMissing
+    const lanes = [
+        { id: "", key: "fleet-lane-all", title: "All", label: "All", pressed: validLane === "" },
+        ...LANE_ORDER.map((id) => {
+            const column = columns.find((item) => item.id === id)
+            return {
+                id,
+                key: `fleet-lane-${id}`,
+                title: column.title,
+                label: `${column.title} ${column.laneCountText}`,
+                pressed: validLane === id,
+            }
+        }),
+    ]
+    const wip = status && status.wip ? status.wip : {}
+    const loadValue = Number(wip.load) || 0
+    const maxLoad = Number(wip.max_load) || 0
+    const barCount = Math.max(0, Math.min(maxLoad, 12))
+    const filled = Math.max(0, Math.min(loadValue, barCount))
+    const bars = `${"▮".repeat(filled)}${"▯".repeat(barCount - filled)}`
+    const loadBars = maxLoad > 0 ? `${bars} ${loadValue}/${maxLoad}` : `${loadValue}/${maxLoad}`
+    const loadCompact = `${loadValue}/${maxLoad}`
+    const pausedReason = status && status.paused_reason ? status.paused_reason : ""
+    const noticeBar = paused
+        ? {
+              paused: true,
+              title: "Fleet loop paused.",
+              text: pausedReason || "Ready tasks won't start on their own.",
+              actionLabel: "Resume",
+              actionKey: "fleet-pause",
+              disabled: !canAct,
+          }
+        : state.loaded && readyCount > 0
+          ? {
+                paused: false,
+                title: `${readyCount} ready ${readyCount === 1 ? "task" : "tasks"}`,
+                text: "can start now",
+                actionLabel: "Run tick",
+                actionKey: "fleet-run",
+                disabled: !canAct || Boolean(state.busy),
+            }
+          : null
+    const pluginVersion = status && status.plugin_version ? status.plugin_version.trim() || "?" : "?"
+    const footerVersion = status ? (compact ? `plugin ${pluginVersion}` : versionLabel(status)) : ""
+    const sortActive = sort.active
+    const sortLabel = sortActive ? sortKeyLabel(sortActive.key) : "Default order"
     return {
         version: `${state.version}:${signalVersion}${layoutSuffix}${touchTargets ? ":touch" : ""}`,
         placement,
         touchTargets,
         compact,
         layout,
-        scrollCue: layout.visibleColumns < columns.length,
+        scrollCue: layout.visibleColumns < boardColumns.length,
         directory: state.directory || "",
         sessionId: state.sessionId || "",
         phase: state.phase || "idle",
@@ -1343,36 +1648,50 @@ function boardModel(state, signalVersion) {
         refreshing: Boolean(state.refreshing),
         restarting: Boolean(state.restarting),
         busy: Boolean(state.busy),
-        canAct:
-            !state.busy &&
-            state.phase === "ready" &&
-            Boolean(state.directory) &&
-            Boolean(state.initialized) &&
-            !state.fleetMissing,
+        canAct,
         paused,
         loopStatus,
+        loopChipLabel,
         filter,
         filterQuery,
         filterActive,
         tagFilters,
         tagFilterActive,
+        riskFilter,
         showTagControls,
         boardTagLabel,
+        filterButtonLabel,
+        filterDetail,
         filterCountText,
-        filterSummary: filterActive ? `${filterQuery} · ${filterCountText}` : "",
+        filterSummary: filterActive ? `${filterDetail} · ${filterCountText}` : "",
         matchCount: state.loaded ? matchCount : null,
+        noMatch: state.loaded && filterActive && matchCount === 0,
+        empty: state.loaded && !filterActive && tasks.length === 0,
+        displayView,
+        lane: validLane,
+        lanes,
+        archivedLane: { key: "fleet-lane-archived", label: "Archived" },
+        collapsed: collapsedList,
+        sortLabel,
         sync: Boolean(sort.sync),
         syncLabel: sortLinkLabel(sort.sync),
         viewMode,
         viewForced,
         viewLabel: viewForced ? "Popup only" : viewMode === "popup" ? "Side panel" : "Popup",
+        viewButtonLabel: viewForced ? "Popup only" : compact ? "⤢" : viewMode === "popup" ? "Side panel" : "Popup",
+        refreshLabel: compact ? "↻" : "Refresh",
+        actionsLabel: compact ? "⋯" : "Fleet actions",
+        addLabel: compact ? "+" : "Add task",
         counts: status ? countsLine(status) : "",
         versionLabel: status ? versionLabel(status) : "",
+        footerVersion,
         load: status ? loadLine(status) : "",
+        loadLabel: status ? (compact ? loadCompact : loadBars) : "",
         tick: status ? tickLine(status, loop) : "",
-        loadingText: state.loadingStage || "loading…",
+        loadingText: state.loadingStage || "Loading board…",
         error,
         notice: state.notice || "",
+        noticeBar,
         hasLoop: Boolean(loop && loop.session),
         orchestrator: orchestratorId(loop, state.sessionId || ""),
         orchestratorLabel: orchestratorLabel(
@@ -1382,7 +1701,10 @@ function boardModel(state, signalVersion) {
             "Return to orchestrator",
         ),
         columns,
+        listColumns,
+        boardColumns,
         detail,
+        detailTab,
         rules,
         glossary,
         region: glossary ? "glossary" : rules ? "rules" : "board",
@@ -1393,6 +1715,7 @@ module.exports = {
     BOARD_COLUMNS,
     CARD_TAG_WIDTH,
     COLUMN_SORT_CHOICES,
+    DETAIL_TABS,
     DEFAULT_SORT,
     EMPTY_DETAIL,
     EMPTY_GLOSSARY,
@@ -1400,6 +1723,7 @@ module.exports = {
     NO_TAG_FILTERS,
     SORT_CHOICES,
     TASK_ACTION_LABELS,
+    applyBoardSort,
     applyColumnSort,
     attachmentRows,
     attachmentSize,
@@ -1437,14 +1761,17 @@ module.exports = {
     detailMetaModel,
     detailMetaRows,
     detailModel,
+    detailNextAction,
     detailSections,
     detailTrail,
     directionGlyph,
     directionHint,
+    flipBoardSort,
     flipColumnSort,
     formatWhen,
     glossaryModel,
     initialBoardState,
+    LANE_ORDER,
     loadLine,
     loopRestartToast,
     message,
@@ -1462,6 +1789,10 @@ module.exports = {
     sortKeyShort,
     sortLinkLabel,
     sortTasks,
+    taskOrder,
+    taskStages,
+    statusGlyph,
+    statusLabel,
     statusTone,
     taskLinkOf,
     tickLine,

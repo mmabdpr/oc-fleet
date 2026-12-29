@@ -1124,6 +1124,7 @@ internal sealed class InstalledPanelCheck(
         InitializeBoard(profile, drive, evidenceRoot, log);
         SeedTasks(profile, log);
         RefreshAfterSeed(drive);
+        SelectBoardView(drive);
         WaitForNode(drive, node => LabelIs(node, "Backlog"), "Backlog column", out _);
         WaitForNode(drive, node => LabelIs(node, "Ready"), "Ready column", out _);
         WaitForNode(drive, node => LabelIs(node, "In progress"), "In progress column", out _);
@@ -1458,6 +1459,17 @@ internal sealed class InstalledPanelCheck(
         }
 
         waiter.Sleep(TimeSpan.FromSeconds(1));
+    }
+
+    private void SelectBoardView(IDriveClient drive)
+    {
+        UiNode board = WaitForNode(
+            drive,
+            node => node.Role == "button" && LabelIs(node, "Board"),
+            "Board view button",
+            out _);
+        drive.Click(board);
+        waiter.Sleep(TimeSpan.FromMilliseconds(300));
     }
 
     private void CaptureTaskDetail(IDriveClient drive, string evidenceRoot, List<string> log)

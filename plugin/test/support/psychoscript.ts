@@ -292,10 +292,18 @@ export type BoardState = {
     notice?: string
     error?: string
     loadingStage?: string
+    displayView?: "list" | "board"
+    lane?: string
+    collapsed?: string[]
+    riskFilter?: boolean
+    detailTab?: string
 }
 
 export type BoardColumnModel = {
     id: string
+    collapsed?: boolean
+    totalCount?: number
+    laneCountText?: string
     title: string
     tagLabel: string
     sortLabel: string
@@ -314,6 +322,17 @@ export type BoardColumnModel = {
         flags: string
         blocked: string
         tagLine: string
+        status?: string
+        statusLabel?: string
+        statusColor?: string
+        statusText?: string
+        glyph?: string
+        riskTone?: string
+        pr?: string
+        deps?: string
+        tagsLine?: string
+        stages?: Array<{ id: string; label: string; value: string; tone: string; color: string }>
+        rail?: Array<{ id: string; glyph: string; color: string }>
     }>
 }
 
@@ -341,6 +360,32 @@ export type BoardModel = {
     boardTagLabel: string
     sync: boolean
     syncLabel: string
+    displayView?: "list" | "board"
+    lane?: string
+    collapsed?: string[]
+    riskFilter?: boolean
+    detailTab?: string
+    listColumns?: BoardColumnModel[]
+    boardColumns?: BoardColumnModel[]
+    lanes?: Array<{ id: string; key: string; title: string; count: number; label: string; pressed: boolean }>
+    archivedLane?: { key: string; label: string }
+    loopChipLabel?: string
+    readyCount?: number
+    filterButtonLabel?: string
+    filterDetail?: string
+    filterCountText?: string
+    sortLabel?: string
+    loadLabel?: string
+    footerVersion?: string
+    loading?: boolean
+    empty?: boolean
+    noMatch?: boolean
+    noticeBar?: { title: string; text: string; actionLabel: string; actionKey: string; disabled: boolean } | null
+    viewButtonLabel?: string
+    refreshLabel?: string
+    actionsLabel?: string
+    addLabel?: string
+    trackCounts?: string
     viewMode: "side" | "popup"
     viewLabel: string
     viewForced?: boolean
@@ -366,7 +411,19 @@ export type BoardModel = {
         ciSummary: string
         mergeSummary: string
         riskColor: string
+        riskTone?: string
         statusColor: string
+        statusLabel?: string
+        glyph?: string
+        pr?: string
+        stages?: Array<{ id: string; label: string; value: string; tone: string; color: string }>
+        nextAction?: { title: string; detail: string; actionLabel: string } | null
+        tabs?: Array<{ id: string; label: string; active: boolean }>
+        activeTab?: string
+        prevId?: string | null
+        nextId?: string | null
+        canPrev?: boolean
+        canNext?: boolean
         metaGroups?: Array<{
             id: string
             title: string
@@ -528,6 +585,14 @@ export type BoardModelModule = {
     formatWhen(value?: string): string
     glossaryModel(glossary: BoardState["glossary"]): NonNullable<BoardModel["glossary"]>
     initialBoardState(): BoardState
+    statusLabel(status: string): string
+    statusGlyph(status: string): string
+    detailReviewSummary(task: BoardTask): string
+    detailNextAction(task: BoardTask | null): { title: string; detail: string; actionLabel: string } | null
+    taskStages(task: BoardTask | null): Array<{ id: string; label: string; value: string; tone: string; color: string }>
+    taskOrder(state: Partial<BoardState> & { filter?: string }): string[]
+    applyBoardSort(state: BoardSortState, choice: string, direction?: string): BoardSortState
+    flipBoardSort(state: BoardSortState): BoardSortState
     loadLine(status: BoardStatus): string
     loopRestartToast(reply: {
         ok?: boolean
@@ -673,6 +738,15 @@ export type BoardController = {
     openOrchestrator(): BoardState
     openView(session: BoardSession): Promise<BoardState>
     switchView(session: BoardSession | null): Promise<BoardState>
+    setDisplayView(mode: unknown): BoardState
+    setLane(lane: unknown): BoardState
+    toggleGroup(column: unknown): BoardState
+    setDetailTab(tab: unknown): BoardState
+    filterMenu(): Promise<BoardState>
+    sortMenu(): Promise<BoardState>
+    showLoad(): Promise<BoardState>
+    loopMenu(session?: BoardSession | null): Promise<BoardState>
+    stepDetail(direction: unknown): Promise<BoardState>
 }
 
 export type BoardControllerModule = {
@@ -731,6 +805,15 @@ export type BoardViewHandlers = {
     jumpDetail: (id: string, index: number) => void
     openLoop: () => void
     openOrchestrator: () => void
+    loopMenu?: () => void
+    showLoad?: () => void
+    setView?: (mode: "list" | "board") => void
+    setLane?: (lane: string) => void
+    toggleGroup?: (column: string) => void
+    filterMenu?: () => void
+    sortMenu?: () => void
+    setDetailTab?: (tab: string) => void
+    stepDetail?: (direction: "prev" | "next") => void
 }
 
 export type HostModule = {

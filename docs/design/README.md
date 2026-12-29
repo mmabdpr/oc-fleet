@@ -234,20 +234,42 @@ scales as the board and TUI artifacts.
 
 ## Active GUI implementation scope
 
-The active board GUI implements the reviewed tokens and components for this
-presentation slice. Board columns keep a 192 px minimum height inside the
-scrolling panel while each card list scrolls its own cards, and the lane strip
-stays one horizontally scrollable row with Archived as a strip entry (no
-archived board column or lane switching). Detail stages project Work, CI
-(delivery passing/total state), Review (approval summary), and Merge (delivery
-merge state), using "—" only when no delivery exists; Overview/Reviews/Activity/
-Files tabs are static labels with the active tab in text-base 600 and inactive
-tabs in text-weak 400. Desktop controls are 40 px and mobile placement applies
-44 px targets to every board, detail, and text-dialog button; a dialog opened
-before the mobile panel render keeps 40 px targets. The reviewed `.fig`
-artifacts are unchanged by this implementation slice, and the 192 px column
-minimum and data-projected stage values are recorded in
-UI-DESIGN-EVIDENCE.md. GUI copy uses canonical "Fleet loop".
+The active board GUI implements the reviewed tokens and components as a
+presentation-only view over existing board read models. The header carries the
+Fleet board title, Fleet loop chip and menu, capacity load bars with a details
+dialog, refresh, popup/side switch, Fleet actions, and Add task; the notice bar
+pairs ready counts with Run tick or a paused reason with Resume. The lane strip
+stays one horizontally scrollable row with All plus the seven active lanes and
+an inert Archived entry. Search opens the existing filter prompt, Filter offers
+tags and Risky only, Sort offers the existing sort choices, and List/Board
+switches the presentation view. List is the default; Done and Cancelled start
+collapsed unless filtered or selected as a lane. Rows and board cards show the
+status glyph, title, priority/size, reference, stage rail, change request
+reference, status, dependencies, risk, tags, and block reason.
+
+Detail shows Back, previous/next, change request reference, refresh, actions,
+and close above the title, four stage cards projecting task and delivery data
+with "—" only without delivery, a factual next-action card whose button opens
+Task actions, and Overview/Reviews/Activity/Files tabs that switch in controller
+memory. Overview has Summary and a two-column Properties grid alongside
+dependencies and acceptance criteria. Narrow widths at or below 520 px omit the
+load bars, size badge, and footer engine/protocol text, use icon header actions
+and "+", and show loading, empty, error with Retry, and no-match with Clear
+filters cards. The footer shows the plugin version once without sync status.
+Desktop controls are 40 px and mobile placement applies 44 × 44 px targets to
+every board, detail, and text-dialog button; a dialog opened before the mobile
+panel render keeps 40 px targets. Board columns keep a 192 px minimum height
+with per-column scrolling.
+
+Presentation state (view, lane, collapsed groups, risk filter, detail tab) lives
+only in controller memory and makes no bridge calls. Intentional limits: host
+dialogs stand in for anchored or context menus; there are no keyboard shortcuts,
+Undo toasts, inline search, tag search input, Run architect action, external
+change request link, Archived list or count, sync time, or add-task form; wide
+actions stay text for accessible names while narrow icon glyphs have no
+aria-label because the host node contract exposes none; container nodes have no
+surface fill prop, so card surfaces use border, radius, and padding. The
+reviewed `.fig` artifacts are unchanged. GUI copy uses canonical "Fleet loop".
 
 ## Component and state contract
 
