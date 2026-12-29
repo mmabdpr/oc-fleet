@@ -54,7 +54,7 @@ export function globalCommands(actions: FleetActions, helpEnabled: () => boolean
         },
         {
             id: "oc-fleet.loop",
-            title: "Fleet: Open loop session",
+            title: "Fleet: Open Fleet loop",
             group: "Fleet",
             palette: true,
             run: actions.openLoop,
@@ -353,7 +353,7 @@ export function boardCommands(ports: BoardCommandPorts): TuiKeyCommand[] {
         },
         {
             id: "oc-fleet.board.loop",
-            title: "Fleet: Open loop session",
+            title: "Fleet: Open Fleet loop",
             group: "Fleet",
             bind: "l",
             run: ports.loop,

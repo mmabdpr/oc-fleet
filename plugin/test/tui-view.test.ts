@@ -126,9 +126,14 @@ test("a pause without a reason still shows a paused header", () => {
 })
 
 test("a paused header hides an internal pause reason", () => {
-    const header = pausedHeader(status({ paused: true, paused_reason: "session ses_abc123 at /Users/dev/project" }))
+    // Arrange
+    const board = status({ paused: true, paused_reason: "session ses_abc123 at /Users/dev/project" })
 
-    assert.equal(header, "PAUSED  ")
+    // Act
+    const actual = pausedHeader(board)
+
+    // Assert
+    assert.equal(actual, "PAUSED  ")
 })
 
 test("a line that fits the pane width is unchanged", () => {
@@ -427,9 +432,14 @@ test("an idle board reports no pending tick", () => {
 })
 
 test("a missing board status reports no pending tick", () => {
-    const line = needsTickLine(null)
+    // Arrange
+    const board = null
 
-    assert.equal(line, "needs tick: no")
+    // Act
+    const actual = needsTickLine(board)
+
+    // Assert
+    assert.equal(actual, "needs tick: no")
 })
 
 test("a pending tick lists its queued reasons", () => {
@@ -453,22 +463,30 @@ test("a paused tick without a reason still lists queued reasons", () => {
 })
 
 test("a paused tick hides an internal pause reason", () => {
-    const line = needsTickLine(
-        status({
-            paused: true,
-            paused_reason: "session ses_abc123 at /Users/dev/project",
-            needs_tick: true,
-            reasons: ["queued"],
-        }),
-    )
+    // Arrange
+    const board = status({
+        paused: true,
+        paused_reason: "session ses_abc123 at /Users/dev/project",
+        needs_tick: true,
+        reasons: ["queued"],
+    })
 
-    assert.equal(line, "needs tick: suppressed (paused) — queued")
+    // Act
+    const actual = needsTickLine(board)
+
+    // Assert
+    assert.equal(actual, "needs tick: suppressed (paused) — queued")
 })
 
 test("needs tick hides internal queued reasons", () => {
-    const line = needsTickLine(status({ needs_tick: true, reasons: ["session ses_abc123", "ready"] }))
+    // Arrange
+    const board = status({ needs_tick: true, reasons: ["session ses_abc123", "ready"] })
 
-    assert.equal(line, "needs tick: yes — ready")
+    // Act
+    const actual = needsTickLine(board)
+
+    // Assert
+    assert.equal(actual, "needs tick: yes — ready")
 })
 
 test("a paused tick without a reason or queue is suppressed plainly", () => {
@@ -563,15 +581,20 @@ test("the loop line appends the loop pause reason", () => {
 })
 
 test("loopLine hides an internal pause reason", () => {
-    const line = loopLine({
+    // Arrange
+    const loop = {
         phase: "paused",
         ticks: 5,
         failures: 0,
         backoffSeconds: 0,
         pausedReason: "session ses_abc123 at /Users/dev/project",
-    })
+    }
 
-    assert.equal(line, "loop paused · ticks 5 · next — · failures 0 · backoff 0s")
+    // Act
+    const actual = loopLine(loop)
+
+    // Assert
+    assert.equal(actual, "loop paused · ticks 5 · next — · failures 0 · backoff 0s")
 })
 
 test("a blocked reason row draws its bar and truncates the reason", () => {
@@ -605,9 +628,14 @@ test("the capacity line falls back when capacity is absent", () => {
 })
 
 test("the capacity line hides an internal capacity reason", () => {
-    const line = capacityLine(status({ capacity: { reason: "sqlite locked at /repo" } }))
+    // Arrange
+    const board = status({ capacity: { reason: "sqlite locked at /repo" } })
 
-    assert.equal(line, "capacity unknown")
+    // Act
+    const actual = capacityLine(board)
+
+    // Assert
+    assert.equal(actual, "capacity unknown")
 })
 
 test("the popup size leaves room around the renderer viewport", () => {
@@ -1312,8 +1340,8 @@ test("glossary lines hide internal read errors", () => {
     const view = projectGlossary(undefined, "session ses_abc123 at /Users/dev/project")
 
     // Act
-    const lines = glossaryLines(view, 80)
+    const actual = glossaryLines(view, 80)
 
     // Assert
-    assert.deepEqual(lines, ["Glossary unavailable: Check the Fleet log for details."])
+    assert.deepEqual(actual, ["Glossary unavailable: Check the Fleet log for details."])
 })

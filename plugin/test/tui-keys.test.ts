@@ -244,6 +244,28 @@ test("the restart loop command uses the Fleet loop title and description", () =>
     assert.equal(description, "Replace the Fleet loop")
 })
 
+test("the open loop palette command uses the Fleet loop title", () => {
+    // Arrange
+    const commands = globalCommands(fakeActions([]), () => true)
+
+    // Act
+    const actual = globalCommand(commands, "oc-fleet.loop").title
+
+    // Assert
+    assert.equal(actual, "Fleet: Open Fleet loop")
+})
+
+test("the board loop command uses the Fleet loop title", () => {
+    // Arrange
+    const commands = boardCommands(fakeBoardPorts([]))
+
+    // Act
+    const actual = commands.find((command) => command.id === "oc-fleet.board.loop")?.title
+
+    // Assert
+    assert.equal(actual, "Fleet: Open Fleet loop")
+})
+
 test("the rules command opens the rules menu", async () => {
     const calls: string[] = []
     const command = globalCommand(

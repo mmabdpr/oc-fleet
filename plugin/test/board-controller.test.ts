@@ -3025,7 +3025,7 @@ test("fleetActions appends Open glossary after the existing actions", async () =
         title: "Fleet actions",
         options: [
             { value: "context", label: "Workspace context" },
-            { value: "loop", label: "Open loop" },
+            { value: "loop", label: "Open Fleet loop" },
             { value: "orchestrator", label: "Orchestrator" },
             { value: "task", label: "Task actions" },
             { value: "open_rules", label: "Open rules panel" },

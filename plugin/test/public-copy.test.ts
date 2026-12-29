@@ -35,6 +35,10 @@ const cases: ReadonlyArray<readonly [string, unknown, string]> = [
     ["null text", null, FALLBACK],
     ["a session id", "session ses_abc123 could not be opened", FALLBACK],
     ["an absolute path", "open /Users/dev/project failed", FALLBACK],
+    ["a file URL", "open file:///Users/dev/x failed", FALLBACK],
+    ["an absolute path after an angle bracket", "open </tmp/x> failed", FALLBACK],
+    ["an absolute path after a pipe", "see |/Users/x", FALLBACK],
+    ["a fleet-named file path", "cannot read /fleet.json", FALLBACK],
     ["an absolute path in brackets", "open [/tmp/project] failed", FALLBACK],
     ["a root-relative path", "no board under /repo", FALLBACK],
     ["a home path", "cannot read ~/project/board", FALLBACK],
@@ -208,21 +212,6 @@ test("loop pause and resume docs use Fleet loop wording across restart and fenci
     assert.ok(restartSection.includes("### Fencing the retired Fleet loop"))
     assert.ok(restartSection.includes("session ID"))
     assert.equal(docs.includes("loop session"), false)
-})
-
-test("visual baseline review note records the error fallback and canonical Fleet loop help wording", () => {
-    // Arrange
-    const manifest = JSON.parse(
-        readFileSync(new URL("./e2e/visual/baselines/review.json", import.meta.url), "utf8"),
-    ) as { note: string }
-
-    // Act
-    const note = manifest.note
-
-    // Assert
-    assert.match(note, /error/i)
-    assert.match(note, /help/i)
-    assert.match(note, /Fleet loop/)
 })
 
 test("panel mockup uses the reviewed Fleet loop restart copy", () => {

@@ -1388,7 +1388,7 @@ test("Fleet actions appends Open glossary after the existing actions", async () 
     assert.equal(select?.options?.title, "Fleet actions")
     assert.deepEqual((select?.options as { options?: unknown } | undefined)?.options, [
         { value: "context", label: "Workspace context" },
-        { value: "loop", label: "Open loop" },
+        { value: "loop", label: "Open Fleet loop" },
         { value: "orchestrator", label: "Orchestrator" },
         { value: "task", label: "Task actions" },
         { value: "open_rules", label: "Open rules panel" },
