@@ -163,6 +163,14 @@ public sealed partial class AgentPromptTests
             "fleet-tui-popup",
             "workflow-sample",
         ];
+    private static readonly string[] NestedRetiredDesignArtifactNames =
+        [
+            "Fleet-TUI-Panel.PNG",
+            "fleet-board-popup.png",
+            "fleet-board.fig",
+            "nested-export.FIG",
+            "workflow-sample.png",
+        ];
     private static readonly Regex RetiredDesignReferencePattern = new(
         "OpenPencil|\\.fig\\b|"
         + string.Join(
@@ -1906,10 +1914,54 @@ public sealed partial class AgentPromptTests
             StringComparison.Ordinal);
         Assert.Contains("design inputs, not acceptance evidence", evidence, StringComparison.Ordinal);
         Assert.Contains("real-host visual evidence", evidence, StringComparison.Ordinal);
+        Assert.Contains(
+            "The token, contrast, target, elevation, and eight-state constraints are verified by the board token, presentation, and collaboration tests; navigation count is a recorded contract constraint.",
+            evidence,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "the current app implementation does not implement all reviewed tokens, targets, and states; see [docs/BOARD_APP.md](BOARD_APP.md).",
+            evidence,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "the app does not implement all reviewed tokens ([docs/BOARD_APP.md](BOARD_APP.md)).",
+            evidence,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "app token and grid adoption is not verified.",
+            evidence,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "the 45–75 ch measure and app font adoption are review constraints without automated verification.",
+            evidence,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("follow-up", evidence, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("specimen", evidence, StringComparison.OrdinalIgnoreCase);
         Assert.All(
             survivingLinks,
             link => Assert.Contains(link, evidence, StringComparison.Ordinal));
+    }
+
+    // Contract kind: the board app doc describes the current read-only client
+    // without pending-work or follow-up wording.
+    [Fact]
+    public void BoardAppDocDescribesCurrentReadOnlyClientWithoutPendingWork()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs", "BOARD_APP.md");
+
+        // Act
+        var doc = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            "The current implementation in `apps/board-prototype/` is the active read-only client. It does not implement all reviewed tokens, targets, and states.",
+            doc,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Code signing is not configured, and accessibility is not verified.",
+            doc,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("follow-up", doc, StringComparison.OrdinalIgnoreCase);
     }
 
     // Contract kind: the installed skill is self-contained and repeats the
@@ -1958,6 +2010,10 @@ public sealed partial class AgentPromptTests
         Assert.Contains("[docs/UI-DESIGN-PRINCIPLES.md](UI-DESIGN-PRINCIPLES.md)", workflow, StringComparison.Ordinal);
         Assert.Contains("recorded token, grid, type, color, target, and state constraints", workflow, StringComparison.Ordinal);
         Assert.Contains("before implementation", workflow, StringComparison.Ordinal);
+        Assert.Contains(
+            "The recorded token, grid, type, color, target, and state constraints live in [docs/UI-DESIGN-EVIDENCE.md](UI-DESIGN-EVIDENCE.md) and in each UI task's `UI DESIGN:` brief. See [docs/design/README.md](design/README.md) for the design inputs.",
+            workflow,
+            StringComparison.Ordinal);
     }
 
     // Contract kind: the design workflow, live design docs, skill, and every
@@ -2009,9 +2065,7 @@ public sealed partial class AgentPromptTests
             .ToArray();
         var skillFile = File.ReadAllText(Path.Combine(root, "skills", "fleet-ui-design", "SKILL.md"));
         var skillBody = NormalizeWhitespace(SkillBody(skillFile));
-        var designFiles = Directory.GetFiles(designDirectory)
-            .Select(path => Path.GetFileName(path) ?? string.Empty)
-            .ToArray();
+        var retiredArtifacts = RetiredDesignArtifactsIn(designDirectory);
 
         // Assert
         Assert.All(requiredPhrases, phrase => Assert.Contains(phrase, workflow, StringComparison.Ordinal));
@@ -2051,9 +2105,7 @@ public sealed partial class AgentPromptTests
         Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-panel-mockup.html")));
         Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-tui-mockup.html")));
         Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-tui-mockup.mjs")));
-        Assert.All(
-            designFiles,
-            file => Assert.False(IsRetiredDesignArtifact(file), $"retired design artifact is present: {file}"));
+        Assert.Empty(retiredArtifacts);
     }
 
     // Contract kind: each retired preview basename and any .fig artifact is
@@ -2106,6 +2158,45 @@ public sealed partial class AgentPromptTests
         // Assert
         Assert.False(retired, $"{fileName} must be allowed as a reference screenshot");
         Assert.False(referenced, $"{fileName} must not match the retired reference pattern");
+    }
+
+    // Contract kind: the retired design-artifact scan covers files at every
+    // depth, including hidden directories, matches basenames, and ignores
+    // reference screenshots and directories.
+    [Fact]
+    public void RetiredDesignArtifactScanFindsRetiredFilesAtEveryDepth()
+    {
+        // Arrange
+        var root = Path.Combine(Path.GetTempPath(), $"oc-fleet-design-scan-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "one", "two"));
+            Directory.CreateDirectory(Path.Combine(root, "one", ".hidden"));
+            Directory.CreateDirectory(Path.Combine(root, "one", "retired-directory.fig"));
+            File.WriteAllText(Path.Combine(root, "one", "fleet-board-popup.png"), string.Empty);
+            File.WriteAllText(Path.Combine(root, "one", "nested-export.FIG"), string.Empty);
+            File.WriteAllText(Path.Combine(root, "one", "two", "Fleet-TUI-Panel.PNG"), string.Empty);
+            File.WriteAllText(Path.Combine(root, "one", "two", "fleet-board.fig"), string.Empty);
+            File.WriteAllText(Path.Combine(root, "one", ".hidden", "workflow-sample.png"), string.Empty);
+            File.WriteAllText(Path.Combine(root, "one", "reference-panel.png"), string.Empty);
+            File.WriteAllText(Path.Combine(root, "one", "two", "design-review.png"), string.Empty);
+            File.WriteAllText(Path.Combine(root, "one", "retired-directory.fig", "reference-inside.png"), string.Empty);
+
+            // Act
+            var retired = RetiredDesignArtifactsIn(root);
+
+            // Assert
+            Assert.Equal(
+                NestedRetiredDesignArtifactNames.OrderBy(name => name, StringComparer.Ordinal).ToArray(),
+                retired.OrderBy(name => name, StringComparer.Ordinal).ToArray());
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
     }
 
     [Fact]
@@ -2432,6 +2523,12 @@ public sealed partial class AgentPromptTests
 
         return directory.FullName;
     }
+
+    private static string[] RetiredDesignArtifactsIn(string directory) =>
+        Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetFileName(path) ?? string.Empty)
+            .Where(IsRetiredDesignArtifact)
+            .ToArray();
 
     private static bool IsRetiredDesignArtifact(string fileName) =>
         RetiredDesignPreviewNames.Contains(fileName, StringComparer.OrdinalIgnoreCase)

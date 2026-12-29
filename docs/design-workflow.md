@@ -28,10 +28,11 @@ evidence captured from the shipped host path.
   as a design input, not acceptance evidence. Use synthetic or scrubbed content
   only; never include real user data, credentials, or secrets.
 
-The recorded token, grid, type, color, target, and state constraints are recorded
-in [docs/UI-DESIGN-EVIDENCE.md](UI-DESIGN-EVIDENCE.md) and in each UI task's
-`UI DESIGN:` brief. The portable cross-project principles and the concrete
-review checklist and question set live in
+The recorded token, grid, type, color, target, and state constraints live in
+[docs/UI-DESIGN-EVIDENCE.md](UI-DESIGN-EVIDENCE.md) and in each UI task's
+`UI DESIGN:` brief. See [docs/design/README.md](design/README.md) for the
+design inputs. The portable cross-project principles and the concrete review
+checklist and question set live in
 [docs/UI-DESIGN-PRINCIPLES.md](UI-DESIGN-PRINCIPLES.md). Implementation follows
 the UI design principles; update the reviewed constraints and evidence before
 changing product UI code.

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 
@@ -802,6 +804,13 @@ function isRetiredDesignArtifact(fileName: string): boolean {
     return retiredDesignPreviewNames.some((name) => name.toLowerCase() === normalized) || normalized.endsWith(".fig")
 }
 
+function retiredDesignArtifactsIn(directory: string): string[] {
+    return readdirSync(directory, { recursive: true, withFileTypes: true })
+        .filter((entry) => !entry.isDirectory())
+        .map((entry) => entry.name)
+        .filter(isRetiredDesignArtifact)
+}
+
 function normalizedText(text: string): string {
     return text.replace(/\s+/g, " ").trim()
 }
@@ -971,16 +980,27 @@ test("the UI design evidence maps seven groups to surviving verification", () =>
         "../plugin/test/tui-format.test.ts",
         "../apps/board-prototype/scripts/launch-check.sh",
     ]
+    const requiredPhrases = [
+        "The token, contrast, target, elevation, and eight-state constraints are verified by the board token, presentation, and collaboration tests; navigation count is a recorded contract constraint.",
+        "the current app implementation does not implement all reviewed tokens, targets, and states; see [docs/BOARD_APP.md](BOARD_APP.md).",
+        "the app does not implement all reviewed tokens ([docs/BOARD_APP.md](BOARD_APP.md)).",
+        "app token and grid adoption is not verified.",
+        "the 45–75 ch measure and app font adoption are review constraints without automated verification.",
+    ]
 
     // Act
     const missingGroups = uiDesignGroupAnchors.filter((anchor) => !evidence.includes(anchor))
     const danglingLinks = linkTargets.filter(
         (target) => !existsSync(fileURLToPath(new URL(target, new URL("../../docs/", import.meta.url)))),
     )
+    const missingPhrases = requiredPhrases.filter((phrase) => !evidence.includes(phrase))
+    const hasFollowUp = /follow-up/i.test(evidence)
 
     // Assert
     assert.deepEqual(missingGroups, [])
     assert.deepEqual(danglingLinks, [])
+    assert.deepEqual(missingPhrases, [])
+    assert.equal(hasFollowUp, false)
     assert.ok(evidence.includes("| Principle group | Recorded constraint | Surviving verification | Status |"))
     assert.ok(evidence.includes("design inputs, not acceptance evidence"))
     assert.ok(evidence.includes("real-host visual evidence"))
@@ -988,6 +1008,23 @@ test("the UI design evidence maps seven groups to surviving verification", () =>
     for (const link of survivingLinks) {
         assert.ok(evidence.includes(link), `missing surviving verification link: ${link}`)
     }
+})
+
+test("the board app doc describes the current read-only client without pending-work wording", () => {
+    // Arrange
+    const doc = normalizedText(readFileSync(fileURLToPath(new URL("../../docs/BOARD_APP.md", import.meta.url)), "utf8"))
+    const requiredPhrases = [
+        "The current implementation in `apps/board-prototype/` is the active read-only client. It does not implement all reviewed tokens, targets, and states.",
+        "Code signing is not configured, and accessibility is not verified.",
+    ]
+
+    // Act
+    const missingPhrases = requiredPhrases.filter((phrase) => !doc.includes(phrase))
+    const hasFollowUp = /follow-up/i.test(doc)
+
+    // Assert
+    assert.deepEqual(missingPhrases, [])
+    assert.equal(hasFollowUp, false)
 })
 
 test("the fleet-ui-design skill is self-contained, project-neutral, and preserves all thresholds", () => {
@@ -1023,6 +1060,7 @@ test("the design workflow links the portable UI principles and requires reviewed
         "[docs/UI-DESIGN-PRINCIPLES.md](UI-DESIGN-PRINCIPLES.md)",
         "recorded token, grid, type, color, target, and state constraints",
         "before implementation",
+        "The recorded token, grid, type, color, target, and state constraints live in [docs/UI-DESIGN-EVIDENCE.md](UI-DESIGN-EVIDENCE.md) and in each UI task's `UI DESIGN:` brief. See [docs/design/README.md](design/README.md) for the design inputs.",
     ].filter((phrase) => !workflow.includes(phrase))
 
     // Assert
@@ -1066,7 +1104,8 @@ test("the design workflow, live docs, skill, and prompts use reviewed mockups or
     const prompts = allAgentPromptFiles.map((file) => normalizedText(readPrompt(file)))
     const skill = readFileSync(fileURLToPath(new URL("../../skills/fleet-ui-design/SKILL.md", import.meta.url)), "utf8")
     const skillBody = normalizedText(skill.slice(skill.indexOf("\n---", 3) + 4))
-    const designFiles = readdirSync(fileURLToPath(new URL("../../docs/design", import.meta.url)))
+    const designDirectory = fileURLToPath(new URL("../../docs/design", import.meta.url))
+    const designFiles = readdirSync(designDirectory)
 
     // Act
     const missingWorkflow = requiredPhrases.filter((phrase) => !workflow.includes(phrase))
@@ -1085,7 +1124,7 @@ test("the design workflow, live docs, skill, and prompts use reviewed mockups or
     const missingMockups = ["fleet-panel-mockup.html", "fleet-tui-mockup.html", "fleet-tui-mockup.mjs"].filter(
         (file) => !designFiles.includes(file),
     )
-    const retiredArtifacts = designFiles.filter(isRetiredDesignArtifact)
+    const retiredArtifacts = retiredDesignArtifactsIn(designDirectory)
 
     // Assert
     assert.deepEqual(missingWorkflow, [])
@@ -1131,6 +1170,41 @@ for (const name of [
         assert.equal(referenced, false, `${name} must not match the retired reference pattern`)
     })
 }
+
+test("retired design artifacts are found at every depth under the design directory", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-design-scan-"))
+    try {
+        mkdirSync(join(root, "one", "two"), { recursive: true })
+        mkdirSync(join(root, "one", ".hidden"), { recursive: true })
+        mkdirSync(join(root, "one", "retired-directory.fig"), { recursive: true })
+        writeFileSync(join(root, "one", "fleet-board-popup.png"), "")
+        writeFileSync(join(root, "one", "nested-export.FIG"), "")
+        writeFileSync(join(root, "one", "two", "Fleet-TUI-Panel.PNG"), "")
+        writeFileSync(join(root, "one", "two", "fleet-board.fig"), "")
+        writeFileSync(join(root, "one", ".hidden", "workflow-sample.png"), "")
+        writeFileSync(join(root, "one", "reference-panel.png"), "")
+        writeFileSync(join(root, "one", "two", "design-review.png"), "")
+        writeFileSync(join(root, "one", "retired-directory.fig", "reference-inside.png"), "")
+
+        // Act
+        const retired = retiredDesignArtifactsIn(root).sort()
+
+        // Assert
+        assert.deepEqual(
+            retired,
+            [
+                "Fleet-TUI-Panel.PNG",
+                "fleet-board-popup.png",
+                "fleet-board.fig",
+                "nested-export.FIG",
+                "workflow-sample.png",
+            ].sort(),
+        )
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
 
 test("the design README uses surviving labels without retired names or specimens", () => {
     // Arrange
