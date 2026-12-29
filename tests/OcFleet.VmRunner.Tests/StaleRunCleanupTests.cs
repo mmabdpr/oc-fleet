@@ -40,7 +40,7 @@ public sealed class StaleRunCleanupTests
             File.WriteAllText(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log"), "a");
             File.WriteAllText(Path.Combine(logs, $"oc-fleet-ui-attest-{RunB}.log"), "b");
             File.WriteAllText(Path.Combine(logs, "unrelated.log"), "other");
-            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+            var script = CreateEmptyPsShim() + AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
 
             // Act
             var exit = RunShell(script);
@@ -75,7 +75,7 @@ public sealed class StaleRunCleanupTests
         }
 
         // Arrange
-        var script = AgentScripts.RemoveStaleRun(
+        var script = CreateEmptyPsShim() + AgentScripts.RemoveStaleRun(
             "/nonexistent-oc-fleet-root",
             "/nonexistent-oc-fleet-channel",
             "/nonexistent-oc-fleet-logs",
@@ -109,7 +109,7 @@ public sealed class StaleRunCleanupTests
             Directory.CreateDirectory(Path.Combine(channelRoot, RunA));
             Directory.CreateDirectory(logs);
             File.WriteAllText(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log"), "a");
-            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+            var script = CreateEmptyPsShim() + AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
             RunShell(script);
 
             // Act
@@ -142,7 +142,7 @@ public sealed class StaleRunCleanupTests
             var channelRoot = Path.Combine(temp, "channel");
             var logs = Path.Combine(temp, "logs");
             Directory.CreateDirectory(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log", "child"));
-            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+            var script = CreateEmptyPsShim() + AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
 
             // Act
             var exit = RunShell(script);
@@ -215,10 +215,12 @@ public sealed class StaleRunCleanupTests
                 + "if [ \"$1\" = \"-rf\" ] && [ \"$2\" = \"$_rm_target\" ]; then "
                 + $"if kill -0 '{observedChildPid}' 2>/dev/null; then printf 'alive\\n' > {ShellQuote.Quote(removalObservation)}; else printf 'dead\\n' > {ShellQuote.Quote(removalObservation)}; fi; "
                 + "fi; command rm \"$@\"; }; ";
+            var allowlist = Path.Combine(temp, "ps-allowlist");
+            WriteAllowlist(allowlist, parent.Id, observedChildPid);
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
 
             // Act
-            ShellResult result = RunShellCapture(rmShim + script);
+            ShellResult result = RunShellCapture(CreateConstrainedPsShim(allowlist) + rmShim + script);
 
             // Assert
             Assert.True(result.ExitCode == 0, $"exit={result.ExitCode} stdout={result.StdOut} stderr={result.StdErr}");
@@ -274,10 +276,12 @@ public sealed class StaleRunCleanupTests
             processA = StartNode(runA);
             processB = StartNode(runB, tempB, guestB);
             await Task.Delay(300);
+            var allowlist = Path.Combine(temp, "ps-allowlist");
+            WriteAllowlist(allowlist, processA.Id, processB.Id);
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, runA);
 
             // Act
-            ShellResult result = RunShellCapture(script);
+            ShellResult result = RunShellCapture(CreateConstrainedPsShim(allowlist) + script);
 
             // Assert
             Assert.Equal(0, result.ExitCode);
@@ -327,10 +331,12 @@ public sealed class StaleRunCleanupTests
             tempOwner = StartNode(null, tempPath);
             guestOwner = StartNode(null, guestPath);
             await Task.Delay(300);
+            var allowlist = Path.Combine(temp, "ps-allowlist");
+            WriteAllowlist(allowlist, tempOwner.Id, guestOwner.Id);
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, runId);
 
             // Act
-            ShellResult result = RunShellCapture(script);
+            ShellResult result = RunShellCapture(CreateConstrainedPsShim(allowlist) + script);
 
             // Assert
             Assert.Equal(0, result.ExitCode);
@@ -372,12 +378,15 @@ public sealed class StaleRunCleanupTests
             CreateRunPaths(guestRoot, channelRoot, logs, runId);
             owner = StartNode(null, Path.Combine(logs, $"oc-fleet-ui-tmp-{runId}"));
             await Task.Delay(300);
+            var allowlist = Path.Combine(temp, "ps-allowlist");
+            WriteAllowlist(allowlist, owner.Id);
+            var psShim = CreateConstrainedPsShim(allowlist);
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, runId);
-            _ = RunShellCapture(script);
+            _ = RunShellCapture(psShim + script);
             _ = owner.WaitForExit(5000);
 
             // Act
-            ShellResult result = RunShellCapture(script);
+            ShellResult result = RunShellCapture(psShim + script);
 
             // Assert
             Assert.Equal(0, result.ExitCode);
@@ -414,7 +423,13 @@ public sealed class StaleRunCleanupTests
             var channelRoot = Path.Combine(temp, "channel");
             var logs = Path.Combine(temp, "logs");
             CreateRunPaths(guestRoot, channelRoot, logs, RunA);
-            var psShim = "ps() { command ps \"$@\" | sed 's/\\\\012/ /g'; }; ";
+            var psShim = "ps() { "
+                + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
+                + "if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-A\" ]; then command ps -ww -p $$ -o pid=,args= | sed 's/\\\\012/ /g'; return 0; fi; "
+                + "if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-A\" ]; then command ps -Eww -p $$ -o pid=,args= | sed 's/\\\\012/ /g'; return 0; fi; "
+                + "if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-p\" ]; then command ps \"$@\"; return $?; fi; "
+                + "if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-p\" ]; then command ps \"$@\"; return $?; fi; "
+                + "echo \"unexpected ps $*\" >&2; return 99; }; ";
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
 
             // Act
@@ -461,10 +476,12 @@ public sealed class StaleRunCleanupTests
             tempOwner = StartNode(null, $"/private{tempPath}");
             guestOwner = StartNode(null, $"/private{guestPath}");
             await Task.Delay(300);
+            var allowlist = Path.Combine(root, "ps-allowlist");
+            WriteAllowlist(allowlist, tempOwner.Id, guestOwner.Id);
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, runId);
 
             // Act
-            ShellResult result = RunShellCapture(script);
+            ShellResult result = RunShellCapture(CreateConstrainedPsShim(allowlist) + script);
 
             // Assert
             Assert.Equal(0, result.ExitCode);
@@ -509,27 +526,34 @@ public sealed class StaleRunCleanupTests
             var channelRoot = Path.Combine(temp, "channel");
             var logs = Path.Combine(temp, "logs");
             CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            var allowlist = Path.Combine(temp, "ps-allowlist");
             parent = StartNodeWithCode(
                 RunA,
                 """
                 const { spawn } = require('node:child_process');
+                const fs = require('node:fs');
                 process.on('SIGTERM', () => {
                   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], { detached: true, stdio: ['ignore', 'ignore', 'ignore'] });
+                  fs.appendFileSync(process.argv[1], `${child.pid}\n`);
                   console.log(child.pid);
                 });
                 console.log('ready');
                 setInterval(() => {}, 1000);
-                """);
+                """,
+                allowlist);
             var ready = await ReadLineAsync(parent);
             if (ready != "ready")
             {
                 throw new InvalidOperationException($"unexpected startup output: {ready}");
             }
 
+            WriteAllowlist(allowlist, parent.Id);
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
 
             // Act
-            (ShellResult result, string childLine) = await RunShellCaptureWhileReadingLineAsync(script, parent);
+            (ShellResult result, string childLine) = await RunShellCaptureWhileReadingLineAsync(
+                CreateConstrainedPsShim(allowlist) + script,
+                parent);
 
             // Capture and track the detached child before any assertion so teardown always reaps it.
             if (int.TryParse(childLine, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedChild))
@@ -702,10 +726,12 @@ public sealed class StaleRunCleanupTests
             conflictingMarker = StartNode(RunB, $"OC_FLEET_UI_ISOLATION_RUN={RunA}");
             conflictingPath = StartNode(RunB, tempPath, $"OC_FLEET_UI_ISOLATION_RUN={RunA}");
             await Task.Delay(300);
+            var allowlist = Path.Combine(temp, "ps-allowlist");
+            WriteAllowlist(allowlist, owned.Id, conflictingMarker.Id, conflictingPath.Id);
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
 
             // Act
-            ShellResult result = RunShellCapture(script);
+            ShellResult result = RunShellCapture(CreateConstrainedPsShim(allowlist) + script);
 
             // Assert
             Assert.Equal(0, result.ExitCode);
@@ -749,10 +775,12 @@ public sealed class StaleRunCleanupTests
             CreateRunPaths(guestRoot, channelRoot, logs, RunA);
             decoy = StartNode(null, $"OC_FLEET_UI_ISOLATION_RUN={RunA}");
             await Task.Delay(300);
+            var allowlist = Path.Combine(temp, "ps-allowlist");
+            WriteAllowlist(allowlist, decoy.Id);
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
 
             // Act
-            ShellResult result = RunShellCapture(script);
+            ShellResult result = RunShellCapture(CreateConstrainedPsShim(allowlist) + script);
 
             // Assert
             Assert.Equal(0, result.ExitCode);
@@ -796,10 +824,12 @@ public sealed class StaleRunCleanupTests
             suffixDecoy = StartNodeWithEnvironment(
                 new Dictionary<string, string> { ["OC_FLEET_UI_ISOLATION_RUN"] = $"{RunA} suffix" });
             await Task.Delay(300);
+            var allowlist = Path.Combine(temp, "ps-allowlist");
+            WriteAllowlist(allowlist, valueDecoy.Id, suffixDecoy.Id);
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
 
             // Act
-            ShellResult result = RunShellCapture(script);
+            ShellResult result = RunShellCapture(CreateConstrainedPsShim(allowlist) + script);
 
             // Assert
             Assert.Equal(0, result.ExitCode);
@@ -847,11 +877,13 @@ public sealed class StaleRunCleanupTests
             File.WriteAllBytes(
                 Path.Combine(ownedProc, "environ"),
                 Encoding.UTF8.GetBytes($"FOO=bar\0OC_FLEET_UI_ISOLATION_RUN={RunA}\0"));
+            File.WriteAllBytes(Path.Combine(ownedProc, "cmdline"), Encoding.UTF8.GetBytes("node\0"));
             var decoyProc = Path.Combine(fakeProc, decoyPid);
             Directory.CreateDirectory(decoyProc);
             File.WriteAllBytes(
                 Path.Combine(decoyProc, "environ"),
                 Encoding.UTF8.GetBytes($"NOTE=x\nOC_FLEET_UI_ISOLATION_RUN={RunA}\0"));
+            File.WriteAllBytes(Path.Combine(decoyProc, "cmdline"), Encoding.UTF8.GetBytes("node\0"));
             var killLog = Path.Combine(temp, "kill.log");
             var killedFlag = Path.Combine(temp, "killed");
             var psShim = "ps() { "
@@ -863,7 +895,7 @@ public sealed class StaleRunCleanupTests
                 + "echo \"unexpected ps $*\" >&2; return 99; }; ";
             var killShim = "kill() { "
                 + $"printf '%s\\n' \"$*\" >> {ShellQuote.Quote(killLog)}; "
-                + $"if [ \"$2\" = '{ownedPid}' ]; then : > {ShellQuote.Quote(killedFlag)}; fi; "
+                + $"if [ \"$2\" = '{ownedPid}' ]; then : > {ShellQuote.Quote(killedFlag)}; command rm -rf {ShellQuote.Quote(ownedProc)}; fi; "
                 + "return 0; }; sleep() { return 0; }; ";
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA, fakeProc);
 
@@ -985,12 +1017,245 @@ public sealed class StaleRunCleanupTests
         }
     }
 
+    // Test kind: true external-boundary test; an unmarked process with a single argument that
+    // merely starts with the run path followed by other text is not signaled.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task RemoveStaleRunPreservesProcessWhoseArgumentStartsWithRunPathAndSpace()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-spacesuffix-").FullName;
+        Process? owned = null;
+        Process? tempDecoy = null;
+        Process? guestDecoy = null;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            var tempPath = Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}");
+            var guestPath = Path.Combine(guestRoot, RunA);
+            owned = StartNode(RunA);
+            tempDecoy = StartNode(null, $"{tempPath} backup");
+            guestDecoy = StartNode(null, $"{guestPath} backup");
+            await Task.Delay(300);
+            var allowlist = Path.Combine(temp, "ps-allowlist");
+            WriteAllowlist(allowlist, owned.Id, tempDecoy.Id, guestDecoy.Id);
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+
+            // Act
+            ShellResult result = RunShellCapture(CreateConstrainedPsShim(allowlist) + script);
+
+            // Assert
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("reaped=1 remaining=0", result.StdOut, StringComparison.Ordinal);
+            Assert.True(owned.WaitForExit(5000));
+            Assert.True(IsProcessAlive(tempDecoy.Id));
+            Assert.True(IsProcessAlive(guestDecoy.Id));
+            Assert.False(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.False(Directory.Exists(tempPath));
+            Assert.False(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
+        }
+        finally
+        {
+            KillIfAlive(owned);
+            KillIfAlive(tempDecoy);
+            KillIfAlive(guestDecoy);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    // Test kind: true external-boundary test; cleanup does not depend on Perl and works when a
+    // perl command is unavailable.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task RemoveStaleRunDoesNotRequirePerl()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-without-helper-").FullName;
+        Process? owned = null;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            owned = StartNode(RunA);
+            await Task.Delay(300);
+            var allowlist = Path.Combine(temp, "ps-allowlist");
+            WriteAllowlist(allowlist, owned.Id);
+            var perlLog = Path.Combine(temp, "perl.log");
+            var perlShim = $"perl() {{ printf 'invoked\\n' >> {ShellQuote.Quote(perlLog)}; return 127; }}; ";
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+
+            // Act
+            ShellResult result = RunShellCapture(perlShim + CreateConstrainedPsShim(allowlist) + script);
+
+            // Assert
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("reaped=1 remaining=0", result.StdOut, StringComparison.Ordinal);
+            Assert.True(owned.WaitForExit(5000));
+            Assert.False(File.Exists(perlLog));
+            Assert.DoesNotContain("perl", script, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}")));
+            Assert.False(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
+        }
+        finally
+        {
+            KillIfAlive(owned);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    // Test kind: contract test with a fake Linux proc tree and shimmed ps/kill; NUL-delimited
+    // argv matches whole paths, descendants, and option values, but not a path followed by
+    // other text or a foreign run marker.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void RemoveStaleRunMatchesNulDelimitedLinuxArgvPathsAtWholeOperandsAndOptionValues()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        const string exactPid = "424251";
+        const string descendantPid = "424252";
+        const string optionPid = "424253";
+        const string spacePid = "424254";
+        const string prefixPid = "424255";
+        const string foreignPid = "424256";
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-linux-argv-").FullName;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            var tempPath = Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}");
+            var fakeProc = CreateFakeProcRoot(temp);
+            var argsDirectory = Path.Combine(temp, "args");
+            Directory.CreateDirectory(argsDirectory);
+            var entries = new (string Pid, string[] Args, string? Environment)[]
+            {
+                (exactPid, ["node", tempPath], null),
+                (descendantPid, ["node", $"{tempPath}/profile"], null),
+                (optionPid, ["chrome", $"--user-data-dir={tempPath}/profile"], null),
+                (spacePid, ["node", $"{tempPath} backup"], null),
+                (prefixPid, ["node", $"{tempPath}2"], null),
+                (foreignPid, ["node", tempPath], $"OC_FLEET_UI_ISOLATION_RUN={RunB}\0"),
+            };
+            var pidFile = Path.Combine(temp, "pids");
+            var lines = new List<string>();
+            foreach (var entry in entries)
+            {
+                var procDir = Path.Combine(fakeProc, entry.Pid);
+                Directory.CreateDirectory(procDir);
+                File.WriteAllBytes(
+                    Path.Combine(procDir, "environ"),
+                    Encoding.UTF8.GetBytes(entry.Environment ?? string.Empty));
+                File.WriteAllBytes(
+                    Path.Combine(procDir, "cmdline"),
+                    Encoding.UTF8.GetBytes(string.Join('\0', entry.Args) + "\0"));
+                var args = string.Join(' ', entry.Args);
+                File.WriteAllText(Path.Combine(argsDirectory, entry.Pid), args);
+                lines.Add($"{entry.Pid} {args}");
+            }
+
+            File.WriteAllLines(pidFile, lines);
+            var killLog = Path.Combine(temp, "kill.log");
+            var psShim = "ps() { "
+                + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
+                + $"if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-A\" ]; then cat {ShellQuote.Quote(pidFile)}; return 0; fi; "
+                + $"if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-A\" ]; then cat {ShellQuote.Quote(pidFile)}; return 0; fi; "
+                + $"if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-p\" ]; then cat {ShellQuote.Quote(argsDirectory)}/\"$3\" 2>/dev/null || return 1; return 0; fi; "
+                + $"if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-p\" ]; then printf '%s %s\\n' \"$3\" \"$(cat {ShellQuote.Quote(argsDirectory)}/\"$3\" 2>/dev/null)\"; return 0; fi; "
+                + "echo \"unexpected ps $*\" >&2; return 99; }; ";
+            var killShim = "kill() { "
+                + $"printf '%s\\n' \"$*\" >> {ShellQuote.Quote(killLog)}; "
+                + $"command rm -rf {ShellQuote.Quote(fakeProc)}/\"$2\"; "
+                + "return 0; }; sleep() { return 0; }; ";
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA, fakeProc);
+
+            // Act
+            ShellResult result = RunShellCapture(psShim + killShim + script);
+
+            // Assert
+            Assert.True(result.ExitCode == 0, $"exit={result.ExitCode} stdout={result.StdOut} stderr={result.StdErr}");
+            Assert.Contains("reaped=3 remaining=0", result.StdOut, StringComparison.Ordinal);
+            var kills = File.ReadAllText(killLog);
+            Assert.Contains($"-TERM {exactPid}", kills, StringComparison.Ordinal);
+            Assert.Contains($"-TERM {descendantPid}", kills, StringComparison.Ordinal);
+            Assert.Contains($"-TERM {optionPid}", kills, StringComparison.Ordinal);
+            Assert.DoesNotContain(spacePid, kills, StringComparison.Ordinal);
+            Assert.DoesNotContain(prefixPid, kills, StringComparison.Ordinal);
+            Assert.DoesNotContain(foreignPid, kills, StringComparison.Ordinal);
+            Assert.True(Directory.Exists(Path.Combine(fakeProc, spacePid)));
+            Assert.True(Directory.Exists(Path.Combine(fakeProc, prefixPid)));
+            Assert.True(Directory.Exists(Path.Combine(fakeProc, foreignPid)));
+            Assert.False(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.False(Directory.Exists(tempPath));
+            Assert.False(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
     private static string CreateFakeProcRoot(string temp)
     {
         var procRoot = Path.Combine(temp, "proc");
         Directory.CreateDirectory(Path.Combine(procRoot, "self"));
         File.WriteAllText(Path.Combine(procRoot, "self", "environ"), string.Empty);
+        File.WriteAllText(Path.Combine(procRoot, "self", "cmdline"), string.Empty);
         return procRoot;
+    }
+
+    private static string CreateEmptyPsShim() =>
+        "ps() { "
+        + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
+        + "if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-A\" ]; then return 0; fi; "
+        + "if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-A\" ]; then return 0; fi; "
+        + "if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-p\" ]; then command ps \"$@\"; return $?; fi; "
+        + "if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-p\" ]; then command ps \"$@\"; return $?; fi; "
+        + "echo \"unexpected ps $*\" >&2; return 99; }; ";
+
+    private static string CreateConstrainedPsShim(string allowlistFile)
+    {
+        var allowlist = ShellQuote.Quote(allowlistFile);
+        return "ps() { "
+            + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
+            + "if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-A\" ]; then "
+            + $"while IFS= read -r _oc_ps_pid; do if [ -n \"$_oc_ps_pid\" ]; then command ps -ww -p \"$_oc_ps_pid\" -o pid=,args= 2>/dev/null || true; fi; done < {allowlist}; "
+            + "return 0; fi; "
+            + "if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-A\" ]; then "
+            + $"while IFS= read -r _oc_ps_pid; do if [ -n \"$_oc_ps_pid\" ]; then command ps -Eww -p \"$_oc_ps_pid\" -o pid=,args= 2>/dev/null || true; fi; done < {allowlist}; "
+            + "return 0; fi; "
+            + "if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-p\" ]; then command ps \"$@\"; return $?; fi; "
+            + "if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-p\" ]; then command ps \"$@\"; return $?; fi; "
+            + "echo \"unexpected ps $*\" >&2; return 99; }; ";
+    }
+
+    private static void WriteAllowlist(string path, params int[] pids)
+    {
+        File.WriteAllLines(path, pids.Select(pid => pid.ToString(CultureInfo.InvariantCulture)));
     }
 
     private static void CreateRunPaths(string guestRoot, string channelRoot, string logs, string runId)

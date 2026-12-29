@@ -37,66 +37,403 @@ internal static class AgentScripts
         return true;
     }
 
-    // Reads the environment records of a macOS process through the kernel process-arguments
-    // buffer (KERN_PROCARGS2), which preserves the NUL boundary of each argument and environment
-    // entry. It prints own, foreign, none, or gone and never prints any environment value.
-    private const string MacEnvProbePerl = """
-        use strict;
-        use warnings;
-        use Errno qw(ESRCH);
-        my $pid = $ARGV[0];
-        if (!defined $pid || $pid !~ /\A[0-9]+\z/) { exit 2; }
-        my $marker = $ENV{"OC_REAP_MARKER"};
-        if (!defined $marker || $marker eq "") { exit 2; }
-        my $mib = pack("i!3", 1, 49, $pid);
-        my $size = pack("L!", 0);
-        my $rc = syscall(202, $mib, 3, 0, $size, 0, 0);
-        if ($rc != 0) {
-          if ($! == ESRCH) { print "gone\n"; exit 0; }
-          exit 2;
+    // Boundary-preserving process ownership probe executed on the guest through the existing
+    // guest shell port. It reads NUL-delimited environments and arguments from /proc on Linux or
+    // from the kernel process-arguments buffer (KERN_PROCARGS2) on macOS, classifies ownership
+    // without printing any environment value, and matches argv paths only as whole operands or
+    // option values, allowing descendants.
+    private const string ReapProbeSource = """
+        #nullable enable
+        using System;
+        using System.Collections.Generic;
+        using System.Globalization;
+        using System.IO;
+        using System.Runtime.InteropServices;
+        using System.Text;
+
+        internal static class ReapProbe
+        {
+            private const string MarkerPrefix = "OC_FLEET_UI_ISOLATION_RUN=";
+            private const int SysCtlKern = 1;
+            private const int SysCtlKernProcArgs2 = 49;
+
+            [DllImport("libc", SetLastError = true)]
+            private static extern int sysctl(int[] name, uint namelen, IntPtr oldp, ref IntPtr oldlenp, IntPtr newp, IntPtr newlen);
+
+            [DllImport("libc", SetLastError = true)]
+            private static extern int kill(int pid, int sig);
+
+            public static int Main()
+            {
+                try
+                {
+                    return Run();
+                }
+                catch (Exception)
+                {
+                    return 2;
+                }
+            }
+
+            private static int Run()
+            {
+                string marker = Environment.GetEnvironmentVariable("OC_REAP_MARKER") ?? string.Empty;
+                string temp = Environment.GetEnvironmentVariable("OC_REAP_TEMP") ?? string.Empty;
+                string guest = Environment.GetEnvironmentVariable("OC_REAP_GUEST") ?? string.Empty;
+                string procRoot = Environment.GetEnvironmentVariable("OC_REAP_PROC") ?? "/proc";
+                if (marker.Length == 0)
+                {
+                    return 2;
+                }
+
+                bool procMode = Directory.Exists(Path.Combine(procRoot, "self"));
+                var output = new StringBuilder();
+                while (true)
+                {
+                    string? line = Console.In.ReadLine();
+                    if (line is null)
+                    {
+                        break;
+                    }
+
+                    string trimmed = line.Trim();
+                    if (trimmed.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    if (!int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) || pid <= 0)
+                    {
+                        return 2;
+                    }
+
+                    string state = procMode
+                        ? InspectProc(procRoot, pid, marker, temp, guest)
+                        : InspectDarwin(pid, marker, temp, guest);
+                    output.Append(pid.ToString(CultureInfo.InvariantCulture));
+                    output.Append(' ');
+                    output.Append(state);
+                    output.Append('\n');
+                }
+
+                Console.Out.Write(output.ToString());
+                return 0;
+            }
+
+            private static string InspectProc(string procRoot, int pid, string marker, string temp, string guest)
+            {
+                string pidDirectory = Path.Combine(procRoot, pid.ToString(CultureInfo.InvariantCulture));
+                if (!Directory.Exists(pidDirectory))
+                {
+                    return "gone";
+                }
+
+                byte[]? environ = ReadProcFile(Path.Combine(pidDirectory, "environ"), pidDirectory);
+                if (environ is null)
+                {
+                    return "gone";
+                }
+
+                string environmentState = ClassifyEnvironment(SplitNul(environ), marker);
+                if (environmentState == "own" || environmentState == "foreign")
+                {
+                    return environmentState;
+                }
+
+                byte[]? cmdline = ReadProcFile(Path.Combine(pidDirectory, "cmdline"), pidDirectory);
+                if (cmdline is null)
+                {
+                    return "gone";
+                }
+
+                return MatchesAnyPath(SplitNul(cmdline), temp, guest) ? "path" : "none";
+            }
+
+            private static byte[]? ReadProcFile(string path, string pidDirectory)
+            {
+                try
+                {
+                    return File.ReadAllBytes(path);
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                {
+                    if (!Directory.Exists(pidDirectory))
+                    {
+                        return null;
+                    }
+
+                    throw new IOException("cannot read process metadata");
+                }
+            }
+
+            private static string InspectDarwin(int pid, string marker, string temp, string guest)
+            {
+                byte[]? buffer = ReadProcessArguments(pid);
+                if (buffer is null)
+                {
+                    return "gone";
+                }
+
+                if (buffer.Length < 4)
+                {
+                    throw new IOException("process arguments buffer is truncated");
+                }
+
+                int argc = BitConverter.ToInt32(buffer, 0);
+                if (argc < 0)
+                {
+                    throw new IOException("process arguments count is invalid");
+                }
+
+                int offset = 4;
+                int terminator = Array.IndexOf(buffer, (byte)0, offset);
+                if (terminator < 0)
+                {
+                    throw new IOException("process arguments buffer is malformed");
+                }
+
+                offset = terminator + 1;
+                while (offset < buffer.Length && buffer[offset] == 0)
+                {
+                    offset++;
+                }
+
+                var arguments = new List<string>();
+                for (int index = 0; index < argc; index++)
+                {
+                    terminator = Array.IndexOf(buffer, (byte)0, offset);
+                    if (terminator < 0)
+                    {
+                        throw new IOException("process arguments buffer is malformed");
+                    }
+
+                    arguments.Add(Encoding.UTF8.GetString(buffer, offset, terminator - offset));
+                    offset = terminator + 1;
+                }
+
+                var environment = new List<string>();
+                while (offset < buffer.Length)
+                {
+                    terminator = Array.IndexOf(buffer, (byte)0, offset);
+                    if (terminator < 0)
+                    {
+                        break;
+                    }
+
+                    if (terminator > offset)
+                    {
+                        environment.Add(Encoding.UTF8.GetString(buffer, offset, terminator - offset));
+                    }
+
+                    offset = terminator + 1;
+                }
+
+                string environmentState = ClassifyEnvironment(environment, marker);
+                if (environmentState == "own" || environmentState == "foreign")
+                {
+                    return environmentState;
+                }
+
+                return MatchesAnyPath(arguments, temp, guest) ? "path" : "none";
+            }
+
+            private static byte[]? ReadProcessArguments(int pid)
+            {
+                int[] mib = [SysCtlKern, SysCtlKernProcArgs2, pid];
+                IntPtr size = IntPtr.Zero;
+                int result = sysctl(mib, 3, IntPtr.Zero, ref size, IntPtr.Zero, IntPtr.Zero);
+                if (result != 0)
+                {
+                    if (ProcessExists(pid))
+                    {
+                        throw new IOException("cannot read process arguments size");
+                    }
+
+                    return null;
+                }
+
+                long length = size.ToInt64();
+                if (length <= 0 || length > int.MaxValue)
+                {
+                    if (ProcessExists(pid))
+                    {
+                        throw new IOException("process arguments size is invalid");
+                    }
+
+                    return null;
+                }
+
+                IntPtr buffer = Marshal.AllocHGlobal((int)length);
+                try
+                {
+                    IntPtr requested = size;
+                    result = sysctl(mib, 3, buffer, ref requested, IntPtr.Zero, IntPtr.Zero);
+                    if (result != 0)
+                    {
+                        if (ProcessExists(pid))
+                        {
+                            throw new IOException("cannot read process arguments");
+                        }
+
+                        return null;
+                    }
+
+                    long actual = requested.ToInt64();
+                    if (actual <= 0 || actual > length)
+                    {
+                        if (ProcessExists(pid))
+                        {
+                            throw new IOException("process arguments length is invalid");
+                        }
+
+                        return null;
+                    }
+
+                    byte[] data = new byte[actual];
+                    Marshal.Copy(buffer, data, 0, (int)actual);
+                    return data;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+
+            private static bool ProcessExists(int pid)
+            {
+                if (pid <= 0)
+                {
+                    return false;
+                }
+
+                if (kill(pid, 0) == 0)
+                {
+                    return true;
+                }
+
+                return Marshal.GetLastPInvokeError() != 3;
+            }
+
+            private static string ClassifyEnvironment(List<string> entries, string marker)
+            {
+                int count = 0;
+                bool exact = false;
+                foreach (string entry in entries)
+                {
+                    if (entry.StartsWith(MarkerPrefix, StringComparison.Ordinal))
+                    {
+                        count++;
+                        if (entry == marker)
+                        {
+                            exact = true;
+                        }
+                    }
+                }
+
+                if (count > 1)
+                {
+                    return "foreign";
+                }
+
+                if (count == 1)
+                {
+                    return exact ? "own" : "foreign";
+                }
+
+                return "none";
+            }
+
+            private static List<string> SplitNul(byte[] data)
+            {
+                var entries = new List<string>();
+                int start = 0;
+                for (int index = 0; index < data.Length; index++)
+                {
+                    if (data[index] == 0)
+                    {
+                        if (index > start)
+                        {
+                            entries.Add(Encoding.UTF8.GetString(data, start, index - start));
+                        }
+
+                        start = index + 1;
+                    }
+                }
+
+                if (start < data.Length)
+                {
+                    entries.Add(Encoding.UTF8.GetString(data, start, data.Length - start));
+                }
+
+                return entries;
+            }
+
+            private static bool MatchesAnyPath(List<string> arguments, string temp, string guest)
+            {
+                foreach (string argument in arguments)
+                {
+                    if (MatchesPath(argument, temp) || MatchesPath(argument, guest))
+                    {
+                        return true;
+                    }
+
+                    if (temp.StartsWith("/tmp/", StringComparison.Ordinal) && MatchesPath(argument, "/private" + temp))
+                    {
+                        return true;
+                    }
+
+                    if (guest.StartsWith("/tmp/", StringComparison.Ordinal) && MatchesPath(argument, "/private" + guest))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            private static bool MatchesPath(string argument, string path)
+            {
+                if (path.Length == 0 || argument.Length == 0)
+                {
+                    return false;
+                }
+
+                if (MatchesWholePath(argument, 0, path))
+                {
+                    return true;
+                }
+
+                for (int index = 0; index < argument.Length; index++)
+                {
+                    char current = argument[index];
+                    if (current == '=' || current == ':')
+                    {
+                        if (MatchesWholePath(argument, index + 1, path))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                return false;
+            }
+
+            private static bool MatchesWholePath(string argument, int start, string path)
+            {
+                if (argument.Length - start < path.Length)
+                {
+                    return false;
+                }
+
+                if (string.CompareOrdinal(argument, start, path, 0, path.Length) != 0)
+                {
+                    return false;
+                }
+
+                int after = start + path.Length;
+                return after == argument.Length || argument[after] == '/';
+            }
         }
-        my $len = unpack("L!", $size);
-        if ($len < 4) { exit 2; }
-        my $buf = "\0" x $len;
-        $size = pack("L!", $len);
-        $rc = syscall(202, $mib, 3, $buf, $size, 0, 0);
-        if ($rc != 0) {
-          if ($! == ESRCH) { print "gone\n"; exit 0; }
-          exit 2;
-        }
-        $len = unpack("L!", $size);
-        if ($len < 4) { exit 2; }
-        $buf = substr($buf, 0, $len);
-        my $argc = unpack("i", substr($buf, 0, 4));
-        if ($argc < 0) { exit 2; }
-        my $off = 4;
-        my $nul = index($buf, "\0", $off);
-        if ($nul < 0) { exit 2; }
-        $off = $nul + 1;
-        while ($off < $len && substr($buf, $off, 1) eq "\0") { $off++; }
-        my $i = 0;
-        while ($i < $argc) {
-          $nul = index($buf, "\0", $off);
-          if ($nul < 0) { exit 2; }
-          $off = $nul + 1;
-          $i++;
-        }
-        my $prefix = "OC_FLEET_UI_ISOLATION_RUN=";
-        my $plen = length($prefix);
-        my $own = 0;
-        my $foreign = 0;
-        while ($off < $len) {
-          $nul = index($buf, "\0", $off);
-          if ($nul < 0) { last; }
-          my $entry = substr($buf, $off, $nul - $off);
-          $off = $nul + 1;
-          next if $entry eq "";
-          if ($entry eq $marker) { $own = 1; }
-          elsif (substr($entry, 0, $plen) eq $prefix) { $foreign = 1; }
-        }
-        if ($foreign) { print "foreign\n"; }
-        elsif ($own) { print "own\n"; }
-        else { print "none\n"; }
         """;
 
     // Fails unless the full process listing succeeds and shows no agent for the run. The match
@@ -138,12 +475,15 @@ internal static class AgentScripts
     /// Removes exactly the guest paths owned by one run identity: its workspace directory, its
     /// channel directory, its temporary directory, and its agent log. Before removing anything it
     /// reaps guest processes owned by that run: a process owns the run when its exact environment
-    /// entry <c>OC_FLEET_UI_ISOLATION_RUN</c> equals the run id or its argv holds the run's
-    /// temporary or workspace directory path at a path boundary, including the /private-prefixed
-    /// form of a /tmp path when a macOS symlink is resolved. Ownership is never inferred from a
-    /// process name, user, or age. Environments are read as NUL-delimited entries from
-    /// /proc/PID/environ on Linux or from the kernel process arguments buffer on macOS, never by
-    /// splitting space-rendered ps output; a conflicting run marker vetoes the argv path fallback.
+    /// entry <c>OC_FLEET_UI_ISOLATION_RUN</c> equals the run id or, when no run marker is present,
+    /// one of its NUL-delimited argv operands or option values is the run's temporary or workspace
+    /// directory path or a descendant path, including the /private-prefixed form of a /tmp path
+    /// when a macOS symlink is resolved. Ownership is never inferred from a process name, user, or
+    /// age, and marker text in argv is not environment ownership. A C# probe executed through the
+    /// guest shell reads NUL-delimited environment entries and arguments from /proc on Linux or
+    /// the kernel process-arguments buffer on macOS, never by splitting space-rendered ps output;
+    /// a conflicting run marker vetoes the argv path fallback and a failed read fails closed unless
+    /// the process is confirmed gone.
     /// The script assembles the full paths from separate root and run
     /// id pieces at run time so its own command line never carries them and cannot match itself.
     /// It excludes itself and its ancestors, rechecks ownership before each signal, escalates from
@@ -173,12 +513,34 @@ internal static class AgentScripts
             channel_dir="$channel_root/$run_id"
             log_path="$log_root/oc-fleet-ui-attest-$run_id.log"
             marker="OC_FLEET_UI_ISOLATION_RUN=$run_id"
-            mac_env_perl={{ShellQuote.Quote(MacEnvProbePerl)}}
 
             fail() {
               echo "$1" >&2
               exit 1
             }
+
+            dotnet_bin="$(command -v dotnet 2>/dev/null || true)"
+            if [ -z "$dotnet_bin" ]; then
+              for candidate in /usr/local/bin/dotnet /usr/share/dotnet/dotnet /usr/bin/dotnet /var/root/.dotnet/dotnet; do
+                if [ -x "$candidate" ]; then
+                  dotnet_bin="$candidate"
+                  break
+                fi
+              done
+            fi
+            if [ -z "$dotnet_bin" ]; then fail "cannot locate dotnet for process ownership probe"; fi
+
+            probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/oc-fleet-ui-reap-probe.XXXXXX")" || fail "cannot prepare process ownership probe"
+            probe_source="$probe_dir/reap-probe.cs"
+            probe_error="$probe_dir/error"
+            cleanup_probe() {
+              rm -rf "$probe_dir"
+            }
+            trap cleanup_probe EXIT
+
+            cat > "$probe_source" <<'OC_FLEET_REAP_PROBE'
+            {{ReapProbeSource}}
+            OC_FLEET_REAP_PROBE
 
             excluded=" $$ "
             cur=$$
@@ -192,88 +554,7 @@ internal static class AgentScripts
               cur="$ppid"
             done
 
-            scan_plain_awk='
-            function is_ws(c) { return c == " " || c == "\t" || c == "\r" }
-            function ltrim(s,   i, n, c) {
-              n = length(s)
-              i = 1
-              while (i <= n) {
-                c = substr(s, i, 1)
-                if (is_ws(c) == 0) break
-                i = i + 1
-              }
-              return substr(s, i)
-            }
-            function is_before(c) {
-              if (c == "") return 1
-              if (is_ws(c)) return 1
-              if (c == "\"" || c == "=" || c == ":" || c == "," || c == ";" || c == "(" || c == "[" || c == "{") return 1
-              return 0
-            }
-            function is_after(c) {
-              if (is_before(c)) return 1
-              if (c == "/" || c == ")" || c == "]" || c == "}") return 1
-              return 0
-            }
-            function has_path(hay, needle,   len, pos, before, after, rest, nxt) {
-              len = length(needle)
-              if (len == 0) return 0
-              pos = index(hay, needle)
-              while (pos > 0) {
-                before = ""
-                if (pos > 1) before = substr(hay, pos - 1, 1)
-                after = substr(hay, pos + len, 1)
-                if (is_before(before) == 1 && is_after(after) == 1) return 1
-                rest = substr(hay, pos + 1)
-                nxt = index(rest, needle)
-                if (nxt == 0) return 0
-                pos = pos + nxt
-              }
-              return 0
-            }
-            function is_number(s,   i, n, c) {
-              n = length(s)
-              if (n == 0) return 0
-              i = 1
-              while (i <= n) {
-                c = substr(s, i, 1)
-                if (index("0123456789", c) == 0) return 0
-                i = i + 1
-              }
-              return 1
-            }
-            BEGIN {
-              temp = ENVIRON["OC_REAP_TEMP"]
-              guest = ENVIRON["OC_REAP_GUEST"]
-              temp_private = ""
-              if (substr(temp, 1, 5) == "/tmp/") temp_private = "/private" temp
-              guest_private = ""
-              if (substr(guest, 1, 5) == "/tmp/") guest_private = "/private" guest
-              excluded = ENVIRON["OC_REAP_EXCLUDED"]
-            }
-            {
-              line = ltrim($0)
-              if (length(line) == 0) next
-              n = length(line)
-              i = 1
-              while (i <= n) {
-                c = substr(line, i, 1)
-                if (is_ws(c) == 1) break
-                i = i + 1
-              }
-              pid = substr(line, 1, i - 1)
-              if (is_number(pid) == 0) {
-                print "cannot parse process listing" > "/dev/stderr"
-                exit 2
-              }
-              if (index(excluded, " " pid " ") > 0) next
-              owned = 0
-              if (has_path(line, temp) == 1 || has_path(line, guest) == 1 || has_path(line, temp_private) == 1 || has_path(line, guest_private) == 1) owned = 1
-              print pid " " owned
-            }
-            '
-
-            env_awk='
+            scan_pids_awk='
             function is_ws(c) { return c == " " || c == "\t" || c == "\r" }
             function ltrim(s,   i, n, c) {
               n = length(s)
@@ -296,24 +577,7 @@ internal static class AgentScripts
               }
               return 1
             }
-            function has_token(hay, token,   len, pos, before, after, rest, nxt) {
-              len = length(token)
-              if (len == 0) return 0
-              pos = index(hay, token)
-              while (pos > 0) {
-                before = ""
-                if (pos > 1) before = substr(hay, pos - 1, 1)
-                after = substr(hay, pos + len, 1)
-                if ((before == "" || is_ws(before) == 1) && (after == "" || is_ws(after) == 1)) return 1
-                rest = substr(hay, pos + 1)
-                nxt = index(rest, token)
-                if (nxt == 0) return 0
-                pos = pos + nxt
-              }
-              return 0
-            }
             BEGIN {
-              marker = ENVIRON["OC_REAP_MARKER"]
               excluded = ENVIRON["OC_REAP_EXCLUDED"]
             }
             {
@@ -332,54 +596,7 @@ internal static class AgentScripts
                 exit 2
               }
               if (index(excluded, " " pid " ") > 0) next
-              if (has_token(line, marker) == 1) print pid
-            }
-            '
-
-            match_path_awk='
-            function is_ws(c) { return c == " " || c == "\t" || c == "\r" }
-            function is_before(c) {
-              if (c == "") return 1
-              if (is_ws(c)) return 1
-              if (c == "\"" || c == "=" || c == ":" || c == "," || c == ";" || c == "(" || c == "[" || c == "{") return 1
-              return 0
-            }
-            function is_after(c) {
-              if (is_before(c)) return 1
-              if (c == "/" || c == ")" || c == "]" || c == "}") return 1
-              return 0
-            }
-            function has_path(hay, needle,   len, pos, before, after, rest, nxt) {
-              len = length(needle)
-              if (len == 0) return 0
-              pos = index(hay, needle)
-              while (pos > 0) {
-                before = ""
-                if (pos > 1) before = substr(hay, pos - 1, 1)
-                after = substr(hay, pos + len, 1)
-                if (is_before(before) == 1 && is_after(after) == 1) return 1
-                rest = substr(hay, pos + 1)
-                nxt = index(rest, needle)
-                if (nxt == 0) return 0
-                pos = pos + nxt
-              }
-              return 0
-            }
-            BEGIN {
-              temp = ENVIRON["OC_REAP_TEMP"]
-              guest = ENVIRON["OC_REAP_GUEST"]
-              temp_private = ""
-              if (substr(temp, 1, 5) == "/tmp/") temp_private = "/private" temp
-              guest_private = ""
-              if (substr(guest, 1, 5) == "/tmp/") guest_private = "/private" guest
-              found = 0
-            }
-            {
-              if (has_path($0, temp) == 1 || has_path($0, guest) == 1 || has_path($0, temp_private) == 1 || has_path($0, guest_private) == 1) found = 1
-            }
-            END {
-              if (found == 1) exit 0
-              exit 1
+              print pid
             }
             '
 
@@ -394,151 +611,60 @@ internal static class AgentScripts
             }
             '
 
-            mac_env_state() {
-              _mac_pid="$1"
-              if ! command -v perl >/dev/null 2>&1; then return 2; fi
-              _mac_out="$(OC_REAP_MARKER="$marker" perl -e "$mac_env_perl" "$_mac_pid" 2>/dev/null)" || return 2
-              if [ "$_mac_out" = "own" ] || [ "$_mac_out" = "foreign" ] || [ "$_mac_out" = "none" ] || [ "$_mac_out" = "gone" ]; then
-                printf '%s\n' "$_mac_out"
-                return 0
-              fi
-              return 2
-            }
-
-            proc_env_state() {
-              _env_pid="$1"
-              _env_file="$proc_root/$_env_pid/environ"
-              if [ ! -d "$proc_root/$_env_pid" ]; then
-                printf 'gone\n'
-                return 0
-              fi
-              _env_rc=0
-              _env_count="$(grep -z -E -x -c -- '^OC_FLEET_UI_ISOLATION_RUN=.+' "$_env_file" 2>/dev/null)" || _env_rc=$?
-              if [ "$_env_rc" -eq 1 ] && [ "$_env_count" = "0" ]; then
-                if [ ! -d "$proc_root/$_env_pid" ]; then printf 'gone\n'; return 0; fi
-                printf 'none\n'
-                return 0
-              fi
-              if [ "$_env_rc" -ne 0 ]; then
-                if [ ! -d "$proc_root/$_env_pid" ]; then printf 'gone\n'; return 0; fi
-                return 2
-              fi
-              if [ "$_env_count" -gt 1 ]; then
-                if [ ! -d "$proc_root/$_env_pid" ]; then printf 'gone\n'; return 0; fi
-                printf 'foreign\n'
-                return 0
-              fi
-              if grep -z -F -x -q -- "$marker" "$_env_file" 2>/dev/null; then
-                _env_rc=0
-              else
-                _env_rc=$?
-              fi
-              if [ "$_env_rc" -eq 0 ]; then
-                printf 'own\n'
-                return 0
-              fi
-              if [ "$_env_rc" -eq 1 ]; then
-                if [ ! -d "$proc_root/$_env_pid" ]; then printf 'gone\n'; return 0; fi
-                printf 'foreign\n'
-                return 0
-              fi
-              if [ ! -d "$proc_root/$_env_pid" ]; then printf 'gone\n'; return 0; fi
-              return 2
-            }
-
-            env_state_pid() {
-              _state_pid="$1"
-              if [ -r "$proc_root/self/environ" ]; then
-                proc_env_state "$_state_pid"
-                return $?
-              fi
-              _state_rc=0
-              _state_argv="$(ps -ww -p "$_state_pid" -o args= 2>/dev/null)" || _state_rc=$?
-              if [ "$_state_rc" -ne 0 ]; then
-                if [ "$_state_rc" -eq 1 ] && [ -z "$_state_argv" ]; then printf 'gone\n'; return 0; fi
-                return 2
-              fi
-              if [ -z "$_state_argv" ]; then printf 'gone\n'; return 0; fi
-              mac_env_state "$_state_pid"
+            run_probe() {
+              OC_REAP_MARKER="$marker" \
+              OC_REAP_TEMP="$temp_path" \
+              OC_REAP_GUEST="$guest_run" \
+              OC_REAP_PROC="$proc_root" \
+              TMPDIR="$probe_dir/" \
+              DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+              DOTNET_NOLOGO=1 \
+              DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+              MSBUILDDISABLENODEREUSE=1 \
+              DOTNET_CLI_USE_MSBUILD_SERVER=0 \
+              UseSharedCompilation=false \
+              "$dotnet_bin" run "$probe_source" -p:UseSharedCompilation=false 2>"$probe_error"
             }
 
             scan_owned() {
               plain_out="$(ps -ww -A -o pid=,args= 2>/dev/null)" || return 2
-              plain_scan="$(printf '%s\n' "$plain_out" | OC_REAP_TEMP="$temp_path" OC_REAP_GUEST="$guest_run" OC_REAP_EXCLUDED="$excluded" awk "$scan_plain_awk")" || return 2
-              owned_raw=""
-              if [ -r "$proc_root/self/environ" ]; then
-                while IFS=' ' read -r scan_pid scan_flag; do
-                  if [ -z "$scan_pid" ]; then continue; fi
-                  env_state="$(env_state_pid "$scan_pid")" || return 2
-                  if [ "$env_state" = "own" ]; then
-                    owned_raw="$owned_raw$scan_pid
-            "
-                  elif [ "$env_state" = "none" ]; then
-                    if [ "$scan_flag" = "1" ]; then
-                      owned_raw="$owned_raw$scan_pid
-            "
-                    fi
-                  elif [ "$env_state" = "foreign" ] || [ "$env_state" = "gone" ]; then
-                    :
-                  else
-                    return 2
-                  fi
-                done <<EOF
-            $plain_scan
-            EOF
-              else
-                while IFS=' ' read -r scan_pid scan_flag; do
-                  if [ -z "$scan_pid" ]; then continue; fi
-                  if [ "$scan_flag" != "1" ]; then continue; fi
-                  env_state="$(env_state_pid "$scan_pid")" || return 2
-                  if [ "$env_state" = "own" ] || [ "$env_state" = "none" ]; then
-                    owned_raw="$owned_raw$scan_pid
-            "
-                  elif [ "$env_state" = "foreign" ] || [ "$env_state" = "gone" ]; then
-                    :
-                  else
-                    return 2
-                  fi
-                done <<EOF
-            $plain_scan
-            EOF
-                env_list="$(ps -Eww -A -o pid=,args= 2>/dev/null)" || return 2
-                env_candidates="$(printf '%s\n' "$env_list" | OC_REAP_MARKER="$marker" OC_REAP_EXCLUDED="$excluded" awk "$env_awk")" || return 2
-                while IFS= read -r scan_pid; do
-                  if [ -z "$scan_pid" ]; then continue; fi
-                  env_state="$(env_state_pid "$scan_pid")" || return 2
-                  if [ "$env_state" = "own" ]; then
-                    owned_raw="$owned_raw$scan_pid
-            "
-                  fi
-                done <<EOF
-            $env_candidates
-            EOF
+              pid_list="$(printf '%s\n' "$plain_out" | OC_REAP_EXCLUDED="$excluded" awk "$scan_pids_awk")" || return 2
+              if [ -z "$pid_list" ]; then
+                return 0
               fi
+              probe_out="$(printf '%s\n' "$pid_list" | run_probe)" || return 2
+              owned_raw=""
+              while IFS=' ' read -r scan_pid scan_state; do
+                if [ -z "$scan_pid" ]; then continue; fi
+                if [ "$scan_state" = "own" ] || [ "$scan_state" = "path" ]; then
+                  owned_raw="$owned_raw$scan_pid
+            "
+                elif [ "$scan_state" = "foreign" ] || [ "$scan_state" = "none" ] || [ "$scan_state" = "gone" ]; then
+                  :
+                else
+                  return 2
+                fi
+              done <<EOF
+            $probe_out
+            EOF
               printf '%s\n' "$owned_raw" | awk "$dedupe_awk"
             }
 
             probe_pid() {
               _probe_pid="$1"
-              _probe_rc=0
-              _probe_out="$(ps -ww -p "$_probe_pid" -o args= 2>&1)" || _probe_rc=$?
-              if [ "$_probe_rc" -ne 0 ]; then
-                if [ "$_probe_rc" -eq 1 ] && [ -z "$_probe_out" ]; then return 1; fi
-                return 2
-              fi
-              if [ -z "$_probe_out" ]; then return 1; fi
-              _probe_state="$(env_state_pid "$_probe_pid")" || return 2
-              if [ "$_probe_state" = "gone" ]; then return 1; fi
-              if [ "$_probe_state" = "own" ]; then return 0; fi
-              if [ "$_probe_state" = "foreign" ]; then return 1; fi
-              if [ "$_probe_state" != "none" ]; then return 2; fi
-              if printf '%s\n' "$_probe_out" | OC_REAP_TEMP="$temp_path" OC_REAP_GUEST="$guest_run" awk "$match_path_awk"; then
-                return 0
-              else
-                _probe_rc=$?
-              fi
-              if [ "$_probe_rc" -ne 1 ]; then return 2; fi
-              return 1
+              _probe_out="$(printf '%s\n' "$_probe_pid" | run_probe)" || return 2
+              _probe_state=""
+              while IFS=' ' read -r _probe_result_pid _probe_result_state; do
+                if [ -z "$_probe_result_pid" ]; then continue; fi
+                if [ "$_probe_result_pid" != "$_probe_pid" ]; then return 2; fi
+                if [ -n "$_probe_state" ]; then return 2; fi
+                _probe_state="$_probe_result_state"
+              done <<EOF
+            $_probe_out
+            EOF
+              if [ "$_probe_state" = "own" ] || [ "$_probe_state" = "path" ]; then return 0; fi
+              if [ "$_probe_state" = "foreign" ] || [ "$_probe_state" = "none" ] || [ "$_probe_state" = "gone" ]; then return 1; fi
+              return 2
             }
 
             owned_list="$(scan_owned)" || fail "cannot list processes"
