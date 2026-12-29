@@ -606,6 +606,33 @@ public sealed class ProcessTartTests
         Assert.Contains("malformed", error.Message, StringComparison.Ordinal);
     }
 
+    // Test kind: contract test between the Tart adapter and its process port; tart-ui stop can
+    // exit zero while the clone is still running, so stop re-reads the power state and refuses to
+    // mark the receipt stopped.
+    [Fact]
+    public void TartDriverStopThrowsAndKeepsStartedReceiptWhenCloneIsStillRunning()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        driver.Start();
+        process.RunHandler = request => request.AuditAction switch
+        {
+            "stop" => new ProcessResult(0, [], []),
+            "state" => StatusResult((Selected, "running")),
+            _ => new ProcessResult(0, [], []),
+        };
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Stop());
+
+        // Assert
+        Assert.Contains("Running", error.Message, StringComparison.Ordinal);
+        Assert.True(driver.HasOwnedClone());
+        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=started", receipt, StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test between Tart adapter and fake process port.
     [Fact]
     public void TartDriverRefusesTargetOperationsBeforeIsolationVerification()
@@ -1170,7 +1197,9 @@ public sealed class ProcessTartTests
         // Assert
         Assert.Contains("identity", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.False(driver.HasOwnedClone());
-        process.RunHandler = _ => new ProcessResult(0, [], []);
+        process.RunHandler = request => request.AuditAction == "state"
+            ? StatusResult()
+            : new ProcessResult(0, [], []);
         driver.Stop();
     }
 
@@ -1377,7 +1406,8 @@ public sealed class ProcessTartTests
 
         // Assert
         Assert.Equal(["stop", Selected], process.Requests[0].Arguments);
-        Assert.Equal(["delete", Selected], process.Requests[1].Arguments);
+        Assert.Equal(["status"], process.Requests[1].Arguments);
+        Assert.Equal(["delete", Selected], process.Requests[2].Arguments);
         Assert.False(ownedAfterStop);
         Assert.True(receiptAfterStop);
         Assert.False(driver.HasOwnedClone());

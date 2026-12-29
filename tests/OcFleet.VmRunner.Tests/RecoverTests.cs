@@ -272,6 +272,45 @@ public sealed class RecoverTests
         Assert.Contains("active run run-active", record.Output, StringComparison.Ordinal);
         Assert.Contains("left untouched", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.Contains("run-active", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, fixture.RunLock.PowerGateAcquired);
+    }
+
+    // Test kind: collaboration guardrail; stale record recovery runs while holding the per-VM
+    // power gate around stale acquisition and recovery.
+    [Fact]
+    public void RecoverHoldsThePowerGateDuringStaleRecovery()
+    {
+        // Arrange
+        var fixture = new VmRunnerServiceTests.ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Active: false));
+        fixture.RunLock.GuestRoots["run-old"] = AgentScripts.DefaultGuestRoot;
+        var gateAtQuery = false;
+        var gateAtVerify = false;
+        fixture.Driver.QueryStateCallback = () => gateAtQuery = fixture.RunLock.PowerGateHeld;
+        Func<ExecCommand, ProcessResult> defaults = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.AuditAction == RecoveryActions.AgentVerify)
+            {
+                gateAtVerify = fixture.RunLock.PowerGateHeld;
+            }
+
+            return defaults(command);
+        };
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(gateAtQuery);
+        Assert.True(gateAtVerify);
+        Assert.Equal(1, fixture.RunLock.PowerGateAcquired);
+        Assert.Equal(1, fixture.RunLock.PowerGateReleased);
+        Assert.False(fixture.RunLock.PowerGateHeld);
+        Assert.Equal(["run-old"], fixture.RunLock.ClearedRunIds);
     }
 
     // Test kind: true external-boundary contract test; an obsolete unsafe marker and old global

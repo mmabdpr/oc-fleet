@@ -214,6 +214,7 @@ internal sealed partial class VmRunnerService(
                 continue;
             }
 
+            using IPowerGateLease gate = runLock.AcquirePowerGate(policy.Selected);
             using IRunLease? lease = runLock.AcquireStale(policy.Selected, candidate);
             if (lease is null)
             {
@@ -1101,11 +1102,10 @@ internal sealed partial class VmRunnerService(
         }
 
         RequireCloneReceipt(driver, policy, "replace the existing");
-        if (runLock.HasOtherActiveRuns(policy.Selected, runId)
-            || HasUnresolvedRunRecords(runLock, policy.Selected, runId))
+        if (HasUnresolvedRunRecords(runLock, policy.Selected, runId))
         {
             throw new DriverUnavailableException(
-                "refusing to replace the selected clone while run ownership records are active or pending cleanup; run recover first");
+                "refusing to replace the selected clone while run ownership records are pending cleanup; inspect the guest and remove stale records manually before retrying");
         }
 
         logLines.Add("cleanup=delete_stale_clone");
@@ -1131,7 +1131,9 @@ internal sealed partial class VmRunnerService(
     }
 
     private static bool HasUnresolvedRunRecords(IRunLock runLock, string vmId, string runId) =>
-        runLock.Inspect(vmId).Any(candidate => !string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
+        runLock.Inspect(vmId).Any(candidate =>
+            !candidate.Active
+            && !string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
 
     /// <summary>
     /// Runs one power command. A start failure after dispatch keeps the dispatched marker so teardown

@@ -689,6 +689,36 @@ public sealed class PowerStateTests
         Assert.Contains("no power command was issued", error.Message, StringComparison.Ordinal);
     }
 
+    // Test kind: true external-boundary test that the default power gate budget covers a
+    // delete-plus-new hold; a holder released after 24000 waits is still acquired.
+    [Fact]
+    public void FileRunLockDefaultPowerGateBudgetAcquiresAfterTwentyFourThousandWaits()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var waits = 0;
+        IPowerGateLease? first = null;
+        var gate = new FileRunLock(
+            state.Root,
+            gateDelay: TimeSpan.Zero,
+            gateWait: _ =>
+            {
+                waits++;
+                if (waits == 24000)
+                {
+                    first!.Dispose();
+                }
+            });
+        first = gate.AcquirePowerGate(SelectedId);
+
+        // Act
+        using IPowerGateLease second = gate.AcquirePowerGate(SelectedId);
+
+        // Assert
+        Assert.Equal(24000, waits);
+        Assert.Equal(SelectedId, second.VmId);
+    }
+
     // Test kind: true external-boundary test that the power gate is held independently per VM.
     [Fact]
     public void FileRunLockPowerGateIsPerVm()

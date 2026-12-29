@@ -117,15 +117,17 @@ public sealed class VmRunnerReuseTests
         Assert.Contains("cleanup=delete_stale_clone", log, StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration guardrail that an owned clone is not deleted while another run is active.
+    // Test kind: collaboration guardrail that an owned stopped clone is replaced while another
+    // run is active, because the power gate serializes the delete and start, and teardown skips
+    // stopping the clone while the peer run remains active.
     [Fact]
-    public void RunRefusesToDeleteOwnedCloneWhileAnotherRunIsActive()
+    public void RunReplacesStoppedOwnedCloneWhileAnotherRunIsActiveAndSkipsStop()
     {
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Stopped;
         fixture.Driver.CloneExistsValue = true;
-        fixture.RunLock.OtherActiveRuns = true;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Active: true));
         using var workspace = new TestWorkspace();
         VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
@@ -133,10 +135,12 @@ public sealed class VmRunnerReuseTests
         var exit = fixture.Build().Run(request);
 
         // Assert
-        Assert.Equal(1, exit);
-        Assert.Contains("active or pending cleanup", fixture.Error.ToString(), StringComparison.Ordinal);
-        Assert.DoesNotContain("delete", fixture.Driver.Operations);
-        Assert.DoesNotContain("start", fixture.Driver.Operations);
+        Assert.Equal(0, exit);
+        Assert.Equal(["check", "verify-isolation", "query-state", "delete", "start"], fixture.Driver.Operations.Take(5));
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("cleanup=delete_stale_clone", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop_skipped_other_active_run", log, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration guardrail that an owned clone is not deleted while stale records are pending.
@@ -156,7 +160,34 @@ public sealed class VmRunnerReuseTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.Contains("active or pending cleanup", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("pending cleanup", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("active or pending cleanup", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("run recover first", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("delete", fixture.Driver.Operations);
+        Assert.DoesNotContain("start", fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration guardrail that an active peer does not override the refusal to
+    // replace an owned clone while another inactive record is pending cleanup.
+    [Fact]
+    public void RunRefusesToDeleteOwnedCloneWhileActiveAndPendingRecordsExist()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.CloneExistsValue = true;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Active: true));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-pending", Active: false));
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("pending cleanup", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("run recover first", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("delete", fixture.Driver.Operations);
         Assert.DoesNotContain("start", fixture.Driver.Operations);
     }

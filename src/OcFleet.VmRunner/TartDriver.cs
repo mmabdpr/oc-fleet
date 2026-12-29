@@ -429,6 +429,13 @@ internal sealed class TartDriver(
         }
 
         RunChecked("stop", ["stop", policy.Selected], workingDirectory);
+        VmPowerState state = QueryState();
+        if (state != VmPowerState.Stopped)
+        {
+            throw new DriverUnavailableException(
+                $"refusing to mark the selected clone '{policy.Selected}' stopped because its power state after stop is {state}");
+        }
+
         if (string.Equals(receipt.State, ReceiptStarted, StringComparison.Ordinal))
         {
             WriteReceipt(ReceiptStopped, receipt.Identity);

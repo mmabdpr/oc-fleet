@@ -28,6 +28,8 @@ public sealed partial class StaticGuardrailTests
 
     private static readonly string[] ForbiddenAdapterTokens = ["--dir", "--graphics", "--clipboard", "prlctl", "qemu", "Parallel" + "s"];
 
+    private static readonly string[] RemovedDocsTokens = ["--apply", "legacy", "hypervisor vendor"];
+
     private static readonly string[] HostedGuardTokens =
     [
         "\"ci\"",
@@ -318,6 +320,22 @@ public sealed partial class StaticGuardrailTests
 
         // Assert
         Assert.Equal(expected, detected);
+    }
+
+    // Test kind: state-based unit test over VM runner documentation.
+    [Fact]
+    public void VmRunnerDocsOmitRemovedProvisionOptionsAndLegacyVendorGuidance()
+    {
+        // Arrange
+        var docs = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "testing-vm-runner.md"));
+
+        // Act
+        var violations = RemovedDocsTokens
+            .Where(token => docs.Contains(token, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
     }
 
     // Test kind: state-based unit test over the raw-script catalog scan (regression: a script that starts with sudo).
