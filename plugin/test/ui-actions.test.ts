@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import type { BoardTask, Postmortem, ProjectRule, SyncPlan, SyncStatus } from "../src/tui-types.ts"
 import {
+    attachmentFailure,
     availableTaskActions,
     chooseFleetCommand,
     chooseTaskAction,
@@ -788,6 +789,24 @@ test("runTaskAction adds dependencies and reports errors with and without Error 
     })
     await runTaskAction(stringError.api, task(), "deliver")
     assert.deepEqual(stringError.toasts, [{ message: "Deliver PR/MR failed: offline", variant: "error" }])
+})
+
+test("runTaskAction hides internal failure details", async () => {
+    // Arrange
+    const fake = fakeApi({
+        confirms: [true],
+        call: () => {
+            throw new Error("session ses_abc123 failed at /Users/dev/project/.fleet/board.sqlite3")
+        },
+    })
+
+    // Act
+    await runTaskAction(fake.api, task(), "deliver")
+
+    // Assert
+    assert.deepEqual(fake.toasts, [
+        { message: "Deliver PR/MR failed: Check the Fleet log for details.", variant: "error" },
+    ])
 })
 
 test("rulesMenu lists rules and aborts cleanly when the menu is dismissed", async () => {
@@ -1654,6 +1673,72 @@ test("syncMenu plans a full configuration and reports actions, warnings, and boa
     assert.match(message, /warnings:\n- first warning/)
 })
 
+test("syncMenu hides raw board errors and warnings from the plan dialog", async () => {
+    // Arrange
+    const rawError = "session ses_abc123 at /Users/dev/project/.fleet/board.sqlite3"
+    const plan = syncPlan({
+        board: {
+            provider: "github",
+            exists: true,
+            name: "Delivery",
+            error: rawError,
+            used_issues_fallback: false,
+        },
+        warnings: [rawError, "safe warning"],
+    })
+    const fake = fakeApi({
+        root: "/sync/plan/redacted",
+        selects: [...SYNC_SELECTS],
+        prompts: [...SYNC_PROMPTS],
+        call: (method) => (method === "sync_plan" ? plan : syncStatus()),
+    })
+
+    // Act
+    await syncMenu(fake.api, undefined, "plan")
+
+    // Assert
+    const message = fake.alerts[0].message
+    assert.match(message, /board: Delivery\n/)
+    assert.match(message, /warnings:\n- safe warning\n?$/)
+    assert.equal(message.includes("ses_abc123"), false)
+    assert.equal(message.includes("/Users/dev"), false)
+    assert.equal(message.includes(".fleet"), false)
+    assert.equal(message.includes("sqlite"), false)
+    assert.equal(message.includes("- session"), false)
+})
+
+test("syncMenu hides status-code diagnostics from board errors and plan warnings while preserving safe warnings", async () => {
+    // Arrange
+    const rawError = "sync failed: 401 Unauthorized"
+    const plan = syncPlan({
+        board: {
+            provider: "gitlab",
+            exists: true,
+            name: "Delivery",
+            error: rawError,
+            used_issues_fallback: false,
+        },
+        warnings: [rawError, "503 Service Unavailable", "safe warning"],
+    })
+    const fake = fakeApi({
+        root: "/sync/plan/redacted",
+        selects: [...SYNC_SELECTS],
+        prompts: [...SYNC_PROMPTS],
+        call: (method) => (method === "sync_plan" ? plan : syncStatus()),
+    })
+
+    // Act
+    await syncMenu(fake.api, undefined, "plan")
+
+    // Assert
+    const message = fake.alerts[0].message
+    assert.match(message, /warnings:\n- safe warning\n?$/)
+    assert.equal(message.includes("401"), false)
+    assert.equal(message.includes("503"), false)
+    assert.equal(message.includes("Unauthorized"), false)
+    assert.equal(message.includes("Service Unavailable"), false)
+})
+
 test("syncMenu plans sparse configurations with fallbacks and missing boards", async () => {
     const sparse = fakeApi({
         root: "/sync/plan/sparse",
@@ -2046,6 +2131,28 @@ test("syncMenu reports Error and non-Error failures", async () => {
     assert.deepEqual(stringError.toasts, [{ message: "Sync action failed: offline", variant: "error" }])
 })
 
+test("quotaLine hides raw quota reasons that expose internals", () => {
+    // Arrange
+    const quota = { degraded: true, selected: [], reason: "session ses_abc123 failed" }
+
+    // Act
+    const actual = quotaLine(quota)
+
+    // Assert
+    assert.equal(actual, "quota degraded")
+})
+
+test("quotaLine keeps a safe quota reason", () => {
+    // Arrange
+    const quota = { degraded: false, selected: [], reason: "peak window" }
+
+    // Act
+    const actual = quotaLine(quota)
+
+    // Assert
+    assert.equal(actual, "quota healthy · peak window")
+})
+
 test("syncStatusLine, quotaLine, and reviewRateLine render every state", () => {
     assert.equal(syncStatusLine(), "sync —")
     assert.equal(syncStatusLine({ ...syncStatus(), config_exists: false }), "sync not configured")
@@ -2070,28 +2177,77 @@ test("syncStatusLine, quotaLine, and reviewRateLine render every state", () => {
     assert.equal(reviewRateLine(0.336), "review blocks 34%")
 })
 
-test("actionFailure names the real reason and references the log for engine failures", () => {
+const actionFailureCases: ReadonlyArray<readonly [string, string, unknown, string]> = [
+    [
+        "an engine timeout",
+        "Sync",
+        new Error(
+            "oc-fleet engine timed out on status after 10s; engine busy with deliver (42s), retry when it finishes",
+        ),
+        "Sync action failed: Check the Fleet log for details. (see plugin.engine.rpc_failed)",
+    ],
+    [
+        "a host HTTP failure",
+        "Maintenance",
+        new Error("fleet call status failed (HTTP 500, host gave no reason); see plugin.engine.rpc_failed in the log"),
+        "Maintenance action failed: Check the Fleet log for details. (see plugin.engine.rpc_failed)",
+    ],
+    ["a safe Error message", "Rules", new Error("offline"), "Rules action failed: offline"],
+    ["a safe string failure", "Rules", "plain", "Rules action failed: plain"],
+]
+
+for (const [name, label, error, expected] of actionFailureCases) {
+    test(`actionFailure hides engine internals for ${name}`, () => {
+        // Arrange
+        const failure = error
+
+        // Act
+        const text = actionFailure(label, failure)
+
+        // Assert
+        assert.equal(text, expected)
+    })
+}
+
+test("attachmentFailure hides internal attachment error details", () => {
     // Arrange
-    const engine = new Error(
-        "oc-fleet engine timed out on status after 10s; engine busy with deliver (42s), retry when it finishes",
-    )
-    const hostText = new Error(
-        "fleet call status failed (HTTP 500, host gave no reason); see plugin.engine.rpc_failed in the log",
-    )
+    const error = new Error("session ses_abc123 failed at /Users/dev/project/.fleet/board.sqlite3")
 
     // Act
-    const texts = [
-        actionFailure("Sync", engine),
-        actionFailure("Maintenance", hostText),
-        actionFailure("Rules", new Error("offline")),
-        actionFailure("Rules", "plain"),
-    ]
+    const text = attachmentFailure("open", error)
 
     // Assert
-    assert.deepEqual(texts, [
-        "Sync action failed: oc-fleet engine timed out on status after 10s; engine busy with deliver (42s), retry when it finishes (see plugin.engine.rpc_failed)",
-        "Maintenance action failed: fleet call status failed (HTTP 500, host gave no reason); see plugin.engine.rpc_failed in the log",
-        "Rules action failed: offline",
-        "Rules action failed: plain",
-    ])
+    assert.equal(text, "Attachment open failed: Check the Fleet log for details.")
+})
+
+test("syncMenu hides internal board errors in the sync plan summary", async () => {
+    // Arrange
+    const plan = syncPlan({
+        board: {
+            provider: "github",
+            exists: true,
+            name: "Delivery",
+            error: "SQLite locked at /Users/dev/project/.fleet/board.sqlite3",
+            used_issues_fallback: false,
+        },
+    })
+    const fake = fakeApi({
+        root: "/sync/plan/internal",
+        selects: [...SYNC_SELECTS],
+        prompts: [...SYNC_PROMPTS],
+        call: (method) => {
+            if (method === "sync_status") return syncStatus()
+            if (method === "sync_plan") return plan
+            return undefined
+        },
+    })
+
+    // Act
+    await syncMenu(fake.api, undefined, "plan")
+
+    // Assert
+    const message = fake.alerts[0].message
+    assert.match(message, /board: Delivery/)
+    assert.equal(message.includes("ses_"), false)
+    assert.equal(message.includes(".fleet"), false)
 })

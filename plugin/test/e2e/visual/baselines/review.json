@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Reviewed Fleet board redesign with loop chip busy/restarting states, canonical change-request keys, humanized review labels, per-lane tag filter visibility, lane-scoped prev/next, card flags without duplicate metadata, and square 40px compact desktop icon controls",
+  "note": "Sanitize raw TUI client status diagnostics in public copy; error-state baseline now shows the safe Fleet log fallback and the help baseline uses canonical Fleet loop wording",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -153,7 +153,7 @@
     },
     {
       "path": "screenshots/tui/tui-error.svg",
-      "sha256": "da50003f993d165e06c5fc8b7f319974a4f01da6926ec5d62256343c5a5ce3b0"
+      "sha256": "d6b3b17768c1c6fd8c30ec237654f33bf0fa253ad27efd4bde28166b9d5cf212"
     },
     {
       "path": "screenshots/tui/tui-glossary.svg",
@@ -161,7 +161,7 @@
     },
     {
       "path": "screenshots/tui/tui-help.svg",
-      "sha256": "455c0f5c539495f8a28d4eb7cee71ec217002aec5b525b364955a0b413b04cc6"
+      "sha256": "a40a8fab8d0242e5aab3593c12e2302740a62f7de90c4a98356c34f52d06467a"
     },
     {
       "path": "screenshots/tui/tui-loading.svg",
@@ -213,7 +213,7 @@
     },
     {
       "path": "tui/tui-error.txt",
-      "sha256": "42718bf7eadf66f7527754cfd1a2129d7b8b943ee2fff7ec8933c9233c0a8097"
+      "sha256": "581d8af2efcca97e1ca0f66b572831f12242a964c4222d2de2e68cc3baf05205"
     },
     {
       "path": "tui/tui-glossary.txt",
@@ -221,7 +221,7 @@
     },
     {
       "path": "tui/tui-help.txt",
-      "sha256": "11ae27cff42bae0528bb1887563e0c618e2d552acfc04724263e01dfe2e14096"
+      "sha256": "e5bf2026e84eb59dd10c1d3677601ee063a5cd13c07668542b4f87cc798c5e00"
     },
     {
       "path": "tui/tui-loading.txt",

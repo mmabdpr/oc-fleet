@@ -5,6 +5,33 @@
 // test keeps both surfaces on the same observable semantics. This module has
 // no host, storage, or transport side effects.
 
+// Mirrors the display-copy policy in plugin/src/public-copy.ts; logs keep raw
+// detail, while these patterns hide internal identifiers from user-facing copy.
+const UNSAFE_PUBLIC_TEXT = new RegExp(
+    [
+        "\\bses_[A-Za-z0-9_-]+",
+        "\\bfile:(?://|/)",
+        "(^|[\\s(\"'`=:;,\\[{<|])/(?!fleet(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_]))(?:[^\\s/\\\\(\"'`=:;,\\[\\]]+/)*[^\\s/\\\\(\"'`=:;,\\[\\]]+",
+        "(^|[\\s(\"'`=:;,\\[{<|])~/",
+        "\\b[A-Za-z]:[\\\\/]",
+        "\\\\\\\\[^\\s\\\\/]+\\\\[^\\s\\\\/]+",
+        "(^|[\\s(\"'`=:;,/\\\\\\[{<|])\\.fleet(?![A-Za-z0-9_])",
+        "(^|\\n)\\s*at\\s+(?:async\\s+)?(?:[^\\s()]+\\s+)?(?:\\([^\\s()]+:\\d+(?::\\d+)?\\)|[^\\s()]*[\\\\/][^\\s()]*:\\d+(?::\\d+)?|[A-Za-z<][\\w<>.-]*:\\d+(?::\\d+)?)",
+        "\\b[\\w.-]+\\.(?:[cm]?[jt]sx?|py|cs|json|rs|go):\\d+(?::\\d+)?\\b",
+        "\\bfleet_[A-Za-z0-9_]+\\b",
+        "\\boc-fleet engine\\b",
+        "\\bplugin\\.engine\\b",
+        "\\bengine\\s+(?:busy|timeout|timed out|error|failed|failure|unavailable|status|transport)\\b",
+        "\\brpc(?:\\b|_)",
+        "\\bsqlite\\b",
+        "\\bHTTP(?:\\s+\\d{3}|\\s+status)?\\b",
+        "\\bUnexpectedStatus(?:\\s*:\\s*\\d{3})?\\b",
+        "\\b(?:4\\d{2}|5\\d{2})\\s+(?:bad request|unauthorized|payment required|forbidden|not found|method not allowed|not acceptable|proxy authentication required|request timeout|conflict|gone|length required|precondition failed|payload too large|uri too long|unsupported media type|range not satisfiable|expectation failed|unprocessable entity|too early|too many requests|internal server error|not implemented|bad gateway|service unavailable|gateway time-?out|http version not supported)\\b",
+        "\\bloop session\\b",
+    ].join("|"),
+    "i",
+)
+
 // Display-cell width tables mirror plugin/src/tui-format.ts so tag chips
 // collapse to one bounded row in the standalone GUI runtime as well.
 const WIDE_RANGES = [
@@ -685,8 +712,17 @@ function riskColor(risk) {
     }
 }
 
+function publicText(raw, fallback) {
+    const text = typeof raw === "string" ? raw : ""
+    const trimmed = text.trim()
+    if (!trimmed) return fallback
+    if (UNSAFE_PUBLIC_TEXT.test(trimmed)) return fallback
+    return trimmed
+}
+
 function countsLine(status) {
-    const paused = status.paused ? `PAUSED${status.paused_reason ? ` · ${status.paused_reason}` : ""} · ` : ""
+    const pausedReason = status.paused ? publicText(status.paused_reason, "") : ""
+    const paused = status.paused ? `PAUSED${pausedReason ? ` · ${pausedReason}` : ""} · ` : ""
     const counts = status.counts || {}
     return `${paused}${counts.ready || 0} ready · ${counts.doing || 0} in progress · ${counts.review || 0} review · ${counts.blocked || 0} blocked · ${counts.done || 0} done`
 }
@@ -694,15 +730,17 @@ function countsLine(status) {
 function loadLine(status) {
     const wip = status.wip || {}
     const capacity = status.capacity || {}
-    return `load ${wip.load || 0}/${wip.max_load || 0} (${wip.mode || "auto"}) · ${capacity.reason || ""}`
+    return `load ${wip.load || 0}/${wip.max_load || 0} (${wip.mode || "auto"}) · ${publicText(capacity.reason, "")}`
 }
 
 function tickLine(status, loop) {
-    const reasons = status.reasons && status.reasons.length ? ` · ${status.reasons.join("; ")}` : ""
+    const safeReasons = (status.reasons || []).map((reason) => publicText(reason, "")).filter(Boolean)
+    const reasons = safeReasons.length ? ` · ${safeReasons.join("; ")}` : ""
     const loopText = loop && loop.session ? ` · loop ${loop.running ? "running" : "idle"}` : ""
     if (status.paused) {
-        const pausedReason = status.paused_reason ? `: ${status.paused_reason}` : ""
-        const pausedReasons = status.paused_reason ? "" : reasons
+        const pausedReasonText = publicText(status.paused_reason, "")
+        const pausedReason = pausedReasonText ? `: ${pausedReasonText}` : ""
+        const pausedReasons = pausedReasonText ? "" : reasons
         return `needs tick: suppressed (paused${pausedReason})${pausedReasons}${loopText}`
     }
     return `needs tick: ${status.needs_tick ? "yes" : "no"}${reasons}${loopText}`
@@ -1408,23 +1446,26 @@ function loopRestartToast(reply) {
         case "restarted":
             return source.retirement_failed
                 ? {
-                      text: "Fleet loop restarted. The previous Fleet loop could not be retired. Retire it manually.",
+                      text: "Fleet loop restarted. The previous Fleet loop could not be retired.",
                       variant: "default",
                   }
                 : { text: "Fleet loop restarted.", variant: "success" }
         case "already_replaced":
-            return { text: "The Fleet loop has already been replaced.", variant: "default" }
+            return { text: "Fleet loop already replaced. Nothing was changed.", variant: "default" }
         case "busy":
-            return { text: "Another Fleet loop operation is running. Try again shortly.", variant: "default" }
+            return { text: "Another Fleet loop operation is running. Try again.", variant: "default" }
         case "no_session":
-            return { text: "No live Fleet loop. Run a tick to start one.", variant: "default" }
+            return { text: "No Fleet loop is running. Run a tick first.", variant: "default" }
         case "config-error":
             return {
                 text: "Fleet loop restart failed. Check the Fleet loop model configuration.",
                 variant: "error",
             }
         default:
-            return { text: "Fleet loop restart failed.", variant: "error" }
+            return {
+                text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+                variant: "error",
+            }
     }
 }
 
@@ -1636,7 +1677,7 @@ function boardModel(state, signalVersion) {
     const bars = `${"▮".repeat(filled)}${"▯".repeat(barCount - filled)}`
     const loadBars = maxLoad > 0 ? `${bars} ${loadValue}/${maxLoad}` : `${loadValue}/${maxLoad}`
     const loadCompact = `${loadValue}/${maxLoad}`
-    const pausedReason = status && status.paused_reason ? status.paused_reason : ""
+    const pausedReason = status && status.paused_reason ? publicText(status.paused_reason, "") : ""
     const noticeBar = paused
         ? {
               paused: true,
@@ -1761,6 +1802,7 @@ module.exports = {
     cardModel,
     cardTagLine,
     visibleText,
+    publicText,
     columnSort,
     columnTagButtonLabel,
     columnTasksFor,

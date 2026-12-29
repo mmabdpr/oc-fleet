@@ -7,6 +7,7 @@ import type {
     TaskLink,
     VerificationRecord,
 } from "./tui-types.ts"
+import { publicText } from "./public-copy.ts"
 import { attachmentSize, type AttachmentMetadata } from "./ui-model.ts"
 import {
     bar,
@@ -51,7 +52,8 @@ export type LoopFields = {
 /** Header prefix that advertises a paused board, or nothing when running. */
 export function pausedHeader(status: BoardStatus | null): string {
     if (!status?.paused) return ""
-    return status.paused_reason ? `PAUSED · ${status.paused_reason}  ` : "PAUSED  "
+    const reason = publicText(status.paused_reason, "")
+    return reason ? `PAUSED · ${reason}  ` : "PAUSED  "
 }
 
 /**
@@ -76,10 +78,12 @@ export function fitLine(value: string, width: number): string {
 
 /** The board tick state line, including pause suppression and queued reasons. */
 export function needsTickLine(status: BoardStatus | null): string {
-    const reasons = status?.reasons?.length ? ` — ${status.reasons.join("; ")}` : ""
+    const safeReasons = (status?.reasons ?? []).map((reason) => publicText(reason, "")).filter(Boolean)
+    const reasons = safeReasons.length ? ` — ${safeReasons.join("; ")}` : ""
     if (status?.paused) {
-        const pause = status.paused_reason ? `paused: ${status.paused_reason}` : "paused"
-        return `needs tick: suppressed (${pause})${status.paused_reason ? "" : reasons}`
+        const pauseReason = publicText(status.paused_reason, "")
+        const pause = pauseReason ? `paused: ${pauseReason}` : "paused"
+        return `needs tick: suppressed (${pause})${pauseReason ? "" : reasons}`
     }
     return `needs tick: ${status?.needs_tick ? "yes" : "no"}${reasons}`
 }
@@ -109,7 +113,8 @@ export function throughputLine(metrics: MetricsFields): string {
 }
 
 export function loopLine(loop: LoopFields): string {
-    return `loop ${loop.phase} · ticks ${loop.ticks} · next ${formatWhen(loop.next)} · failures ${loop.failures} · backoff ${loop.backoffSeconds}s${loop.pausedReason ? ` · paused: ${loop.pausedReason}` : ""}`
+    const reason = publicText(loop.pausedReason, "")
+    return `loop ${loop.phase} · ticks ${loop.ticks} · next ${formatWhen(loop.next)} · failures ${loop.failures} · backoff ${loop.backoffSeconds}s${reason ? ` · paused: ${reason}` : ""}`
 }
 
 export function blockedRow(reason: string, amount: number, max: number): string {
@@ -121,7 +126,7 @@ export function popupBoardLine(wip: WipFields | undefined, counts: Record<string
 }
 
 export function capacityLine(status: BoardStatus | null): string {
-    return truncate(status?.capacity?.reason ?? "capacity unknown", 100)
+    return truncate(publicText(status?.capacity?.reason, "capacity unknown"), 100)
 }
 
 function popupDimension(viewport: number, min: number, max: number, margin: number): number {
@@ -415,7 +420,8 @@ function wrapWords(text: string, width: number): string[] {
  * line, its definition wrapped beneath, then the aliases to avoid.
  */
 export function glossaryLines(view: GlossaryView, width: number): string[] {
-    if (view.state === "error") return [fitLine(`Glossary unavailable: ${view.error}`, width)]
+    if (view.state === "error")
+        return [fitLine(`Glossary unavailable: ${publicText(view.error, "Check the Fleet log for details.")}`, width)]
     if (view.state === "empty") return ["No glossary terms recorded."]
     return view.entries.flatMap((entry, index) => [
         ...(index > 0 ? [""] : []),

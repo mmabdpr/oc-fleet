@@ -451,15 +451,15 @@ function tick(){
 function pause(){S.paused=!S.paused;render();toast(S.paused?'Loop paused':'Loop resumed')}
 function refresh(){S.spin=true;render();setTimeout(()=>{S.spin=false;S.synced='just now';render();toast('Board refreshed')},700)}
 function restart(){
- modal(`<div style="padding:16px"><b>Restart the Fleet loop?</b><p style="color:var(--tx2);margin-top:4px">The background loop session is replaced. Tasks stay where they are.</p></div><div class="formrow"><span class="sp"></span><button class="btn" data-act="dismiss">Cancel</button><button class="btn solid" id="ok">Restart loop</button></div>`);
- $('#ok').onclick=()=>{dismiss();S.paused=false;render();toast('Loop restarted')};$('#ok').focus();
+ modal(`<div style="padding:16px"><b>Restart the Fleet loop?</b><p style="color:var(--tx2);margin-top:4px">The Fleet loop is replaced. Tasks stay where they are.</p></div><div class="formrow"><span class="sp"></span><button class="btn" data-act="dismiss">Cancel</button><button class="btn solid" id="ok">Restart Fleet loop</button></div>`);
+ $('#ok').onclick=()=>{dismiss();render();toast('Fleet loop restarted.')};$('#ok').focus();
 }
 function modal(html){closePop();$('#layer').innerHTML=`<div class="veil"><div class="dialog" role="dialog" aria-modal="true">${html}</div></div>`}
 const dismiss=()=>{$('#layer').innerHTML=''};
 
 function commands(){
  const c=(g,n,f,k)=>({g,n,f,k});
- return [c('Loop','Run tick',tick,'T'),c('Loop',S.paused?'Resume loop':'Pause loop',pause,'P'),c('Loop','Restart loop',restart),c('Loop','Open loop',()=>toast('Opens the loop session')),
+ return [c('Loop','Run tick',tick,'T'),c('Loop',S.paused?'Resume loop':'Pause loop',pause,'P'),c('Loop','Restart Fleet loop',restart),c('Loop','Open Fleet loop',()=>toast('Opens the Fleet loop')),
   c('Fleet','Add task',addTask,'C'),c('Fleet','Refresh board',refresh,'R'),c('Fleet','Workspace context',()=>toast('Opens workspace context')),c('Fleet','Orchestrator',()=>toast('Opens the orchestrator')),
   c('Fleet','Task actions',()=>S.cur?taskMenu(S.cur,$('#main')):toast('Select a task first')),c('Fleet','Open rules panel',()=>toast('Opens the rules panel')),c('Fleet','Project rules',()=>toast('Opens project rules')),
   c('View','Toggle list / board',()=>{S.view=S.view==='list'?'board':'list';render()},'V'),c('View','Toggle full width',expand,'F'),c('View','Toggle light theme',()=>{const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'}),
@@ -528,7 +528,7 @@ document.addEventListener('click',e=>{
  if(a){
   const d=a.dataset;
   const A={
-   loop:()=>menu(a,[[`Run tick`,tick,'<kbd>T</kbd>'],[S.paused?'Resume loop':'Pause loop',pause,'<kbd>P</kbd>'],['Restart loop…',restart],'-',['Open loop session',()=>toast('Opens the loop session')]]),
+   loop:()=>menu(a,[[`Run tick`,tick,'<kbd>T</kbd>'],[S.paused?'Resume loop':'Pause loop',pause,'<kbd>P</kbd>'],['Restart Fleet loop…',restart],'-',['Open Fleet loop',()=>toast('Opens the Fleet loop')]]),
    capacity:()=>pop(a,`<div class="ph">Auto capacity 7</div><dl class="kv"><dt>In use</dt><dd>${S.load}</dd><dt>CPU</dt><dd>14 cores</dd><dt>Memory</dt><dd>36.0 GB</dd><dt>Free disk</dt><dd>313.8 GB</dd><dt>Tracked files</dt><dd>821</dd></dl>`),
    refresh,expand,palette,add:addTask,tick,pause,dismiss,close,
    lane:()=>{S.lane=S.lane===d.lane?null:d.lane||null;render()},

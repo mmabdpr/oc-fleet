@@ -15,7 +15,7 @@
    Cancelled ░░░░░░░░░░░░ 0                     /fleet open          board panel
  throughput 0/7d · cycle — · block 0% · assum   /fleet add           add backlog task
  quota healthy                                  /fleet run           force a tick
- sync not configured                            /fleet loop          focus the loop session
+ sync not configured                            /fleet loop          focus the Fleet loop
  capacity unknown                               /fleet pause/resume  pause or resume auto-ticks
  needs tick: no                                 /fleet restart-loop  replace the Fleet loop
  loop idle · ticks 0 · next — · failures 0 ·    /fleet task          select a task and act

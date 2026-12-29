@@ -54,7 +54,7 @@ export function globalCommands(actions: FleetActions, helpEnabled: () => boolean
         },
         {
             id: "oc-fleet.loop",
-            title: "Fleet: Open loop session",
+            title: "Fleet: Open Fleet loop",
             group: "Fleet",
             palette: true,
             run: actions.openLoop,
@@ -75,8 +75,8 @@ export function globalCommands(actions: FleetActions, helpEnabled: () => boolean
         },
         {
             id: "oc-fleet.restartLoop",
-            title: "Fleet: Restart loop session",
-            description: "Replace the Fleet loop and show the new session id",
+            title: "Fleet: Restart Fleet loop",
+            description: "Replace the Fleet loop",
             group: "Fleet",
             palette: true,
             run: actions.restartLoop,
@@ -353,7 +353,7 @@ export function boardCommands(ports: BoardCommandPorts): TuiKeyCommand[] {
         },
         {
             id: "oc-fleet.board.loop",
-            title: "Fleet: Open loop session",
+            title: "Fleet: Open Fleet loop",
             group: "Fleet",
             bind: "l",
             run: ports.loop,

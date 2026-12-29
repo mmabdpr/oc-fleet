@@ -912,7 +912,7 @@ test("the panel Run tick button sends a forced tick parented to the focused sess
         input: { root: "/repo", force: true, parent: "ses_main" },
         options: { directory: "/repo" },
     })
-    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet tick started.", variant: "success" })
+    assert.deepEqual(fixture.toastCalls.at(-1), { title: "tick started", variant: "success" })
     assert.equal(rpcMethods(fixture).includes("board_tasks"), true)
 })
 
@@ -973,7 +973,7 @@ test("the panel Run tick button toasts a generic warning when no reason is retur
 
     // Assert
     assert.deepEqual(fixture.toastCalls.at(-1), {
-        title: "Nothing to do.",
+        title: "tick was not started",
         variant: "default",
         icon: "warning",
     })
@@ -1388,7 +1388,7 @@ test("Fleet actions appends Open glossary after the existing actions", async () 
     assert.equal(select?.options?.title, "Fleet actions")
     assert.deepEqual((select?.options as { options?: unknown } | undefined)?.options, [
         { value: "context", label: "Workspace context" },
-        { value: "loop", label: "Open loop" },
+        { value: "loop", label: "Open Fleet loop" },
         { value: "orchestrator", label: "Orchestrator" },
         { value: "task", label: "Task actions" },
         { value: "open_rules", label: "Open rules panel" },
@@ -1955,7 +1955,7 @@ test("keeps the loop and orchestrator actions out of the toolbar when the Fleet 
     assert.equal(findUiNode(node, "fleet-open-orchestrator"), undefined)
 })
 
-test("the packaged GUI sidebar Restart loop button restarts the loop, reports public copy, and refreshes loop state", async () => {
+test("the packaged GUI sidebar Restart loop button restarts the loop with fixed copy and refreshes loop state", async () => {
     // Arrange
     let loopSession = "ses_loop"
     const fixture = createPsychoscriptHostFixture({
@@ -1999,7 +1999,7 @@ test("the packaged GUI sidebar Restart loop button restarts the loop, reports pu
     })
 })
 
-test("the packaged GUI popup Restart loop button sends restart_loop and toasts public copy", async () => {
+test("the packaged GUI popup Restart loop button sends restart_loop and toasts fixed copy", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         routed,
@@ -2028,6 +2028,37 @@ test("the packaged GUI popup Restart loop button sends restart_loop and toasts p
     assert.deepEqual(fixture.toastCalls.at(-1), {
         title: "Fleet loop restarted.",
         variant: "success",
+    })
+})
+
+test("the packaged GUI restart hides internal failure details from the toast", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: rpcWith({
+            loop: { paused: false, running: true, ticks: 3, session: "ses_loop" },
+            restart_loop: {
+                ok: false,
+                action: "failed",
+                error: "engine refused ses_abc at /Users/dev/project/.fleet/board.sqlite3",
+                next_step: "Run fleet_status.",
+            },
+        }),
+        dialog: {
+            select: (options: Record<string, unknown>) => (options.title === "Fleet loop" ? "restart" : null),
+            confirm: () => true,
+        },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+
+    // Act
+    await activateButton(panel, task, "fleet-loop")
+
+    // Assert
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        variant: "error",
     })
 })
 
@@ -2222,7 +2253,7 @@ test("the run palette command focuses the routed session and dispatches a parent
         fixture.rpcCalls.filter((call) => call.method === "tick").map((call) => call.input),
         [{ root: "/repo", force: true, parent: "ses_main" }],
     )
-    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet tick started.", variant: "success" })
+    assert.deepEqual(fixture.toastCalls.at(-1), { title: "tick started", variant: "success" })
     assert.equal(
         fixture.toastCalls.some((call) => call.title === "no workspace folder is available"),
         false,

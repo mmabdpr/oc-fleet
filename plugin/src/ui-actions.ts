@@ -1,6 +1,9 @@
 import type { BoardTask, Postmortem, ProjectRule, SyncPlan, SyncStatus } from "./tui-types"
+import { publicText } from "./public-copy.ts"
 import type { AttachmentMetadata, AttachmentTask } from "./ui-model.ts"
 import { attachmentPath, attachmentSize } from "./ui-model.ts"
+
+const PUBLIC_ERROR_FALLBACK = "Check the Fleet log for details."
 
 export type AttachmentPick = {
     file_name: string
@@ -155,7 +158,7 @@ function attachmentError(error: unknown): string {
 
 /** The user-facing message for a failed attachment command. */
 export function attachmentFailure(action: string, error: unknown): string {
-    return `Attachment ${action} failed: ${attachmentError(error)}`
+    return `Attachment ${action} failed: ${publicText(attachmentError(error), PUBLIC_ERROR_FALLBACK)}`
 }
 
 /** Run one attachment command and surface validation, size, or integrity errors. */
@@ -796,10 +799,8 @@ export async function runTaskAction(
         }
         await refresh?.()
     } catch (error) {
-        api.toast(
-            `${TASK_ACTION_LABELS[action]} failed: ${error instanceof Error ? error.message : String(error)}`,
-            "error",
-        )
+        const reason = error instanceof Error ? error.message : String(error)
+        api.toast(`${TASK_ACTION_LABELS[action]} failed: ${publicText(reason, PUBLIC_ERROR_FALLBACK)}`, "error")
     }
 }
 
@@ -1385,14 +1386,14 @@ export async function syncMenu(
         const collected = await collectSyncConfig(api, status)
         if (!collected) return
         const plan = (await api.call("sync_plan", collected.config)) as SyncPlan
+        const boardError = publicText(plan.board.error, "")
+        const warnings = plan.warnings.map((item) => publicText(item, "")).filter(Boolean)
         const summary = [
             collected.summary,
-            `board: ${plan.board.exists ? (plan.board.name ?? plan.board.url ?? "found") : "missing"}${plan.board.error ? ` (${plan.board.error})` : ""}`,
+            `board: ${plan.board.exists ? (plan.board.name ?? plan.board.url ?? "found") : "missing"}${boardError ? ` (${boardError})` : ""}`,
             `remote: ${plan.remote_count} · linked: ${plan.linked_count}`,
             `actions: ${plan.actions.map((item) => `${item.action}${item.task_id ? ` ${item.task_id}` : ""}${item.remote_id ? ` ${item.remote_id}` : ""}`).join(", ") || "none"}`,
-            plan.warnings.length > 0
-                ? `warnings:\n${plan.warnings.map((item) => `- ${item}`).join("\n")}`
-                : "warnings: none",
+            warnings.length > 0 ? `warnings:\n${warnings.map((item) => `- ${item}`).join("\n")}` : "warnings: none",
         ].join("\n")
         if (action === "plan") {
             await api.alert("Sync plan", summary)
@@ -1414,11 +1415,12 @@ export async function syncMenu(
 /** Engine failures carry the real reason; point them at the log event that records each attempt. */
 const ENGINE_FAILURE = /^(oc-fleet engine|engine (busy|timeout|error|transport)|fleet .* failed \(HTTP)/
 
-/** Toast text for a failed action: the real reason, plus the log reference for engine failures. */
+/** Toast text for a failed action: public copy, plus the log reference for engine failures. */
 export function actionFailure(label: string, error: unknown): string {
-    const reason = error instanceof Error ? error.message : String(error)
+    const raw = error instanceof Error ? error.message : String(error)
+    const reason = publicText(raw, PUBLIC_ERROR_FALLBACK)
     const reference =
-        ENGINE_FAILURE.test(reason) && !reason.includes("rpc_failed") ? " (see plugin.engine.rpc_failed)" : ""
+        ENGINE_FAILURE.test(raw) && !reason.includes("rpc_failed") ? " (see plugin.engine.rpc_failed)" : ""
     return `${label} action failed: ${reason}${reference}`
 }
 
@@ -1437,7 +1439,8 @@ export function quotaLine(quota?: {
     if (quota.selected && quota.selected.length > 0) {
         return `quota ${quota.selected.map((item) => item.family).join("+")}${quota.degraded ? " degraded" : ""}`
     }
-    return `quota ${quota.degraded ? "degraded" : "healthy"}${quota.reason ? ` · ${quota.reason}` : ""}`
+    const reason = publicText(quota.reason, "")
+    return `quota ${quota.degraded ? "degraded" : "healthy"}${reason ? ` · ${reason}` : ""}`
 }
 
 export function reviewRateLine(rate: number): string {

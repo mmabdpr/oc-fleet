@@ -828,6 +828,19 @@ test("fleet help uses the link sorts wording for the board shortcut", async () =
     assert.doesNotMatch(HELP_TEXT, /sort sync/i)
 })
 
+test("fleet help points to the Fleet loop instead of the loop session alias", async () => {
+    // Arrange
+    const help = fakeDialog()
+
+    // Act
+    await createFleetActions(actionPorts({ dialog: help.port }).ports).help()
+
+    // Assert
+    assert.match(HELP_TEXT, /\/fleet loop\s+focus the Fleet loop/)
+    assert.equal(HELP_TEXT.includes("loop session"), false)
+    assert.equal((help.calls[0].options.message as string).includes("loop session"), false)
+})
+
 test("runFleetArgument dispatches every intent", async () => {
     const seen: string[] = []
     const handlers: FleetArgumentHandlers = {
@@ -1016,45 +1029,92 @@ test("init prefers the direct port when the route has no session", async () => {
     assert.deepEqual(configured.rec.panels, [])
 })
 
-test("fleet actions init and run path the engine results", async () => {
+test("fleet actions init calls init and opens the board panel", async () => {
+    // Arrange
     const initialized = actionPorts()
+
+    // Act
     await createFleetActions(initialized.ports).init()
+
+    // Assert
     assert.deepEqual(initialized.rec.calls[0], { method: "init", params: {} })
     assert.equal(initialized.rec.toasts[0].message, "Fleet initialized.")
     assert.deepEqual(initialized.rec.panels, ["panel"])
+})
 
+test("fleet actions init reports a failed init", async () => {
+    // Arrange
     const initFailure = actionPorts({ call: async () => Promise.reject(new Error("init failed")) })
-    await createFleetActions(initFailure.ports).init()
-    assert.equal(initFailure.rec.toasts[0].message, "init failed")
 
+    // Act
+    await createFleetActions(initFailure.ports).init()
+
+    // Assert
+    assert.equal(initFailure.rec.toasts[0].message, "init failed")
+})
+
+test("fleet actions run passes the parent session and force flag to tick", async () => {
+    // Arrange
     const started = actionPorts({ currentSession: () => "parent" })
     started.ports.tick = async (input) => {
         started.rec.ticks.push(input)
         return { started: true, session: "loop" }
     }
-    await createFleetActions(started.ports).run()
-    assert.deepEqual(started.rec.ticks, [{ force: true, parent: "parent" }])
-    assert.equal(started.rec.toasts[0].message, "Fleet tick started.")
-    assert.deepEqual(started.rec.navigate, ["loop"])
 
+    // Act
+    await createFleetActions(started.ports).run()
+
+    // Assert
+    assert.deepEqual(started.rec.ticks, [{ force: true, parent: "parent" }])
+    assert.equal(started.rec.toasts[0].message, "tick started")
+    assert.deepEqual(started.rec.navigate, ["loop"])
+})
+
+test("fleet actions run skips navigation when the started tick has no session", async () => {
+    // Arrange
     const noSession = actionPorts()
     noSession.ports.tick = async () => ({ started: true })
-    await createFleetActions(noSession.ports).run()
-    assert.deepEqual(noSession.rec.navigate, [])
 
+    // Act
+    await createFleetActions(noSession.ports).run()
+
+    // Assert
+    assert.deepEqual(noSession.rec.navigate, [])
+})
+
+test("fleet actions run reports a tick reason as a warning", async () => {
+    // Arrange
     const idleReason = actionPorts()
     idleReason.ports.tick = async () => ({ started: false, reason: "busy" })
-    await createFleetActions(idleReason.ports).run()
-    assert.deepEqual(idleReason.rec.toasts[0], { message: "busy", variant: "warning" })
 
+    // Act
+    await createFleetActions(idleReason.ports).run()
+
+    // Assert
+    assert.deepEqual(idleReason.rec.toasts[0], { message: "busy", variant: "warning" })
+})
+
+test("fleet actions run falls back when the tick has no reason", async () => {
+    // Arrange
     const idle = actionPorts()
     idle.ports.tick = async () => ({ started: false })
-    await createFleetActions(idle.ports).run()
-    assert.deepEqual(idle.rec.toasts[0], { message: "Nothing to do.", variant: "warning" })
 
+    // Act
+    await createFleetActions(idle.ports).run()
+
+    // Assert
+    assert.deepEqual(idle.rec.toasts[0], { message: "tick was not started", variant: "warning" })
+})
+
+test("fleet actions run reports a tick failure", async () => {
+    // Arrange
     const tickFailure = actionPorts()
     tickFailure.ports.tick = async () => Promise.reject(new Error("tick failed"))
+
+    // Act
     await createFleetActions(tickFailure.ports).run()
+
+    // Assert
     assert.equal(tickFailure.rec.toasts[0].message, "tick failed")
 })
 
@@ -2165,36 +2225,76 @@ test("contract: GUI and TUI project identical columns after status changes and s
     assert.equal(doing.includes("T-3001"), false)
 })
 
-test("board controller ticks and pauses through narrow ports", async () => {
+test("board controller tick ticks with force and focuses the started loop", async () => {
+    // Arrange
     const started = boardPorts({ tick: async () => ({ started: true, session: "loop" }) })
-    const startedController = createBoardController(started.ports)
-    await startedController.tick()
+    const controller = createBoardController(started.ports)
+
+    // Act
+    await controller.tick()
+
+    // Assert
     assert.deepEqual(started.rec.ticks, [{ force: true, parent: undefined }])
     assert.deepEqual(started.rec.focus, ["loop"])
-    assert.deepEqual(started.rec.toasts[0], { message: "Fleet tick started.", variant: "success" })
+    assert.deepEqual(started.rec.toasts[0], { message: "tick started", variant: "success" })
+})
 
+test("board controller tick navigates when focus fails", async () => {
+    // Arrange
     const navigated = boardPorts({
         tick: async () => ({ started: true, session: "loop" }),
         focusResult: false,
     })
+
+    // Act
     await createBoardController(navigated.ports).tick()
+
+    // Assert
     assert.deepEqual(navigated.rec.navigate, ["loop"])
+})
 
+test("board controller tick reports an idle reason as a warning", async () => {
+    // Arrange
     const idle = boardPorts({ tick: async () => ({ started: false, reason: "busy" }) })
+
+    // Act
     await createBoardController(idle.ports).tick()
+
+    // Assert
     assert.deepEqual(idle.rec.toasts[0], { message: "busy", variant: "warning" })
+})
 
+test("board controller tick falls back when the tick has no reason", async () => {
+    // Arrange
     const quiet = boardPorts({ tick: async () => ({ started: false }) })
+
+    // Act
     await createBoardController(quiet.ports).tick()
-    assert.deepEqual(quiet.rec.toasts[0], { message: "Nothing to do.", variant: "warning" })
 
+    // Assert
+    assert.deepEqual(quiet.rec.toasts[0], { message: "tick was not started", variant: "warning" })
+})
+
+test("board controller tick skips focus when the started tick has no session", async () => {
+    // Arrange
     const noSession = boardPorts({ tick: async () => ({ started: true }) })
-    await createBoardController(noSession.ports).tick()
-    assert.deepEqual(noSession.rec.focus, [])
 
+    // Act
+    await createBoardController(noSession.ports).tick()
+
+    // Assert
+    assert.deepEqual(noSession.rec.focus, [])
+})
+
+test("board controller tick reports a failure", async () => {
+    // Arrange
     const failed = boardPorts({ tick: async () => Promise.reject(new Error("tick down")) })
+
+    // Act
     await createBoardController(failed.ports).tick()
-    assert.equal(failed.rec.toasts[0].message, "tick down")
+
+    // Assert
+    assert.deepEqual(failed.rec.toasts[0], { message: "tick down", variant: "error" })
 })
 
 test("board controller togglePause picks pause or resume from status", async () => {
@@ -2253,7 +2353,10 @@ test("board controller restartLoop reports a thrown rejection as an error toast"
     await controller.restartLoop()
 
     // Assert
-    assert.deepEqual(harness.rec.toasts.at(-1), { message: "restart down", variant: "error" })
+    assert.deepEqual(harness.rec.toasts.at(-1), {
+        message: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        variant: "error",
+    })
     assert.deepEqual(harness.rec.restarts, [{ parent: undefined }])
 })
 
@@ -2272,7 +2375,7 @@ test("board controller restartLoop ignores a second click while one is in flight
     // Assert
     assert.equal(harness.rec.restarts.length, 1)
     assert.deepEqual(harness.rec.toasts.at(-1), {
-        message: "The Fleet loop has already been replaced.",
+        message: "Fleet loop already replaced. Nothing was changed.",
         variant: "info",
     })
 })
@@ -2791,6 +2894,111 @@ test("changing a tag filter leaves the free-text query alone and issues no engin
 
     assert.equal(controller.state().query, "T-")
     assert.equal(rec.calls.length, before)
+})
+
+test("fleet actions hide internal errors behind the public fallback", async () => {
+    // Arrange
+    const failed = actionPorts({
+        call: async () => Promise.reject(new Error("session ses_abc123 at /Users/dev/project/.fleet/board.sqlite3")),
+    })
+
+    // Act
+    await createFleetActions(failed.ports).init()
+
+    // Assert
+    assert.deepEqual(failed.rec.toasts[0], { message: "Check the Fleet log for details.", variant: "error" })
+})
+
+test("fleet actions hide internal tick reasons behind the generic notice", async () => {
+    // Arrange
+    const failed = actionPorts()
+    failed.ports.tick = async () => ({ started: false, reason: "session ses_abc123 at /repo" })
+
+    // Act
+    await createFleetActions(failed.ports).run()
+
+    // Assert
+    assert.deepEqual(failed.rec.toasts[0], { message: "tick was not started", variant: "warning" })
+})
+
+test("board controller hides internal refresh errors in state", async () => {
+    // Arrange
+    const harness = boardPorts({
+        ensure: async () => {
+            throw new Error("SQLite locked at /Users/dev/project/.fleet/board.sqlite3 ses_abc123")
+        },
+    })
+    const controller = createBoardController(harness.ports)
+
+    // Act
+    await controller.refresh(true)
+
+    // Assert
+    assert.equal(controller.state().error, "Check the Fleet log for details.")
+})
+
+test("board controller hides internal tick errors behind the public fallback", async () => {
+    // Arrange
+    const harness = boardPorts({
+        tick: async () => {
+            throw new Error("rpc failed for ses_abc123 at /Users/dev/project")
+        },
+    })
+
+    // Act
+    await createBoardController(harness.ports).tick()
+
+    // Assert
+    assert.deepEqual(harness.rec.toasts[0], { message: "Check the Fleet log for details.", variant: "error" })
+})
+
+test("board controller hides internal tick reasons behind the generic notice", async () => {
+    // Arrange
+    const harness = boardPorts({ tick: async () => ({ started: false, reason: "session ses_abc123 at /repo" }) })
+
+    // Act
+    await createBoardController(harness.ports).tick()
+
+    // Assert
+    assert.deepEqual(harness.rec.toasts[0], { message: "tick was not started", variant: "warning" })
+})
+
+test("board controller hides internal pause reasons from the resume notice", async () => {
+    // Arrange
+    const harness = boardPorts({
+        call: async (method) => (method === "list" ? [] : method === "status" ? status({ paused: true }) : {}),
+        resume: async () => ({ paused: true, paused_reason: "session ses_abc123 at /repo" }),
+    })
+    const controller = createBoardController(harness.ports)
+    await controller.refresh()
+
+    // Act
+    await controller.togglePause()
+
+    // Assert
+    assert.deepEqual(harness.rec.toasts[0], {
+        message: "Manual pause cleared. Auto-ticks remain paused.",
+        variant: "warning",
+    })
+})
+
+test("fleet glossary hides internal read errors in the alert", async () => {
+    // Arrange
+    const dialog = fakeDialog()
+    const failed = actionPorts({
+        dialog: dialog.port,
+        call: async (method) => {
+            if (method === "glossary") throw new Error("session ses_abc123 at /Users/dev/project")
+            return {}
+        },
+    })
+
+    // Act
+    await createFleetActions(failed.ports).handleArgument("glossary")
+
+    // Assert
+    assert.equal(dialog.calls[0]?.kind, "alert")
+    assert.equal(dialog.calls[0]?.options.message, "Glossary unavailable: Check the Fleet log for details.")
 })
 
 test("pause redacts an echoed session id when clearing the inbox fails", async () => {

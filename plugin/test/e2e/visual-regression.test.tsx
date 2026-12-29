@@ -820,7 +820,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
             expect(await wideHost.text("host-select-title")).toBe("Fleet actions")
             expect(await wideHost.text("host-select-option-0")).toBe("Workspace context")
-            expect(await wideHost.text("host-select-option-1")).toBe("Open loop")
+            expect(await wideHost.text("host-select-option-1")).toBe("Open Fleet loop")
             expect(await wideHost.text("host-select-option-2")).toBe("Orchestrator")
         },
         TEST_TIMEOUT_MS,

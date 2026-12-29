@@ -703,7 +703,7 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     )
 
     it(
-        "restarts the loop from the sidebar toolbar and reports the restart",
+        "restarts the loop from the sidebar toolbar and reports fixed copy",
         async () => {
             // Arrange
             const artifacts = createArtifacts("desktop-workflow", "restart-loop-sidebar")
@@ -759,7 +759,7 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     )
 
     it(
-        "restarts the loop from the popup toolbar and reports the restart",
+        "restarts the loop from the popup toolbar and reports fixed copy",
         async () => {
             // Arrange
             const artifacts = createArtifacts("desktop-workflow", "restart-loop-popup")

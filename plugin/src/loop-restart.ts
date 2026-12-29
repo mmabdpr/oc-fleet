@@ -25,22 +25,25 @@ export function loopRestartToast(reply: LoopRestartReply | null): { text: string
         case "restarted":
             return source.retirement_failed
                 ? {
-                      text: "Fleet loop restarted. The previous Fleet loop could not be retired. Retire it manually.",
+                      text: "Fleet loop restarted. The previous Fleet loop could not be retired.",
                       variant: "default",
                   }
                 : { text: "Fleet loop restarted.", variant: "success" }
         case "already_replaced":
-            return { text: "The Fleet loop has already been replaced.", variant: "default" }
+            return { text: "Fleet loop already replaced. Nothing was changed.", variant: "default" }
         case "busy":
-            return { text: "Another Fleet loop operation is running. Try again shortly.", variant: "default" }
+            return { text: "Another Fleet loop operation is running. Try again.", variant: "default" }
         case "no_session":
-            return { text: "No live Fleet loop. Run a tick to start one.", variant: "default" }
+            return { text: "No Fleet loop is running. Run a tick first.", variant: "default" }
         case "config-error":
             return {
                 text: "Fleet loop restart failed. Check the Fleet loop model configuration.",
                 variant: "error",
             }
         default:
-            return { text: "Fleet loop restart failed.", variant: "error" }
+            return {
+                text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+                variant: "error",
+            }
     }
 }

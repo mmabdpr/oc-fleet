@@ -16,7 +16,18 @@ import {
 // controller tests drive the shell through its narrow owned bridge and
 // onChange ports and never mock unowned host types.
 
-const shellModule = loadPsychoscript<ShellModule>(psychoscriptPath("shell.js"))
+type ShellModuleWithCopyPolicy = Omit<ShellModule, "createShellController"> & {
+    createShellController(ports?: {
+        bridge?: { query?: ShellQueryPort; command?: ShellCommandPort }
+        onChange?: (state: ShellState) => void
+        publicText?: (raw: unknown, fallback: string) => string
+    }): ShellController
+}
+
+const shellModule = loadPsychoscript<ShellModuleWithCopyPolicy>(psychoscriptPath("shell.js"))
+const copyModule = loadPsychoscript<{ publicText(raw: unknown, fallback: string): string }>(
+    psychoscriptPath("board-model.js"),
+)
 
 function readyState(overrides: Partial<ShellState> = {}): ShellState {
     return {
@@ -97,12 +108,17 @@ async function readyController(
     recorder = bridgeRecorder(),
 ): Promise<{ controller: ShellController; recorder: BridgeRecorder; snapshots: ShellState[] }> {
     const snapshots: ShellState[] = []
-    const controller = shellModule.createShellController({
-        bridge: recorder.bridge,
-        onChange: (state) => {
-            snapshots.push(state)
-        },
-    })
+    const controller = shellModule.createShellController(
+        Object.assign(
+            {
+                bridge: recorder.bridge,
+                onChange: (state: ShellState) => {
+                    snapshots.push(state)
+                },
+            },
+            { publicText: copyModule.publicText },
+        ),
+    )
     await controller.refresh("/repo")
     snapshots.length = 0
     recorder.calls.length = 0
@@ -190,7 +206,7 @@ test("the ready panel reports an uninitialized workspace and a running loop", ()
     const state = readyState({
         initialized: false,
         loop: { paused: false, ticks: 0 },
-        notice: "Fleet tick started.",
+        notice: "tick started",
     })
 
     // Act
@@ -204,7 +220,7 @@ test("the ready panel reports an uninitialized workspace and a running loop", ()
             color: "text-weak",
         },
         { key: "loop", text: "Loop: running, 0 ticks", color: "text-weak" },
-        { key: "notice", text: "Fleet tick started.", color: "text-weak" },
+        { key: "notice", text: "tick started", color: "text-weak" },
     ])
 })
 
@@ -250,6 +266,8 @@ test("a non-busy panel without a directory cannot act", () => {
 // Collaboration tests through the owned bridge and onChange ports
 // ---------------------------------------------------------------------------
 
+const REQUIRED_PORTS_MESSAGE = /requires bridge query\/command ports, an onChange callback, and a publicText policy/
+
 test("the controller requires ports with an onChange callback", () => {
     // Arrange
     const shell = shellModule
@@ -258,7 +276,7 @@ test("the controller requires ports with an onChange callback", () => {
     const create = () => shell.createShellController()
 
     // Assert
-    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+    assert.throws(create, REQUIRED_PORTS_MESSAGE)
 })
 
 test("the controller requires an onChange callback", () => {
@@ -266,43 +284,52 @@ test("the controller requires an onChange callback", () => {
     const recorder = bridgeRecorder()
 
     // Act
-    const create = () => shellModule.createShellController({ bridge: recorder.bridge })
+    const create = () =>
+        shellModule.createShellController({ bridge: recorder.bridge, publicText: copyModule.publicText })
 
     // Assert
-    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+    assert.throws(create, REQUIRED_PORTS_MESSAGE)
 })
 
 test("the controller requires a bridge port", () => {
     // Arrange
-    const ports = { onChange: () => {} }
+    const ports = { onChange: () => {}, publicText: copyModule.publicText }
 
     // Act
     const create = () => shellModule.createShellController(ports)
 
     // Assert
-    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+    assert.throws(create, REQUIRED_PORTS_MESSAGE)
 })
 
 test("the controller requires a query port on the bridge", () => {
     // Arrange
-    const ports = { onChange: () => {}, bridge: { command: bridgeRecorder().bridge.command } }
+    const ports = {
+        onChange: () => {},
+        publicText: copyModule.publicText,
+        bridge: { command: bridgeRecorder().bridge.command },
+    }
 
     // Act
     const create = () => shellModule.createShellController(ports)
 
     // Assert
-    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+    assert.throws(create, REQUIRED_PORTS_MESSAGE)
 })
 
 test("the controller requires a command port on the bridge", () => {
     // Arrange
-    const ports = { onChange: () => {}, bridge: { query: bridgeRecorder().bridge.query } }
+    const ports = {
+        onChange: () => {},
+        publicText: copyModule.publicText,
+        bridge: { query: bridgeRecorder().bridge.query },
+    }
 
     // Act
     const create = () => shellModule.createShellController(ports)
 
     // Assert
-    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+    assert.throws(create, REQUIRED_PORTS_MESSAGE)
 })
 
 test("the controller starts idle and publishes nothing before an action", () => {
@@ -313,6 +340,7 @@ test("the controller starts idle and publishes nothing before an action", () => 
     // Act
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: (state) => {
             snapshots.push(state)
         },
@@ -330,6 +358,7 @@ test("refresh runs the command ensure before querying loop state and publishes l
     const snapshots: ShellState[] = []
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: (state) => {
             snapshots.push(state)
         },
@@ -362,7 +391,11 @@ test("refresh runs the command ensure before querying loop state and publishes l
 test("refresh records an uninitialized workspace result", async () => {
     // Arrange
     const recorder = bridgeRecorder({ ensure: async () => ({ initialized: false }) })
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.refresh("/repo")
@@ -375,7 +408,11 @@ test("refresh records an uninitialized workspace result", async () => {
 test("refresh reports a missing directory without calling the bridge", async () => {
     // Arrange
     const recorder = bridgeRecorder()
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.refresh(undefined)
@@ -389,7 +426,11 @@ test("refresh reports a missing directory without calling the bridge", async () 
 test("refresh rejects a blank directory without calling the bridge", async () => {
     // Arrange
     const recorder = bridgeRecorder()
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.refresh("   ")
@@ -410,6 +451,7 @@ test("refresh converts a non-Error query rejection into text", async () => {
     const snapshots: ShellState[] = []
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: (state) => {
             snapshots.push(state)
         },
@@ -432,7 +474,11 @@ test("refresh fails before querying loop when the command ensure rejects", async
             throw new Error("ensure failed")
         },
     })
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.refresh("/repo")
@@ -457,7 +503,11 @@ test("refresh surfaces an actionable timeout when the engine does not answer", a
             )
         },
     })
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.refresh("/repo")
@@ -479,10 +529,22 @@ test("runTick parents the tick to the session and reports a canonical success no
     assert.deepEqual(recorder.calls, [
         { port: "command", method: "tick", args: ["/repo", { force: true, parent: "ses_parent" }] },
     ])
-    assert.equal(state.notice, "Fleet tick started.")
+    assert.equal(state.notice, "tick started")
     assert.equal(state.noticeVariant, "success")
     assert.equal(state.busy, false)
     assert.equal(state.error, "")
+})
+
+test("the controller requires a publicText policy", () => {
+    // Arrange
+    const recorder = bridgeRecorder()
+    const ports = { bridge: recorder.bridge, onChange: () => {} }
+
+    // Act
+    const create = () => shellModule.createShellController(ports)
+
+    // Assert
+    assert.throws(create, /requires bridge query\/command ports, an onChange callback, and a publicText policy/)
 })
 
 test("runTick omits the parent option when no parent session is given", async () => {
@@ -495,7 +557,7 @@ test("runTick omits the parent option when no parent session is given", async ()
 
     // Assert
     assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
-    assert.equal(state.notice, "Fleet tick started.")
+    assert.equal(state.notice, "tick started")
     assert.equal(state.noticeVariant, "success")
 })
 
@@ -509,7 +571,8 @@ test("runTick omits the parent option when the parent session is blank", async (
 
     // Assert
     assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
-    assert.equal(state.notice, "Fleet tick started.")
+    assert.equal(state.notice, "tick started")
+    assert.equal(state.noticeVariant, "success")
 })
 
 test("runTick reports the server reason as a warning when the tick cannot start", async () => {
@@ -536,8 +599,42 @@ test("runTick falls back to a generic warning notice when no reason is returned"
     const state = await controller.runTick()
 
     // Assert
-    assert.equal(state.notice, "Nothing to do.")
+    assert.equal(state.notice, "tick was not started")
     assert.equal(state.noticeVariant, "warning")
+})
+
+test("runTick hides an internal tick reason behind the generic notice", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        tick: async () => ({ started: false, reason: "session ses_abc123 failed at /Users/dev/project" }),
+    })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.runTick()
+
+    // Assert
+    assert.equal(state.notice, "tick was not started")
+    assert.equal(state.noticeVariant, "warning")
+})
+
+test("refresh hides internal details from a displayed error", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        ensure: async () => {
+            throw new Error("SQLite locked at /Users/dev/project/.fleet/board.sqlite3 ses_abc123")
+        },
+    })
+    const controller = shellModule.createShellController(
+        Object.assign({ bridge: recorder.bridge, onChange: () => {} }, { publicText: copyModule.publicText }),
+    )
+
+    // Act
+    const state = await controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.phase, "error")
+    assert.equal(state.error, "Check the Fleet log for details.")
 })
 
 test("runTick surfaces a command Error and restores the ready state", async () => {
@@ -592,7 +689,11 @@ test("resumeFleet calls only the command resume port", async () => {
 test("an action before a workspace is loaded fails without touching either port", async () => {
     // Arrange
     const recorder = bridgeRecorder()
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.pauseFleet()
@@ -650,6 +751,7 @@ test("a routed refresh racing an in-flight tick keeps the latest directory and c
     })
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: () => {},
     })
     await controller.refresh("/old")
@@ -691,6 +793,7 @@ test("a routed refresh racing an in-flight pause keeps the latest directory and 
     })
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: () => {},
     })
     await controller.refresh("/old")
@@ -728,6 +831,7 @@ test("overlapping routed refreshes that complete out of order keep the newer ini
     const snapshots: ShellState[] = []
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: (state) => {
             snapshots.push(state)
         },
@@ -775,12 +879,17 @@ test("a stale refresh failure leaves the current directory and busy state intact
         tick: () => tick.promise,
     })
     const snapshots: ShellState[] = []
-    const controller = shellModule.createShellController({
-        bridge: recorder.bridge,
-        onChange: (state) => {
-            snapshots.push(state)
-        },
-    })
+    const controller = shellModule.createShellController(
+        Object.assign(
+            {
+                bridge: recorder.bridge,
+                onChange: (state: ShellState) => {
+                    snapshots.push(state)
+                },
+            },
+            { publicText: copyModule.publicText },
+        ),
+    )
     await controller.refresh("/repo")
     snapshots.length = 0
 
@@ -873,6 +982,20 @@ test("resumeFleet reports the effective pause without a reason as a warning noti
     // Assert
     assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused.")
     assert.equal(state.noticeVariant, "warning")
+})
+
+test("resumeFleet hides an internal pause reason while keeping the paused notice", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        resume: async () => ({ paused: true, paused_reason: "session ses_abc123 at /Users/dev/project" }),
+    })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.resumeFleet()
+
+    // Assert
+    assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused.")
 })
 
 test("a resume that returns nothing is treated as resumed", async () => {

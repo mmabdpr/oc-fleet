@@ -494,6 +494,42 @@ test("refresh recognizes a missing-board RPC error as the uninitialized state", 
     assert.equal(state.refreshing, false)
 })
 
+test("refresh recognizes a missing-board error containing internal details on raw text first", async () => {
+    // Arrange
+    const harness = createBoardHarness({
+        queryErrors: {
+            board_tasks: new Error(
+                "no fleet board under /Users/dev/project/.fleet/board.sqlite3 run fleetctl init ses_abc123",
+            ),
+        },
+    })
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.fleetMissing, true)
+    assert.equal(state.error, "")
+    assert.equal(state.loaded, false)
+})
+
+test("refresh hides internal details from a displayed load error", async () => {
+    // Arrange
+    const harness = createBoardHarness({
+        queryErrors: {
+            board_tasks: new Error("SQLite busy at /Users/dev/project/.fleet/board.sqlite3 ses_abc123"),
+        },
+    })
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.fleetMissing, false)
+    assert.equal(state.error, "Check the Fleet log for details.")
+    assert.equal(state.loaded, false)
+})
+
 test("refresh keeps unrelated errors that mention initialization out of the empty state", async () => {
     // Arrange
     const harness = createBoardHarness({
@@ -851,7 +887,7 @@ test("runTick forces a tick through the command port and reloads the board", asy
     // Assert
     assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true } }])
     assert.deepEqual(harness.calls.notify.at(-1), {
-        text: "Fleet tick started.",
+        text: "tick started",
         variant: "success",
     })
     assert.equal(state.loaded, true)
@@ -889,7 +925,7 @@ test("runTick omits a blank menu session parent and sends only the forced tick",
 
     // Assert
     assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true } }])
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "Fleet tick started.", variant: "success" })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "tick started", variant: "success" })
 })
 
 test("runTick reports a tick failure and does not reload the board", async () => {
@@ -923,7 +959,7 @@ test("runTick uses the generic warning notice when a tick does not start without
     await harness.controller.runTick()
 
     // Assert
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "Nothing to do.", variant: "warning" })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "tick was not started", variant: "warning" })
 })
 
 test("pauseFleet requires a ready workspace", async () => {
@@ -991,6 +1027,75 @@ test("resumeFleet notices with a warning instead of claiming a resume while a sc
     })
 })
 
+test("resumeFleet hides internal pause reasons from the public notice", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        resumeResult: { paused: true, paused_reason: "session ses_abc123 at /Users/dev/project" },
+    })
+
+    // Act
+    await harness.controller.resumeFleet()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Manual pause cleared. Auto ticks remain paused.",
+        variant: "warning",
+    })
+})
+
+test("runTick hides internal tick errors from the public notice", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tickError: new Error("engine busy at /Users/dev/project/.fleet/board.sqlite3 ses_abc123"),
+    })
+
+    // Act
+    await harness.controller.runTick()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Check the Fleet log for details.",
+        variant: "error",
+    })
+})
+
+test("pauseFleet hides internal pause errors from the public notice", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        pauseError: new Error("rpc failed for ses_abc123 at /Users/dev/project"),
+    })
+
+    // Act
+    await harness.controller.pauseFleet()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Check the Fleet log for details.",
+        variant: "error",
+    })
+})
+
+test("pause hides an internal paused reason while keeping the paused state", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        status: {
+            paused: true,
+            paused_reason: "session ses_abc123 at /Users/dev/project/.fleet/board.sqlite3",
+            counts: { ready: 1 },
+        },
+    })
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+    const projected = model.boardModel(state, 0)
+
+    // Assert
+    assert.equal(projected.paused, true)
+    assert.equal(projected.counts.includes("PAUSED"), true)
+    assert.equal(projected.counts.includes("ses_"), false)
+    assert.equal(projected.counts.includes("/Users/"), false)
+})
+
 test("restartLoop requires a ready workspace", async () => {
     // Arrange
     const harness = createBoardHarness()
@@ -1028,35 +1133,35 @@ const restartReplyCases: Array<{
             retirement_failed: true,
             next_step: "Retire it manually.",
         },
-        text: "Fleet loop restarted. The previous Fleet loop could not be retired. Retire it manually.",
+        text: "Fleet loop restarted. The previous Fleet loop could not be retired.",
         variant: "default",
         loopSession: "ses_new",
     },
     {
         name: "already_replaced",
         reply: { ok: true, action: "already_replaced", session: "ses_live" },
-        text: "The Fleet loop has already been replaced.",
+        text: "Fleet loop already replaced. Nothing was changed.",
         variant: "default",
         loopSession: "ses_loop",
     },
     {
         name: "busy",
         reply: { ok: false, action: "busy", next_step: "Wait for the tick." },
-        text: "Another Fleet loop operation is running. Try again shortly.",
+        text: "Another Fleet loop operation is running. Try again.",
         variant: "default",
         loopSession: "ses_loop",
     },
     {
         name: "no_session",
         reply: { ok: false, action: "no_session", next_step: "Run a tick first." },
-        text: "No live Fleet loop. Run a tick to start one.",
+        text: "No Fleet loop is running. Run a tick first.",
         variant: "default",
         loopSession: "ses_loop",
     },
     {
         name: "failed",
         reply: { ok: false, action: "failed", error: "engine refused" },
-        text: "Fleet loop restart failed.",
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
         variant: "error",
         loopSession: "ses_loop",
     },
@@ -1070,7 +1175,7 @@ const restartReplyCases: Array<{
     {
         name: "unknown action",
         reply: { ok: false, action: "mystery" },
-        text: "Fleet loop restart failed.",
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
         variant: "error",
         loopSession: "ses_loop",
     },
@@ -1110,7 +1215,7 @@ test("restartLoop without a loop session omits expected_session and passes no pa
     // Assert
     assert.deepEqual(harness.calls.restartLoop, [{ root: "/repo", options: {} }])
     assert.deepEqual(harness.calls.notify.at(-1), {
-        text: "No live Fleet loop. Run a tick to start one.",
+        text: "No Fleet loop is running. Run a tick first.",
         variant: "default",
     })
     assert.equal(state.loop, null)
@@ -1138,7 +1243,10 @@ test("restartLoop reports an RPC failure without refreshing the board", async ()
     const state = await harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
 
     // Assert
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "restart denied", variant: "error" })
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        variant: "error",
+    })
     assert.equal(harness.calls.query.filter((call) => call.method === "board_tasks").length, 1)
     assert.equal(state.restarting, false)
 })
@@ -1271,7 +1379,7 @@ test("restartLoop ignores a repeat press while a restart is in flight", async ()
     }
 })
 
-test("restartLoop completion clears loading and reports the fresh session", async () => {
+test("restartLoop completion clears loading and reports fixed copy", async () => {
     // Arrange
     const gate = deferred<void>()
     const harness = await readyHarness({ restartGate: gate.promise })
@@ -1639,6 +1747,20 @@ test("refreshRules reports query failures inline", async () => {
 
     // Assert
     assert.equal(state.rules.error, "rules unavailable")
+    assert.equal(state.rules.loading, false)
+})
+
+test("refreshRules hides internal details from its inline error", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryErrors: { rules: new Error("sqlite locked at /Users/dev/project/.fleet/board.sqlite3") },
+    })
+
+    // Act
+    const state = await harness.controller.refreshRules()
+
+    // Assert
+    assert.equal(state.rules.error, "Check the Fleet log for details.")
     assert.equal(state.rules.loading, false)
 })
 
@@ -2903,7 +3025,7 @@ test("fleetActions appends Open glossary after the existing actions", async () =
         title: "Fleet actions",
         options: [
             { value: "context", label: "Workspace context" },
-            { value: "loop", label: "Open loop" },
+            { value: "loop", label: "Open Fleet loop" },
             { value: "orchestrator", label: "Orchestrator" },
             { value: "task", label: "Task actions" },
             { value: "open_rules", label: "Open rules panel" },
@@ -5216,6 +5338,74 @@ test("syncMenu plans a full configuration with actions and warnings", async () =
     })
 })
 
+test("board controller syncMenu hides raw board errors and warnings from the plan dialog", async () => {
+    // Arrange
+    const rawError = "session ses_abc123 at /Users/dev/project/.fleet/board.sqlite3"
+    const harness = await readyHarness({
+        queryResults: {
+            sync_status: {
+                config_exists: true,
+                config: { provider: "github", mode: "bidirectional", board: { name: "Delivery" } },
+            },
+            sync_plan: {
+                board: { exists: true, name: "Delivery", error: rawError },
+                remote_count: 1,
+                linked_count: 0,
+                actions: [],
+                warnings: [rawError, "safe warning"],
+            },
+        },
+        selects: ["plan", "github", "bidirectional", "true", "false", "false", "skip"],
+        prompts: ["group", "project", "12", "Board", "B", "R", "D", "V", "K", "C"],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    const body = harness.calls.alerts.at(-1)?.body ?? ""
+    assert.equal(body.includes("board: Delivery\n"), true)
+    assert.equal(body.includes("warnings:\n- safe warning"), true)
+    assert.equal(body.includes("ses_abc123"), false)
+    assert.equal(body.includes("/Users/dev"), false)
+    assert.equal(body.includes(".fleet"), false)
+    assert.equal(body.includes("sqlite"), false)
+    assert.equal(body.includes("- session"), false)
+})
+
+test("board controller syncMenu hides status-code diagnostics while preserving safe plan warnings", async () => {
+    // Arrange
+    const rawError = "sync failed: 401 Unauthorized"
+    const harness = await readyHarness({
+        queryResults: {
+            sync_status: {
+                config_exists: true,
+                config: { provider: "gitlab", mode: "bidirectional", board: { name: "Delivery" } },
+            },
+            sync_plan: {
+                board: { exists: true, name: "Delivery", error: rawError },
+                remote_count: 1,
+                linked_count: 0,
+                actions: [],
+                warnings: [rawError, "503 Service Unavailable", "safe warning"],
+            },
+        },
+        selects: ["plan", "gitlab", "bidirectional", "true", "false", "false", "skip"],
+        prompts: ["group", "project", "12", "Board", "B", "R", "D", "V", "K", "C"],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    const body = harness.calls.alerts.at(-1)?.body ?? ""
+    assert.equal(body.includes("warnings:\n- safe warning"), true)
+    assert.equal(body.includes("401"), false)
+    assert.equal(body.includes("503"), false)
+    assert.equal(body.includes("Unauthorized"), false)
+    assert.equal(body.includes("Service Unavailable"), false)
+})
+
 test("syncMenu plans a sparse configuration with fallback labels", async () => {
     // Arrange
     const harness = await readyHarness({
@@ -5931,7 +6121,7 @@ test("loopMenu Run tick parents the tick to the menu session", async () => {
 
     // Assert
     assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true, parent: "ses_main" } }])
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "Fleet tick started.", variant: "success" })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "tick started", variant: "success" })
     assert.equal(harness.calls.command.length, 0)
 })
 

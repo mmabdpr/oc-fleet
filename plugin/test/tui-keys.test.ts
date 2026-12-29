@@ -229,7 +229,7 @@ test("the restart loop command restarts the loop session without a hotkey", asyn
     assert.equal(command.bind, undefined)
 })
 
-test("the restart loop command description names the Fleet loop", () => {
+test("the restart loop command uses the Fleet loop title and description", () => {
     // Arrange
     const command = globalCommand(
         globalCommands(fakeActions([]), () => true),
@@ -240,7 +240,30 @@ test("the restart loop command description names the Fleet loop", () => {
     const description = command.description
 
     // Assert
-    assert.equal(description, "Replace the Fleet loop and show the new session id")
+    assert.equal(command.title, "Fleet: Restart Fleet loop")
+    assert.equal(description, "Replace the Fleet loop")
+})
+
+test("the open loop palette command uses the Fleet loop title", () => {
+    // Arrange
+    const commands = globalCommands(fakeActions([]), () => true)
+
+    // Act
+    const actual = globalCommand(commands, "oc-fleet.loop").title
+
+    // Assert
+    assert.equal(actual, "Fleet: Open Fleet loop")
+})
+
+test("the board loop command uses the Fleet loop title", () => {
+    // Arrange
+    const commands = boardCommands(fakeBoardPorts([]))
+
+    // Act
+    const actual = commands.find((command) => command.id === "oc-fleet.board.loop")?.title
+
+    // Assert
+    assert.equal(actual, "Fleet: Open Fleet loop")
 })
 
 test("the rules command opens the rules menu", async () => {

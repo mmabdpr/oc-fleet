@@ -15,38 +15,33 @@ const cases: ReadonlyArray<readonly [string, LoopRestartReply, RestartToastVaria
         "restarted with a failed retirement",
         { ok: true, action: "restarted", session: "S-new", retirement_failed: true, next_step: "Archive it." },
         "default",
-        "Fleet loop restarted. The previous Fleet loop could not be retired. Retire it manually.",
+        "Fleet loop restarted. The previous Fleet loop could not be retired.",
     ],
     ["restarted without a session", { ok: true, action: "restarted" }, "success", "Fleet loop restarted."],
     [
         "already replaced",
         { ok: true, action: "already_replaced", session: "S-live" },
         "default",
-        "The Fleet loop has already been replaced.",
+        "Fleet loop already replaced. Nothing was changed.",
     ],
     [
         "already replaced without a session",
         { action: "already_replaced" },
         "default",
-        "The Fleet loop has already been replaced.",
+        "Fleet loop already replaced. Nothing was changed.",
     ],
-    [
-        "busy",
-        { action: "busy", next_step: "Retry." },
-        "default",
-        "Another Fleet loop operation is running. Try again shortly.",
-    ],
+    ["busy", { action: "busy", next_step: "Retry." }, "default", "Another Fleet loop operation is running. Try again."],
     [
         "no session",
         { action: "no_session", next_step: "Run a tick first." },
         "default",
-        "No live Fleet loop. Run a tick to start one.",
+        "No Fleet loop is running. Run a tick first.",
     ],
     [
         "failure with error",
         { action: "failed", error: "boom", next_step: "Retry." },
         "error",
-        "Fleet loop restart failed.",
+        "Fleet loop restart failed. Check Fleet loop status, then try again.",
     ],
     [
         "config error",
@@ -54,8 +49,13 @@ const cases: ReadonlyArray<readonly [string, LoopRestartReply, RestartToastVaria
         "error",
         "Fleet loop restart failed. Check the Fleet loop model configuration.",
     ],
-    ["unknown action", { action: "mystery", error: "boom" }, "error", "Fleet loop restart failed."],
-    ["empty reply", {}, "error", "Fleet loop restart failed."],
+    [
+        "unknown action",
+        { action: "mystery", error: "boom" },
+        "error",
+        "Fleet loop restart failed. Check Fleet loop status, then try again.",
+    ],
+    ["empty reply", {}, "error", "Fleet loop restart failed. Check Fleet loop status, then try again."],
 ]
 
 for (const [name, reply, variant, text] of cases) {
@@ -79,7 +79,10 @@ test("shared restart mapper treats a null reply as a restart failure", () => {
     const toast = loopRestartToast(input)
 
     // Assert
-    assert.deepEqual(toast, { text: "Fleet loop restart failed.", variant: "error" })
+    assert.deepEqual(toast, {
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        variant: "error",
+    })
 })
 
 test("active GUI restart mapper treats a null reply as a restart failure", () => {
@@ -90,7 +93,10 @@ test("active GUI restart mapper treats a null reply as a restart failure", () =>
     const toast = guiBoardModel.loopRestartToast(input)
 
     // Assert
-    assert.deepEqual(toast, { text: "Fleet loop restart failed.", variant: "error" })
+    assert.deepEqual(toast, {
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        variant: "error",
+    })
 })
 
 // Test kind: state-based unit tests for the active GUI mapper cases.
@@ -128,6 +134,7 @@ function boardPorts(options: {
     reply?: unknown
     toasts: Array<{ message: string; variant?: string }>
     restarts?: unknown[]
+    restartLoop?: BoardPorts["restartLoop"]
 }): BoardPorts {
     return {
         call: async (method) => (method === "list" ? [] : method === "status" ? { root: "/repo", counts: {} } : {}),
@@ -137,6 +144,7 @@ function boardPorts(options: {
         pause: async (): Promise<PauseResult> => ({ paused: true }),
         resume: async () => ({}),
         restartLoop: async (input) => {
+            if (options.restartLoop) return await options.restartLoop(input)
             options.restarts?.push(input)
             return options.reply
         },
@@ -172,6 +180,27 @@ test("slash restart proceeds without an expected session when the loop read fail
 
     // Assert
     assert.deepEqual(restarts, [{ parent: "S-parent" }])
+})
+
+test("TUI board restart hides thrown internal restart errors behind fixed copy", async () => {
+    // Arrange
+    const toasts: Array<{ message: string; variant?: string }> = []
+    const ports = boardPorts({ toasts, restarts: [] })
+    ports.restartLoop = async () => {
+        throw new Error("socket closed at /Users/dev/project/.fleet/board.sqlite3:1:1")
+    }
+    const controller = createBoardController(ports)
+
+    // Act
+    await controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(toasts, [
+        {
+            message: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+            variant: "error",
+        },
+    ])
 })
 
 function actionPorts(options: {
