@@ -216,6 +216,27 @@ public sealed class VmRunnerServiceTests
         Assert.DoesNotContain("may still have a live agent", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration guardrail that Check refuses stale guest probes without a receipt.
+    [Fact]
+    public void CheckRefusesStaleGuestProbeWithoutOwnershipReceipt()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-stale", Active: false));
+        fixture.RunLock.GuestRoots["run-stale"] = "/var/tmp/oc-fleet-ui";
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => service.Check(fixture.Root));
+
+        // Assert
+        Assert.Contains("no local ownership receipt", error.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Executes);
+        Assert.Equal(["check", "verify-isolation", "query-state"], fixture.Driver.Operations);
+    }
+
     // Test kind: collaboration test between exec command and audited driver.
     [Fact]
     public void ExecRunsAuditedGuestCommandAndForwardsStreams()
@@ -238,6 +259,25 @@ public sealed class VmRunnerServiceTests
         Assert.True(fixture.Driver.Executes[0].AsRoot);
         Assert.False(fixture.Driver.Executes[0].RetryTransient);
         Assert.Equal("/work", fixture.Driver.Executes[0].WorkingDirectory);
+    }
+
+    // Test kind: collaboration guardrail that arbitrary exec requires an ownership receipt.
+    [Fact]
+    public void ExecRefusesGuestCommandWithoutOwnershipReceipt()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.HasOwnedCloneValue = false;
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(
+            () => service.Exec(new VmExecRequest(fixture.Root, "/repo", "/work", ["echo", "hi"], false)));
+
+        // Assert
+        Assert.Contains("no local ownership receipt", error.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Executes);
+        Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
     }
 
     // Test kind: collaboration test between runner orchestration, audit, evidence, and fake driver.
@@ -506,6 +546,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = true;
         fixture.Driver.StartError = new AuditFailedException("start result audit failed", dispatched: true);
         VmRunnerService service = fixture.Build();
         VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
@@ -529,6 +571,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = true;
         fixture.Audit.AppendError = new AuditFailedException("transient audit failure");
         fixture.Audit.FailAfter = 5;
         fixture.Audit.FailOnce = true;
@@ -558,6 +602,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = true;
         var recoveryCountAtStart = -1;
         fixture.Driver.StartCallback = () => recoveryCountAtStart = fixture.RecoveryAudit.Records.Count;
         fixture.Audit.AppendError = new AuditFailedException("audit disk full");
@@ -972,7 +1018,11 @@ public sealed class VmRunnerServiceTests
         {
             if (IsRootProbe(command) && ++attempts < 3)
             {
-                return new ProcessResult(timedOut ? 1 : 255, [], Encoding.UTF8.GetBytes("tart exec: connection to guest agent failed"), timedOut);
+                return new ProcessResult(
+                    timedOut ? 1 : 255,
+                    [],
+                    Encoding.UTF8.GetBytes("Error: Failed to connect to the VM using its control socket: Connection refused, is the Tart Guest Agent running?"),
+                    timedOut);
             }
 
             return DefaultExecute(command);
@@ -3079,7 +3129,7 @@ public sealed class VmRunnerServiceTests
     {
         // Arrange
         using var workspace = new TestWorkspace();
-        const string transient = "tart exec: connection to guest agent failed";
+        const string transient = "Error: Failed to connect to the VM using its control socket: Connection refused, is the Tart Guest Agent running?";
         var policy = new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]);
         var requests = new List<ProcessRequest>();
         var guestResults = new Queue<ProcessResult>();

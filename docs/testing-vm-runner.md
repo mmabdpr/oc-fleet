@@ -30,7 +30,7 @@ Rules enforced by the policy parser:
 - `selected` must be one of the three allowed clone names and a safe name (letters, digits, `.`, `_`, `-`, starting with an alphanumeric character).
 - Malformed JSON, missing fields, duplicates, unsafe names, and base overrides are denied with a policy error.
 
-Target overrides on the command line are refused before any dispatch, including driver, base, VM, target, clone, provision, delete, host UI, SSH, guest user, `--from`, and `--graphics` options.
+Selection is resolved from the repository root policy; the runner has no command-line override for the clone, base, driver, or guest user. Target overrides are refused before any dispatch, including driver, base, VM, target, clone, provision, delete, host UI, SSH, guest user, `--from`, and `--graphics` options. Run ownership records and the per-selected-clone power gate are keyed by the selected clone name from the policy.
 
 ## Commands
 
@@ -52,21 +52,23 @@ oc-fleet-vm installed-panel probe|run ...
 
 - `--help`, `-h`, and `help` print usage and exit 0.
 - `run --dry-run` validates the local policy and reports the selected clone and reserved base without creating a driver or mutating any VM.
-- `check` never boots a clone. It checks the policy, driver availability, base/selected isolation, active ownership records, and stale guest records when the selected clone is running.
-- `provision` is read-only and requires the selected clone to be running; it never boots a clone or changes the guest. `--apply` is not accepted.
-- `exec` runs one command in the selected clone through the guarded guest command path.
+- `check` never boots a clone. It checks the policy, driver availability, base/selected isolation, active ownership records, and stale guest records when the selected clone is running. Before any stale guest probe it requires the durable ownership receipt.
+- `provision` is read-only and requires the selected clone to be running and owned by this runner; it never boots a clone or changes the guest. `--apply` is not accepted.
+- `exec` runs one command in the selected clone through the guarded guest command path and requires the durable ownership receipt.
+- `recover` clears stale run ownership records only for a clone this runner owns; it never executes guest recovery commands without the receipt.
 
 ## Clone lifecycle and ownership
 
-All VM mutations go through the owned `IVmDriver` port. The Tart adapter talks only to `tart-ui` through the auditing process adapter; `SystemProcessPort` is the single process spawner.
+All VM mutations go through the owned `IVmDriver` port. The Tart adapter talks only to `tart-ui` through the auditing process adapter; `SystemProcessPort` is the single process spawner. The adapter never calls raw `tart` directly.
 
 1. **Verification**: before booting or touching the clone, the driver runs `tart-ui status` and verifies the listing is well-formed, the base `ui-test-base` exists exactly once and is stopped, and the selected clone is not duplicated or in an unknown state. The selected clone is bound to the allowed list from the policy.
 2. **Power gate**: the per-selected-clone power gate serializes start and stop decisions across concurrent runs. Leases and the power gate are keyed by the selected clone name.
-3. **Reuse**: a running selected clone is reused only when a durable local ownership receipt proves this runner created and isolation-started it. The VM listing alone is not proof of ownership. A running clone without a receipt is refused.
-4. **Start**: a stopped clone that does not exist is created with `tart-ui new SELECTED`, which clones the immutable base and starts it headless with clipboard, USB accessories, audio, host sharing, and graphics disabled, using softnet with guest-to-host traffic blocked. A successful start writes the local ownership receipt durably.
-5. **Stale owned clone**: a stopped clone that still exists is deleted first only when the receipt proves ownership and no other run ownership records are active or pending cleanup. Unowned existing clones are refused.
-6. **Teardown**: after a run that started the clone, the clone is stopped only when the run is not kept, its ownership record was cleared, no other active run exists, no unresolved ownership records remain, and the ownership receipt is present. Active or pending leases and kept runs leave the clone untouched.
-7. **Uncertain dispatch**: an audit failure after a VM operation is dispatched keeps the recovery record and is never silently treated as a clean failure. A failed start that finds the clone already running is reported as reused and is not stopped by that run.
+3. **Ownership receipt**: the runner records a durable local receipt in `.fleet/vm-receipts/clone-<selected>.receipt` (gitignored local state). A pending receipt is written before `tart-ui new` is dispatched. A successful start reads the clone's host configuration identity (its MAC address) and marks the receipt started with that identity. A successful stop marks a started receipt stopped while keeping the identity; delete removes the receipt. The receipt is bound to the clone/base names and identity, so a recreated clone under the same name does not match and is refused. A pending or stopped receipt permits cleanup stop/delete, but only a started receipt whose identity matches the current clone permits reuse, guest execution, provisioning, or recovery.
+4. **Reuse**: a running selected clone is reused only when the durable started receipt proves this runner created and isolation-started that clone. The VM listing alone is not proof of ownership. A running clone without a started receipt is refused; a clone stopped by the runner and later restarted outside the runner is not reusable.
+5. **Start**: starting a stopped selected clone that does not exist creates it with `tart-ui new SELECTED`, which clones the immutable base and starts it headless with clipboard, USB accessories, audio, host sharing, and graphics disabled, using softnet with guest-to-host traffic blocked. A failed or timed-out start leaves the pending receipt in place so teardown can stop and later cleanup can delete the possibly created clone. If the clone identity cannot be read after a successful `new`, the pending receipt remains and the start fails closed.
+6. **Stale owned clone**: an existing stopped clone is deleted first only when a pending/started/stopped receipt matches it and no other run ownership records are active or pending cleanup. Unowned existing clones, and recreated clones whose identity does not match the receipt, are refused.
+7. **Teardown**: after a run that started the clone, the clone is stopped only when the run is not kept, its ownership record was cleared, no other active run exists, no unresolved ownership records remain, and a matching receipt (including a pending receipt from a failed start) is present. Active or pending leases and kept runs leave the clone untouched.
+8. **Uncertain dispatch**: an audit failure after a VM operation is dispatched keeps the recovery record and the pending/started receipt evidence, and is never silently treated as a clean failure. A failed start is never re-queried and reused as if another actor had started it; the original failure is surfaced and teardown stops the pending clone when permitted.
 
 Suspended, paused, and unknown power states are unsupported and fail closed; the runner never resumes a clone.
 
@@ -78,11 +80,19 @@ Guest commands run as:
 tart-ui exec SELECTED -- zsh -lc COMMAND
 ```
 
+When a request carries standard input, the adapter passes the Tart interactive flag before the clone name:
+
+```text
+tart-ui exec -i SELECTED -- zsh -lc COMMAND
+```
+
+Tart parses `-i` before the VM name and attaches host standard input to the remote command; `tart-ui` strips a leading `--` and forwards the remaining arguments to `tart exec`. The argument order is pinned by `ProcessTartTests`.
+
 - Arguments, starting directory, and environment variables are shell-quoted by the adapter.
 - Root commands use `sudo -n` inside the guest; the guest test user must be non-root and have passwordless sudo.
-- Workspace copy-in and artifact copy-out use base64-encoded tar archives over the process standard input/output and safe archive extraction. Raw `tart`, `--dir`, host shares, and host UI are never used.
+- Workspace copy-in and artifact copy-out use base64-encoded tar archives over the process standard input/output with the interactive flag for copy-in and safe archive extraction. Raw `tart`, `--dir`, host shares, and host UI are never used.
 - Archive payloads are never written to audit output. Copy-in and copy-out audit records keep exit status, duration, and stderr diagnostics only.
-- The runner never marks arbitrary suite commands as retryable. Read-only probes and explicitly idempotent guest run-state commands (agent stop, stale cleanup, cleanup hold arm/release) use bounded transient retry of the identical request; unknown outcomes fail closed and leave recovery evidence.
+- The runner never marks arbitrary suite commands as retryable. Read-only probes and explicitly idempotent guest run-state commands (agent stop, stale cleanup, cleanup hold arm/release) use bounded transient retry of the identical request: up to three attempts after the observed Tart control-socket connection failure (`Failed to connect to the VM using its control socket: ..., is the Tart Guest Agent running?`) on a nonzero exit without timeout. Other failures, timeouts, and arbitrary exits fail closed without retry.
 
 ## Isolation guard
 
@@ -113,9 +123,10 @@ Every probe is audited as a provision step with a satisfied or missing outcome.
 
 - Each run acquires a unique ownership record keyed by the selected clone. Distinct runs on the same clone coexist and get distinct guest roots, temporary directories, and isolation channels; there is no global serialization.
 - The power gate is held only around the start decision and the post-clear stop decision.
+- `check` requires ownership before probing stale guest state; `exec`, `provision`, `recover`, and stale-run cleanup require the same started ownership receipt before any guest execution. Refusal leaves the run ownership record and guest state untouched.
 - `recover` inspects stale ownership records for the selected clone, leaves active runs untouched, exclusively acquires one stale record at a time, verifies the guest agent and cleanup state through the trusted channel, removes only that run's guest state, writes the recovery verdict, and clears the record only after the verdict.
 - Cleanup holds and pending installed-panel teardown keep the ownership record and guest state; `recover` reports them as pending instead of clearing them.
-- Audit logs are JSONL records with intent before dispatch and result afterwards. Secrets and authorization values are redacted. When the primary audit log fails for stop, delete, agent-stop, or run-cleanup, the record is written to the per-run recovery audit file so teardown evidence is retained.
+- Audit logs are JSONL records with intent before dispatch and result afterwards. Secrets and authorization values are redacted. When the primary audit log fails for stop, delete, agent-stop, or run-cleanup, the record is written to the per-run recovery audit file so teardown evidence is retained. The run recovery log reserves the stop operation before boot so teardown evidence survives a primary audit failure.
 
 ## Verification
 

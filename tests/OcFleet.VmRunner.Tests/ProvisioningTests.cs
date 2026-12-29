@@ -456,6 +456,23 @@ public sealed class ProvisioningTests
         Assert.Equal(["check", "verify-isolation", "query-state"], driver.Operations);
     }
 
+    // Test kind: state-based unit test for ownership refusal before any guest probe.
+    [Fact]
+    public void ServiceRefusesProvisioningARunningCloneWithoutOwnershipReceipt()
+    {
+        // Arrange
+        var driver = new FakeVmDriver { State = VmPowerState.Running, HasOwnedCloneValue = false };
+        VmRunnerService service = BuildService(driver, new FakeAuditLog(), PolicyResult.Success(Policy()));
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => service.Provision(new VmProvisionRequest("/root")));
+
+        // Assert
+        Assert.Contains("no local ownership receipt", error.Message, StringComparison.Ordinal);
+        Assert.Equal(["check", "verify-isolation", "query-state"], driver.Operations);
+        Assert.Empty(driver.Executes);
+    }
+
     // Test kind: state-based unit test for service gate order.
     [Fact]
     public void ServiceDeniedPolicyMakesZeroDriverCalls()

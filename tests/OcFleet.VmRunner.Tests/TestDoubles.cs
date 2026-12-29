@@ -151,6 +151,10 @@ internal sealed class FakeVmDriver : IVmDriver
 
     public bool HasOwnedCloneValue { get; set; } = true;
 
+    public bool? HasCloneReceiptValue { get; set; }
+
+    public Func<bool>? HasCloneReceiptHandler { get; set; }
+
     public Exception? QueryStateError { get; set; }
 
     public Exception? CloneExistsError { get; set; }
@@ -212,6 +216,8 @@ internal sealed class FakeVmDriver : IVmDriver
 
     public int HasOwnedCloneCalls { get; private set; }
 
+    public int HasCloneReceiptCalls { get; private set; }
+
     public bool CloneExists()
     {
         CloneExistsCalls++;
@@ -232,6 +238,12 @@ internal sealed class FakeVmDriver : IVmDriver
         }
 
         return HasOwnedCloneValue;
+    }
+
+    public bool HasCloneReceipt()
+    {
+        HasCloneReceiptCalls++;
+        return HasCloneReceiptHandler?.Invoke() ?? HasCloneReceiptValue ?? HasOwnedCloneValue;
     }
 
     public void Start()
@@ -332,6 +344,8 @@ internal sealed class TestAuditedVmDriver(
     public bool CloneExists() => inner.CloneExists();
 
     public bool HasOwnedClone() => inner.HasOwnedClone();
+
+    public bool HasCloneReceipt() => inner.HasCloneReceipt();
 
     public void Start() => Record("start", $"tart-ui new {vmName}", inner.Start, dispatchedOperation: true);
 

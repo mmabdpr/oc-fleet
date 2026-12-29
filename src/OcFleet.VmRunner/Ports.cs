@@ -58,6 +58,7 @@ internal interface IVmDriver
     bool CloneExists();
 
     bool HasOwnedClone();
+    bool HasCloneReceipt();
 
     void Start();
 

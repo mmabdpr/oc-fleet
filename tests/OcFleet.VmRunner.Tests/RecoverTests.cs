@@ -7,8 +7,8 @@ public sealed class RecoverTests
 {
     private readonly string Marker = $"run-{Guid.NewGuid():N}"[..16];
     private const string SelectedId = "selected-vm";
-    private const string Transient = "tart exec: connection to guest agent failed";
-    private const string TransientRetCode = "guest agent is not running";
+    private const string Transient = "Error: Failed to connect to the VM using its control socket: Connection refused, is the Tart Guest Agent running?";
+    private const string TransientRetCode = "Failed to connect to the VM using its control socket: connect failed, is the Tart Guest Agent running?";
 
     // ---- Verify script: true external-boundary tests through a real shell (read-only contract).
 
@@ -734,6 +734,26 @@ public sealed class RecoverTests
         Assert.Contains("run-stale", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration guardrail that recovery refuses guest commands without an
+    // ownership receipt and keeps the stale record.
+    [Fact]
+    public void RecoverRefusesGuestRecoveryWithoutOwnershipReceipt()
+    {
+        // Arrange
+        (VmRunnerServiceTests.ServiceFixture? fixture, VmRunnerService? service) = Recovering(VmPowerState.Running);
+        fixture.Driver.HasOwnedCloneValue = false;
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => service.Recover(fixture.Root));
+
+        // Assert
+        Assert.Contains("no local ownership receipt", error.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Executes);
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.Equal("run-old", Assert.Single(fixture.RunLock.StaleAcquired).RunId);
+        Assert.Equal(1, fixture.RunLock.Released);
+    }
+
     // Test kind: collaboration guardrail with a crash double; a driver failure mid-probe keeps the record.
     [Fact]
     public void RecoverKeepsTheRecordWhenTheDriverCrashesMidProbe()
@@ -1161,7 +1181,7 @@ public sealed class RecoverTests
     // Test kind: collaboration guardrail; only the observed transient failure is retried.
     [Theory]
     [InlineData(255, false, "some other tart failure")]
-    [InlineData(1, false, Transient)]
+    [InlineData(2, false, Transient)]
     [InlineData(255, true, Transient)]
     public void RunDoesNotRetryAFailureThatIsNotTheTransientOne(int exitCode, bool timedOut, string message)
     {

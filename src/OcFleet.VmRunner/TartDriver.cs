@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace OcFleet.VmRunner;
@@ -174,16 +175,22 @@ internal sealed class TartDriver(
     string tartUi = "tart-ui",
     string workingDirectory = "",
     bool skipModes = false,
-    Action<TimeSpan>? delay = null) : IVmDriver
+    Action<TimeSpan>? delay = null,
+    string? tartHome = null) : IVmDriver
 {
     internal const string BaseVm = "ui-test-base";
     private const int MaxProbeAttempts = 3;
-    private const int TransientExecExitCode = 255;
+    private const string ReceiptPending = "pending";
+    private const string ReceiptStarted = "started";
+    private const string ReceiptStopped = "stopped";
     private static readonly TimeSpan ProbeRetryDelay = TimeSpan.FromMilliseconds(500);
+
+    private static readonly int[] TransientExecExitCodes = [1, 255];
 
     private static readonly string[] TransientExecMessages =
     [
-        "tart exec: connection to guest agent failed",
+        "failed to connect to the vm using its control socket",
+        "is the tart guest agent running?",
         "connection to the guest agent failed",
         "guest agent is not running",
     ];
@@ -191,14 +198,16 @@ internal sealed class TartDriver(
     private readonly Action<TimeSpan> _delay = delay ?? Thread.Sleep;
     private bool _verified;
 
+    private sealed record Receipt(string State, string Identity);
+
     public static string StopCommand(string identity)
     {
         return ShellQuote.Join(["tart-ui", "stop", identity]);
     }
 
     public static bool IsTransientFailure(ProcessResult result) =>
-        result.ExitCode == TransientExecExitCode
-        && !result.TimedOut
+        !result.TimedOut
+        && Array.IndexOf(TransientExecExitCodes, result.ExitCode) >= 0
         && Array.Exists(TransientExecMessages, message => result.StdErr.Contains(message, StringComparison.OrdinalIgnoreCase));
 
     public void Check()
@@ -313,38 +322,23 @@ internal sealed class TartDriver(
     public bool HasOwnedClone()
     {
         RequireVerified();
-        var path = ReceiptPath();
-        try
-        {
-            var content = File.ReadAllText(path);
-            if (string.Equals(content, ExpectedReceipt(), StringComparison.Ordinal))
-            {
-                return true;
-            }
+        Receipt? receipt = ReadReceipt();
+        return receipt is not null
+            && string.Equals(receipt.State, ReceiptStarted, StringComparison.Ordinal)
+            && IdentityMatches(receipt.Identity);
+    }
 
-            throw new DriverUnavailableException("the local clone ownership receipt is malformed");
-        }
-        catch (FileNotFoundException)
-        {
-            return false;
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return false;
-        }
-        catch (IOException error)
-        {
-            throw new DriverUnavailableException($"cannot read the local clone ownership receipt: {error.Message}");
-        }
-        catch (UnauthorizedAccessException error)
-        {
-            throw new DriverUnavailableException($"cannot read the local clone ownership receipt: {error.Message}");
-        }
+    public bool HasCloneReceipt()
+    {
+        RequireVerified();
+        Receipt? receipt = ReadReceipt();
+        return receipt is not null && IsCleanupOwned(receipt);
     }
 
     public void Start()
     {
         RequireVerified();
+        WriteReceipt(ReceiptPending, string.Empty);
         RunChecked(
             "start",
             ["new", policy.Selected],
@@ -353,18 +347,29 @@ internal sealed class TartDriver(
             {
                 ["TART_UI_BASE"] = policy.SelectedId,
             });
-        WriteReceipt();
+        var identity = ReadCloneIdentity(policy.Selected);
+        if (identity is null)
+        {
+            throw new DriverUnavailableException("cannot verify the selected clone identity after start");
+        }
+
+        WriteReceipt(ReceiptStarted, identity);
     }
 
     public void Stop()
     {
         RequireVerified();
-        if (!HasOwnedClone())
+        Receipt? receipt = ReadReceipt();
+        if (receipt is null || !IsCleanupOwned(receipt))
         {
             throw new DriverUnavailableException("refusing to stop a clone without a local ownership receipt");
         }
 
         RunChecked("stop", ["stop", policy.Selected], workingDirectory);
+        if (string.Equals(receipt.State, ReceiptStarted, StringComparison.Ordinal))
+        {
+            WriteReceipt(ReceiptStopped, receipt.Identity);
+        }
     }
 
     public void Delete()
@@ -375,7 +380,8 @@ internal sealed class TartDriver(
         }
 
         RequireVerified();
-        if (!HasOwnedClone())
+        Receipt? receipt = ReadReceipt();
+        if (receipt is null || !IsCleanupOwned(receipt))
         {
             throw new DriverUnavailableException("refusing to delete a clone without a local ownership receipt");
         }
@@ -395,14 +401,7 @@ internal sealed class TartDriver(
     {
         RequireVerified();
         var line = GuestCommandFormatter.Format(command with { AsRoot = true });
-        return RunWithProbeRetry(
-            new ProcessRequest(
-                tartUi,
-                ["exec", Target(), "--", "zsh", "-lc", line],
-                workingDirectory,
-                command.TimeoutMilliseconds,
-                AuditAction: "exec-root"),
-            command.ReadOnlyProbe || command.RetryTransient);
+        return RunGuest("exec-root", line, standardInput: null, command.TimeoutMilliseconds, command.ReadOnlyProbe || command.RetryTransient);
     }
 
     public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes)
@@ -471,10 +470,91 @@ internal sealed class TartDriver(
         return Path.Combine(receiptDirectory, "clone-" + safe + ".receipt");
     }
 
-    private string ExpectedReceipt() =>
-        $"clone={policy.Selected}\nbase={policy.SelectedId}\n";
+    private Receipt? ReadReceipt()
+    {
+        var path = ReceiptPath();
+        string content;
+        try
+        {
+            content = File.ReadAllText(path);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (IOException error)
+        {
+            throw new DriverUnavailableException($"cannot read the local clone ownership receipt: {error.Message}");
+        }
+        catch (UnauthorizedAccessException error)
+        {
+            throw new DriverUnavailableException($"cannot read the local clone ownership receipt: {error.Message}");
+        }
 
-    private void WriteReceipt()
+        string[] lines = content.Split('\n');
+        if (lines.Length != 5
+            || lines[4].Length != 0
+            || !string.Equals(lines[0], $"clone={policy.Selected}", StringComparison.Ordinal)
+            || !string.Equals(lines[1], $"base={policy.SelectedId}", StringComparison.Ordinal)
+            || !lines[2].StartsWith("state=", StringComparison.Ordinal)
+            || !lines[3].StartsWith("identity=", StringComparison.Ordinal))
+        {
+            throw new DriverUnavailableException("the local clone ownership receipt is malformed");
+        }
+
+        var state = lines[2]["state=".Length..];
+        var identity = lines[3]["identity=".Length..];
+        var valid = state switch
+        {
+            ReceiptPending => identity.Length == 0,
+            ReceiptStarted or ReceiptStopped => identity.Length > 0,
+            _ => false,
+        };
+        if (!valid)
+        {
+            throw new DriverUnavailableException("the local clone ownership receipt is malformed");
+        }
+
+        return new Receipt(state, identity);
+    }
+
+    private bool IsCleanupOwned(Receipt receipt) =>
+        string.Equals(receipt.State, ReceiptPending, StringComparison.Ordinal)
+        || IdentityMatches(receipt.Identity);
+
+    private bool IdentityMatches(string identity)
+    {
+        var current = ReadCloneIdentity(policy.Selected);
+        return current is not null && string.Equals(current, identity, StringComparison.Ordinal);
+    }
+
+    private string? ReadCloneIdentity(string clone)
+    {
+        var home = tartHome ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tart");
+        var path = Path.Combine(home, "vms", clone, "config.json");
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+            if (!document.RootElement.TryGetProperty("macAddress", out JsonElement mac)
+                || mac.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+
+            var value = mac.GetString();
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private void WriteReceipt(string state, string identity)
     {
         var path = ReceiptPath();
         try
@@ -482,7 +562,7 @@ internal sealed class TartDriver(
             Directory.CreateDirectory(receiptDirectory);
             using var stream = File.Open(path, FileMode.Create, FileAccess.Write, FileShare.Read);
             using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-            writer.Write(ExpectedReceipt());
+            writer.Write($"clone={policy.Selected}\nbase={policy.SelectedId}\nstate={state}\nidentity={identity}\n");
             writer.Flush();
             stream.Flush(flushToDisk: true);
         }
@@ -553,10 +633,18 @@ internal sealed class TartDriver(
         int timeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
         bool retryable = false)
     {
+        var arguments = new List<string> { "exec" };
+        if (standardInput is not null)
+        {
+            arguments.Add("-i");
+        }
+
+        arguments.Add(Target());
+        arguments.AddRange(["--", "zsh", "-lc", commandLine]);
         return RunWithProbeRetry(
             new ProcessRequest(
                 tartUi,
-                ["exec", Target(), "--", "zsh", "-lc", commandLine],
+                arguments,
                 workingDirectory,
                 timeoutMilliseconds,
                 StandardInput: standardInput,

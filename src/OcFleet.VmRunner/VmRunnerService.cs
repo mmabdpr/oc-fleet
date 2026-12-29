@@ -132,6 +132,7 @@ internal sealed partial class VmRunnerService(
                 continue;
             }
 
+            RequireOwnedClone(driver, policy, "check");
             GuestPaths paths = PathsFor(candidate);
             ProcessResult result = driver.Execute(new ExecCommand(
                 ["sh", "-c", VerifyStaleRunScript(paths.PidPath, candidate.RunId, AgentScripts.ChannelDirectory(candidate.RunId))],
@@ -161,6 +162,7 @@ internal sealed partial class VmRunnerService(
         IVmDriver driver = Prepare(request.Root, policy);
         driver.Check();
         driver.VerifyIsolation();
+        RequireOwnedClone(driver, policy, "execute commands in");
         // Arbitrary exec is not proven idempotent and stays fail-closed with no transient retry.
         ProcessResult result = driver.Execute(new ExecCommand(
             request.Arguments,
@@ -274,6 +276,7 @@ internal sealed partial class VmRunnerService(
                 clearRecord = false;
                 break;
             case VmPowerState.Running:
+                RequireOwnedClone(driver, policy, "recover");
                 StaleRecoveryOutcome? early = VerifyRunningStaleRun(
                     driver,
                     paths,
@@ -402,6 +405,7 @@ internal sealed partial class VmRunnerService(
         TextWriter output,
         TextWriter error)
     {
+        RequireOwnedClone(driver, policy, "clean stale runs");
         foreach (RunCandidate candidate in runLock.Inspect(policy.Selected))
         {
             if (candidate.Active
@@ -612,6 +616,7 @@ internal sealed partial class VmRunnerService(
             throw new DriverUnavailableException("provision requires the selected clone to be running; start it with a run first");
         }
 
+        RequireOwnedClone(driver, policy, "provision");
         return new GuestProvisioner(driver, audit, policy.Selected, runId, output, error).Run();
     }
 
@@ -1039,7 +1044,7 @@ internal sealed partial class VmRunnerService(
             {
                 logLines.Add("cleanup=stop_skipped_pending_cleanup");
             }
-            else if (!driver.HasOwnedClone())
+            else if (!driver.HasCloneReceipt())
             {
                 logLines.Add("cleanup=stop_skipped_unowned_clone");
             }
@@ -1076,7 +1081,7 @@ internal sealed partial class VmRunnerService(
                 return;
             case VmPowerState.Stopped:
                 ReplaceStoppedClone(driver, policy, runLock, runId, logLines);
-                Dispatch(driver, driver.Start, logLines, ref startDispatched);
+                Dispatch(driver.Start, logLines, ref startDispatched);
                 return;
             default:
                 throw new DriverUnavailableException($"the selected clone is in an unsupported power state: {state}");
@@ -1095,7 +1100,7 @@ internal sealed partial class VmRunnerService(
             return;
         }
 
-        RequireOwnedClone(driver, policy, "replace the existing");
+        RequireCloneReceipt(driver, policy, "replace the existing");
         if (runLock.HasOtherActiveRuns(policy.Selected, runId)
             || HasUnresolvedRunRecords(runLock, policy.Selected, runId))
         {
@@ -1116,47 +1121,42 @@ internal sealed partial class VmRunnerService(
         }
     }
 
+    private static void RequireCloneReceipt(IVmDriver driver, VmPolicy policy, string verb)
+    {
+        if (!driver.HasCloneReceipt())
+        {
+            throw new DriverUnavailableException(
+                $"refusing to {verb} the selected clone '{policy.Selected}' because this runner has no local ownership receipt");
+        }
+    }
+
     private static bool HasUnresolvedRunRecords(IRunLock runLock, string vmId, string runId) =>
         runLock.Inspect(vmId).Any(candidate => !string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
 
     /// <summary>
-    /// Runs one power command. When it fails before being dispatched, the state is re-read once: a VM
-    /// that is now running (for example started by another actor between the first read and the
-    /// command) is reused as is. The runner did not start it, so it never stops it afterwards.
-    /// Any other state keeps the original failure; no second power command is ever issued.
+    /// Runs one power command. A start failure after dispatch keeps the dispatched marker so teardown
+    /// can stop the pending clone; a pre-dispatch audit failure stays undispatched. No recovery
+    /// re-query or reuse is attempted.
     /// </summary>
-    private static void Dispatch(IVmDriver driver, Action power, List<string> logLines, ref bool dispatched)
+    private static void Dispatch(Action power, List<string> logLines, ref bool dispatched)
     {
         try
         {
             power();
         }
-        catch (AuditFailedException exception) when (exception.Dispatched)
+        catch (AuditFailedException exception) when (!exception.Dispatched)
+        {
+            throw;
+        }
+        catch (VmRunnerException)
         {
             dispatched = true;
             logLines.Add("start_dispatched=true");
             throw;
         }
-        catch (VmRunnerException exception) when (exception is not AuditFailedException && IsRunningNow(driver))
-        {
-            logLines.Add("start_recovered=reused_running_vm");
-            return;
-        }
 
         dispatched = true;
         logLines.Add("start_dispatched=true");
-    }
-
-    private static bool IsRunningNow(IVmDriver driver)
-    {
-        try
-        {
-            return driver.QueryState() == VmPowerState.Running;
-        }
-        catch (VmRunnerException)
-        {
-            return false;
-        }
     }
 
     private IVmDriver Prepare(string root, VmPolicy policy, string? runId = null)
@@ -1232,8 +1232,8 @@ internal sealed partial class VmRunnerService(
     }
 
     /// <summary>
-    /// The launch is retried only for the observed transient guest-exec job-result failure (exit 255,
-    /// not timed out) and only after a read-only check proves that this run has no agent and no
+    /// The launch is retried only for the observed transient Tart control-socket connection failure
+    /// (not timed out) and only after a read-only check proves that this run has no agent and no
     /// pid record, so a retry can never start a second agent.
     /// </summary>
     private static bool IsTransientLaunchFailure(ProcessResult launch) => TartDriver.IsTransientFailure(launch);
@@ -1525,8 +1525,9 @@ internal sealed partial class VmRunnerService(
     }
 
     /// <summary>
-    /// Probes root access, retrying only a transport failure (exit 255 or a timeout) so a transient
-    /// guest-exec error is never reported as lost privilege. A definite result is returned at once.
+    /// Probes root access, retrying a timeout or an explicit exit 255 transport failure so a
+    /// transient guest-exec error is never reported as lost privilege. A definite result is
+    /// returned at once.
     /// </summary>
     private ProcessResult ProbeRoot(IVmDriver driver, string repo, out int attempts)
     {

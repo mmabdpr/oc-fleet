@@ -272,6 +272,8 @@ public sealed partial class StaticGuardrailTests
         var driver = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "TartDriver.cs"));
         var start = driver.IndexOf("public ProcessResult ExecuteAsRoot", StringComparison.Ordinal);
         var rootMethod = driver[start..driver.IndexOf("public void CopyIn", start, StringComparison.Ordinal)];
+        var guestStart = driver.IndexOf("private ProcessResult RunGuest", StringComparison.Ordinal);
+        var guestRunner = driver[guestStart..driver.IndexOf("private ProcessResult RunWithProbeRetry", guestStart, StringComparison.Ordinal)];
 
         // Act
         var hasInstaller = provisioning.Contains("apt-get", StringComparison.Ordinal)
@@ -288,7 +290,8 @@ public sealed partial class StaticGuardrailTests
         Assert.False(hasLegacy);
         Assert.All(probes, probe => Assert.True(probe.ReadOnlyProbe));
         Assert.All(probes, probe => Assert.False(probe.AsRoot));
-        Assert.Contains("Target()", rootMethod, StringComparison.Ordinal);
+        Assert.Contains("RunGuest(", rootMethod, StringComparison.Ordinal);
+        Assert.Contains("Target()", guestRunner, StringComparison.Ordinal);
         Assert.Contains("AsRoot = true", rootMethod, StringComparison.Ordinal);
         Assert.Contains("sudo", driver, StringComparison.Ordinal);
         Assert.Contains("-n", driver, StringComparison.Ordinal);
