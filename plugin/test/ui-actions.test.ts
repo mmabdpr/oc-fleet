@@ -2123,31 +2123,37 @@ test("syncStatusLine, quotaLine, and reviewRateLine render every state", () => {
     assert.equal(reviewRateLine(0.336), "review blocks 34%")
 })
 
-test("actionFailure hides engine internals and references the log for engine failures", () => {
-    // Arrange
-    const engine = new Error(
-        "oc-fleet engine timed out on status after 10s; engine busy with deliver (42s), retry when it finishes",
-    )
-    const hostText = new Error(
-        "fleet call status failed (HTTP 500, host gave no reason); see plugin.engine.rpc_failed in the log",
-    )
-
-    // Act
-    const texts = [
-        actionFailure("Sync", engine),
-        actionFailure("Maintenance", hostText),
-        actionFailure("Rules", new Error("offline")),
-        actionFailure("Rules", "plain"),
-    ]
-
-    // Assert
-    assert.deepEqual(texts, [
+const actionFailureCases: ReadonlyArray<readonly [string, string, unknown, string]> = [
+    [
+        "an engine timeout",
+        "Sync",
+        new Error(
+            "oc-fleet engine timed out on status after 10s; engine busy with deliver (42s), retry when it finishes",
+        ),
         "Sync action failed: Check the Fleet log for details. (see plugin.engine.rpc_failed)",
+    ],
+    [
+        "a host HTTP failure",
+        "Maintenance",
+        new Error("fleet call status failed (HTTP 500, host gave no reason); see plugin.engine.rpc_failed in the log"),
         "Maintenance action failed: Check the Fleet log for details. (see plugin.engine.rpc_failed)",
-        "Rules action failed: offline",
-        "Rules action failed: plain",
-    ])
-})
+    ],
+    ["a safe Error message", "Rules", new Error("offline"), "Rules action failed: offline"],
+    ["a safe string failure", "Rules", "plain", "Rules action failed: plain"],
+]
+
+for (const [name, label, error, expected] of actionFailureCases) {
+    test(`actionFailure hides engine internals for ${name}`, () => {
+        // Arrange
+        const failure = error
+
+        // Act
+        const text = actionFailure(label, failure)
+
+        // Assert
+        assert.equal(text, expected)
+    })
+}
 
 test("attachmentFailure hides internal attachment error details", () => {
     // Arrange

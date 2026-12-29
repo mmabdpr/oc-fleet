@@ -828,6 +828,19 @@ test("fleet help uses the link sorts wording for the board shortcut", async () =
     assert.doesNotMatch(HELP_TEXT, /sort sync/i)
 })
 
+test("fleet help points to the Fleet loop instead of the loop session alias", async () => {
+    // Arrange
+    const help = fakeDialog()
+
+    // Act
+    await createFleetActions(actionPorts({ dialog: help.port }).ports).help()
+
+    // Assert
+    assert.match(HELP_TEXT, /\/fleet loop\s+focus the Fleet loop/)
+    assert.equal(HELP_TEXT.includes("loop session"), false)
+    assert.equal((help.calls[0].options.message as string).includes("loop session"), false)
+})
+
 test("runFleetArgument dispatches every intent", async () => {
     const seen: string[] = []
     const handlers: FleetArgumentHandlers = {

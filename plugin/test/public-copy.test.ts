@@ -37,10 +37,15 @@ const cases: ReadonlyArray<readonly [string, unknown, string]> = [
     ["a root-relative path", "no board under /repo", FALLBACK],
     ["a home path", "cannot read ~/project/board", FALLBACK],
     ["a windows path", "cannot read C:\\Users\\dev\\project", FALLBACK],
+    ["a windows forward-slash path", "cannot read C:/Users/dev/project", FALLBACK],
+    ["a windows forward-slash drive root", "cannot open C:/", FALLBACK],
     ["a windows UNC path", "cannot read \\\\server\\share\\project", FALLBACK],
     ["a unicode absolute path", "cannot read /проект/файл", FALLBACK],
     ["an internal fleet path", "cannot read .fleet/board.sqlite3", FALLBACK],
+    ["an internal fleet path before punctuation", "cannot read .fleet, then retry", FALLBACK],
+    ["an internal fleet path at a sentence end", "the board lives under .fleet.", FALLBACK],
     ["a stack frame", "Error: boom\n    at run (/repo/src/app.ts:12:3)", FALLBACK],
+    ["a stack frame without a source extension", "Error: boom\n    at run (native:12:3)", FALLBACK],
     ["a source location", "failed in plugin/src/app.ts:12:3", FALLBACK],
     ["an internal tool name", "run fleet_status and retry", FALLBACK],
     ["an engine error", "oc-fleet engine timed out on status", FALLBACK],
@@ -50,7 +55,9 @@ const cases: ReadonlyArray<readonly [string, unknown, string]> = [
     ["a sqlite error", "SQLite database is locked", FALLBACK],
     ["an http status", "fleet call status failed (HTTP 500)", FALLBACK],
     ["an http status line", "HTTP 503 from the host", FALLBACK],
+    ["a client status diagnostic", "UnexpectedStatus: 503", FALLBACK],
     ["a stale loop session phrase", "the background loop session is missing", FALLBACK],
+    ["safe copy that starts with At", "At capacity; try again later.", "At capacity; try again later."],
     ["an unexpected number", 7, FALLBACK],
     ["an unexpected object", {}, FALLBACK],
 ]
@@ -112,6 +119,18 @@ test("loop pause and resume docs publish the restart copy and labels", () => {
 
     // Assert
     for (const text of expected) assert.ok(docs.includes(text), `docs should mention ${text}`)
+})
+
+test("loop pause and resume docs describe the stale-view safeguard without the loop session alias", () => {
+    // Arrange
+    const docs = readFileSync(new URL("../../docs/loop-pause-resume.md", import.meta.url), "utf8")
+
+    // Act
+    const section = docs.slice(docs.indexOf("### Restarting from the board"), docs.indexOf("## Test coverage"))
+
+    // Assert
+    assert.ok(section.includes("stale view cannot replace a newer Fleet loop"))
+    assert.equal(section.includes("loop session"), false)
 })
 
 test("panel mockup uses the reviewed Fleet loop restart copy", () => {

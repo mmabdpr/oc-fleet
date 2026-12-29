@@ -437,9 +437,9 @@ every layout (side panel, popup, and task detail), a `/fleet restart-loop` slash
 command (alias `/fleet restart`), and the palette entry
 **Fleet: Restart Fleet loop**. All of them call the same restart contract, and the terminal control is
 not shown when the workspace has no board yet (the slash command and palette
-entry remain available). The board passes the loop session it last read as the
-expected session, so a stale view cannot replace a newer loop. The result
-appears as a notification:
+entry remain available). The board passes the Fleet loop state it last read as
+the expected session, so a stale view cannot replace a newer Fleet loop. The
+result appears as a notification:
 
 | Result | Notification |
 | --- | --- |

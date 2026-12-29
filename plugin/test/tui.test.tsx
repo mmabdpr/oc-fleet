@@ -1662,63 +1662,312 @@ describe("TUI board interaction wiring", () => {
         }
     })
 
-    it("handles mouse targets across header, board, columns, and detail", async () => {
-        const harness = createHarness()
+    it("starts a tick from the header mouse control", async () => {
+        // Arrange
+        const harness = createHarness({ route: { type: "home" } })
         wireFullBoard(harness)
         harness.engine.on("tick", () => ({ started: true, session: "s-tick" }))
         const mounted = await mount(harness)
         try {
-            harness.setRoute({ type: "home" })
+            // Act
             press(mounted.container, "[ tick ]")
             await settle()
+
+            // Assert
             expect(harness.toasts.map((toast) => toast.message)).toContain("tick started")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("refreshes the board from the header mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        const listCalls = harness.engine.calls.filter((call) => call.method === "list").length
+        try {
+            // Act
             press(mounted.container, "[ refresh ]")
             await settle()
+
+            // Assert
+            expect(harness.engine.calls.filter((call) => call.method === "list").length).toBeGreaterThan(listCalls)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("pauses auto-ticks from the header mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("pause", () => ({ paused: true, session: "s-loop" }))
+        const mounted = await mount(harness)
+        try {
+            // Act
             press(mounted.container, "[ pause ]")
             await settle()
 
-            harness.dialogs.queue.selects.push(undefined)
+            // Assert
+            expect(harness.engine.calls.some((call) => call.method === "pause")).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens task actions from the board mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.dialogs.queue.selects.push(undefined)
+        const mounted = await mount(harness)
+        try {
+            // Act
             press(mounted.container, "[ actions ]")
             await settle()
-            harness.dialogs.queue.prompts.push(undefined)
+
+            // Assert
+            const titles = harness.dialogs.calls
+                .filter((call) => call.kind === "select")
+                .map((call) => call.options.title)
+            expect(titles).toContain("T-0300 · Ready work")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the filter prompt from the board mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.dialogs.queue.prompts.push(undefined)
+        const mounted = await mount(harness)
+        try {
+            // Act
             press(mounted.container, "[ filter ]")
             await settle()
-            harness.dialogs.queue.selects.push("task", undefined)
+
+            // Assert
+            expect(harness.dialogs.calls.some((call) => call.kind === "prompt")).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens fleet actions from the board mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.dialogs.queue.selects.push(undefined)
+        const mounted = await mount(harness)
+        try {
+            // Act
             press(mounted.container, "[ fleet actions ]")
             await settle()
 
-            harness.engine.on("rule_add", () => ({ id: "R-1" }))
-            harness.dialogs.queue.selects.push("rules", "add", "requirement", "must")
-            harness.dialogs.queue.prompts.push("Rule title", "Rule text")
-            const listCalls = harness.engine.calls.filter((call) => call.method === "list").length
+            // Assert
+            const titles = harness.dialogs.calls
+                .filter((call) => call.kind === "select")
+                .map((call) => call.options.title)
+            expect(titles).toContain("Fleet action group")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("adds a rule from the fleet actions mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("rule_add", () => ({ id: "R-1" }))
+        harness.dialogs.queue.selects.push("rules", "add", "requirement", "must")
+        harness.dialogs.queue.prompts.push("Rule title", "Rule text")
+        const mounted = await mount(harness)
+        const listCalls = harness.engine.calls.filter((call) => call.method === "list").length
+        try {
+            // Act
             press(mounted.container, "[ fleet actions ]")
             await settle()
+
+            // Assert
             expect(harness.engine.calls.some((call) => call.method === "rule_add")).toBe(true)
             expect(harness.engine.calls.filter((call) => call.method === "list").length).toBeGreaterThan(listCalls)
+        } finally {
+            mounted.dispose()
+        }
+    })
 
+    it("opens a task detail from the board card mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            // Act
             press(mounted.container, "T-0100")
             await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("T-0100 · Populated detail")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("closes a task detail with the back mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [fullTask] })
+        const mounted = await mount(harness)
+        await command(harness, "oc-fleet.board.open").run()
+        await settle()
+        try {
+            // Act
             press(mounted.container, "[ ← back ]")
             await settle()
+
+            // Assert
             expect(text(mounted.container)).not.toContain("T-0100 · Populated detail")
-            press(mounted.container, "T-0100")
-            await settle()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens detail actions from the detail header mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [fullTask] })
+        harness.dialogs.queue.selects.push(undefined)
+        const mounted = await mount(harness)
+        await command(harness, "oc-fleet.board.open").run()
+        await settle()
+        try {
+            // Act
             press(mounted.container, "[ actions ]")
             await settle()
+
+            // Assert
+            const titles = harness.dialogs.calls
+                .filter((call) => call.kind === "select")
+                .map((call) => call.options.title)
+            expect(titles).toContain("T-0100 · Populated detail")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens a parent detail from the detail metadata mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [fullTask] })
+        const mounted = await mount(harness)
+        await command(harness, "oc-fleet.board.open").run()
+        await settle()
+        try {
+            // Act
             press(mounted.container, "T-0001 [ open ]")
             await settle()
+
+            // Assert
+            expect(
+                harness.engine.calls.filter((call) => call.method === "show").map((call) => call.params?.id),
+            ).toContain("T-0001")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens a child detail from the detail children mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [fullTask] })
+        const mounted = await mount(harness)
+        await command(harness, "oc-fleet.board.open").run()
+        await settle()
+        try {
+            // Act
             press(mounted.container, "T-0101 Child task")
             await settle()
+
+            // Assert
+            expect(
+                harness.engine.calls.filter((call) => call.method === "show").map((call) => call.params?.id),
+            ).toContain("T-0101")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens a dependency detail from the detail dependencies mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [fullTask] })
+        harness.engine.on("show", (params) => (params?.id === "T-0002" ? sparseTask : fullTask))
+        const mounted = await mount(harness)
+        await command(harness, "oc-fleet.board.open").run()
+        await settle()
+        try {
+            // Act
             press(mounted.container, "  T-0002 [ open ]")
             await settle()
+
+            // Assert
             expect(text(mounted.container)).toContain("T-0002 · Sparse task")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("returns from a dependency detail with the detail back command", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [fullTask] })
+        harness.engine.on("show", (params) => (params?.id === "T-0002" ? sparseTask : fullTask))
+        const mounted = await mount(harness)
+        await command(harness, "oc-fleet.board.open").run()
+        await settle()
+        press(mounted.container, "  T-0002 [ open ]")
+        await settle()
+        try {
+            // Act
             await command(harness, "oc-fleet.detail.back").run()
             await settle()
-            expect(text(mounted.container)).not.toContain("T-0002 · Sparse task")
 
+            // Assert
+            expect(text(mounted.container)).not.toContain("T-0002 · Sparse task")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("toggles the board view from the header mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            // Act
             press(mounted.container, "[ view: panel ]")
             await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("[ view: popup ]")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("closes the panel from the close mouse control", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            // Act
             press(mounted.container, "[ close ]")
+
+            // Assert
             expect(mounted.panel.close).toHaveBeenCalled()
         } finally {
             mounted.dispose()

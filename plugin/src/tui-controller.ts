@@ -186,7 +186,7 @@ export const HELP_TEXT = [
     "/fleet open          board panel",
     "/fleet add           add backlog task",
     "/fleet run           force a tick",
-    "/fleet loop          focus the loop session",
+    "/fleet loop          focus the Fleet loop",
     "/fleet pause/resume  pause or resume auto-ticks",
     "/fleet restart-loop  replace the Fleet loop",
     "/fleet task          select a task and act",

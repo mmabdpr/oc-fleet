@@ -3,7 +3,7 @@
 
  [ tick ]  [ pause ]  [ restart loop ]
 
- UnexpectedStatus: 503 [ retry ]
+ Check the Fleet log for details. [ retry ]
 
  [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ] [ Link sorts: on ]
 
