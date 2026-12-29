@@ -610,6 +610,40 @@ public sealed class RecoverTests
         Assert.Contains("cannot remove the guest state", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test; a cleanup retry after a failure succeeds and keeps the
+    // running clone untouched.
+    [Fact]
+    public void RecoverSucceedsOnRetryAfterCleanupFailureKeepsTheRunningClone()
+    {
+        // Arrange
+        var failCleanup = true;
+        (VmRunnerServiceTests.ServiceFixture? fixture, VmRunnerService? service) = Recovering(
+            VmPowerState.Running,
+            cleanup: _ =>
+            {
+                if (failCleanup)
+                {
+                    failCleanup = false;
+                    return new ProcessResult(5, [], []);
+                }
+
+                return new ProcessResult(0, [], []);
+            });
+        var firstExit = service.Recover(fixture.Root);
+        Assert.Equal(1, firstExit);
+        Assert.True(fixture.RunLock.HasRecord("run-old"));
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+
+        // Act
+        var retryExit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, retryExit);
+        Assert.Equal(["run-old"], fixture.RunLock.ClearedRunIds);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Equal(2, fixture.Driver.Executes.Count(command => command.AuditAction == RecoveryActions.RunCleanup));
+    }
+
     // Test kind: collaboration test; a powered-off guest keeps its record cleanup-pending until a
     // later running recovery can remove the exact guest paths.
     [Fact]

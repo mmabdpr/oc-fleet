@@ -1331,6 +1331,9 @@ public sealed class CliTests
         Assert.NotNull(command.Environment);
         Assert.Equal("abc1234", command.Environment.GetValueOrDefault("OC_FLEET_BUILD_STAMP"));
         Assert.Equal("/var/tmp", command.Environment.GetValueOrDefault("TMPDIR"));
+        Assert.Equal("1", command.Environment.GetValueOrDefault("MSBUILDDISABLENODEREUSE"));
+        Assert.Equal("0", command.Environment.GetValueOrDefault("DOTNET_CLI_USE_MSBUILD_SERVER"));
+        Assert.Equal("false", command.Environment.GetValueOrDefault("UseSharedCompilation"));
     }
 
     // Test kind: state-based unit test for installed-panel build stamp resolution failures.

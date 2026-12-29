@@ -379,10 +379,47 @@ public sealed class VmRunnerServiceTests
         Assert.Equal("1", command.Environment.GetValueOrDefault("DOTNET_NOLOGO"));
         Assert.Equal("1", command.Environment.GetValueOrDefault("MSBUILDDISABLENODEREUSE"));
         Assert.Equal("0", command.Environment.GetValueOrDefault("DOTNET_CLI_USE_MSBUILD_SERVER"));
+        Assert.Equal("false", command.Environment.GetValueOrDefault("UseSharedCompilation"));
         Assert.Equal(4, fixture.Driver.CopyOuts.Count);
         Assert.Contains(fixture.Driver.CopyOuts, copy => copy.Contains("artifacts/installed-panel", StringComparison.Ordinal));
         var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
         Assert.All(fixture.Driver.CopyOutRoots, root => Assert.Equal(runDirectory, root));
+    }
+
+    // Test kind: state-based unit test; every suite receives the guest build-server reuse
+    // isolation settings so runs never share a build server.
+    [Theory]
+    [InlineData("e2e")]
+    [InlineData("visual")]
+    [InlineData("coverage")]
+    [InlineData("all")]
+    [InlineData("board")]
+    [InlineData("installed-panel")]
+    public void RunSetsBuildServerReuseIsolationForEverySuite(string suite)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.PathExistsHandler = () => true;
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(suite: suite, keep: true, skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(installedPanelBuildStamp: "abc1234");
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        var commands = fixture.Driver.Executes
+            .Where(command => command.Environment?.GetValueOrDefault("OC_FLEET_UI_ISOLATION_RUN") == fixture.RunIds.Value)
+            .ToList();
+        Assert.NotEmpty(commands);
+        Assert.All(commands, command =>
+        {
+            IReadOnlyDictionary<string, string> environment = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(command.Environment);
+            Assert.Equal("1", environment.GetValueOrDefault("MSBUILDDISABLENODEREUSE"));
+            Assert.Equal("0", environment.GetValueOrDefault("DOTNET_CLI_USE_MSBUILD_SERVER"));
+            Assert.Equal("false", environment.GetValueOrDefault("UseSharedCompilation"));
+        });
     }
 
     // Test kind: collaboration test for the all suite.

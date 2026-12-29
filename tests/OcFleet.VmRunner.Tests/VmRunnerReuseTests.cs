@@ -794,6 +794,38 @@ public sealed class VmRunnerReuseTests
         Assert.Empty(fixture.RunLock.ClearedRunIds);
     }
 
+    // Test kind: collaboration guardrail; a guest cleanup failure on a run that started the clone
+    // keeps the ownership record and leaves the clone running.
+    [Fact]
+    public void RunKeepsTheRecordAndLeavesTheStartedCloneRunningWhenOwnGuestCleanupFails()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.StartCallback = () => fixture.Driver.State = VmPowerState.Running;
+        Func<ExecCommand, ProcessResult> inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.AuditAction == RecoveryActions.RunCleanup
+                ? new ProcessResult(9, [], [])
+                : inner(command);
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("cannot remove the guest run state: exit 9", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.Contains("start", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("cleanup=stop_skipped_uncleared_record", log, StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test that an unverified agent exit keeps the ownership record held.
     [Fact]
     public void RunLeavesTheOwnershipRecordWhenTheAgentExitIsUnverified()

@@ -649,8 +649,6 @@ internal sealed partial class VmRunnerService(
             guestEnvironment["TMPDIR"] = "/var/tmp";
             guestEnvironment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
             guestEnvironment["DOTNET_NOLOGO"] = "1";
-            guestEnvironment["MSBUILDDISABLENODEREUSE"] = "1";
-            guestEnvironment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
         }
 
         var commandsDirectory = Path.Combine(runDirectory, "commands");
@@ -1774,6 +1772,9 @@ internal sealed partial class VmRunnerService(
             ["OC_FLEET_UI_ISOLATION_CHANNEL"] = AgentScripts.SocketPath(runId),
             ["OC_FLEET_UI_ISOLATION_RUN"] = runId,
             ["TMPDIR"] = AgentScripts.TempPath(runId),
+            ["MSBUILDDISABLENODEREUSE"] = "1",
+            ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
+            ["UseSharedCompilation"] = "false",
         };
 
     private static void CollectArtifacts(
