@@ -1525,7 +1525,7 @@ internal sealed partial class VmRunnerService(
     }
 
     /// <summary>
-    /// Probes root access, retrying a timeout or an explicit exit 255 transport failure so a
+    /// Probes root access, retrying a timeout or a transient Tart guest-exec failure so a
     /// transient guest-exec error is never reported as lost privilege. A definite result is
     /// returned at once.
     /// </summary>
@@ -1540,7 +1540,9 @@ internal sealed partial class VmRunnerService(
                 AsRoot: true,
                 TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
                 ReadOnlyProbe: true));
-            if (result.Succeeded || !(result.TimedOut || result.ExitCode == 255) || attempt == MaxRootProbeAttempts)
+            if (result.Succeeded
+                || !(result.TimedOut || result.ExitCode == 255 || TartDriver.IsTransientFailure(result))
+                || attempt == MaxRootProbeAttempts)
             {
                 attempts = attempt;
                 return result;

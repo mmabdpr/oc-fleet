@@ -76,11 +76,11 @@ internal sealed class CliApplication(
     {
         return args[0] switch
         {
-            "check" => RunCheck(args.Skip(1).ToArray(), currentDirectory),
-            "run" => RunVm(args.Skip(1).ToArray(), currentDirectory),
-            "recover" => RunRecover(args.Skip(1).ToArray(), currentDirectory),
-            "exec" => RunExec(args.Skip(1).ToArray(), currentDirectory),
-            "provision" => RunProvision(args.Skip(1).ToArray(), currentDirectory),
+            "check" => RunCheck(args.Skip(1).ToArray(), environment, currentDirectory),
+            "run" => RunVm(args.Skip(1).ToArray(), environment, currentDirectory),
+            "recover" => RunRecover(args.Skip(1).ToArray(), environment, currentDirectory),
+            "exec" => RunExec(args.Skip(1).ToArray(), environment, currentDirectory),
+            "provision" => RunProvision(args.Skip(1).ToArray(), environment, currentDirectory),
             "guard" => RunGuard(args.Skip(1).ToArray(), environment, currentDirectory),
             "coverage" => RunCoverage(args.Skip(1).ToArray()),
             "trx-count" => RunTrxCount(args.Skip(1).ToArray()),
@@ -90,27 +90,27 @@ internal sealed class CliApplication(
         };
     }
 
-    private int RunCheck(string[] args, string currentDirectory)
+    private int RunCheck(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
         if (args.Length > 0)
         {
             throw new UsageException($"unknown check option '{args[0]}'");
         }
 
-        return VmService().Check(ResolveRoot(currentDirectory));
+        return VmService(environment).Check(ResolveRoot(currentDirectory));
     }
 
-    private int RunRecover(string[] args, string currentDirectory)
+    private int RunRecover(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
         if (args.Length > 0)
         {
             throw new UsageException($"unknown recover option '{args[0]}'");
         }
 
-        return VmService().Recover(ResolveRoot(currentDirectory));
+        return VmService(environment).Recover(ResolveRoot(currentDirectory));
     }
 
-    private int RunVm(string[] args, string currentDirectory)
+    private int RunVm(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
         RunVmOptions options = ParseRunVmOptions(args, currentDirectory);
         ValidateBaselineUpdate(options);
@@ -134,7 +134,7 @@ internal sealed class CliApplication(
             options.UpdateBaselines,
             options.ReviewNote,
             options.SkipSetup);
-        return VmService(buildStamp).Run(request);
+        return VmService(environment, buildStamp).Run(request);
     }
 
     private string ResolveBuildStamp(string root)
@@ -280,7 +280,7 @@ internal sealed class CliApplication(
         public string ReviewNote { get; set; } = string.Empty;
     }
 
-    private int RunExec(string[] args, string currentDirectory)
+    private int RunExec(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
         var workingDirectory = string.Empty;
         var asRoot = false;
@@ -318,7 +318,7 @@ internal sealed class CliApplication(
             throw new UsageException("exec requires -- <command>");
         }
 
-        return VmService().Exec(new VmExecRequest(
+        return VmService(environment).Exec(new VmExecRequest(
             ResolveRoot(currentDirectory),
             currentDirectory,
             workingDirectory,
@@ -326,7 +326,7 @@ internal sealed class CliApplication(
             asRoot));
     }
 
-    private int RunProvision(string[] args, string currentDirectory)
+    private int RunProvision(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
         var unknown = Array.Find(args, flag => flag is not ("--plan" or "--dry-run"));
         if (unknown is not null)
@@ -334,7 +334,7 @@ internal sealed class CliApplication(
             throw new UsageException($"unknown provision option '{unknown}'");
         }
 
-        return VmService().Provision(new VmProvisionRequest(ResolveRoot(currentDirectory)));
+        return VmService(environment).Provision(new VmProvisionRequest(ResolveRoot(currentDirectory)));
     }
 
     private int RunGuard(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
@@ -608,14 +608,17 @@ internal sealed class CliApplication(
             .Run(new PackageOptions(version, rids, outputDirectory, sourceDateEpoch, verify, smoke));
     }
 
-    private VmRunnerService VmService(string installedPanelBuildStamp = "") =>
+    private VmRunnerService VmService(
+        IReadOnlyDictionary<string, string?> environment,
+        string installedPanelBuildStamp = "") =>
         new(
             new PolicyGuard(policyStore),
             driverFactory is null
                 ? (policy, root, runId, audit) => new TartDriver(
                     policy,
                     new AuditingProcessPort(process, audit, clock, runId, policy.Selected),
-                    Path.Combine(root, ".fleet", "vm-receipts"))
+                    Path.Combine(root, ".fleet", "vm-receipts"),
+                    tartHome: environment.GetValueOrDefault("TART_HOME"))
                 : (policy, _, _, _) => driverFactory(policy),
             path => new JsonlAuditLog(path),
             runLock,

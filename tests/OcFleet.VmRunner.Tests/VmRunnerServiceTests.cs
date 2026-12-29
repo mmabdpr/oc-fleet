@@ -1040,6 +1040,70 @@ public sealed class VmRunnerServiceTests
         Assert.Contains(fixture.Driver.Executes, IsLaunch);
     }
 
+    // Test kind: collaboration test; an exit-1 Tart control-socket error is retried as transient.
+    [Fact]
+    public void RunRetriesExitOneControlSocketRootProbeFailure()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var attempts = 0;
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (IsRootProbe(command) && ++attempts < 3)
+            {
+                return new ProcessResult(
+                    1,
+                    [],
+                    Encoding.UTF8.GetBytes(
+                        "Error: Failed to connect to the VM using its control socket: Connection refused, is the Tart Guest Agent running?"));
+            }
+
+            return DefaultExecute(command);
+        };
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(3, fixture.Driver.Executes.Count(IsRootProbe));
+        Assert.All(fixture.Driver.Executes.Where(IsLaunch), command => Assert.True(command.AsRoot));
+        Assert.Contains(fixture.Driver.Executes, IsLaunch);
+    }
+
+    // Test kind: collaboration test; a persistent exit-1 control-socket failure is bounded and never launches.
+    [Fact]
+    public void RunReportsPersistentExitOneControlSocketRootProbeFailureWithoutLaunching()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+            IsRootProbe(command)
+                ? new ProcessResult(
+                    1,
+                    [],
+                    Encoding.UTF8.GetBytes(
+                        "Error: Failed to connect to the VM using its control socket: Connection refused, is the Tart Guest Agent running?"))
+                : DefaultExecute(command);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var error = fixture.Error.ToString();
+        Assert.Contains("cannot verify guest root access after 3 attempts: exit 1:", error, StringComparison.Ordinal);
+        Assert.Contains("Failed to connect to the VM using its control socket", error, StringComparison.Ordinal);
+        Assert.Equal(3, fixture.Driver.Executes.Count(IsRootProbe));
+        Assert.DoesNotContain(fixture.Driver.Executes, IsLaunch);
+    }
+
     // Test kind: collaboration test; a persistent transport failure is reported with exit code and stderr and never launches.
     [Fact]
     public void RunReportsPersistentRootProbeTransportFailureWithoutLaunching()

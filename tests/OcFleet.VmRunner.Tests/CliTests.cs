@@ -10,7 +10,7 @@ public sealed class CliTests
         public TestWorkspace Workspace { get; } = new();
         public FakeProcessPort Process { get; } = new();
         public FakeVmDriver Driver { get; } = new();
-        public FakePolicyStore PolicyStore { get; } = new(PolicyResult.Success(new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"])));
+        public FakePolicyStore PolicyStore { get; set; } = new(PolicyResult.Success(new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"])));
         public FakeClock Clock { get; } = new();
         public FakeRunIdSource RunIds { get; } = new() { Value = "run-cli" };
         public FakeWaiter Waiter { get; } = new();
@@ -588,6 +588,142 @@ public sealed class CliTests
         Assert.Equal("stdout", fixture.Output.ToString());
         Assert.Equal("stderr", fixture.Error.ToString());
         Assert.Equal(["echo", "hi"], fixture.Driver.Executes[0].Arguments);
+    }
+
+    // Test kind: collaboration test for exec dispatch with the default driver composition root.
+    [Fact]
+    public void CliExecDefaultDriverUsesTartHomeFromEnvironmentForReceiptIdentity()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var selected = "cli-" + Guid.NewGuid().ToString("N");
+        var policy = new VmPolicy("tart", selected, "ui-test-base", [selected, "a", "b"]);
+        fixture.PolicyStore = new FakePolicyStore(PolicyResult.Success(policy));
+        var receiptDirectory = Path.Combine(fixture.Workspace.Root, ".fleet", "vm-receipts");
+        Directory.CreateDirectory(receiptDirectory);
+        File.WriteAllText(
+            Path.Combine(receiptDirectory, $"clone-{selected}.receipt"),
+            $"clone={selected}\nbase=ui-test-base\nstate=started\nidentity=cli-identity\n");
+        var tartHome = fixture.Workspace.PathFor("tart-home");
+        var cloneDirectory = Path.Combine(tartHome, "vms", selected);
+        Directory.CreateDirectory(cloneDirectory);
+        File.WriteAllText(Path.Combine(cloneDirectory, "config.json"), "{\"macAddress\":\"cli-identity\"}");
+        fixture.Environment["TART_HOME"] = tartHome;
+        fixture.Process.RunHandler = request =>
+        {
+            if (request.FileName == "git")
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes($"worktree {fixture.Workspace.Root}\n"), []);
+            }
+
+            if (request.FileName == "tart-ui" && request.Arguments is ["--help"])
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("usage: tart-ui"), []);
+            }
+
+            if (request.FileName == "tart-ui" && request.Arguments is ["status"])
+            {
+                return new ProcessResult(
+                    0,
+                    Encoding.UTF8.GetBytes(
+                        "Source Name Disk Size Accessed State\n"
+                        + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
+                        + $"local {selected} 100 GB 32 GB 1 minute ago running\n"),
+                    []);
+            }
+
+            if (request.FileName == "tart-ui" && request.Arguments.Count > 0 && request.Arguments[0] == "exec")
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
+            }
+
+            return new ProcessResult(0, [], []);
+        };
+        var application = new CliApplication(
+            fixture.Process,
+            fixture.Clock,
+            fixture.RunIds,
+            fixture.PolicyStore,
+            fixture.Waiter,
+            fixture.RunLock,
+            fixture.Guard(),
+            null,
+            fixture.Output,
+            fixture.Error);
+
+        // Act
+        var exit = application.Run(["exec", "--", "echo", "ok"], fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal("ok", fixture.Output.ToString());
+        Assert.Equal(["exec", selected, "zsh", "-lc", "echo ok"], fixture.Process.Requests[^1].Arguments);
+    }
+
+    // Test kind: collaboration test; a blank TART_HOME falls back to the default Tart home and fails closed.
+    [Fact]
+    public void CliExecDefaultDriverBlankTartHomeFallsBackToDefaultAndRefuses()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var selected = "cli-" + Guid.NewGuid().ToString("N");
+        var policy = new VmPolicy("tart", selected, "ui-test-base", [selected, "a", "b"]);
+        fixture.PolicyStore = new FakePolicyStore(PolicyResult.Success(policy));
+        var receiptDirectory = Path.Combine(fixture.Workspace.Root, ".fleet", "vm-receipts");
+        Directory.CreateDirectory(receiptDirectory);
+        File.WriteAllText(
+            Path.Combine(receiptDirectory, $"clone-{selected}.receipt"),
+            $"clone={selected}\nbase=ui-test-base\nstate=started\nidentity=cli-identity\n");
+        fixture.Environment["TART_HOME"] = "   ";
+        fixture.Process.RunHandler = request =>
+        {
+            if (request.FileName == "git")
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes($"worktree {fixture.Workspace.Root}\n"), []);
+            }
+
+            if (request.FileName == "tart-ui" && request.Arguments is ["--help"])
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("usage: tart-ui"), []);
+            }
+
+            if (request.FileName == "tart-ui" && request.Arguments is ["status"])
+            {
+                return new ProcessResult(
+                    0,
+                    Encoding.UTF8.GetBytes(
+                        "Source Name Disk Size Accessed State\n"
+                        + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
+                        + $"local {selected} 100 GB 32 GB 1 minute ago running\n"),
+                    []);
+            }
+
+            if (request.FileName == "tart-ui" && request.Arguments.Count > 0 && request.Arguments[0] == "exec")
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
+            }
+
+            return new ProcessResult(0, [], []);
+        };
+        var application = new CliApplication(
+            fixture.Process,
+            fixture.Clock,
+            fixture.RunIds,
+            fixture.PolicyStore,
+            fixture.Waiter,
+            fixture.RunLock,
+            fixture.Guard(),
+            null,
+            fixture.Output,
+            fixture.Error);
+
+        // Act
+        var exit = application.Run(["exec", "--", "echo", "ok"], fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("no local ownership receipt", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.Arguments.Count > 0 && request.Arguments[0] == "exec");
     }
 
     // Test kind: state-based unit test.

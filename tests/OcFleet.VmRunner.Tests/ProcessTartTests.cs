@@ -25,6 +25,64 @@ public sealed class ProcessTartTests
         return text.ToString();
     }
 
+    private static ProcessResult StatusResult(params (string Name, string State)[] rows) =>
+        new(0, Encoding.UTF8.GetBytes(Status(rows)), []);
+
+    private static bool IsStatusRequest(ProcessRequest request) =>
+        request.AuditAction is "isolation" or "state";
+
+    private static string? TartGuestProgram(ProcessRequest request)
+    {
+        if (request.Arguments.Count < 2 || request.Arguments[0] != "exec")
+        {
+            return null;
+        }
+
+        var tartUiName = request.Arguments[1];
+        var rest = request.Arguments.Skip(2).ToList();
+        if (rest.Count > 0 && rest[0] == "--")
+        {
+            rest.RemoveAt(0);
+        }
+
+        var tartArguments = new List<string> { tartUiName };
+        tartArguments.AddRange(rest);
+        var index = 0;
+        while (index < tartArguments.Count && tartArguments[index].StartsWith('-', StringComparison.Ordinal))
+        {
+            index++;
+        }
+
+        index++;
+        return index < tartArguments.Count ? tartArguments[index] : null;
+    }
+
+    private sealed class FailingStartIntentAuditLog(IAuditLog inner) : IAuditLog
+    {
+        public void Append(AuditRecord record)
+        {
+            if (record.Action == "start" && record.Phase == "intent")
+            {
+                throw new AuditFailedException("audit unavailable");
+            }
+
+            inner.Append(record);
+        }
+    }
+
+    private sealed class FailingStartResultAuditLog(IAuditLog inner) : IAuditLog
+    {
+        public void Append(AuditRecord record)
+        {
+            if (record.Action == "start" && record.Phase == "result")
+            {
+                throw new AuditFailedException("result audit unavailable");
+            }
+
+            inner.Append(record);
+        }
+    }
+
     private static void WriteCloneIdentity(string tartHome, string clone, string macAddress)
     {
         var directory = Path.Combine(tartHome, "vms", clone);
@@ -661,6 +719,77 @@ public sealed class ProcessTartTests
 
     // Test kind: collaboration test between Tart adapter and fake process port.
     [Fact]
+    public void TartDriverQueryStateDemotesStartedReceiptWhenCloneStoppedOutsideRunner()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        driver.Start();
+        process.RunHandler = request => IsStatusRequest(request)
+            ? StatusResult((Selected, "stopped"))
+            : new ProcessResult(0, [], []);
+
+        // Act
+        VmPowerState state = driver.QueryState();
+
+        // Assert
+        Assert.Equal(VmPowerState.Stopped, state);
+        Assert.False(driver.HasOwnedClone());
+        Assert.True(driver.HasCloneReceipt());
+        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=stopped", receipt, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Fact]
+    public void TartDriverQueryStateLeavesPendingReceiptWhenCloneExistsStopped()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        var receiptDirectory = workspace.PathFor("receipts");
+        Directory.CreateDirectory(receiptDirectory);
+        var receiptPath = Path.Combine(receiptDirectory, $"clone-{Selected}.receipt");
+        File.WriteAllText(
+            receiptPath,
+            $"clone={Selected}\nbase=ui-test-base\nstate=pending\nidentity=\n");
+        process.RunHandler = request => IsStatusRequest(request)
+            ? StatusResult((Selected, "stopped"))
+            : new ProcessResult(0, [], []);
+
+        // Act
+        VmPowerState state = driver.QueryState();
+
+        // Assert
+        Assert.Equal(VmPowerState.Stopped, state);
+        var receipt = File.ReadAllText(receiptPath);
+        Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Fact]
+    public void TartDriverQueryStateLeavesStartedReceiptWhenCloneIsAbsent()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        driver.Start();
+        process.RunHandler = request => IsStatusRequest(request)
+            ? StatusResult()
+            : new ProcessResult(0, [], []);
+
+        // Act
+        VmPowerState state = driver.QueryState();
+
+        // Assert
+        Assert.Equal(VmPowerState.Stopped, state);
+        Assert.True(driver.HasOwnedClone());
+        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=started", receipt, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Fact]
     public void TartDriverCloneExistsReportsTrueAndRejectsBadListing()
     {
         // Arrange
@@ -696,12 +825,15 @@ public sealed class ProcessTartTests
         var policy = new VmPolicy("tart", "selected/clone", "ui-test-base", ["selected/clone", "a", "b"]);
         var process = new FakeProcessPort
         {
-            RunHandler = request => request.AuditAction == "isolation"
-                ? new ProcessResult(0, Encoding.UTF8.GetBytes(
+            RunHandler = request => request.AuditAction switch
+            {
+                "isolation" => new ProcessResult(0, Encoding.UTF8.GetBytes(
                     "Source Name Disk Size Accessed State\n"
                     + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
-                    + "local selected/clone 100 GB 32 GB 1 minute ago stopped\n"), [])
-                : new ProcessResult(0, [], []),
+                    + "local selected/clone 100 GB 32 GB 1 minute ago stopped\n"), []),
+                "state" => StatusResult(),
+                _ => new ProcessResult(0, [], []),
+            },
         };
         using var workspace = new TestWorkspace();
         var tartHome = workspace.PathFor("tart");
@@ -736,12 +868,17 @@ public sealed class ProcessTartTests
 
     // Test kind: collaboration test between Tart adapter and fake process port.
     [Fact]
-    public void TartDriverStartFailureLeavesPendingReceiptForCleanupButNotReuse()
+    public void TartDriverStartFailureWithAbsentCloneDropsPendingReceiptAndDeniesCleanup()
     {
         // Arrange
         (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
         using var _ = workspace;
-        process.RunHandler = _ => new ProcessResult(1, [], Encoding.UTF8.GetBytes("clone failed"));
+        process.RunHandler = request => request.AuditAction switch
+        {
+            "isolation" or "state" => StatusResult(),
+            "start" => new ProcessResult(1, [], Encoding.UTF8.GetBytes("clone failed")),
+            _ => new ProcessResult(0, [], []),
+        };
 
         // Act
         DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
@@ -749,36 +886,269 @@ public sealed class ProcessTartTests
         // Assert
         Assert.Contains("clone failed", error.Message, StringComparison.Ordinal);
         Assert.False(driver.HasOwnedClone());
-        Assert.True(driver.HasCloneReceipt());
-        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
-        Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
-        process.RunHandler = _ => new ProcessResult(0, [], []);
-        driver.Stop();
-        Assert.True(driver.HasCloneReceipt());
-        driver.Delete();
-        Assert.False(driver.HasOwnedClone());
         Assert.False(driver.HasCloneReceipt());
+        Assert.False(File.Exists(workspace.PathFor($"receipts/clone-{Selected}.receipt")));
+        DriverUnavailableException stop = Assert.Throws<DriverUnavailableException>(() => driver.Stop());
+        DriverUnavailableException delete = Assert.Throws<DriverUnavailableException>(() => driver.Delete());
+        Assert.Contains("without a local ownership receipt", stop.Message, StringComparison.Ordinal);
+        Assert.Contains("without a local ownership receipt", delete.Message, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.
     [Fact]
-    public void TartDriverPendingReceiptPermitsDeleteButNotReuse()
+    public void TartDriverStartPreflightExistingCloneDropsPendingReceiptAndRefuses()
     {
         // Arrange
         (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
         using var _ = workspace;
-        process.RunHandler = _ => new ProcessResult(1, [], Encoding.UTF8.GetBytes("clone failed"));
-        Assert.Throws<DriverUnavailableException>(() => driver.Start());
-        Assert.True(driver.HasCloneReceipt());
-        process.RunHandler = _ => new ProcessResult(0, [], []);
+        var receiptDirectory = workspace.PathFor("receipts");
+        Directory.CreateDirectory(receiptDirectory);
+        File.WriteAllText(
+            Path.Combine(receiptDirectory, $"clone-{Selected}.receipt"),
+            $"clone={Selected}\nbase=ui-test-base\nstate=pending\nidentity=\n");
+        process.RunHandler = request => IsStatusRequest(request)
+            ? StatusResult((Selected, "stopped"))
+            : new ProcessResult(0, [], []);
 
         // Act
-        driver.Delete();
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
 
         // Assert
+        Assert.Contains("already exists", error.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(receiptDirectory, $"clone-{Selected}.receipt")));
+        Assert.False(driver.HasCloneReceipt());
+        DriverUnavailableException stop = Assert.Throws<DriverUnavailableException>(() => driver.Stop());
+        DriverUnavailableException delete = Assert.Throws<DriverUnavailableException>(() => driver.Delete());
+        Assert.Contains("without a local ownership receipt", stop.Message, StringComparison.Ordinal);
+        Assert.Contains("without a local ownership receipt", delete.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Fact]
+    public void TartDriverStartNameExistsRefusalDropsPendingReceiptAndDeniesCleanup()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        process.RunHandler = request => request.AuditAction switch
+        {
+            "isolation" or "state" => StatusResult(),
+            "start" => new ProcessResult(1, [], Encoding.UTF8.GetBytes($"tart-ui: local VM '{Selected}' already exists\n")),
+            _ => new ProcessResult(0, [], []),
+        };
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
+
+        // Assert
+        Assert.Contains("already exists", error.Message, StringComparison.Ordinal);
+        Assert.False(driver.HasCloneReceipt());
+        Assert.False(File.Exists(workspace.PathFor($"receipts/clone-{Selected}.receipt")));
+        DriverUnavailableException stop = Assert.Throws<DriverUnavailableException>(() => driver.Stop());
+        DriverUnavailableException delete = Assert.Throws<DriverUnavailableException>(() => driver.Delete());
+        Assert.Contains("without a local ownership receipt", stop.Message, StringComparison.Ordinal);
+        Assert.Contains("without a local ownership receipt", delete.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Fact]
+    public void TartDriverStartSpawnFailureDropsPendingReceiptAndSurfacesOriginalError()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        process.RunHandler = request => request.AuditAction switch
+        {
+            "isolation" or "state" => StatusResult(),
+            "start" => throw new ProcessUnavailableException("cannot start process 'tart-ui'"),
+            _ => new ProcessResult(0, [], []),
+        };
+
+        // Act
+        ProcessUnavailableException error = Assert.Throws<ProcessUnavailableException>(() => driver.Start());
+
+        // Assert
+        Assert.Contains("cannot start process", error.Message, StringComparison.Ordinal);
+        Assert.False(driver.HasCloneReceipt());
+        Assert.False(File.Exists(workspace.PathFor($"receipts/clone-{Selected}.receipt")));
+        DriverUnavailableException stop = Assert.Throws<DriverUnavailableException>(() => driver.Stop());
+        DriverUnavailableException delete = Assert.Throws<DriverUnavailableException>(() => driver.Delete());
+        Assert.Contains("without a local ownership receipt", stop.Message, StringComparison.Ordinal);
+        Assert.Contains("without a local ownership receipt", delete.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and the auditing process port.
+    [Fact]
+    public void TartDriverStartUndispatchedAuditFailureDropsPendingReceiptAndDeniesCleanup()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => IsStatusRequest(request)
+                ? StatusResult()
+                : new ProcessResult(0, [], []),
+        };
+        var driver = new TartDriver(
+            Policy,
+            new AuditingProcessPort(
+                process,
+                new FailingStartIntentAuditLog(new FakeAuditLog()),
+                new FakeClock(),
+                "run-1",
+                Selected),
+            workspace.PathFor("receipts"),
+            "tart-ui",
+            "/repo",
+            false,
+            null,
+            tartHome);
+        driver.VerifyIsolation();
+
+        // Act
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => driver.Start());
+
+        // Assert
+        Assert.False(error.Dispatched);
+        Assert.Contains("audit unavailable", error.Message, StringComparison.Ordinal);
+        Assert.False(driver.HasCloneReceipt());
+        Assert.False(File.Exists(workspace.PathFor($"receipts/clone-{Selected}.receipt")));
+        DriverUnavailableException stop = Assert.Throws<DriverUnavailableException>(() => driver.Stop());
+        DriverUnavailableException delete = Assert.Throws<DriverUnavailableException>(() => driver.Delete());
+        Assert.Contains("without a local ownership receipt", stop.Message, StringComparison.Ordinal);
+        Assert.Contains("without a local ownership receipt", delete.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Fact]
+    public void TartDriverStartTimeoutKeepsPendingReceiptPermittingDeleteButNotReuse()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        process.RunHandler = request => request.AuditAction switch
+        {
+            "isolation" or "state" => StatusResult(),
+            "start" => new ProcessResult(1, [], Encoding.UTF8.GetBytes("timed out"), TimedOut: true),
+            _ => new ProcessResult(0, [], []),
+        };
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
+
+        // Assert
+        Assert.Contains("timed out", error.Message, StringComparison.Ordinal);
+        Assert.False(driver.HasOwnedClone());
+        Assert.True(driver.HasCloneReceipt());
+        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
+        process.RunHandler = _ => new ProcessResult(0, [], []);
+        driver.Delete();
         Assert.False(driver.HasOwnedClone());
         Assert.False(driver.HasCloneReceipt());
         Assert.False(File.Exists(workspace.PathFor($"receipts/clone-{Selected}.receipt")));
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Fact]
+    public void TartDriverStartBootFailureWithPresentCloneKeepsPendingReceipt()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        var stateCalls = 0;
+        process.RunHandler = request => request.AuditAction switch
+        {
+            "isolation" => StatusResult(),
+            "state" => ++stateCalls == 1
+                ? StatusResult()
+                : StatusResult((Selected, "stopped")),
+            "start" => new ProcessResult(1, [], Encoding.UTF8.GetBytes("boot failed")),
+            _ => new ProcessResult(0, [], []),
+        };
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
+
+        // Assert
+        Assert.Contains("boot failed", error.Message, StringComparison.Ordinal);
+        Assert.False(driver.HasOwnedClone());
+        Assert.True(driver.HasCloneReceipt());
+        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Fact]
+    public void TartDriverStartProbeFailureAfterFailedStartKeepsPendingReceiptAndSurfacesOriginalError()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var _ = workspace;
+        var stateCalls = 0;
+        process.RunHandler = request => request.AuditAction switch
+        {
+            "isolation" => StatusResult(),
+            "state" => ++stateCalls == 1
+                ? StatusResult()
+                : new ProcessResult(1, [], Encoding.UTF8.GetBytes("state unavailable")),
+            "start" => new ProcessResult(1, [], Encoding.UTF8.GetBytes("boot failed")),
+            _ => new ProcessResult(0, [], []),
+        };
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
+
+        // Assert
+        Assert.Contains("boot failed", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("state unavailable", error.Message, StringComparison.Ordinal);
+        Assert.True(driver.HasCloneReceipt());
+        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and the auditing process port.
+    [Fact]
+    public void TartDriverStartDispatchedAuditFailureKeepsPendingReceipt()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => IsStatusRequest(request)
+                ? StatusResult()
+                : new ProcessResult(0, [], []),
+        };
+        var driver = new TartDriver(
+            Policy,
+            new AuditingProcessPort(
+                process,
+                new FailingStartResultAuditLog(new FakeAuditLog()),
+                new FakeClock(),
+                "run-1",
+                Selected),
+            workspace.PathFor("receipts"),
+            "tart-ui",
+            "/repo",
+            false,
+            null,
+            tartHome);
+        driver.VerifyIsolation();
+
+        // Act
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => driver.Start());
+
+        // Assert
+        Assert.True(error.Dispatched);
+        Assert.Contains("result audit unavailable", error.Message, StringComparison.Ordinal);
+        Assert.False(driver.HasOwnedClone());
+        Assert.True(driver.HasCloneReceipt());
+        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.
@@ -816,9 +1186,12 @@ public sealed class ProcessTartTests
             + $"local {unique} 100 GB 32 GB 1 minute ago stopped\n";
         var process = new FakeProcessPort
         {
-            RunHandler = request => request.AuditAction == "isolation"
-                ? new ProcessResult(0, Encoding.UTF8.GetBytes(status), [])
-                : new ProcessResult(0, [], []),
+            RunHandler = request => request.AuditAction switch
+            {
+                "isolation" => new ProcessResult(0, Encoding.UTF8.GetBytes(status), []),
+                "state" => StatusResult(),
+                _ => new ProcessResult(0, [], []),
+            },
         };
         using var workspace = new TestWorkspace();
         var driver = CreateDriver(process, workspace.PathFor("receipts"), policy);
@@ -990,7 +1363,7 @@ public sealed class ProcessTartTests
         var unownedDelete = Assert.Throws<DriverUnavailableException>(() => driver.Delete());
         Assert.Contains("without a local ownership receipt", unownedDelete.Message, StringComparison.Ordinal);
         Assert.False(driver.HasCloneReceipt());
-        process.RunHandler = request => request.AuditAction == "isolation"
+        process.RunHandler = request => request.AuditAction is "isolation" or "state"
             ? new ProcessResult(0, Encoding.UTF8.GetBytes(Status()), [])
             : new ProcessResult(0, [], []);
         driver.Start();
@@ -1041,7 +1414,7 @@ public sealed class ProcessTartTests
         // Arrange
         (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
         using var _ = workspace;
-        process.RunHandler = request => request.AuditAction == "isolation"
+        process.RunHandler = request => request.AuditAction is "isolation" or "state"
             ? new ProcessResult(0, Encoding.UTF8.GetBytes(Status()), [])
             : new ProcessResult(0, [], []);
         driver.Start();
@@ -1076,11 +1449,13 @@ public sealed class ProcessTartTests
 
         // Assert
         ProcessRequest request = process.Requests[^1];
-        Assert.Equal(["exec", Selected, "--", "zsh", "-lc"], request.Arguments.Take(5));
+        Assert.Equal(["exec", Selected, "zsh", "-lc"], request.Arguments.Take(4));
+        Assert.Equal(5, request.Arguments.Count);
         Assert.DoesNotContain("-i", request.Arguments);
+        Assert.DoesNotContain("--", request.Arguments);
         Assert.Equal("probe", request.AuditAction);
-        Assert.Contains("/repo dir", request.Arguments[5], StringComparison.Ordinal);
-        Assert.Contains("K=V", request.Arguments[5], StringComparison.Ordinal);
+        Assert.Contains("/repo dir", request.Arguments[4], StringComparison.Ordinal);
+        Assert.Contains("K=V", request.Arguments[4], StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.
@@ -1097,9 +1472,11 @@ public sealed class ProcessTartTests
 
         // Assert
         ProcessRequest request = process.Requests[^2];
-        Assert.Equal(["exec", Selected, "--", "zsh", "-lc"], request.Arguments.Take(5));
+        Assert.Equal(["exec", Selected, "zsh", "-lc"], request.Arguments.Take(4));
+        Assert.Equal(5, request.Arguments.Count);
         Assert.DoesNotContain("-i", request.Arguments);
-        Assert.Equal("sudo -n id -u", request.Arguments[5]);
+        Assert.DoesNotContain("--", request.Arguments);
+        Assert.Equal("sudo -n id -u", request.Arguments[4]);
         Assert.Equal("exec-root", request.AuditAction);
     }
 
@@ -1218,9 +1595,44 @@ public sealed class ProcessTartTests
         ProcessRequest request = process.Requests[^1];
         Assert.Equal("copy-in", request.AuditAction);
         Assert.NotNull(request.StandardInput);
-        Assert.Equal(["exec", "-i", Selected, "--", "zsh", "-lc"], request.Arguments.Take(6));
-        Assert.Contains("base64 -D", request.Arguments[6], StringComparison.Ordinal);
+        Assert.Equal(["exec", "-i", Selected, "zsh", "-lc"], request.Arguments.Take(5));
+        Assert.Equal(6, request.Arguments.Count);
+        Assert.DoesNotContain("--", request.Arguments);
+        Assert.Contains("base64 -D", request.Arguments[5], StringComparison.Ordinal);
         Assert.Throws<CommandPolicyException>(() => driver.CopyIn(source.Root, "/guest", []));
+    }
+
+    // Test kind: collaboration test between Tart adapter and a tart-ui/Tart argument-parsing double.
+    [Fact]
+    public void TartDriverCopyInArgvReachesZshUnderTartUiAndTartParsing()
+    {
+        // Arrange
+        using var source = new TestWorkspace();
+        File.WriteAllText(source.PathFor("marker.txt"), "content");
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction switch
+            {
+                "isolation" => new ProcessResult(0, Encoding.UTF8.GetBytes(Status()), []),
+                _ when TartGuestProgram(request) == "zsh" => new ProcessResult(0, [], []),
+                _ => new ProcessResult(127, [], Encoding.UTF8.GetBytes("tart: cannot run program")),
+            },
+        };
+        using var workspace = new TestWorkspace();
+        var driver = CreateDriver(process, workspace.Root);
+        driver.VerifyIsolation();
+
+        // Act
+        driver.CopyIn(source.Root, "/guest dir", ["skip"]);
+
+        // Assert
+        ProcessRequest request = process.Requests[^1];
+        Assert.Equal(["exec", "-i", Selected, "zsh", "-lc"], request.Arguments.Take(5));
+        Assert.Equal(6, request.Arguments.Count);
+        Assert.DoesNotContain("--", request.Arguments);
+        Assert.Equal("zsh", TartGuestProgram(request));
+        Assert.NotNull(request.StandardInput);
+        Assert.Contains("base64 -D", request.Arguments[5], StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.
@@ -1246,7 +1658,8 @@ public sealed class ProcessTartTests
 
         // Assert
         Assert.Equal("content", File.ReadAllText(Path.Combine(destination, "file.txt")));
-        Assert.Contains("| base64", process.Requests[^1].Arguments[5], StringComparison.Ordinal);
+        Assert.Contains("| base64", process.Requests[^1].Arguments[4], StringComparison.Ordinal);
+        Assert.DoesNotContain("--", process.Requests[^1].Arguments);
         Assert.Equal("copy-out", process.Requests[^1].AuditAction);
     }
 

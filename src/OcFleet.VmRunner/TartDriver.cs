@@ -299,6 +299,11 @@ internal sealed class TartDriver(
             throw new DriverUnavailableException($"the selected clone reports an unsupported status '{reading.Status}'");
         }
 
+        if (reading.Exists && reading.State == VmPowerState.Stopped)
+        {
+            DemoteStartedReceipt();
+        }
+
         return reading.State;
     }
 
@@ -338,15 +343,49 @@ internal sealed class TartDriver(
     public void Start()
     {
         RequireVerified();
+        if (CloneExists())
+        {
+            DeleteReceipt();
+            throw new DriverUnavailableException(
+                $"refusing to start the selected clone '{policy.Selected}' because a local VM with that name already exists");
+        }
+
         WriteReceipt(ReceiptPending, string.Empty);
-        RunChecked(
-            "start",
-            ["new", policy.Selected],
-            workingDirectory,
-            environment: new Dictionary<string, string>(StringComparer.Ordinal)
+        ProcessResult result;
+        try
+        {
+            result = process.Run(new ProcessRequest(
+                tartUi,
+                ["new", policy.Selected],
+                workingDirectory,
+                ProcessTimeouts.CommandMilliseconds,
+                Environment: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["TART_UI_BASE"] = policy.SelectedId,
+                },
+                AuditAction: "start"));
+        }
+        catch (ProcessUnavailableException)
+        {
+            DeleteReceipt();
+            throw;
+        }
+        catch (AuditFailedException exception) when (!exception.Dispatched)
+        {
+            DeleteReceipt();
+            throw;
+        }
+
+        if (!result.Succeeded)
+        {
+            if (!result.TimedOut && (IsNameExistsRefusal(result) || CloneAbsentAfterFailedStart()))
             {
-                ["TART_UI_BASE"] = policy.SelectedId,
-            });
+                DeleteReceipt();
+            }
+
+            throw new DriverUnavailableException(FailureMessage(["new", policy.Selected], result));
+        }
+
         var identity = ReadCloneIdentity(policy.Selected);
         if (identity is null)
         {
@@ -354,6 +393,30 @@ internal sealed class TartDriver(
         }
 
         WriteReceipt(ReceiptStarted, identity);
+    }
+
+    private bool IsNameExistsRefusal(ProcessResult result) =>
+        result.StdErr.Contains($"local VM '{policy.Selected}' already exists", StringComparison.Ordinal);
+
+    private bool CloneAbsentAfterFailedStart()
+    {
+        try
+        {
+            return !CloneExists();
+        }
+        catch (DriverUnavailableException)
+        {
+            return false;
+        }
+    }
+
+    private void DemoteStartedReceipt()
+    {
+        Receipt? receipt = ReadReceipt();
+        if (receipt is not null && string.Equals(receipt.State, ReceiptStarted, StringComparison.Ordinal))
+        {
+            WriteReceipt(ReceiptStopped, receipt.Identity);
+        }
     }
 
     public void Stop()
@@ -534,7 +597,9 @@ internal sealed class TartDriver(
 
     private string? ReadCloneIdentity(string clone)
     {
-        var home = tartHome ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tart");
+        var home = string.IsNullOrWhiteSpace(tartHome)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tart")
+            : tartHome;
         var path = Path.Combine(home, "vms", clone, "config.json");
         try
         {
@@ -614,16 +679,21 @@ internal sealed class TartDriver(
             AuditAction: action));
         if (!result.Succeeded)
         {
-            var detail = result.StdErr.Trim();
-            if (detail.Length == 0)
-            {
-                detail = $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}";
-            }
-
-            throw new DriverUnavailableException($"{tartUi} {string.Join(' ', arguments)} failed: {detail}");
+            throw new DriverUnavailableException(FailureMessage(arguments, result));
         }
 
         return result;
+    }
+
+    private string FailureMessage(IReadOnlyList<string> arguments, ProcessResult result)
+    {
+        var detail = result.StdErr.Trim();
+        if (detail.Length == 0)
+        {
+            detail = $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        return $"{tartUi} {string.Join(' ', arguments)} failed: {detail}";
     }
 
     private ProcessResult RunGuest(
@@ -640,7 +710,7 @@ internal sealed class TartDriver(
         }
 
         arguments.Add(Target());
-        arguments.AddRange(["--", "zsh", "-lc", commandLine]);
+        arguments.AddRange(["zsh", "-lc", commandLine]);
         return RunWithProbeRetry(
             new ProcessRequest(
                 tartUi,
