@@ -425,7 +425,7 @@ internal sealed class TartDriver(
         {
             return !CloneExists();
         }
-        catch (DriverUnavailableException)
+        catch (Exception error) when (error is DriverUnavailableException or AuditFailedException)
         {
             return false;
         }
@@ -701,7 +701,7 @@ internal sealed class TartDriver(
             }
 
             var value = mac.GetString();
-            return string.IsNullOrWhiteSpace(value) ? null : value;
+            return string.IsNullOrWhiteSpace(value) || value.AsSpan().IndexOfAny('\r', '\n') >= 0 ? null : value;
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException)
         {

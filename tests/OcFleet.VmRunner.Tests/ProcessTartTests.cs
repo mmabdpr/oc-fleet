@@ -83,6 +83,26 @@ public sealed class ProcessTartTests
         }
     }
 
+    private sealed class FailingProbeStateIntentAuditLog(IAuditLog inner) : IAuditLog
+    {
+        private bool _startResultSeen;
+
+        public void Append(AuditRecord record)
+        {
+            if (record.Action == "start" && record.Phase == "result")
+            {
+                _startResultSeen = true;
+            }
+
+            if (_startResultSeen && record.Action == "state" && record.Phase == "intent")
+            {
+                throw new AuditFailedException("probe audit unavailable");
+            }
+
+            inner.Append(record);
+        }
+    }
+
     private static void WriteCloneIdentity(string tartHome, string clone, string macAddress)
     {
         var directory = Path.Combine(tartHome, "vms", clone);
@@ -1567,6 +1587,51 @@ public sealed class ProcessTartTests
         Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test between Tart adapter, auditing adapter, and recovery audit.
+    [Fact]
+    public void TartDriverStartProbeAuditFailureKeepsPendingReceiptAndSurfacesOriginalError()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction switch
+            {
+                "isolation" or "state" => StatusResult(),
+                "start" => new ProcessResult(1, [], Encoding.UTF8.GetBytes("boot failed")),
+                _ => new ProcessResult(0, [], []),
+            },
+        };
+        var primary = new FakeAuditLog();
+        var driver = new TartDriver(
+            Policy,
+            new AuditingProcessPort(
+                process,
+                new RecoveryAuditLog(new FailingProbeStateIntentAuditLog(primary), new FakeAuditLog()),
+                new FakeClock(),
+                "run-probe-audit",
+                Selected),
+            workspace.PathFor("receipts"),
+            "tart-ui",
+            "/repo",
+            false,
+            null,
+            tartHome);
+        driver.VerifyIsolation();
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
+
+        // Assert
+        Assert.Contains("boot failed", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("probe audit unavailable", error.Message, StringComparison.Ordinal);
+        Assert.True(driver.HasCloneReceipt());
+        var receipt = File.ReadAllText(workspace.PathFor($"receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test between Tart adapter and the auditing process port.
     [Fact]
     public void TartDriverStartDispatchedAuditFailureKeepsPendingReceipt()
@@ -1926,6 +1991,8 @@ public sealed class ProcessTartTests
     [InlineData("{\"macAddress\":123}")]
     [InlineData("{\"macAddress\":\"   \"}")]
     [InlineData("{\"macAddress\":\"\\ud800\"}")]
+    [InlineData("{\"macAddress\":\"aa\\nbb\"}")]
+    [InlineData("{\"macAddress\":\"aa\\rbb\"}")]
     [InlineData("not json")]
     [InlineData("[]")]
     [InlineData("\"value\"")]
@@ -1950,6 +2017,8 @@ public sealed class ProcessTartTests
     [InlineData("{\"macAddress\":123}")]
     [InlineData("{\"macAddress\":\"   \"}")]
     [InlineData("{\"macAddress\":\"\\ud800\"}")]
+    [InlineData("{\"macAddress\":\"aa\\nbb\"}")]
+    [InlineData("{\"macAddress\":\"aa\\rbb\"}")]
     [InlineData("not json")]
     [InlineData("[]")]
     [InlineData("\"value\"")]
@@ -2878,9 +2947,11 @@ public sealed class ProcessTartTests
         Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test with real driver and process double; undecodable macAddress string after new fails start and stops clone.
-    [Fact]
-    public void ServiceStartFailsAfterNewWithUndecodableMacAddressAndStopsPendingClone()
+    // Test kind: collaboration test with real driver and process double; malformed macAddress after new fails start and stops clone.
+    [Theory]
+    [InlineData("{\"macAddress\":\"\\ud800\"}")]
+    [InlineData("{\"macAddress\":\"aa\\nbb\"}")]
+    public void ServiceStartFailsAfterNewWithMalformedMacAddressAndStopsPendingClone(string config)
     {
         // Arrange
         using var workspace = new TestWorkspace();
@@ -2891,7 +2962,7 @@ public sealed class ProcessTartTests
                 "check" => new ProcessResult(0, Encoding.UTF8.GetBytes("usage: tart-ui"), []),
                 "isolation" => StatusResult(),
                 "state" => StatusResult(),
-                "start" => MutateThenSucceed(workspace.PathFor($"tart/vms/{Selected}/config.json"), "{\"macAddress\":\"\\ud800\"}"),
+                "start" => MutateThenSucceed(workspace.PathFor($"tart/vms/{Selected}/config.json"), config),
                 "stop" => new ProcessResult(0, [], []),
                 "stop-verify" => StatusResult((Selected, "stopped")),
                 _ => new ProcessResult(0, [], []),
@@ -2917,6 +2988,56 @@ public sealed class ProcessTartTests
         Assert.Equal(
             ["start", "stop", "stop-verify"],
             process.Requests.Select(request => request.AuditAction).Where(action => action is "start" or "stop" or "stop-verify"));
+        var receipt = File.ReadAllText(workspace.PathFor($".fleet/vm-receipts/clone-{Selected}.receipt"));
+        Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real driver, auditing adapter, and recovery audit; only the follow-up probe state intent audit fails after a failed start.
+    [Fact]
+    public void ServiceStartProbeStateIntentAuditFailureStopsVmWithStopVerifyAndSurfacesOriginalError()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction switch
+            {
+                "check" => new ProcessResult(0, Encoding.UTF8.GetBytes("usage: tart-ui"), []),
+                "isolation" or "state" => StatusResult(),
+                "start" => new ProcessResult(1, [], Encoding.UTF8.GetBytes("boot failed")),
+                "stop" => new ProcessResult(0, [], []),
+                "stop-verify" => StatusResult((Selected, "stopped")),
+                _ => new ProcessResult(0, [], []),
+            },
+        };
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var primary = new FakeAuditLog();
+        var recovery = new FakeAuditLog();
+        var error = new StringWriter();
+        VmRunnerService service = CreateService(
+            process,
+            tartHome,
+            new FailingProbeStateIntentAuditLog(primary),
+            recovery,
+            new StringWriter(),
+            error);
+
+        // Act
+        var exit = service.Run(RunRequest(workspace));
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("boot failed", error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("probe audit unavailable", error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(
+            ["start", "stop", "stop-verify"],
+            process.Requests.Select(request => request.AuditAction).Where(action => action is "start" or "stop" or "stop-verify"));
+        var auditRecords = primary.Records.Concat(recovery.Records).ToList();
+        Assert.Contains(auditRecords, record => record.Action == "stop" && record.Phase == "intent");
+        Assert.Contains(auditRecords, record => record.Action == "stop" && record.Phase == "result" && record.ExitCode == 0);
+        Assert.Contains(auditRecords, record => record.Action == "stop-verify" && record.Phase == "intent");
+        Assert.Contains(auditRecords, record => record.Action == "stop-verify" && record.Phase == "result" && record.ExitCode == 0);
         var receipt = File.ReadAllText(workspace.PathFor($".fleet/vm-receipts/clone-{Selected}.receipt"));
         Assert.Contains("state=pending", receipt, StringComparison.Ordinal);
     }
@@ -3032,7 +3153,7 @@ public sealed class ProcessTartTests
     private static VmRunnerService CreateService(
         FakeProcessPort process,
         string tartHome,
-        FakeAuditLog primary,
+        IAuditLog primary,
         FakeAuditLog recovery,
         TextWriter output,
         TextWriter error) =>
