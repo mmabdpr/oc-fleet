@@ -1,5 +1,5 @@
 /** A glossary row as the engine's read-only glossary query returns it. */
-export type GlossaryRow = {
+export interface GlossaryRow {
     readonly term: string
     readonly definition: string
     readonly aliases?: readonly string[]
@@ -7,7 +7,7 @@ export type GlossaryRow = {
 }
 
 /** One glossary term as the GUI and TUI display it. */
-export type GlossaryEntry = {
+export interface GlossaryEntry {
     readonly term: string
     readonly definition: string
     /** Words the project avoids in favor of the term; empty when there are none. */
@@ -15,7 +15,7 @@ export type GlossaryEntry = {
 }
 
 /** The immutable read model both the GUI and the TUI render. */
-export type GlossaryView = {
+export interface GlossaryView {
     readonly state: "ready" | "empty" | "error"
     readonly entries: readonly GlossaryEntry[]
     readonly error: string | null

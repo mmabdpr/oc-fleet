@@ -10,7 +10,7 @@ export type OwnerState =
  * The claim a reading was taken against. The engine releases a task only while
  * its row still carries exactly this owner session, lease, and attempt count.
  */
-export type OwnerClaim = {
+export interface OwnerClaim {
     readonly owner_session: string | null
     readonly lease_until: string | null
     readonly attempts: number
@@ -23,7 +23,7 @@ export type OwnerReading = OwnerState & OwnerClaim
 export type OwnerLivenessMap = Record<string, OwnerReading>
 
 /** A task in progress, as far as liveness is concerned. */
-export type OwnedTask = {
+export interface OwnedTask {
     readonly id: string
     readonly owner_session?: string | null
     readonly lease_until?: string | null
@@ -152,10 +152,14 @@ export async function confirmReading(
 export type OwnerDisposition = "requeued" | "blocked" | "alive" | "idle" | "missing" | "unknown"
 
 /** One recovered task, as the engine's recover command reports it. */
-export type RecoveredOwner = { readonly id: string; readonly status?: string; readonly cause?: string }
+export interface RecoveredOwner {
+    readonly id: string
+    readonly status?: string
+    readonly cause?: string
+}
 
 /** The per-task verdict the tick carries to the loop agent. */
-export type OwnerReport = {
+export interface OwnerReport {
     readonly id: string
     readonly owner_session: string | null
     readonly liveness: OwnerState["state"]

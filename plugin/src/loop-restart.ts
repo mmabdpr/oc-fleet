@@ -7,7 +7,7 @@
 export type RestartToastVariant = "default" | "success" | "error"
 
 /** Result of the loop restart contract (the `fleet_loop_restart` tool reply). */
-export type LoopRestartReply = {
+export interface LoopRestartReply {
     ok?: boolean
     action?: string
     session?: string

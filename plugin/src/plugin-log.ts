@@ -84,7 +84,7 @@ export function tracedPort<T extends object>(
                     method: pluginLogToken(label, "unknown"),
                 },
             })
-            return original.apply(target, args)
+            return Reflect.apply(original, target, args) as unknown
         }
     }
     return wrapped as T
@@ -181,7 +181,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function isAllowedText(value: unknown, allowed: readonly string[] | undefined): value is string {
-    return typeof value === "string" && allowed !== undefined && allowed.includes(value)
+    return typeof value === "string" && allowed?.includes(value) === true
 }
 
 function isValidFieldValue(field: LogFieldSchema, value: unknown): value is string | number | boolean {
@@ -222,6 +222,59 @@ function validateAttrs(rawAttrs: unknown, schema: LogEventSchema): Record<string
     return attrs
 }
 
+function assignLevel(input: Record<string, unknown>, record: PluginLogRecord): boolean {
+    if (input.level === undefined) return true
+    if (typeof input.level !== "string" || !(LOG_LEVELS as readonly string[]).includes(input.level)) return false
+    record.level = input.level as LogLevel
+    return true
+}
+
+function assignOutcome(input: Record<string, unknown>, schema: LogEventSchema, record: PluginLogRecord): boolean {
+    if (input.outcome === undefined) return true
+    if (typeof input.outcome !== "string" || !(LOG_OUTCOMES as readonly string[]).includes(input.outcome)) return false
+    if (schema.outcomes.length > 0 && !schema.outcomes.includes(input.outcome)) return false
+    record.outcome = input.outcome as LogOutcome
+    return true
+}
+
+function assignDuration(input: Record<string, unknown>, record: PluginLogRecord): boolean {
+    if (input.dur_us === undefined) return true
+    if (typeof input.dur_us !== "number" || !Number.isInteger(input.dur_us) || input.dur_us < 0) return false
+    record.dur_us = input.dur_us
+    return true
+}
+
+function assignPatternedText(
+    input: Record<string, unknown>,
+    key: "corr" | "span" | "parent" | "task" | "session",
+    pattern: RegExp,
+    record: PluginLogRecord,
+): boolean {
+    const value = input[key]
+    if (value === undefined) return true
+    if (typeof value !== "string" || !pattern.test(value)) return false
+    record[key] = value
+    return true
+}
+
+function buildValidatedRecord(
+    event: string,
+    input: Record<string, unknown>,
+    schema: LogEventSchema,
+    attrs: Record<string, string | number | boolean>,
+): PluginLogRecord | null {
+    const record: PluginLogRecord = { event, attrs }
+    if (!assignLevel(input, record)) return null
+    if (!assignOutcome(input, schema, record)) return null
+    if (!assignDuration(input, record)) return null
+    if (!assignPatternedText(input, "corr", CORR_PATTERN, record)) return null
+    if (!assignPatternedText(input, "span", HEX_16_PATTERN, record)) return null
+    if (!assignPatternedText(input, "parent", HEX_16_PATTERN, record)) return null
+    if (!assignPatternedText(input, "task", TASK_PATTERN, record)) return null
+    if (!assignPatternedText(input, "session", SESSION_PATTERN, record)) return null
+    return record
+}
+
 export function validatePluginLogRecord(
     input: unknown,
     events: Readonly<Record<string, LogEventSchema>> = LOG_EVENTS,
@@ -231,45 +284,13 @@ export function validatePluginLogRecord(
         if (!RECORD_KEYS.has(key)) return null
     }
     if (typeof input.event !== "string" || !Object.hasOwn(events, input.event)) return null
-    const schema = events[input.event]
+    const event = input.event
+    const schema = events[event]
     const attrs = validateAttrs(input.attrs, schema)
     if (attrs === null) return null
 
-    const record: PluginLogRecord = { event: input.event, attrs }
-    if (input.level !== undefined) {
-        if (typeof input.level !== "string" || !(LOG_LEVELS as readonly string[]).includes(input.level)) return null
-        record.level = input.level as LogLevel
-    }
-    if (input.outcome !== undefined) {
-        if (typeof input.outcome !== "string" || !(LOG_OUTCOMES as readonly string[]).includes(input.outcome))
-            return null
-        if (schema.outcomes.length > 0 && !schema.outcomes.includes(input.outcome)) return null
-        record.outcome = input.outcome as LogOutcome
-    }
-    if (input.dur_us !== undefined) {
-        if (typeof input.dur_us !== "number" || !Number.isInteger(input.dur_us) || input.dur_us < 0) return null
-        record.dur_us = input.dur_us
-    }
-    if (input.corr !== undefined) {
-        if (typeof input.corr !== "string" || !CORR_PATTERN.test(input.corr)) return null
-        record.corr = input.corr
-    }
-    if (input.span !== undefined) {
-        if (typeof input.span !== "string" || !HEX_16_PATTERN.test(input.span)) return null
-        record.span = input.span
-    }
-    if (input.parent !== undefined) {
-        if (typeof input.parent !== "string" || !HEX_16_PATTERN.test(input.parent)) return null
-        record.parent = input.parent
-    }
-    if (input.task !== undefined) {
-        if (typeof input.task !== "string" || !TASK_PATTERN.test(input.task)) return null
-        record.task = input.task
-    }
-    if (input.session !== undefined) {
-        if (typeof input.session !== "string" || !SESSION_PATTERN.test(input.session)) return null
-        record.session = input.session
-    }
+    const record = buildValidatedRecord(event, input, schema, attrs)
+    if (record === null) return null
 
     const bytes = JSON.stringify(record).length
     if (bytes > PLUGIN_LOG_RECORD_MAX_BYTES) return null

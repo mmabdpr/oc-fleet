@@ -4,7 +4,7 @@ import type { SessionMessage, SessionQuery, SessionRecord } from "./ports.ts"
  * What the host reports about the loop session at one poll. `null` means the
  * host could not say, which the engine treats as unknown, never as silence.
  */
-export type LoopActivity = {
+export interface LoopActivity {
     readonly busy: boolean | null
     readonly lastActivityMs: number | null
     readonly pendingForms: number
@@ -84,13 +84,13 @@ export function refreshObserveParams(session: string, activity: LoopActivity): R
 }
 
 /** The engine's verdict for one stall or refresh observation. */
-export type LoopStallVerdict = {
+export interface LoopStallVerdict {
     readonly restart?: boolean
     readonly session?: string | null
 }
 
 /** Ports the stall poll drives; all host and engine effects go through these. */
-export type LoopStallDeps = {
+export interface LoopStallDeps {
     findLoop(projectRoot: string): Promise<string | undefined>
     activity(sessionID: string): Promise<LoopActivity>
     observe(projectRoot: string, input: Record<string, unknown>): Promise<LoopStallVerdict>
