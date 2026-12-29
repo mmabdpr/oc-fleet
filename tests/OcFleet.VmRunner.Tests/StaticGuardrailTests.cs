@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace OcFleet.VmRunner.Tests;
@@ -26,7 +27,7 @@ public sealed partial class StaticGuardrailTests
         "apps/board-prototype/scripts/test_package.py",
     ];
 
-    private static readonly string[] ForbiddenAdapterTokens = ["--dir", "--graphics", "--clipboard", "prlctl", "qemu", "Parallel" + "s"];
+    private static readonly string[] ForbiddenAdapterTokens = ["--dir", "--graphics", "--clipboard", "prl" + "ctl", "qemu", "Parallel" + "s"];
 
     private static readonly string[] RemovedDocsTokens = ["--apply", "legacy", "hypervisor vendor"];
 
@@ -149,7 +150,7 @@ public sealed partial class StaticGuardrailTests
             .OrderBy(value => value, StringComparer.Ordinal)
             .ToArray();
         var legacySources = sources
-            .Where(source => source.Text.Contains("prlctl", StringComparison.OrdinalIgnoreCase)
+            .Where(source => source.Text.Contains("prl" + "ctl", StringComparison.OrdinalIgnoreCase)
                 || source.Text.Contains("Parallel" + "sDriver", StringComparison.OrdinalIgnoreCase))
             .Select(source => source.Path)
             .OrderBy(value => value, StringComparer.Ordinal)
@@ -168,29 +169,63 @@ public sealed partial class StaticGuardrailTests
         Assert.DoesNotContain("ProcessRequest(\"tart", cliSource, StringComparison.Ordinal);
     }
 
-    // Test kind: state-based unit test over production source and VM runner documentation.
+    // Test kind: state-based unit test scanning all repository file names and text.
     [Fact]
     public void VmRunnerSourceAndDocsContainNoLegacyBackend()
     {
         // Arrange
         var root = RepositoryRoot();
-        var paths = Directory.EnumerateFiles(Path.Combine(root, "src", "OcFleet.VmRunner"), "*.cs", SearchOption.TopDirectoryOnly)
-            .Append(Path.Combine(root, "docs", "TESTING.md"))
-            .Append(Path.Combine(root, "docs", "testing-tui-harness.md"))
-            .Append(Path.Combine(root, "docs", "testing-vm-runner.md"));
 
         // Act
-        var violations = paths
-            .SelectMany(path => File.ReadLines(path)
-                .Select((line, index) => (Path: Path.GetRelativePath(root, path), Line: index + 1, Text: line))
-                .Where(entry => entry.Text.Contains("prlctl", StringComparison.OrdinalIgnoreCase)
-                    || entry.Text.Contains("Parallel" + "s", StringComparison.OrdinalIgnoreCase))
-                .Select(entry => $"{entry.Path}:{entry.Line}"))
-            .OrderBy(value => value, StringComparer.Ordinal)
-            .ToArray();
+        var violations = FindLegacyBackendReferences(root);
 
         // Assert
         Assert.Empty(violations);
+    }
+
+    // Test kind: state-based unit test over the repository legacy-backend scanner.
+    [Fact]
+    public void LegacyBackendScannerDetectsTrackedNamesAndContentAndSkipsIgnoredPaths()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        Directory.CreateDirectory(workspace.PathFor("docs"));
+        Directory.CreateDirectory(workspace.PathFor(".hidden"));
+        var legacyCommand = "prl" + "ctl";
+        var legacyDriver = "Parallel" + "s";
+        var nameHit = Path.Combine("docs", legacyCommand + "-notes.txt");
+        File.WriteAllText(workspace.PathFor(nameHit), "clean");
+        File.WriteAllText(
+            workspace.PathFor(Path.Combine(".hidden", "note.txt")),
+            "line one\n" + legacyDriver + " driver\nline three\n");
+        File.WriteAllBytes(workspace.PathFor("docs/blob.bin"), [.. Encoding.UTF8.GetBytes(legacyDriver), 0]);
+        var ignoredDirectories = new[]
+        {
+            ".git",
+            ".fleet",
+            ".vscode",
+            "bin",
+            "obj",
+            "node_modules",
+            "artifacts",
+            "coverage",
+            "TestResults",
+        };
+        foreach (var directory in ignoredDirectories)
+        {
+            Directory.CreateDirectory(workspace.PathFor(directory));
+            File.WriteAllText(
+                workspace.PathFor(Path.Combine(directory, legacyCommand + "-leak.txt")),
+                legacyDriver + "\n" + legacyCommand + "\n");
+        }
+
+        File.WriteAllText(workspace.PathFor(".DS_Store"), legacyCommand);
+
+        // Act
+        var detected = FindLegacyBackendReferences(workspace.Root);
+
+        // Assert
+        Assert.Equal([Path.Combine(".hidden", "note.txt") + ":2", nameHit], detected);
     }
 
     // Test kind: state-based unit test proving ignored-directory filtering is repo-relative.
@@ -261,7 +296,7 @@ public sealed partial class StaticGuardrailTests
 
         // Assert
         Assert.All(wrappers, wrapper => Assert.Contains("OcFleet.VmRunner", contents[wrapper], StringComparison.Ordinal));
-        Assert.All(wrappers, wrapper => Assert.DoesNotContain("prlctl", contents[wrapper], StringComparison.OrdinalIgnoreCase));
+        Assert.All(wrappers, wrapper => Assert.DoesNotContain("prl" + "ctl", contents[wrapper], StringComparison.OrdinalIgnoreCase));
         Assert.All(wrappers, wrapper => Assert.DoesNotContain("python", contents[wrapper], StringComparison.OrdinalIgnoreCase));
     }
 
@@ -285,7 +320,7 @@ public sealed partial class StaticGuardrailTests
             || provisioning.Contains("visudo", StringComparison.Ordinal)
             || provisioning.Contains("ExecuteAsRoot", StringComparison.Ordinal)
             || provisioning.Contains("--apply", StringComparison.Ordinal);
-        var hasLegacy = provisioning.Contains("prlctl", StringComparison.OrdinalIgnoreCase)
+        var hasLegacy = provisioning.Contains("prl" + "ctl", StringComparison.OrdinalIgnoreCase)
             || provisioning.Contains("Parallel" + "s", StringComparison.OrdinalIgnoreCase)
             || provisioning.Contains("python", StringComparison.OrdinalIgnoreCase);
 
@@ -346,6 +381,7 @@ public sealed partial class StaticGuardrailTests
     [InlineData("run --keep")]
     [InlineData("stopped or absent")]
     [InlineData("only when the primary append fails")]
+    [InlineData("OC_FLEET_VM_INTEGRATION")]
     public void VmRunnerDocsDocumentAuditLogLocationAndKeptRunProvisioning(string required)
     {
         // Arrange
@@ -540,6 +576,54 @@ public sealed partial class StaticGuardrailTests
             StringSplitOptions.RemoveEmptyEntries);
         return segments.Take(segments.Length - 1).Any(segment =>
             segment is ".git" or "node_modules" or "bin" or "obj" or "artifacts" or ".fleet");
+    }
+
+    private static readonly string[] LegacyBackendTokens = ["parallel" + "s", "prl" + "ctl"];
+
+    internal static string[] FindLegacyBackendReferences(string root)
+    {
+        var fullRoot = Path.GetFullPath(root);
+        var violations = new List<string>();
+        foreach (var path in Directory.EnumerateFiles(fullRoot, "*", SearchOption.AllDirectories))
+        {
+            var relative = Path.GetRelativePath(fullRoot, path);
+            if (IsIgnoredLegacyBackendPath(relative))
+            {
+                continue;
+            }
+
+            if (Array.Exists(LegacyBackendTokens, token => relative.Contains(token, StringComparison.OrdinalIgnoreCase)))
+            {
+                violations.Add(relative);
+            }
+
+            byte[] bytes = File.ReadAllBytes(path);
+            if (Array.IndexOf(bytes, (byte)0) >= 0)
+            {
+                continue;
+            }
+
+            string[] lines = Encoding.UTF8.GetString(bytes).Split('\n');
+            for (var index = 0; index < lines.Length; index++)
+            {
+                if (Array.Exists(LegacyBackendTokens, token => lines[index].Contains(token, StringComparison.OrdinalIgnoreCase)))
+                {
+                    violations.Add($"{relative}:{index + 1}");
+                }
+            }
+        }
+
+        return violations.OrderBy(value => value, StringComparer.Ordinal).ToArray();
+    }
+
+    internal static bool IsIgnoredLegacyBackendPath(string relativePath)
+    {
+        var segments = relativePath.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+        return Array.Exists(segments, segment =>
+            segment is ".git" or ".fleet" or ".vscode" or "bin" or "obj" or "node_modules"
+                or "artifacts" or "coverage" or "TestResults" or ".DS_Store");
     }
 
     private static string RepositoryRoot()
