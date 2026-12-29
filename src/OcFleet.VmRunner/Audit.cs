@@ -32,6 +32,7 @@ internal static partial class SecretRedactor
 internal static class RecoveryActions
 {
     public const string Stop = "stop";
+    public const string StopVerify = "stop-verify";
     public const string Delete = "delete";
     public const string AgentStop = "agent-stop";
     public const string AgentVerify = "agent-verify";
@@ -47,7 +48,11 @@ internal sealed class RecoveryAuditLog(IAuditLog primary, IAuditLog recovery) : 
         {
             primary.Append(record);
         }
-        catch (AuditFailedException) when (record.Action is RecoveryActions.Stop or RecoveryActions.Delete or RecoveryActions.AgentStop or RecoveryActions.RunCleanup)
+        catch (AuditFailedException) when (record.Action is RecoveryActions.Stop
+            or RecoveryActions.StopVerify
+            or RecoveryActions.Delete
+            or RecoveryActions.AgentStop
+            or RecoveryActions.RunCleanup)
         {
             recovery.Append(record);
         }

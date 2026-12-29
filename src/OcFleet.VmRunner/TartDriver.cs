@@ -196,6 +196,10 @@ internal sealed class TartDriver(
     ];
 
     private readonly Action<TimeSpan> _delay = delay ?? Thread.Sleep;
+    private readonly string _tartHome = ResolveTartHome(
+        tartHome,
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        workingDirectory);
     private bool _verified;
 
     private sealed record Receipt(string State, string Identity);
@@ -214,7 +218,7 @@ internal sealed class TartDriver(
     {
         try
         {
-            RunChecked("check", ["--help"], workingDirectory, ProcessTimeouts.ProbeMilliseconds);
+            RunChecked("check", ["--help"], ProcessTimeouts.ProbeMilliseconds);
         }
         catch (ProcessUnavailableException error)
         {
@@ -225,7 +229,7 @@ internal sealed class TartDriver(
     public void VerifyIsolation()
     {
         _verified = false;
-        ProcessResult status = RunChecked("isolation", ["status"], workingDirectory, ProcessTimeouts.ProbeMilliseconds);
+        ProcessResult status = RunChecked("isolation", ["status"], ProcessTimeouts.ProbeMilliseconds);
         if (!TartState.TryReadLocalRows(status.StdOut, out IReadOnlyList<TartVmRow> rows, out string? problem))
         {
             throw new DriverUnavailableException(
@@ -280,9 +284,12 @@ internal sealed class TartDriver(
         }
     }
 
-    public VmPowerState QueryState()
+    public VmPowerState QueryState() => QueryState("state");
+
+    private VmPowerState QueryState(string action)
     {
-        ProcessResult status = RunChecked("state", ["status"], workingDirectory, ProcessTimeouts.ProbeMilliseconds);
+        RequireVerified();
+        ProcessResult status = RunChecked(action, ["status"], ProcessTimeouts.ProbeMilliseconds);
         TartStateReading reading = TartState.Read(status.StdOut, Target());
         if (reading.Malformed)
         {
@@ -309,7 +316,8 @@ internal sealed class TartDriver(
 
     public bool CloneExists()
     {
-        ProcessResult status = RunChecked("state", ["status"], workingDirectory, ProcessTimeouts.ProbeMilliseconds);
+        RequireVerified();
+        ProcessResult status = RunChecked("state", ["status"], ProcessTimeouts.ProbeMilliseconds);
         if (!TartState.TryReadLocalRows(status.StdOut, out IReadOnlyList<TartVmRow> rows, out string? problem))
         {
             throw new DriverUnavailableException($"the selected clone state output is malformed: {problem}");
@@ -354,16 +362,14 @@ internal sealed class TartDriver(
         ProcessResult result;
         try
         {
-            result = process.Run(new ProcessRequest(
-                tartUi,
+            result = process.Run(Request(
+                "start",
                 ["new", policy.Selected],
-                workingDirectory,
                 ProcessTimeouts.CommandMilliseconds,
-                Environment: new Dictionary<string, string>(StringComparer.Ordinal)
+                new Dictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["TART_UI_BASE"] = policy.SelectedId,
-                },
-                AuditAction: "start"));
+                }));
         }
         catch (ProcessUnavailableException)
         {
@@ -396,7 +402,9 @@ internal sealed class TartDriver(
     }
 
     private bool IsNameExistsRefusal(ProcessResult result) =>
-        result.StdErr.Contains($"local VM '{policy.Selected}' already exists", StringComparison.Ordinal);
+        result.StdErr.Contains($"local VM '{policy.Selected}' already exists", StringComparison.Ordinal)
+        || result.StdErr.Contains($"VM \"{policy.Selected}\" already exists", StringComparison.Ordinal)
+        || result.StdErr.Contains($"VM '{policy.Selected}' already exists", StringComparison.Ordinal);
 
     private bool CloneAbsentAfterFailedStart()
     {
@@ -428,8 +436,8 @@ internal sealed class TartDriver(
             throw new DriverUnavailableException("refusing to stop a clone without a local ownership receipt");
         }
 
-        RunChecked("stop", ["stop", policy.Selected], workingDirectory);
-        VmPowerState state = QueryState();
+        RunChecked("stop", ["stop", policy.Selected]);
+        VmPowerState state = QueryState(RecoveryActions.StopVerify);
         if (state != VmPowerState.Stopped)
         {
             throw new DriverUnavailableException(
@@ -451,7 +459,7 @@ internal sealed class TartDriver(
             throw new DriverUnavailableException("refusing to delete a clone without a local ownership receipt");
         }
 
-        RunChecked("delete", ["delete", policy.Selected], workingDirectory);
+        RunChecked("delete", ["delete", policy.Selected]);
         DeleteReceipt();
     }
 
@@ -597,19 +605,48 @@ internal sealed class TartDriver(
         return current is not null && string.Equals(current, identity, StringComparison.Ordinal);
     }
 
-    internal static string ResolveTartHome(string? tartHome, string userProfile) =>
-        string.IsNullOrWhiteSpace(tartHome)
-            ? Path.Combine(userProfile, ".tart")
-            : tartHome;
+    internal static string ResolveTartHome(string? tartHome, string userProfile, string invocationDirectory = "")
+    {
+        if (string.IsNullOrWhiteSpace(tartHome))
+        {
+            return Path.GetFullPath(Path.Combine(userProfile, ".tart"));
+        }
+
+        return Path.IsPathRooted(tartHome)
+            ? tartHome
+            : Path.GetFullPath(Path.Combine(invocationDirectory, tartHome));
+    }
 
     private string? ReadCloneIdentity(string clone)
     {
-        var home = ResolveTartHome(tartHome, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-        var path = Path.Combine(home, "vms", clone, "config.json");
+        var path = Path.Combine(_tartHome, "vms", clone, "config.json");
+        string content;
         try
         {
-            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
-            if (!document.RootElement.TryGetProperty("macAddress", out JsonElement mac)
+            content = File.ReadAllText(path);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (IOException error)
+        {
+            throw new DriverUnavailableException($"cannot read the selected clone identity: {error.Message}");
+        }
+        catch (UnauthorizedAccessException error)
+        {
+            throw new DriverUnavailableException($"cannot read the selected clone identity: {error.Message}");
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(content);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("macAddress", out JsonElement mac)
                 || mac.ValueKind != JsonValueKind.String)
             {
                 return null;
@@ -618,7 +655,7 @@ internal sealed class TartDriver(
             var value = mac.GetString();
             return string.IsNullOrWhiteSpace(value) ? null : value;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        catch (JsonException)
         {
             return null;
         }
@@ -668,20 +705,41 @@ internal sealed class TartDriver(
         }
     }
 
+    private ProcessRequest Request(
+        string action,
+        IReadOnlyList<string> arguments,
+        int timeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
+        IReadOnlyDictionary<string, string>? environment = null,
+        byte[]? standardInput = null)
+    {
+        var requestEnvironment = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["TART_HOME"] = _tartHome,
+        };
+        if (environment is not null)
+        {
+            foreach (KeyValuePair<string, string> pair in environment)
+            {
+                requestEnvironment[pair.Key] = pair.Value;
+            }
+        }
+
+        return new ProcessRequest(
+            tartUi,
+            arguments,
+            workingDirectory,
+            timeoutMilliseconds,
+            StandardInput: standardInput,
+            Environment: requestEnvironment,
+            AuditAction: action);
+    }
+
     private ProcessResult RunChecked(
         string action,
         IReadOnlyList<string> arguments,
-        string cwd,
-        int timeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
-        IReadOnlyDictionary<string, string>? environment = null)
+        int timeoutMilliseconds = ProcessTimeouts.CommandMilliseconds)
     {
-        ProcessResult result = process.Run(new ProcessRequest(
-            tartUi,
-            arguments,
-            cwd,
-            timeoutMilliseconds,
-            Environment: environment,
-            AuditAction: action));
+        ProcessResult result = process.Run(Request(action, arguments, timeoutMilliseconds));
         if (!result.Succeeded)
         {
             throw new DriverUnavailableException(FailureMessage(arguments, result));
@@ -717,13 +775,7 @@ internal sealed class TartDriver(
         arguments.Add(Target());
         arguments.AddRange(["zsh", "-lc", commandLine]);
         return RunWithProbeRetry(
-            new ProcessRequest(
-                tartUi,
-                arguments,
-                workingDirectory,
-                timeoutMilliseconds,
-                StandardInput: standardInput,
-                AuditAction: action),
+            Request(action, arguments, timeoutMilliseconds, standardInput: standardInput),
             retryable);
     }
 

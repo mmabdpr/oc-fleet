@@ -97,7 +97,7 @@ internal sealed class CliApplication(
             throw new UsageException($"unknown check option '{args[0]}'");
         }
 
-        return VmService(environment).Check(ResolveRoot(currentDirectory));
+        return VmService(environment, currentDirectory).Check(ResolveRoot(currentDirectory));
     }
 
     private int RunRecover(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
@@ -107,7 +107,7 @@ internal sealed class CliApplication(
             throw new UsageException($"unknown recover option '{args[0]}'");
         }
 
-        return VmService(environment).Recover(ResolveRoot(currentDirectory));
+        return VmService(environment, currentDirectory).Recover(ResolveRoot(currentDirectory));
     }
 
     private int RunVm(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
@@ -134,7 +134,7 @@ internal sealed class CliApplication(
             options.UpdateBaselines,
             options.ReviewNote,
             options.SkipSetup);
-        return VmService(environment, buildStamp).Run(request);
+        return VmService(environment, currentDirectory, buildStamp).Run(request);
     }
 
     private string ResolveBuildStamp(string root)
@@ -318,7 +318,7 @@ internal sealed class CliApplication(
             throw new UsageException("exec requires -- <command>");
         }
 
-        return VmService(environment).Exec(new VmExecRequest(
+        return VmService(environment, currentDirectory).Exec(new VmExecRequest(
             ResolveRoot(currentDirectory),
             currentDirectory,
             workingDirectory,
@@ -334,7 +334,7 @@ internal sealed class CliApplication(
             throw new UsageException($"unknown provision option '{unknown}'");
         }
 
-        return VmService(environment).Provision(new VmProvisionRequest(ResolveRoot(currentDirectory)));
+        return VmService(environment, currentDirectory).Provision(new VmProvisionRequest(ResolveRoot(currentDirectory)));
     }
 
     private int RunGuard(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
@@ -610,6 +610,7 @@ internal sealed class CliApplication(
 
     private VmRunnerService VmService(
         IReadOnlyDictionary<string, string?> environment,
+        string currentDirectory,
         string installedPanelBuildStamp = "") =>
         new(
             new PolicyGuard(policyStore),
@@ -618,6 +619,7 @@ internal sealed class CliApplication(
                     policy,
                     new AuditingProcessPort(process, audit, clock, runId, policy.Selected),
                     Path.Combine(root, ".fleet", "vm-receipts"),
+                    workingDirectory: currentDirectory,
                     tartHome: environment.GetValueOrDefault("TART_HOME"))
                 : (policy, _, _, _) => driverFactory(policy),
             path => new JsonlAuditLog(path),

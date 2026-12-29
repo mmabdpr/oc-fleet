@@ -91,6 +91,39 @@ public sealed class CliTests
         public void Dispose() => Workspace.Dispose();
     }
 
+    private static bool IsTartUiRequest(ProcessRequest request) => request.FileName == "tart-ui";
+
+    private static ProcessResult HandleDefaultExecProcess(CliFixture fixture, string selected, ProcessRequest request)
+    {
+        if (request.FileName == "git")
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes($"worktree {fixture.Workspace.Root}\n"), []);
+        }
+
+        if (request.FileName == "tart-ui" && request.Arguments is ["--help"])
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("usage: tart-ui"), []);
+        }
+
+        if (request.FileName == "tart-ui" && request.Arguments is ["status"])
+        {
+            return new ProcessResult(
+                0,
+                Encoding.UTF8.GetBytes(
+                    "Source Name Disk Size Accessed State\n"
+                    + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
+                    + $"local {selected} 100 GB 32 GB 1 minute ago running\n"),
+                []);
+        }
+
+        if (request.FileName == "tart-ui" && request.Arguments.Count > 0 && request.Arguments[0] == "exec")
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
+        }
+
+        return new ProcessResult(0, [], []);
+    }
+
     // Test kind: state-based unit test.
     [Fact]
     public void CliHelpExitsZero()
@@ -260,6 +293,11 @@ public sealed class CliTests
         Assert.Contains("\"command\":\"tart-ui --help\"", audit, StringComparison.Ordinal);
         Assert.Contains("\"command\":\"tart-ui status\"", audit, StringComparison.Ordinal);
         Assert.Contains("\"exitCode\":0", audit, StringComparison.Ordinal);
+        var expectedHome = Path.GetFullPath(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tart"));
+        var tartRequests = fixture.Process.Requests.Where(IsTartUiRequest).ToArray();
+        Assert.NotEmpty(tartRequests);
+        Assert.All(tartRequests, request => Assert.Equal(expectedHome, request.Environment?["TART_HOME"]));
     }
 
     // Test kind: collaboration test for main-root discovery through git.
@@ -609,36 +647,7 @@ public sealed class CliTests
         Directory.CreateDirectory(cloneDirectory);
         File.WriteAllText(Path.Combine(cloneDirectory, "config.json"), "{\"macAddress\":\"cli-identity\"}");
         fixture.Environment["TART_HOME"] = tartHome;
-        fixture.Process.RunHandler = request =>
-        {
-            if (request.FileName == "git")
-            {
-                return new ProcessResult(0, Encoding.UTF8.GetBytes($"worktree {fixture.Workspace.Root}\n"), []);
-            }
-
-            if (request.FileName == "tart-ui" && request.Arguments is ["--help"])
-            {
-                return new ProcessResult(0, Encoding.UTF8.GetBytes("usage: tart-ui"), []);
-            }
-
-            if (request.FileName == "tart-ui" && request.Arguments is ["status"])
-            {
-                return new ProcessResult(
-                    0,
-                    Encoding.UTF8.GetBytes(
-                        "Source Name Disk Size Accessed State\n"
-                        + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
-                        + $"local {selected} 100 GB 32 GB 1 minute ago running\n"),
-                    []);
-            }
-
-            if (request.FileName == "tart-ui" && request.Arguments.Count > 0 && request.Arguments[0] == "exec")
-            {
-                return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
-            }
-
-            return new ProcessResult(0, [], []);
-        };
+        fixture.Process.RunHandler = request => HandleDefaultExecProcess(fixture, selected, request);
         var application = new CliApplication(
             fixture.Process,
             fixture.Clock,
@@ -658,6 +667,54 @@ public sealed class CliTests
         Assert.Equal(0, exit);
         Assert.Equal("ok", fixture.Output.ToString());
         Assert.Equal(["exec", selected, "zsh", "-lc", "echo ok"], fixture.Process.Requests[^1].Arguments);
+        Assert.All(
+            fixture.Process.Requests.Where(request => request.FileName == "tart-ui"),
+            request => Assert.Equal(Path.GetFullPath(tartHome), request.Environment?["TART_HOME"]));
+    }
+
+    // Test kind: collaboration test; a relative TART_HOME resolves against the CLI invocation directory.
+    [Fact]
+    public void CliExecDefaultDriverResolvesRelativeTartHomeAgainstInvocationDirectory()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var selected = "cli-" + Guid.NewGuid().ToString("N");
+        var policy = new VmPolicy("tart", selected, "ui-test-base", [selected, "a", "b"]);
+        fixture.PolicyStore = new FakePolicyStore(PolicyResult.Success(policy));
+        var receiptDirectory = Path.Combine(fixture.Workspace.Root, ".fleet", "vm-receipts");
+        Directory.CreateDirectory(receiptDirectory);
+        File.WriteAllText(
+            Path.Combine(receiptDirectory, $"clone-{selected}.receipt"),
+            $"clone={selected}\nbase=ui-test-base\nstate=started\nidentity=cli-identity\n");
+        var relativeHome = "relative-tart-home";
+        var expectedHome = Path.GetFullPath(Path.Combine(fixture.Workspace.Root, relativeHome));
+        var cloneDirectory = Path.Combine(fixture.Workspace.Root, relativeHome, "vms", selected);
+        Directory.CreateDirectory(cloneDirectory);
+        File.WriteAllText(Path.Combine(cloneDirectory, "config.json"), "{\"macAddress\":\"cli-identity\"}");
+        fixture.Environment["TART_HOME"] = relativeHome;
+        fixture.Process.RunHandler = request => HandleDefaultExecProcess(fixture, selected, request);
+        var application = new CliApplication(
+            fixture.Process,
+            fixture.Clock,
+            fixture.RunIds,
+            fixture.PolicyStore,
+            fixture.Waiter,
+            fixture.RunLock,
+            fixture.Guard(),
+            null,
+            fixture.Output,
+            fixture.Error);
+
+        // Act
+        var exit = application.Run(["exec", "--", "echo", "ok"], fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal("ok", fixture.Output.ToString());
+        Assert.Equal(["exec", selected, "zsh", "-lc", "echo ok"], fixture.Process.Requests[^1].Arguments);
+        var tartRequests = fixture.Process.Requests.Where(IsTartUiRequest).ToArray();
+        Assert.NotEmpty(tartRequests);
+        Assert.All(tartRequests, request => Assert.Equal(expectedHome, request.Environment?["TART_HOME"]));
     }
 
     // Test kind: collaboration test; a blank TART_HOME falls back to the default Tart home and fails closed.
@@ -675,36 +732,7 @@ public sealed class CliTests
             Path.Combine(receiptDirectory, $"clone-{selected}.receipt"),
             $"clone={selected}\nbase=ui-test-base\nstate=started\nidentity=cli-identity\n");
         fixture.Environment["TART_HOME"] = "   ";
-        fixture.Process.RunHandler = request =>
-        {
-            if (request.FileName == "git")
-            {
-                return new ProcessResult(0, Encoding.UTF8.GetBytes($"worktree {fixture.Workspace.Root}\n"), []);
-            }
-
-            if (request.FileName == "tart-ui" && request.Arguments is ["--help"])
-            {
-                return new ProcessResult(0, Encoding.UTF8.GetBytes("usage: tart-ui"), []);
-            }
-
-            if (request.FileName == "tart-ui" && request.Arguments is ["status"])
-            {
-                return new ProcessResult(
-                    0,
-                    Encoding.UTF8.GetBytes(
-                        "Source Name Disk Size Accessed State\n"
-                        + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
-                        + $"local {selected} 100 GB 32 GB 1 minute ago running\n"),
-                    []);
-            }
-
-            if (request.FileName == "tart-ui" && request.Arguments.Count > 0 && request.Arguments[0] == "exec")
-            {
-                return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
-            }
-
-            return new ProcessResult(0, [], []);
-        };
+        fixture.Process.RunHandler = request => HandleDefaultExecProcess(fixture, selected, request);
         var application = new CliApplication(
             fixture.Process,
             fixture.Clock,
@@ -724,6 +752,11 @@ public sealed class CliTests
         Assert.Equal(1, exit);
         Assert.Contains("no local ownership receipt", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(fixture.Process.Requests, request => request.Arguments.Count > 0 && request.Arguments[0] == "exec");
+        var expectedHome = Path.GetFullPath(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tart"));
+        var tartRequests = fixture.Process.Requests.Where(IsTartUiRequest).ToArray();
+        Assert.NotEmpty(tartRequests);
+        Assert.All(tartRequests, request => Assert.Equal(expectedHome, request.Environment?["TART_HOME"]));
     }
 
     // Test kind: state-based unit test.
