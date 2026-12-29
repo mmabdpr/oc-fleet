@@ -1707,6 +1707,38 @@ test("syncMenu hides raw board errors and warnings from the plan dialog", async 
     assert.equal(message.includes("- session"), false)
 })
 
+test("syncMenu hides status-code diagnostics from board errors and plan warnings while preserving safe warnings", async () => {
+    // Arrange
+    const rawError = "sync failed: 401 Unauthorized"
+    const plan = syncPlan({
+        board: {
+            provider: "gitlab",
+            exists: true,
+            name: "Delivery",
+            error: rawError,
+            used_issues_fallback: false,
+        },
+        warnings: [rawError, "503 Service Unavailable", "safe warning"],
+    })
+    const fake = fakeApi({
+        root: "/sync/plan/redacted",
+        selects: [...SYNC_SELECTS],
+        prompts: [...SYNC_PROMPTS],
+        call: (method) => (method === "sync_plan" ? plan : syncStatus()),
+    })
+
+    // Act
+    await syncMenu(fake.api, undefined, "plan")
+
+    // Assert
+    const message = fake.alerts[0].message
+    assert.match(message, /warnings:\n- safe warning\n?$/)
+    assert.equal(message.includes("401"), false)
+    assert.equal(message.includes("503"), false)
+    assert.equal(message.includes("Unauthorized"), false)
+    assert.equal(message.includes("Service Unavailable"), false)
+})
+
 test("syncMenu plans sparse configurations with fallbacks and missing boards", async () => {
     const sparse = fakeApi({
         root: "/sync/plan/sparse",

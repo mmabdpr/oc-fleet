@@ -66,7 +66,7 @@ work. Waiting for a user form or a busy session does not hide the pause.
 Compaction is maintenance, not a tick. The pause marker stops board work, not
 context bounding.
 
-- The plugin checks the loop session's context on every 15-second ticker poll.
+- The plugin checks the Fleet loop's context on every 15-second ticker poll.
   While running, the normal admission path measures context and asks the engine
   for a decision. While paused, the engine denies the ticker claim, so the
   plugin runs the same context check through a paused-maintenance path instead.
@@ -111,7 +111,7 @@ context bounding.
   never becomes an idle turn (for example it is cancelled), maintenance keeps
   waiting until the session's last message changes; the next idle poll then
   compacts.
-- The paused-maintenance path never creates a loop session, prompts the loop,
+- The paused-maintenance path never creates a Fleet loop, prompts the loop,
   or performs board work. Automatic ticks stay suppressed until resume.
 
 Because the poll path does the work, there is no separate `fleet_compact` tool
@@ -200,7 +200,7 @@ Or use `/fleet pause` from the command palette. The pause path:
   with a best-effort interrupt; the pause marker remains authoritative, so a
   tick that is already queued at that moment resolves through the tick protocol.
   OpenCode exposes inbox cancellation only to the TUI/GUI clients;
-- leaves the loop session and worktrees in place.
+- leaves the Fleet loop and worktrees in place.
 
 The loop agent, the root fleet agent, and the user all use the same mechanism.
 No agent may invent a private stop flag in its session or refuse a tick because
@@ -328,7 +328,7 @@ from an earlier tick never satisfies a later one. Status, decision-wait, and
 stall queries only read this state; the attempt, tick, and reset commands write
 it under the loop state lock.
 
-When the loop session looks stalled (busy, silent for `loop_stall_minutes`) and
+When the Fleet loop looks stalled (busy, silent for `loop_stall_minutes`) and
 a violation is recorded, the first due `loop_stall_observe` reply carries
 `"nudge": true` with `"restart": false`, asking the host to re-prompt the loop.
 The next due observation, after another full threshold of silence, returns
@@ -379,12 +379,13 @@ loop context has grown stale or confused.
 
 How it works:
 
-1. The plugin finds the live loop session and asks the engine
+1. The plugin finds the live Fleet loop and asks the engine
    (`loop_restart_plan`) to arbitrate with a compare-and-swap. The optional
-   `expected_session` input is the session id the caller wants to replace.
-2. The engine answers `needs_session` (the live session is the expected one, or
-   none was named), `already_replaced` (the live session differs from the
-   expected one, so another restart already happened and nothing changes), or
+   `expected_session` input is the session ID the caller wants to replace.
+2. The engine answers `needs_session` (the live Fleet loop matches the expected
+   session ID, or none was named), `already_replaced` (the live Fleet loop
+   differs from the expected session ID, so another restart already happened
+   and nothing changes), or
    `no_session` (nothing is tracked; the next tick starts one).
 3. On `needs_session` the plugin creates the new session first, tracks it, and
    only then archives the old one. If creation or tracking fails, the old
@@ -396,8 +397,8 @@ Guarantees:
   maintenance lease, so exactly one replacement is created. A call that finds
   another loop operation holding the lease returns `busy`.
 - Board state, checkpoints, leases, and in-flight worker sessions are never
-  modified, except for tasks claimed by the retired loop session itself (see
-  "Fencing the retired loop session" below); workers orphaned by the
+  modified, except for tasks claimed by the retired Fleet loop itself (see
+  "Fencing the retired Fleet loop" below); workers orphaned by the
   replacement are reconciled afterwards through the normal owner-liveness path.
 - The pause marker is read only and reported as `paused`; restarting never
   pauses or resumes the loop.
@@ -406,9 +407,9 @@ If the process stops after the old session is archived but before a new one is
 tracked, the next tick creates a session; `fleet_model_recover` also repairs
 this state.
 
-### Fencing the retired loop session
+### Fencing the retired Fleet loop
 
-Every path that retires a loop session (restart, model recovery, rotation)
+Every path that retires a Fleet loop (restart, model recovery, rotation)
 first fences it in the engine (`loop_fence`), then stops its in-flight turn,
 and only then archives it:
 
@@ -504,14 +505,14 @@ check that fails while the loop is stalled. Each restart request and each
 reported restart outcome is logged as the warn-level `engine.loop.stall` event
 with the action, state, threshold, seconds of silence, and the restart outcome
 when reported. Nudge-only and ordinary observation decisions emit no stall
-record. The loop session never appears as a raw log attribute; it is recorded
+record. The Fleet loop's session ID never appears as a raw log attribute; it is recorded
 only as the hashed session reference.
 
 ### Refreshing a stale loop context
 
-A long-lived loop session accumulates context that can go stale: it may keep
+A long-lived Fleet loop accumulates context that can go stale: it may keep
 quoting a block reason for a task that was since unblocked. The engine
-therefore also decides, deterministically, when to replace the loop session
+therefore also decides, deterministically, when to replace the Fleet loop
 with a fresh one. On each poll the plugin sends `loop_refresh_observe` with the
 facts only the host knows: `context_age_ms`, `context_tokens`, and
 `tool_in_flight`. A field the plugin cannot read is left out and counts as

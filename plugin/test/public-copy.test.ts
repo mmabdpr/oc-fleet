@@ -34,6 +34,7 @@ const cases: ReadonlyArray<readonly [string, unknown, string]> = [
     ["null text", null, FALLBACK],
     ["a session id", "session ses_abc123 could not be opened", FALLBACK],
     ["an absolute path", "open /Users/dev/project failed", FALLBACK],
+    ["an absolute path in brackets", "open [/tmp/project] failed", FALLBACK],
     ["a root-relative path", "no board under /repo", FALLBACK],
     ["a home path", "cannot read ~/project/board", FALLBACK],
     ["a windows path", "cannot read C:\\Users\\dev\\project", FALLBACK],
@@ -42,6 +43,7 @@ const cases: ReadonlyArray<readonly [string, unknown, string]> = [
     ["a windows UNC path", "cannot read \\\\server\\share\\project", FALLBACK],
     ["a unicode absolute path", "cannot read /проект/файл", FALLBACK],
     ["an internal fleet path", "cannot read .fleet/board.sqlite3", FALLBACK],
+    ["an internal fleet path in brackets", "cannot read [.fleet]", FALLBACK],
     ["an internal fleet path before punctuation", "cannot read .fleet, then retry", FALLBACK],
     ["an internal fleet path at a sentence end", "the board lives under .fleet.", FALLBACK],
     ["a stack frame", "Error: boom\n    at run (/repo/src/app.ts:12:3)", FALLBACK],
@@ -56,8 +58,11 @@ const cases: ReadonlyArray<readonly [string, unknown, string]> = [
     ["an http status", "fleet call status failed (HTTP 500)", FALLBACK],
     ["an http status line", "HTTP 503 from the host", FALLBACK],
     ["a client status diagnostic", "UnexpectedStatus: 503", FALLBACK],
+    ["a status code with a reason phrase", "401 Unauthorized", FALLBACK],
+    ["a server status phrase in a sentence", "sync failed: 503 Service Unavailable", FALLBACK],
     ["a stale loop session phrase", "the background loop session is missing", FALLBACK],
     ["safe copy that starts with At", "At capacity; try again later.", "At capacity; try again later."],
+    ["safe copy with a numeric timeout", "retry after 503 seconds", "retry after 503 seconds"],
     ["an unexpected number", 7, FALLBACK],
     ["an unexpected object", {}, FALLBACK],
 ]
@@ -131,6 +136,37 @@ test("loop pause and resume docs describe the stale-view safeguard without the l
     // Assert
     assert.ok(section.includes("stale view cannot replace a newer Fleet loop"))
     assert.equal(section.includes("loop session"), false)
+})
+
+test("loop pause and resume docs use Fleet loop wording across restart and fencing guidance", () => {
+    // Arrange
+    const docs = readFileSync(new URL("../../docs/loop-pause-resume.md", import.meta.url), "utf8")
+
+    // Act
+    const restartSection = docs.slice(
+        docs.indexOf("## Restarting the Fleet loop"),
+        docs.indexOf("### Restarting from the board"),
+    )
+
+    // Assert
+    assert.ok(restartSection.includes("### Fencing the retired Fleet loop"))
+    assert.ok(restartSection.includes("session ID"))
+    assert.equal(docs.includes("loop session"), false)
+})
+
+test("visual baseline review note records the error fallback and canonical Fleet loop help wording", () => {
+    // Arrange
+    const manifest = JSON.parse(
+        readFileSync(new URL("./e2e/visual/baselines/review.json", import.meta.url), "utf8"),
+    ) as { note: string }
+
+    // Act
+    const note = manifest.note
+
+    // Assert
+    assert.match(note, /error/i)
+    assert.match(note, /help/i)
+    assert.match(note, /Fleet loop/)
 })
 
 test("panel mockup uses the reviewed Fleet loop restart copy", () => {

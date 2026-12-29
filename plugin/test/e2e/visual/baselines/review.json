@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Sanitize raw TUI client status diagnostics in public copy; error-state baseline now shows the safe Fleet log fallback",
+  "note": "Sanitize raw TUI client status diagnostics in public copy; error-state baseline now shows the safe Fleet log fallback and the help baseline uses canonical Fleet loop wording",
   "entries": [
     {
       "path": "gui/design-tokens.json",

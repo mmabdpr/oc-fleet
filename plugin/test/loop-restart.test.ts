@@ -30,12 +30,7 @@ const cases: ReadonlyArray<readonly [string, LoopRestartReply, RestartToastVaria
         "default",
         "Fleet loop already replaced. Nothing was changed.",
     ],
-    [
-        "busy",
-        { action: "busy", next_step: "Retry." },
-        "default",
-        "Another Fleet loop operation is running. Try again.",
-    ],
+    ["busy", { action: "busy", next_step: "Retry." }, "default", "Another Fleet loop operation is running. Try again."],
     [
         "no session",
         { action: "no_session", next_step: "Run a tick first." },
@@ -60,12 +55,7 @@ const cases: ReadonlyArray<readonly [string, LoopRestartReply, RestartToastVaria
         "error",
         "Fleet loop restart failed. Check Fleet loop status, then try again.",
     ],
-    [
-        "empty reply",
-        {},
-        "error",
-        "Fleet loop restart failed. Check Fleet loop status, then try again.",
-    ],
+    ["empty reply", {}, "error", "Fleet loop restart failed. Check Fleet loop status, then try again."],
 ]
 
 for (const [name, reply, variant, text] of cases) {

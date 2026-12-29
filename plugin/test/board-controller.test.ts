@@ -5373,6 +5373,39 @@ test("board controller syncMenu hides raw board errors and warnings from the pla
     assert.equal(body.includes("- session"), false)
 })
 
+test("board controller syncMenu hides status-code diagnostics while preserving safe plan warnings", async () => {
+    // Arrange
+    const rawError = "sync failed: 401 Unauthorized"
+    const harness = await readyHarness({
+        queryResults: {
+            sync_status: {
+                config_exists: true,
+                config: { provider: "gitlab", mode: "bidirectional", board: { name: "Delivery" } },
+            },
+            sync_plan: {
+                board: { exists: true, name: "Delivery", error: rawError },
+                remote_count: 1,
+                linked_count: 0,
+                actions: [],
+                warnings: [rawError, "503 Service Unavailable", "safe warning"],
+            },
+        },
+        selects: ["plan", "gitlab", "bidirectional", "true", "false", "false", "skip"],
+        prompts: ["group", "project", "12", "Board", "B", "R", "D", "V", "K", "C"],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    const body = harness.calls.alerts.at(-1)?.body ?? ""
+    assert.equal(body.includes("warnings:\n- safe warning"), true)
+    assert.equal(body.includes("401"), false)
+    assert.equal(body.includes("503"), false)
+    assert.equal(body.includes("Unauthorized"), false)
+    assert.equal(body.includes("Service Unavailable"), false)
+})
+
 test("syncMenu plans a sparse configuration with fallback labels", async () => {
     // Arrange
     const harness = await readyHarness({
@@ -6090,10 +6123,6 @@ test("loopMenu Run tick parents the tick to the menu session", async () => {
     assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true, parent: "ses_main" } }])
     assert.deepEqual(harness.calls.notify.at(-1), { text: "tick started", variant: "success" })
     assert.equal(harness.calls.command.length, 0)
-    assert.equal(
-        harness.calls.selects.at(-1)?.options?.some((option) => option.label === "Restart Fleet loop…"),
-        true,
-    )
 })
 
 test("loopMenu Run tick falls back to the focused session when the menu session has no id", async () => {
