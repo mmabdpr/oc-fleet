@@ -124,7 +124,7 @@ test("resolves a subdirectory of the main checkout to the main board", async () 
     const result = await query.resolve({ directory: "/main/packages/app" })
 
     // Assert
-    assert.deepEqual(result, { ok: true, root: "/main", worktree: true })
+    assert.deepEqual(result, { ok: true, root: "/main", worktree: false })
 })
 
 test("keeps an ordinary non-Fleet location at its own real directory", async () => {
@@ -194,6 +194,54 @@ test("fails closed for a managed path whose linked main board is missing", async
         realPath: () => ok(directory),
         gitIdentity: () => ok({ topLevel: directory, commonDir: "/orphan/.git" }),
         hasBoard: () => ok(false),
+    })
+
+    // Act
+    const result = await query.resolve({ directory })
+
+    // Assert
+    assert.deepEqual(result, { ok: false, reason: "managed_without_linkage" })
+})
+
+test("fails closed for an unlinked managed directory inside the main checkout", async () => {
+    // Arrange
+    const directory = "/main/.fleet/worktrees/task"
+    const { query } = queryFor({
+        realPath: () => ok(directory),
+        gitIdentity: () => ok(mainIdentity()),
+        hasBoard: () => ok(true),
+    })
+
+    // Act
+    const result = await query.resolve({ directory })
+
+    // Assert
+    assert.deepEqual(result, { ok: false, reason: "managed_without_linkage" })
+})
+
+test("fails closed for an unlinked managed directory inside a linked sibling checkout", async () => {
+    // Arrange
+    const directory = "/sibling/.fleet/worktrees/task"
+    const { query } = queryFor({
+        realPath: () => ok(directory),
+        gitIdentity: () => ok({ topLevel: "/sibling", commonDir: "/main/.git" }),
+        hasBoard: () => ok(true),
+    })
+
+    // Act
+    const result = await query.resolve({ directory })
+
+    // Assert
+    assert.deepEqual(result, { ok: false, reason: "managed_without_linkage" })
+})
+
+test("fails closed for an unlinked managed directory inside another managed worktree", async () => {
+    // Arrange
+    const directory = "/main/.fleet/worktrees/task/.fleet/worktrees/nested"
+    const { query } = queryFor({
+        realPath: () => ok(directory),
+        gitIdentity: () => ok({ topLevel: "/main/.fleet/worktrees/task", commonDir: "/main/.git" }),
+        hasBoard: () => ok(true),
     })
 
     // Act
@@ -456,7 +504,67 @@ test("resolves a Windows path written with forward separators", async () => {
     const result = await query.resolve({ directory: "C:/Repo" })
 
     // Assert
-    assert.deepEqual(result, { ok: true, root: "C:/Repo", worktree: false })
+    assert.deepEqual(result, { ok: true, root: "C:\\Repo", worktree: false })
+})
+
+test("normalizes Windows mixed separators in the directory and Git identity", async () => {
+    // Arrange
+    const { query } = queryFor({
+        realPath: () => ok("C:\\Repo\\"),
+        gitIdentity: () => ok({ topLevel: "C:/Repo", commonDir: "C:/Repo/.git" }),
+        hasBoard: () => ok(true),
+    })
+
+    // Act
+    const result = await query.resolve({ directory: "C:\\Repo" })
+
+    // Assert
+    assert.deepEqual(result, { ok: true, root: "C:\\Repo", worktree: false })
+})
+
+test("normalizes a lowercase Windows drive letter", async () => {
+    // Arrange
+    const { query } = queryFor({
+        realPath: () => ok("c:/Repo"),
+        gitIdentity: () => ok({ topLevel: "C:\\Repo", commonDir: "c:\\Repo\\.git" }),
+        hasBoard: () => ok(true),
+    })
+
+    // Act
+    const result = await query.resolve({ directory: "c:/Repo" })
+
+    // Assert
+    assert.deepEqual(result, { ok: true, root: "C:\\Repo", worktree: false })
+})
+
+test("normalizes a linked Windows worktree to a backslash main root", async () => {
+    // Arrange
+    const { query } = queryFor({
+        realPath: () => ok("c:/Sibling"),
+        gitIdentity: () => ok({ topLevel: "C:\\Sibling", commonDir: "c:/Repo/.git" }),
+        hasBoard: () => ok(true),
+    })
+
+    // Act
+    const result = await query.resolve({ directory: "c:/Sibling" })
+
+    // Assert
+    assert.deepEqual(result, { ok: true, root: "C:\\Repo", worktree: true })
+})
+
+test("normalizes a UNC path written with forward separators to a backslash root", async () => {
+    // Arrange
+    const { query } = queryFor({
+        realPath: () => ok("//server/share/repo/"),
+        gitIdentity: () => ok({ topLevel: "\\\\server\\share\\repo", commonDir: "//server/share/repo/.git" }),
+        hasBoard: () => ok(true),
+    })
+
+    // Act
+    const result = await query.resolve({ directory: "//server/share/repo" })
+
+    // Assert
+    assert.deepEqual(result, { ok: true, root: "\\\\server\\share\\repo", worktree: false })
 })
 
 test("rejects a Git identity whose path prefix differs from the resolved location", async () => {
@@ -515,7 +623,34 @@ type GitFixture = {
     main: string
     sibling: string
     managed: string
+    second: string
     env: NodeJS.ProcessEnv
+}
+
+function createGitRepo(root: string, env: NodeJS.ProcessEnv): string {
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(root, "README.md"), "fixture\n")
+    runGit(root, ["init", "--initial-branch=main"], env)
+    runGit(root, ["add", "README.md"], env)
+    runGit(root, ["-c", "commit.gpgsign=false", "commit", "-m", "fixture"], env)
+    return realpathSync(root)
+}
+
+function createGitFixture(): GitFixture {
+    const temp = mkdtempSync(join(tmpdir(), "oc-fleet-board-root-"))
+    const home = join(temp, "home")
+    const env = isolatedGitEnv(home)
+    const main = createGitRepo(join(temp, "main"), env)
+    mkdirSync(join(main, ".fleet", "worktrees"), { recursive: true })
+    writeFileSync(join(main, ".fleet", "board.sqlite3"), "")
+    const sibling = join(temp, "sibling")
+    runGit(main, ["worktree", "add", "--detach", sibling, "HEAD"], env)
+    const managed = join(main, ".fleet", "worktrees", "task")
+    runGit(main, ["worktree", "add", "--detach", managed, "HEAD"], env)
+    const second = createGitRepo(join(temp, "second"), env)
+    mkdirSync(join(second, ".fleet"), { recursive: true })
+    writeFileSync(join(second, ".fleet", "board.sqlite3"), "")
+    return { temp, home, main, sibling: realpathSync(sibling), managed: realpathSync(managed), second, env }
 }
 
 function isolatedGitEnv(home: string): NodeJS.ProcessEnv {
@@ -543,25 +678,6 @@ function runGit(cwd: string, args: string[], env: NodeJS.ProcessEnv): string {
     const result = spawnSync("git", args, { cwd, env, encoding: "utf8" })
     assert.equal(result.status, 0, `git ${args.join(" ")} failed: ${result.stderr}`)
     return result.stdout
-}
-
-function createGitFixture(): GitFixture {
-    const temp = mkdtempSync(join(tmpdir(), "oc-fleet-board-root-"))
-    const home = join(temp, "home")
-    const env = isolatedGitEnv(home)
-    const main = join(temp, "main")
-    mkdirSync(main, { recursive: true })
-    writeFileSync(join(main, "README.md"), "fixture\n")
-    runGit(main, ["init", "--initial-branch=main"], env)
-    runGit(main, ["add", "README.md"], env)
-    runGit(main, ["-c", "commit.gpgsign=false", "commit", "-m", "fixture"], env)
-    mkdirSync(join(main, ".fleet", "worktrees"), { recursive: true })
-    writeFileSync(join(main, ".fleet", "board.sqlite3"), "")
-    const sibling = join(temp, "sibling")
-    runGit(main, ["worktree", "add", "--detach", sibling, "HEAD"], env)
-    const managed = join(main, ".fleet", "worktrees", "task")
-    runGit(main, ["worktree", "add", "--detach", managed, "HEAD"], env)
-    return { temp, home, main: realpathSync(main), sibling: realpathSync(sibling), managed: realpathSync(managed), env }
 }
 
 function cleanupFixture(fixture: GitFixture): void {
@@ -626,11 +742,67 @@ test("production resolver maps a main-checkout subdirectory to the main board", 
         const result = await query.resolve({ directory: nested })
 
         // Assert
-        assert.deepEqual(result, { ok: true, root: fixture.main, worktree: true })
+        assert.deepEqual(result, { ok: true, root: fixture.main, worktree: false })
     } finally {
         cleanupFixture(fixture)
     }
 })
+
+test("production resolver fails closed for an unlinked managed directory under the main checkout", async () => {
+    // Arrange
+    const fixture = createGitFixture()
+    const unlinked = join(fixture.main, ".fleet", "worktrees", "unlinked")
+    mkdirSync(unlinked, { recursive: true })
+    const query = createNodeBoardRootQuery({ env: fixture.env })
+    try {
+        // Act
+        const result = await query.resolve({ directory: unlinked })
+
+        // Assert
+        assert.deepEqual(result, { ok: false, reason: "managed_without_linkage" })
+    } finally {
+        cleanupFixture(fixture)
+    }
+})
+
+test("production resolver fails closed for an unlinked managed directory under a sibling checkout", async () => {
+    // Arrange
+    const fixture = createGitFixture()
+    const unlinked = join(fixture.sibling, ".fleet", "worktrees", "task")
+    mkdirSync(unlinked, { recursive: true })
+    const query = createNodeBoardRootQuery({ env: fixture.env })
+    try {
+        // Act
+        const result = await query.resolve({ directory: unlinked })
+
+        // Assert
+        assert.deepEqual(result, { ok: false, reason: "managed_without_linkage" })
+    } finally {
+        cleanupFixture(fixture)
+    }
+})
+
+for (const [variable, target] of [
+    ["GIT_DIR", ".git"],
+    ["GIT_WORK_TREE", ""],
+    ["GIT_COMMON_DIR", ".git"],
+] as const) {
+    test(`production resolver ignores an inherited ${variable} aimed at another repository`, async () => {
+        // Arrange
+        const fixture = createGitFixture()
+        const value = target === ".git" ? join(fixture.second, ".git") : fixture.second
+        const query = createNodeBoardRootQuery({ env: { ...fixture.env, [variable]: value } })
+        try {
+            // Act
+            const result = await query.resolve({ directory: fixture.main })
+
+            // Assert
+            assert.deepEqual(result, { ok: true, root: fixture.main, worktree: false })
+        } finally {
+            cleanupFixture(fixture)
+        }
+    })
+}
 
 test("production resolver fails closed for a managed path without valid linkage", async () => {
     // Arrange

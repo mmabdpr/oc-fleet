@@ -32,6 +32,9 @@ function isNotGitRepository(error: unknown): boolean {
 
 function createNodeProbe(options: NodeBoardRootOptions): BoardRootProbe {
     const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env), LC_ALL: "C" }
+    delete env.GIT_DIR
+    delete env.GIT_WORK_TREE
+    delete env.GIT_COMMON_DIR
 
     async function realPath(path: string): Promise<BoardRootProbeResult<string>> {
         try {

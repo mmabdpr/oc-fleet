@@ -46,10 +46,20 @@ const PROBE_FAILURE_REASON: Record<BoardRootProbeFailure, BoardRootFailureReason
 }
 
 function isAbsolutePath(value: string): boolean {
-    return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\")
+    return value.startsWith("/") || value.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(value)
 }
 
 function absoluteShape(value: string): PathShape {
+    if (value.startsWith("\\\\") || value.startsWith("//")) {
+        return {
+            prefix: "\\\\",
+            separator: "\\",
+            parts: value
+                .slice(2)
+                .split(/[\\/]+/)
+                .filter((part) => part.length > 0),
+        }
+    }
     if (value.startsWith("/")) {
         return {
             prefix: "/",
@@ -60,22 +70,12 @@ function absoluteShape(value: string): PathShape {
                 .filter((part) => part.length > 0),
         }
     }
-    if (/^[A-Za-z]:[\\/]/.test(value)) {
-        const prefix = value.slice(0, 3)
-        return {
-            prefix,
-            separator: prefix.includes("\\") ? "\\" : "/",
-            parts: value
-                .slice(3)
-                .split(/[\\/]+/)
-                .filter((part) => part.length > 0),
-        }
-    }
+    const drive = value[0].toUpperCase()
     return {
-        prefix: "\\\\",
+        prefix: `${drive}:\\`,
         separator: "\\",
         parts: value
-            .slice(2)
+            .slice(3)
             .split(/[\\/]+/)
             .filter((part) => part.length > 0),
     }
@@ -117,14 +117,14 @@ function isSameOrDescendant(path: string, ancestor: string): boolean {
     return ancestorShape.parts.every((part, index) => pathShape.parts[index] === part)
 }
 
-function isManagedPath(value: string): boolean {
-    const parts = absoluteShape(value).parts
-    for (let index = 0; index < parts.length - 1; index += 1) {
-        if (parts[index] === ".fleet" && parts[index + 1] === "worktrees") {
-            return true
+function managedWorktreeBase(value: string): string | undefined {
+    const shape = absoluteShape(value)
+    for (let index = shape.parts.length - 3; index >= 0; index -= 1) {
+        if (shape.parts[index] === ".fleet" && shape.parts[index + 1] === "worktrees") {
+            return formatShape({ ...shape, parts: shape.parts.slice(0, index + 3) })
         }
     }
-    return false
+    return undefined
 }
 
 function validIdentity(identity: GitIdentity): boolean {
@@ -162,7 +162,8 @@ export function createBoardRootQuery(probe: BoardRootProbe): BoardRootQuery {
                 return { ok: false, reason: "probe_failed" }
             }
             const directory = normalizePath(value)
-            const managed = isManagedPath(directory)
+            const managedBase = managedWorktreeBase(directory)
+            const managed = managedBase !== undefined
             const identityResult = await probe.gitIdentity(directory)
             if (!identityResult.ok) {
                 return { ok: false, reason: "probe_failed" }
@@ -182,6 +183,9 @@ export function createBoardRootQuery(probe: BoardRootProbe): BoardRootQuery {
             if (!isSameOrDescendant(directory, topLevel)) {
                 return { ok: false, reason: "ambiguous_location" }
             }
+            if (managedBase !== undefined && !isSameOrDescendant(topLevel, managedBase)) {
+                return { ok: false, reason: "managed_without_linkage" }
+            }
             const mainRoot = baseName(commonDir) === ".git" ? parentPath(commonDir) : undefined
             if (mainRoot === undefined) {
                 if (managed) {
@@ -199,7 +203,7 @@ export function createBoardRootQuery(probe: BoardRootProbe): BoardRootQuery {
                 }
                 return { ok: true, root: directory, worktree: false }
             }
-            return { ok: true, root: mainRoot, worktree: directory !== mainRoot }
+            return { ok: true, root: mainRoot, worktree: topLevel !== mainRoot }
         },
     }
 }

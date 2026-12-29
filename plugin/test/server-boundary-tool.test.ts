@@ -26,6 +26,7 @@ test("tool execution rejects a request without a session", async () => {
     }
 })
 
+// Test kind: collaboration test between the tool handler, session client, and root query.
 test("tool execution rejects a session with a blank project root", async () => {
     // Arrange
     const h = await harness()
@@ -43,6 +44,7 @@ test("tool execution rejects a session with a blank project root", async () => {
     }
 })
 
+// Test kind: collaboration test between the tool handler, session client, and root query.
 test("tool execution treats an unreadable session as having no project root", async () => {
     // Arrange
     const h = await harness()
@@ -235,14 +237,21 @@ test("fleet_import verify_only routes manifest, checksum, and attachment verific
     }
 })
 
+// Test kind: collaboration test between a command tool, the injected root
+// query, and the ticker loop.
 test("command tool execution remembers a second project root for ticker release", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/second" } })
         h.setEngine("tool", () => ({ content: "ok" }))
         await h.tool("fleet_add").execute({ title: "second" }, { sessionID: "ses_second" })
+
+        // Act
         h.runCleanup()
         await flush()
+
+        // Assert
         const releaseRoots = h.engineCalls
             .filter((call) => call.method === "loop_ticker" && call.params.action === "release")
             .map((call) => call.root)
@@ -252,14 +261,21 @@ test("command tool execution remembers a second project root for ticker release"
     }
 })
 
+// Test kind: collaboration test between a query tool, the injected root query,
+// and the ticker loop.
 test("query tool execution does not enroll a second project root", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/second" } })
         h.setEngine("tool", () => ({ content: "ok" }))
         await h.tool("fleet_board").execute({}, { sessionID: "ses_second" })
+
+        // Act
         h.runCleanup()
         await flush()
+
+        // Assert
         const releaseRoots = h.engineCalls
             .filter((call) => call.method === "loop_ticker" && call.params.action === "release")
             .map((call) => call.root)
@@ -269,7 +285,10 @@ test("query tool execution does not enroll a second project root", async () => {
     }
 })
 
+// Test kind: collaboration test between a command RPC, the injected root query,
+// and the ticker loop.
 test("command RPC roots are remembered for the ticker loop", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.setEngine("ensure", () => ({
@@ -281,8 +300,12 @@ test("command RPC roots are remembered for the ticker loop", async () => {
             restarted: false,
         }))
         await h.handlers().ensure({ root: " /other " })
+
+        // Act
         h.interval()
         await flush()
+
+        // Assert
         const claims = h.engineCalls
             .filter((call) => call.method === "loop_ticker" && call.params.action === "claim")
             .map((call) => call.root)
@@ -293,7 +316,10 @@ test("command RPC roots are remembered for the ticker loop", async () => {
     }
 })
 
+// Test kind: collaboration test between a query RPC, the injected root query,
+// and the ticker loop.
 test("query RPC roots are not remembered for the ticker loop", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.setEngine("ping", () => ({
@@ -304,8 +330,12 @@ test("query RPC roots are not remembered for the ticker loop", async () => {
             protocol: ENGINE_PROTOCOL,
         }))
         await h.handlers().ping({ root: " /other " })
+
+        // Act
         h.interval()
         await flush()
+
+        // Assert
         const claims = h.engineCalls
             .filter((call) => call.method === "loop_ticker" && call.params.action === "claim")
             .map((call) => call.root)
@@ -316,6 +346,8 @@ test("query RPC roots are not remembered for the ticker loop", async () => {
     }
 })
 
+// Test kind: collaboration test between board query ingress, the injected
+// root query, the engine port, storage port, and timer port.
 test("Board queries never enroll a ticker or write board state", async () => {
     // Arrange
     const h = await harness()
@@ -361,6 +393,8 @@ test("Board queries never enroll a ticker or write board state", async () => {
     }
 })
 
+// Test kind: collaboration test between a command tool, the injected root
+// query, the engine port, and storage.
 test("Managed worktree commands target the main board", async () => {
     // Arrange
     const mainRoot = "/repo"
@@ -403,6 +437,8 @@ test("Managed worktree commands target the main board", async () => {
     }
 })
 
+// Test kind: collaboration test between a query tool, the injected root query,
+// routing config, and the engine port.
 test("worktree status reads main config instead of conflicting local config", async () => {
     // Arrange
     const mainRoot = "/repo"
@@ -453,6 +489,8 @@ test("worktree status reads main config instead of conflicting local config", as
     }
 })
 
+// Test kind: collaboration test between a tool, session client, the injected
+// root query, engine port, and storage.
 test("tool execution with an unresolvable session location dispatches no board call", async () => {
     // Arrange
     const mainRoot = "/repo"

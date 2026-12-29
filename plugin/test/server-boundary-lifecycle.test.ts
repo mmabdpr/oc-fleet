@@ -450,7 +450,7 @@ test("worktree setup reads main routing and registers surfaces without a poll ti
             scout: "provider-x/local-scout",
         },
     })
-    const h = await harness({
+    const h = createHarness({
         root: worktreeRoot,
         canonical: mainRoot,
         boardRoot: {
@@ -464,20 +464,16 @@ test("worktree setup reads main routing and registers surfaces without a poll ti
     })
     try {
         // Act
-        const toolCount = h.registrations.tools.size
-        const rpcRegistered = h.registrations.handlers !== undefined
-        h.runCleanup()
-        await flush()
+        await h.ready()
 
         // Assert
         assert.equal(h.engineRoots[0], mainRoot)
         assert.deepEqual(h.configRoots, [mainRoot])
         assert.deepEqual(h.overrideRoots, [mainRoot])
         assert.deepEqual(h.agentModels.get("fleet-worker"), { providerID: "provider-x", id: "worker-model" })
-        assert.ok(toolCount > 40)
-        assert.equal(rpcRegistered, true)
+        assert.ok(h.registrations.tools.size > 40)
+        assert.equal(h.registrations.handlers !== undefined, true)
         assert.deepEqual(h.setIntervalCalls, [])
-        assert.deepEqual(h.clearIntervalCalls, [])
         assert.deepEqual(
             h.engineCalls.filter((call) => call.method === "loop_ticker"),
             [],
@@ -497,7 +493,7 @@ test("worktree setup reads main routing and registers surfaces without a poll ti
 test("invalid setup location starts no engine, timer, storage write, or registration", async () => {
     // Arrange
     const worktreeRoot = "/worktree"
-    const h = await harness({
+    const h = createHarness({
         root: worktreeRoot,
         boardRoot: {
             async resolve() {
@@ -507,32 +503,21 @@ test("invalid setup location starts no engine, timer, storage write, or registra
     })
     try {
         // Act
-        const state = {
-            engineRoots: [...h.engineRoots],
-            engineCalls: [...h.engineCalls],
-            setIntervalCalls: [...h.setIntervalCalls],
-            storageSets: [...h.storage.sets],
-            storageRemoves: [...h.storage.removes],
-            rpc: h.registrations.handlers,
-            tools: h.registrations.tools.size,
-            namespace: h.registrations.namespace,
-            hook: h.registrations.hook,
-            errors: [...h.logs.error],
-        }
+        await h.ready()
 
         // Assert
-        assert.deepEqual(state.engineRoots, [])
-        assert.deepEqual(state.engineCalls, [])
-        assert.deepEqual(state.setIntervalCalls, [])
-        assert.deepEqual(state.storageSets, [])
-        assert.deepEqual(state.storageRemoves, [])
-        assert.equal(state.rpc, undefined)
-        assert.equal(state.tools, 0)
-        assert.equal(state.namespace, undefined)
-        assert.equal(state.hook, undefined)
-        assert.equal(state.errors.length, 1)
-        assert.match(state.errors[0] ?? "", /managed_without_linkage/)
-        assert.equal(state.errors[0]?.includes(worktreeRoot), false)
+        assert.deepEqual(h.engineRoots, [])
+        assert.deepEqual(h.engineCalls, [])
+        assert.deepEqual(h.setIntervalCalls, [])
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+        assert.equal(h.registrations.handlers, undefined)
+        assert.equal(h.registrations.tools.size, 0)
+        assert.equal(h.registrations.namespace, undefined)
+        assert.equal(h.registrations.hook, undefined)
+        assert.equal(h.logs.error.length, 1)
+        assert.match(h.logs.error[0] ?? "", /managed_without_linkage/)
+        assert.equal(h.logs.error[0]?.includes(worktreeRoot), false)
         assert.deepEqual(h.boardRootCalls, [{ directory: worktreeRoot, canonical: worktreeRoot }])
     } finally {
         h.runCleanup()
@@ -636,7 +621,7 @@ test("disposing a worktree instance releases no ticker lease", async () => {
 test("worktree setup with a failed probe reports no path and starts no ticker", async () => {
     // Arrange
     const worktreeRoot = "/secret/worktree"
-    const h = await harness({
+    const h = createHarness({
         root: worktreeRoot,
         boardRoot: {
             async resolve() {
@@ -646,18 +631,17 @@ test("worktree setup with a failed probe reports no path and starts no ticker", 
     })
     try {
         // Act
-        const errors = [...h.logs.error]
-        h.runCleanup()
-        await flush()
+        await h.ready()
 
         // Assert
-        assert.equal(errors.length, 1)
-        assert.match(errors[0] ?? "", /probe_failed/)
-        assert.equal(errors[0]?.includes(worktreeRoot), false)
+        assert.equal(h.logs.error.length, 1)
+        assert.match(h.logs.error[0] ?? "", /probe_failed/)
+        assert.equal(h.logs.error[0]?.includes(worktreeRoot), false)
         assert.deepEqual(h.engineCalls, [])
         assert.deepEqual(h.setIntervalCalls, [])
     } finally {
         h.runCleanup()
+        await flush()
     }
 })
 
