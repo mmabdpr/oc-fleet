@@ -34,6 +34,8 @@ type RealListResult = Awaited<ReturnType<RealSessionHost["list"]>>
 type AdapterListInput = Parameters<SessionHost["list"]>[0]
 type AdapterListResult = Awaited<ReturnType<SessionHost["list"]>>
 type AdapterListNextCursor = NonNullable<AdapterListResult["cursor"]>["next"]
+type RealMoveInput = NonNullable<Parameters<NonNullable<RealSessionHost["move"]>>[0]>
+type AdapterMoveInput = NonNullable<Parameters<NonNullable<SessionHost["move"]>>[0]>
 
 /**
  * Compile-time structural checks against the installed OpenCode SDK. These
@@ -82,6 +84,10 @@ export type SessionSdkConformance = {
     create: Assert<RealSessionHost["create"] extends SessionHost["create"] ? true : false>
     interrupt: Assert<RealSessionHost["interrupt"] extends SessionHost["interrupt"] ? true : false>
     prompt: Assert<RealSessionHost["prompt"] extends SessionHost["prompt"] ? true : false>
+    move: Assert<RealSessionHost["move"] extends NonNullable<SessionHost["move"]> ? true : false>
+    moveInputSessionID: Assert<"sessionID" extends keyof RealMoveInput ? true : false>
+    moveInputDirectory: Assert<"directory" extends keyof RealMoveInput ? true : false>
+    moveInputForward: Assert<RealMoveInput extends AdapterMoveInput ? true : false>
 }
 
 export type SessionCall = {
@@ -143,6 +149,7 @@ type SessionStore = {
     switchAgent(sessionID: string, agent: string): void
     update(sessionID: string, changes: { title?: string; archived?: boolean }): void
     remove(sessionID: string): void
+    move(sessionID: string, directory: string): void
     create(input: { title: string; agent: string; parentID: string }): SessionRecord
 }
 
@@ -224,6 +231,10 @@ function memorySessionStore(): SessionStore {
             require(sessionID)
             sessions.delete(sessionID)
         },
+        move: (sessionID, directory) => {
+            const record = require(sessionID)
+            sessions.set(sessionID, { ...record, location: { directory } })
+        },
         create: (input) => {
             const record = sessionRecord(CREATED_SESSION.id, input)
             sessions.set(record.id, record)
@@ -256,6 +267,10 @@ export function sessionHostFixture(): SessionHostFixture {
         remove: async (input) => {
             calls.push({ method: "remove", input })
             store.remove(input.sessionID)
+        },
+        move: async (input) => {
+            calls.push({ method: "move", input })
+            store.move(input.sessionID, input.directory)
         },
         context: async (input) => {
             calls.push({ method: "context", input })
@@ -349,6 +364,11 @@ export function memorySessionClient(): SessionContractSubject {
             calls.push({ method: "remove", input: { sessionID } })
             store.remove(sessionID)
         },
+        move: async (sessionID, directory) => {
+            calls.push({ method: "move", input: { sessionID, directory } })
+            store.move(sessionID, directory)
+            return true
+        },
         compact: async (sessionID) => {
             calls.push({ method: "compact", input: { sessionID } })
         },
@@ -390,6 +410,7 @@ export function deniedSessionHost(): SessionHost {
         switchAgent: deny,
         update: deny,
         remove: deny,
+        move: deny,
         context: deny,
         form: { list: deny },
         compact: deny,
@@ -640,6 +661,29 @@ const commandCases: readonly ContractCase<SessionContractSubject>[] = [
         },
     },
     {
+        name: "move forwards the session and directory",
+        async run(_t, subject) {
+            // Act
+            const moved = await subject.client.move(LOOP_SESSION.id, "/moved")
+
+            // Assert
+            assert.equal(moved, true)
+            assert.deepEqual(subject.calls, [
+                { method: "move", input: { sessionID: LOOP_SESSION.id, directory: "/moved" } },
+            ])
+        },
+    },
+    {
+        name: "move updates the readable session directory",
+        async run(_t, subject) {
+            // Act
+            await subject.client.move(LOOP_SESSION.id, "/moved")
+
+            // Assert
+            assert.equal((await subject.client.get(LOOP_SESSION.id)).location?.directory, "/moved")
+        },
+    },
+    {
         name: "compact forwards the session id",
         async run(_t, subject) {
             // Act
@@ -744,6 +788,7 @@ const failureInvocations: readonly FailureInvocation[] = [
     { name: "switchAgent", run: (client) => client.switchAgent(LOOP_SESSION.id, "fleet-loop") },
     { name: "update", run: (client) => client.update(LOOP_SESSION.id, { archived: true }) },
     { name: "remove", run: (client) => client.remove(LOOP_SESSION.id) },
+    { name: "move", run: (client) => client.move(LOOP_SESSION.id, "/moved") },
     { name: "compact", run: (client) => client.compact(LOOP_SESSION.id) },
     { name: "wait", run: (client) => client.wait(LOOP_SESSION.id) },
     {
@@ -756,6 +801,21 @@ const failureInvocations: readonly FailureInvocation[] = [
         run: (client) => client.prompt({ sessionID: LOOP_SESSION.id, text: "fleet tick", delivery: "queue" }),
     },
 ]
+
+function defineAbsentCapabilityContracts(): void {
+    test("session client contract [absent host]: move reports unsupported when the host has no move", async () => {
+        // Arrange
+        const { host } = sessionHostFixture()
+        const withoutMove: SessionHost = { ...host, move: undefined }
+        const client = createSessionClient(withoutMove)
+
+        // Act
+        const moved = await client.move(LOOP_SESSION.id, "/moved")
+
+        // Assert
+        assert.equal(moved, false)
+    })
+}
 
 function defineFailureContracts(): void {
     for (const invocation of failureInvocations) {
@@ -779,5 +839,6 @@ export function defineSessionClientContracts(): void {
     ] as const
     defineContractSuite("session query", implementations, queryCases)
     defineContractSuite("session command", implementations, commandCases)
+    defineAbsentCapabilityContracts()
     defineFailureContracts()
 }

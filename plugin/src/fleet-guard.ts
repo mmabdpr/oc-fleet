@@ -35,20 +35,112 @@ export const MANUAL_SESSION_BAN =
     "Manual session creation and the opencode CLI are forbidden for Fleet sessions. " +
     "Use Fleet tools and the `subagent` tool. Top-level sessions bypass Fleet parentage."
 
+export const RAW_SUBAGENT_BAN =
+    "Raw subagent calls for task-bound Fleet roles are forbidden. " +
+    "Use fleet_spawn to start task agents in their assigned worktree."
+
+export const FLEET_RESUME_BAN = "Resuming a Fleet agent through raw subagent is forbidden. Use Fleet tools."
+
 export interface ToolGuardEvent {
     agent: string
     tool: string
     input: unknown
 }
 
-/** Reject manual OpenCode CLI use from Fleet agents at tool-execution time. */
+const FLEET_AGENT_TARGETS = new Set([
+    "fleet",
+    "fleet-loop",
+    "fleet-worker",
+    "fleet-reviewer",
+    "fleet-verifier",
+    "fleet-architect",
+    "fleet-scout",
+    "worker",
+    "reviewer",
+    "verifier",
+    "architect",
+    "scout",
+])
+
+const TASK_BOUND_TARGETS = new Set([
+    "fleet-worker",
+    "fleet-reviewer",
+    "fleet-verifier",
+    "fleet-architect",
+    "worker",
+    "reviewer",
+    "verifier",
+    "architect",
+])
+
+/** Reject manual OpenCode CLI use and raw task-agent subagents from Fleet agents. */
 export function assertFleetToolAllowed(event: ToolGuardEvent): void {
     if (!isFleetAgent(event.agent)) return
+    if (event.tool.toLowerCase() === "subagent") {
+        assertRawSubagentAllowed(event.input)
+        return
+    }
     if (!SHELL_TOOLS.has(event.tool.toLowerCase())) return
     const command = commandText(event.input)
     if (command && invokesOpencode(command)) {
         throw new Error(MANUAL_SESSION_BAN)
     }
+}
+
+function assertRawSubagentAllowed(input: unknown): void {
+    const record = inputObject(input)
+    const target = normalizedTarget(subagentTarget(record))
+    const resuming = namesSession(record)
+    if (resuming && target !== undefined && FLEET_AGENT_TARGETS.has(target)) {
+        throw new Error(FLEET_RESUME_BAN)
+    }
+    if (target === undefined) return
+    if (TASK_BOUND_TARGETS.has(target)) {
+        throw new Error(RAW_SUBAGENT_BAN)
+    }
+    if ((target === "fleet-scout" || target === "scout") && namesTask(record)) {
+        throw new Error(RAW_SUBAGENT_BAN)
+    }
+}
+
+function inputObject(input: unknown): Record<string, unknown> {
+    if (typeof input !== "object" || input === null || Array.isArray(input)) return {}
+    return input as Record<string, unknown>
+}
+
+function subagentTarget(record: Record<string, unknown>): string | undefined {
+    for (const key of ["agent", "role", "subagent_type", "subagent", "target"]) {
+        const value = record[key]
+        if (typeof value === "string" && value.trim().length > 0) return value
+    }
+    return undefined
+}
+
+function normalizedTarget(target: string | undefined): string | undefined {
+    if (target === undefined) return undefined
+    const parts = target.trim().toLowerCase().split(/[\\/]/)
+    return parts[parts.length - 1]
+}
+
+function namesSession(record: Record<string, unknown>): boolean {
+    for (const key of ["resume", "session", "sessionID", "session_id", "resume_session"]) {
+        const value = record[key]
+        if (typeof value === "string" && value.trim().length > 0) return true
+        if (value === true) return true
+    }
+    return false
+}
+
+function namesTask(record: Record<string, unknown>): boolean {
+    for (const key of ["task", "task_id", "id"]) {
+        const value = record[key]
+        if (typeof value === "string" && value.trim().length > 0) return true
+    }
+    for (const key of ["prompt", "description", "brief", "text", "title"]) {
+        const value = record[key]
+        if (typeof value === "string" && /\bT-\d+\b/i.test(value)) return true
+    }
+    return false
 }
 
 export function isFleetAgent(agent: string): boolean {

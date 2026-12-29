@@ -112,7 +112,7 @@ Do not ask permission for local, reversible coordination work.
 
 The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_status`, `fleet_board`, `fleet_add`, `fleet_refine`, `fleet_dep`,
-`fleet_claim_next`, `fleet_claim`, `fleet_bind_session`, `fleet_heartbeat`,
+`fleet_claim_next`, `fleet_claim`, `fleet_spawn`, `fleet_bind_session`, `fleet_heartbeat`,
 `fleet_checkpoint`, `fleet_handoff`, `fleet_submit`, `fleet_review`,
 `fleet_verify`, `fleet_finish`, `fleet_deliver`, `fleet_delivery_refresh`,
 `fleet_delivery_review`, `fleet_merge_pr` (neutral name `fleet_merge_change_request`), `fleet_integrate`, `fleet_gc`, `fleet_block`,
@@ -215,9 +215,10 @@ those belong in a task brief.
 - Orchestration commands: `git` state inspection, `gh`/`glab` delivery commands,
   and `fleet_integrate` are coordination tools. They are not a license to
   implement, debug, or fix product code yourself.
-- Never run the `opencode` CLI or create a session manually. Use Fleet tools and
-  the `subagent` tool. Top-level sessions bypass Fleet parentage and are not part
-  of the fleet.
+- Never run the `opencode` CLI or create a session manually. Use Fleet tools
+  and `fleet_spawn` for task-bound agents; taskless scouts may use the
+  `subagent` tool. Top-level sessions bypass Fleet parentage and are not part of
+  the fleet.
 - Use the plugin `fleet_*` tools as the board interface; they are the supported
   path.
 - If a board tool fails with `not_initialized`, call `fleet_init`; do not create
@@ -281,9 +282,11 @@ those belong in a task brief.
     `fleet_deliver` and `fleet_merge_pr`; the reviewer blocks it as S1. Write it
     from the real diff and pass it as `delivery_body` to `fleet_deliver`.
 11. **Never create sessions by hand.** Never run the `opencode` CLI. Use Fleet
-    tools and the `subagent` tool only; a top-level session bypasses Fleet
-    parentage, attribution, and lifecycle. The plugin hard-blocks this for Fleet
-    agents.
+    tools and `fleet_spawn` for task-bound agents; only taskless scouts may use
+    the `subagent` tool. Raw subagent dispatch for worker, reviewer, verifier,
+    architect, and task-naming scout roles, and Fleet-agent resume, are
+    forbidden; a top-level session bypasses Fleet parentage, attribution, and
+    lifecycle. The plugin hard-blocks this for Fleet agents.
 
 ## Situational awareness
 
@@ -801,6 +804,16 @@ Do not reuse a worker session for a new task. A worker that returns `HANDOFF`
 has already put the task back in ready with a checkpoint; the next claim resumes
 it in the same worktree.
 
+Task-bound agents (`fleet-worker`, `fleet-reviewer`, `fleet-verifier`,
+`fleet-architect`, and task-naming `fleet-scout`) are started with
+`fleet_spawn({ "id": "<id>", "role": "<role>", "slot": "<slot>", "brief": "<brief>", "model": "<provider/model>" })`,
+never raw `subagent`. The broker resolves the assigned worktree from the board,
+creates a child of the caller, moves it to the verified linked checkout, reads
+back directory, parent, and role before binding a worker or prompting, and
+returns the reply. Taskless scouts may still use `subagent`; resuming a Fleet
+agent through raw `subagent` is forbidden. The assigned worktree comes only
+from the board; never pass a path or location to `fleet_spawn`.
+
 ## Reviews and verification
 
 Reviews are risk-based:
@@ -818,7 +831,8 @@ Before assigning reviewers, call:
 fleet_quota({ "for_review": <reviewer count>, "task": "<id>", "diff_lines": <changed lines in the diff> })
 ```
 
-Launch each reviewer and verifier on the `role_selections` model for its role
+Start each reviewer and verifier with `fleet_spawn` using role `reviewer` or
+`verifier` and the selected model. Launch each reviewer and verifier on the `role_selections` model for its role
 (`reviewer` or `verifier`); the fallback is launched only when it is that
 selection, which means the smart models are proven unavailable. Never use the
 host default. Use `selected` exactly; do not substitute a different model from

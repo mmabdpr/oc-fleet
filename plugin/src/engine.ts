@@ -225,6 +225,7 @@ const READ_METHODS = new Set([
     "rules",
     "rules_review_status",
     "show",
+    "spawn_target",
     "stats",
     "status",
     "sync_status",

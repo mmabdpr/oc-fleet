@@ -124,8 +124,13 @@ real UI suites and is guarded against host execution, run it locally through
 - The real OpenCode session host exists only inside OpenCode. `sessionHostFixture`
   is the structural host boundary, checked against the installed SDK at
   typecheck time. It and `memorySessionClient` share the same faithful
-  in-memory session store, so the filter, create, update, and remove cases run
-  against both the adapter and the exported fake.
+  in-memory session store, so the filter, create, update, remove, and move
+  cases run against both the adapter and the exported fake. The session command
+  move contract covers the `sessionID`/`directory` input, readback of the moved
+  directory, an absent `SessionHost.move` returning `false` so callers fail
+  closed, and the denied host propagating failure unchanged. Moving a child
+  into its assigned worktree must happen before readback and binding; the
+  broker contract calls the same port.
 - The real Psychoscript host exists only inside OpenCode Desktop. The host
   fixture pins the documented Desktop 2.6.1 host contract (`Server.RpcAsync`,
   `Layout.TogglePanel`, `Sessions.RoutedChanged`, `AddPanel`, `AddCommand`,
