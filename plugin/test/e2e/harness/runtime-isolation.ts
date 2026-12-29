@@ -123,7 +123,7 @@ export function detectVirtualization(
     if (platform === "darwin") return readMac()
     if (platform !== "linux") return null
     const product = readFile("/sys/class/dmi/id/product_name")?.trim().toLowerCase() ?? ""
-    const vendors = ["parallels", "qemu", "vmware", "virtualbox", "kvm", "google compute", "virtual machine"]
+    const vendors = ["qemu", "vmware", "virtualbox", "kvm", "google compute", "virtual machine"]
     const vendor = vendors.find((name) => product.includes(name))
     if (vendor) return `dmi:${vendor}`
     const hypervisorType = readFile("/sys/hypervisor/type")?.trim()

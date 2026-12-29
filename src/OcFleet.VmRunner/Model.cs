@@ -132,7 +132,7 @@ internal sealed record VmExecRequest(
     IReadOnlyList<string> Arguments,
     bool AsRoot);
 
-internal sealed record VmProvisionRequest(string Root, bool Apply);
+internal sealed record VmProvisionRequest(string Root);
 
 internal sealed class EvidenceException(string message)
     : VmRunnerException("evidence_reused", message);

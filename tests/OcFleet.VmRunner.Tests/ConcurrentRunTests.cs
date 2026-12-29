@@ -2,7 +2,7 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class ConcurrentRunTests
 {
-    private const string SelectedId = "11111111-2222-3333-4444-555555555555";
+    private const string SelectedId = "selected-vm";
     private const string RunA = "20261225T120000Z-aaaaaaaaaaaa";
     private const string RunB = "20261225T120001Z-bbbbbbbbbbbb";
 

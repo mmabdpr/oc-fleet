@@ -10,7 +10,7 @@ public sealed class CliTests
         public TestWorkspace Workspace { get; } = new();
         public FakeProcessPort Process { get; } = new();
         public FakeVmDriver Driver { get; } = new();
-        public FakePolicyStore PolicyStore { get; } = new(PolicyResult.Success(new VmPolicy("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"])));
+        public FakePolicyStore PolicyStore { get; } = new(PolicyResult.Success(new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"])));
         public FakeClock Clock { get; } = new();
         public FakeRunIdSource RunIds { get; } = new() { Value = "run-cli" };
         public FakeWaiter Waiter { get; } = new();
@@ -93,6 +93,21 @@ public sealed class CliTests
 
     // Test kind: state-based unit test.
     [Fact]
+    public void CliHelpExitsZero()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["--help"]);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("usage", fixture.Output.ToString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
     public void CliRefusesMissingCommand()
     {
         // Arrange
@@ -108,14 +123,14 @@ public sealed class CliTests
 
     // Test kind: collaboration test through the CLI dispatch.
     [Theory]
-    [InlineData(new string[0], false)]
-    [InlineData(new[] { "--plan" }, false)]
-    [InlineData(new[] { "--dry-run" }, false)]
-    [InlineData(new[] { "--apply" }, true)]
-    public void CliProvisionDefaultsToPlanAndOnlyAppliesWithApply(string[] flags, bool expectRoot)
+    [InlineData("")]
+    [InlineData("--plan")]
+    [InlineData("--dry-run")]
+    public void CliProvisionRunsReadOnlyProbesOnTheRunningClone(string flag)
     {
         // Arrange
         using var fixture = new CliFixture();
+        fixture.Driver.State = VmPowerState.Running;
         fixture.Driver.ExecuteHandler = command =>
         {
             if (command.Arguments is ["id", "-un"])
@@ -123,24 +138,24 @@ public sealed class CliTests
                 return new ProcessResult(0, Encoding.UTF8.GetBytes("tester"), []);
             }
 
-            var exitCode = expectRoot && fixture.Driver.RootExecutes.Count == 0 ? 1 : 0;
-            return new ProcessResult(exitCode, [], []);
+            return new ProcessResult(0, [], []);
         };
+        string[] flags = flag.Length == 0 ? [] : [flag];
 
         // Act
         var exit = fixture.Run(["provision", .. flags]);
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(expectRoot, fixture.Driver.RootExecutes.Count > 0);
+        Assert.Empty(fixture.Driver.RootExecutes);
+        Assert.Contains("all steps satisfied", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test.
     [Theory]
-    [InlineData("--apply", "--plan")]
-    [InlineData("--dry-run", "--apply")]
+    [InlineData("--apply")]
     [InlineData("--bogus")]
-    public void CliProvisionRejectsConflictingOrUnknownOptionsBeforeAnyDriverCall(params string[] flags)
+    public void CliProvisionRejectsUnknownOptionsBeforeAnyDriverCall(params string[] flags)
     {
         // Arrange
         using var fixture = new CliFixture();
@@ -211,18 +226,15 @@ public sealed class CliTests
                 return new ProcessResult(0, Encoding.UTF8.GetBytes($"worktree {fixture.Workspace.Root}\n"), []);
             }
 
-            if (request.Arguments[0] == "--version")
+            if (request.Arguments[0] == "--help")
             {
-                return new ProcessResult(0, Encoding.UTF8.GetBytes("prlctl"), []);
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("usage: tart-ui"), []);
             }
 
             return new ProcessResult(0, Encoding.UTF8.GetBytes(
-                "[{\"ID\":\"11111111-2222-3333-4444-555555555555\",\"Name\":\"selected-vm\",\"Startup and Shutdown\":{\"Startup view\":\"headless\"},"
-                + "\"Host Shared Folders\":{\"enabled\":false},\"Host defined sharing\":\"off\","
-                + "\"Shared Profile\":{\"enabled\":false},\"SmartMount\":{\"enabled\":false},"
-                + "\"Shared Applications\":{\"Host-to-guest apps sharing\":\"off\",\"Guest-to-host apps sharing\":\"off\"},"
-                + "\"Miscellaneous Sharing\":{\"Shared clipboard mode\":\"off\",\"Shared cloud\":\"off\"},"
-                + "\"Advanced\":{\"Share host location\":\"off\"}}]"), []);
+                "Source Name Disk Size Accessed State\n"
+                + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
+                + "local selected-vm 100 GB 32 GB 1 minute ago stopped\n"), []);
         };
         var application = new CliApplication(
             fixture.Process,
@@ -245,9 +257,8 @@ public sealed class CliTests
         var auditPath = Path.Combine(fixture.Workspace.Root, ".fleet", "vm-audit", "run-cli.jsonl");
         Assert.True(File.Exists(auditPath));
         var audit = File.ReadAllText(auditPath);
-        Assert.Contains("\"command\":\"prlctl --version\"", audit, StringComparison.Ordinal);
-        Assert.Contains("\"command\":\"prlctl list --info --json 11111111-2222-3333-4444-555555555555\"", audit, StringComparison.Ordinal);
-        Assert.DoesNotContain("prlctl list --info --json selected-vm", audit, StringComparison.Ordinal);
+        Assert.Contains("\"command\":\"tart-ui --help\"", audit, StringComparison.Ordinal);
+        Assert.Contains("\"command\":\"tart-ui status\"", audit, StringComparison.Ordinal);
         Assert.Contains("\"exitCode\":0", audit, StringComparison.Ordinal);
     }
 
@@ -335,7 +346,7 @@ public sealed class CliTests
         // Assert
         Assert.Equal(1, exit);
         Assert.Contains("run ownership record", fixture.Error.ToString(), StringComparison.Ordinal);
-        Assert.Equal(["11111111-2222-3333-4444-555555555555"], fixture.RunLock.VmIds);
+        Assert.Equal(["selected-vm"], fixture.RunLock.VmIds);
         Assert.Empty(fixture.Driver.Operations);
     }
 
@@ -353,7 +364,7 @@ public sealed class CliTests
         Assert.Equal(0, exit);
         Assert.Contains("policy ok", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.Contains("selected-vm", fixture.Output.ToString(), StringComparison.Ordinal);
-        Assert.DoesNotContain("11111111-2222-3333-4444-555555555555", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("ui-test-base", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.Empty(fixture.Driver.Operations);
     }
 
@@ -367,7 +378,7 @@ public sealed class CliTests
             fixture.Process,
             fixture.Clock,
             fixture.RunIds,
-            new FakePolicyStore(VmPolicyParser.Parse("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"a\",\"b\"]}")),
+            new FakePolicyStore(VmPolicyParser.Parse("{\"driver\":\"tart\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"a\",\"b\"]}")),
             fixture.Waiter,
             fixture.RunLock,
             fixture.Guard(),
@@ -381,7 +392,7 @@ public sealed class CliTests
         // Assert
         Assert.Equal(2, exit);
         Assert.Contains("selectedId", fixture.Error.ToString(), StringComparison.Ordinal);
-        Assert.Contains("docs/TESTING.md", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("ui-test-base", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Empty(fixture.Driver.Operations);
     }
 

@@ -5,8 +5,8 @@ namespace OcFleet.VmRunner.Tests;
 /// <summary>
 /// Static guardrails for the selected-VM execution path. The active VM entry
 /// points, workflows, and docs must invoke only the C# tool; unguarded process
-/// calls stay in the single process adapter and the Parallels adapter accepts
-/// only typed selected-target operations.
+/// calls stay in the single process adapter and the Tart adapter accepts only
+/// typed selected-clone operations.
 /// </summary>
 public sealed partial class StaticGuardrailTests
 {
@@ -26,7 +26,7 @@ public sealed partial class StaticGuardrailTests
         "apps/board-prototype/scripts/test_package.py",
     ];
 
-    private static readonly string[] ForbiddenAdapterTokens = ["\"clone\"", "\"delete\"", "\"create\"", "\"--all\"", "qemu"];
+    private static readonly string[] ForbiddenAdapterTokens = ["--dir", "--graphics", "--clipboard", "prlctl", "qemu", "Parallel" + "s"];
 
     private static readonly string[] HostedGuardTokens =
     [
@@ -91,9 +91,41 @@ public sealed partial class StaticGuardrailTests
         Assert.Empty(textViolations);
     }
 
+    // Test kind: state-based unit test over active VM guard source.
+    [Fact]
+    public void ActiveVmGuardsDropLegacyHypervisorVendor()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+
+        // Act
+        var violations = GuardSourcePaths
+            .Where(relative => File.ReadAllText(Path.Combine(root, relative)).Contains("parallel" + "s", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
     // Test kind: state-based unit test over VM runner production source.
     [Fact]
-    public void VmRunnerKeepsProcessSpawningAndPrlctlInsideOwnedAdapters()
+    public void TartDriverReplacesLegacyDriver()
+    {
+        // Arrange
+        var sourceDirectory = Path.Combine(RepositoryRoot(), "src", "OcFleet.VmRunner");
+
+        // Act
+        var legacyExists = File.Exists(Path.Combine(sourceDirectory, "Parallel" + "sDriver.cs"));
+        var tartExists = File.Exists(Path.Combine(sourceDirectory, "TartDriver.cs"));
+
+        // Assert
+        Assert.False(legacyExists);
+        Assert.True(tartExists);
+    }
+
+    // Test kind: state-based unit test over VM runner production source.
+    [Fact]
+    public void VmRunnerKeepsProcessSpawningAndTartUiInsideOwnedAdapters()
     {
         // Arrange
         var sourceDirectory = Path.Combine(RepositoryRoot(), "src", "OcFleet.VmRunner");
@@ -109,12 +141,18 @@ public sealed partial class StaticGuardrailTests
             .Select(source => source.Path)
             .OrderBy(value => value, StringComparer.Ordinal)
             .ToArray();
-        var prlctlSources = sources
-            .Where(source => source.Text.Contains("prlctl", StringComparison.Ordinal))
+        var tartUiSources = sources
+            .Where(source => source.Text.Contains("tart-ui", StringComparison.Ordinal))
             .Select(source => source.Path)
             .OrderBy(value => value, StringComparer.Ordinal)
             .ToArray();
-        var adapter = sources.Single(source => source.Path == "ParallelsDriver.cs").Text;
+        var legacySources = sources
+            .Where(source => source.Text.Contains("prlctl", StringComparison.OrdinalIgnoreCase)
+                || source.Text.Contains("Parallel" + "sDriver", StringComparison.OrdinalIgnoreCase))
+            .Select(source => source.Path)
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+        var adapter = sources.Single(source => source.Path == "TartDriver.cs").Text;
         var forbiddenAdapterTokens = ForbiddenAdapterTokens
             .Where(token => adapter.Contains(token, StringComparison.OrdinalIgnoreCase))
             .ToArray();
@@ -122,9 +160,33 @@ public sealed partial class StaticGuardrailTests
 
         // Assert
         Assert.Equal(["ProcessPort.cs"], processSpawners);
-        Assert.Equal(["ParallelsDriver.cs"], prlctlSources);
+        Assert.Equal(["TartDriver.cs"], tartUiSources);
+        Assert.Empty(legacySources);
         Assert.Empty(forbiddenAdapterTokens);
-        Assert.DoesNotContain("ProcessRequest(\"prlctl\"", cliSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("ProcessRequest(\"tart", cliSource, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test over production source and VM runner documentation.
+    [Fact]
+    public void VmRunnerSourceAndDocsContainNoLegacyBackend()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var paths = Directory.EnumerateFiles(Path.Combine(root, "src", "OcFleet.VmRunner"), "*.cs", SearchOption.TopDirectoryOnly)
+            .Append(Path.Combine(root, "docs", "testing-vm-runner.md"));
+
+        // Act
+        var violations = paths
+            .SelectMany(path => File.ReadLines(path)
+                .Select((line, index) => (Path: Path.GetRelativePath(root, path), Line: index + 1, Text: line))
+                .Where(entry => entry.Text.Contains("prlctl", StringComparison.OrdinalIgnoreCase)
+                    || entry.Text.Contains("Parallel" + "s", StringComparison.OrdinalIgnoreCase))
+                .Select(entry => $"{entry.Path}:{entry.Line}"))
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
     }
 
     // Test kind: state-based unit test proving ignored-directory filtering is repo-relative.
@@ -201,26 +263,35 @@ public sealed partial class StaticGuardrailTests
 
     // Test kind: state-based unit test over provisioning source.
     [Fact]
-    public void ProvisioningSourceHasNoSudoPrlctlPythonOrNameTargeting()
+    public void ProvisioningSourceHasOnlyReadOnlyProbesAndNoInstallers()
     {
         // Arrange
         var root = RepositoryRoot();
         var provisioning = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "Provisioning.cs"));
-        ExecCommand[] catalogCommands = ProvisionCatalog.Steps.SelectMany(step => new[] { step.Probe, step.Action("tester") }).ToArray();
-        var driver = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "ParallelsDriver.cs"));
+        ExecCommand[] probes = ProvisionCatalog.Steps.Select(step => step.Probe).ToArray();
+        var driver = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "TartDriver.cs"));
         var start = driver.IndexOf("public ProcessResult ExecuteAsRoot", StringComparison.Ordinal);
         var rootMethod = driver[start..driver.IndexOf("public void CopyIn", start, StringComparison.Ordinal)];
 
         // Act
-        var sudoWord = ScriptsContainSudo(catalogCommands);
+        var hasInstaller = provisioning.Contains("apt-get", StringComparison.Ordinal)
+            || provisioning.Contains("curl", StringComparison.Ordinal)
+            || provisioning.Contains("visudo", StringComparison.Ordinal)
+            || provisioning.Contains("ExecuteAsRoot", StringComparison.Ordinal)
+            || provisioning.Contains("--apply", StringComparison.Ordinal);
+        var hasLegacy = provisioning.Contains("prlctl", StringComparison.OrdinalIgnoreCase)
+            || provisioning.Contains("Parallel" + "s", StringComparison.OrdinalIgnoreCase)
+            || provisioning.Contains("python", StringComparison.OrdinalIgnoreCase);
 
         // Assert
-        Assert.False(sudoWord);
-        Assert.DoesNotContain("prlctl", provisioning, StringComparison.Ordinal);
-        Assert.DoesNotContain("python", provisioning, StringComparison.OrdinalIgnoreCase);
+        Assert.False(hasInstaller);
+        Assert.False(hasLegacy);
+        Assert.All(probes, probe => Assert.True(probe.ReadOnlyProbe));
+        Assert.All(probes, probe => Assert.False(probe.AsRoot));
         Assert.Contains("Target()", rootMethod, StringComparison.Ordinal);
-        Assert.DoesNotContain("policy.Selected,", rootMethod, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"sudo\"", rootMethod, StringComparison.Ordinal);
+        Assert.Contains("AsRoot = true", rootMethod, StringComparison.Ordinal);
+        Assert.Contains("sudo", driver, StringComparison.Ordinal);
+        Assert.Contains("-n", driver, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test over the sudo command-position matcher.
@@ -287,16 +358,19 @@ public sealed partial class StaticGuardrailTests
             .Select(match => "$" + match.Groups[1].Value)
             .Distinct()
             .ToArray();
+        var darwinBlock = DarwinBlockRegex().Match(harness).Groups["paths"].Value;
+        var darwinPaths = PathRegex().Matches(darwinBlock).Select(match => match.Groups["path"].Value).ToArray();
         var linuxBlock = LinuxBlockRegex().Match(harness).Groups["paths"].Value;
-        var linuxPaths = LinuxPathRegex().Matches(linuxBlock).Select(match => match.Groups["path"].Value).ToArray();
+        var linuxPaths = PathRegex().Matches(linuxBlock).Select(match => match.Groups["path"].Value).ToArray();
         var probe = ProvisionCatalog.Steps.Single(step => step.Id == "browser").Probe.Arguments[2];
 
         // Act
-        var expectedOrder = overrides.Concat(linuxPaths).ToArray();
+        var expectedOrder = overrides.Concat(darwinPaths).Concat(linuxPaths).ToArray();
         var positions = expectedOrder.Select(token => probe.IndexOf(token, StringComparison.Ordinal)).ToArray();
 
         // Assert
         Assert.Equal(["$OPENCODE_GUI_BROWSER", "$CHROME_PATH"], overrides);
+        Assert.Equal(3, darwinPaths.Length);
         Assert.Equal(4, linuxPaths.Length);
         Assert.All(positions, position => Assert.True(position >= 0));
         Assert.Equal(positions.Order(), positions);
@@ -336,11 +410,14 @@ public sealed partial class StaticGuardrailTests
     [GeneratedRegex(@"env\.([A-Z_]+)\b")]
     private static partial Regex BrowserEnvRegex();
 
+    [GeneratedRegex(@"darwin:\s*\[(?<paths>[^\]]*)\]")]
+    private static partial Regex DarwinBlockRegex();
+
     [GeneratedRegex(@"linux:\s*\[(?<paths>[^\]]*)\]")]
     private static partial Regex LinuxBlockRegex();
 
     [GeneratedRegex("\"(?<path>/[^\"]+)\"")]
-    private static partial Regex LinuxPathRegex();
+    private static partial Regex PathRegex();
 
     private static readonly Regex SudoCommand = new(
         @"(^|[;&|(])\s*sudo\b",

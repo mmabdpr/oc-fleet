@@ -38,7 +38,7 @@ internal sealed class MainRootLocator(IProcessPort process)
 
 internal sealed partial class VmRunnerService(
     PolicyGuard policyGuard,
-    Func<VmPolicy, string, IAuditLog, IVmDriver> driverFactory,
+    Func<VmPolicy, string, string, IAuditLog, IVmDriver> driverFactory,
     Func<string, IAuditLog> auditFactory,
     IRunLock runLock,
     IRunIdSource runIds,
@@ -64,11 +64,6 @@ internal sealed partial class VmRunnerService(
     private const int CleanupHoldStagingExitCode = 76;
     private const int CleanupHoldChannelExitCode = 77;
 
-    private static readonly string[] TransientLaunchMessages =
-    [
-        "PrlJob_GetResult: Invalid argument",
-        "PrlJob_GetRetCode: Invalid argument",
-    ];
     private const string AgentRelativePath = "plugin/test/e2e/harness/isolation-agent.ts";
     private const string BaselinesRelativePath = "plugin/test/e2e/visual/baselines";
 
@@ -115,7 +110,7 @@ internal sealed partial class VmRunnerService(
         IVmDriver driver = Prepare(root, policy);
         driver.Check();
         driver.VerifyIsolation();
-        foreach (RunCandidate candidate in runLock.Inspect(policy.SelectedId))
+        foreach (RunCandidate candidate in runLock.Inspect(policy.Selected))
         {
             if (candidate.Active)
             {
@@ -188,7 +183,7 @@ internal sealed partial class VmRunnerService(
     public int Recover(string root)
     {
         VmPolicy policy = policyGuard.Require(root);
-        IReadOnlyList<RunCandidate> candidates = runLock.Inspect(policy.SelectedId);
+        IReadOnlyList<RunCandidate> candidates = runLock.Inspect(policy.Selected);
         if (candidates.Count == 0)
         {
             output.WriteLine("ui-vm: no run ownership records exist for the selected VM; nothing to recover");
@@ -197,7 +192,7 @@ internal sealed partial class VmRunnerService(
 
         var auditRunId = runIds.Next();
         IAuditLog audit = auditFactory(Path.Combine(root, ".fleet", "vm-audit", auditRunId + ".jsonl"));
-        IVmDriver driver = driverFactory(policy, auditRunId, audit);
+        IVmDriver driver = driverFactory(policy, root, auditRunId, audit);
         driver.Check();
         driver.VerifyIsolation();
         var failed = false;
@@ -217,7 +212,7 @@ internal sealed partial class VmRunnerService(
                 continue;
             }
 
-            using IRunLease? lease = runLock.AcquireStale(policy.SelectedId, candidate);
+            using IRunLease? lease = runLock.AcquireStale(policy.Selected, candidate);
             if (lease is null)
             {
                 SkipActiveRun(candidate.RunId, policy, audit, auditRunId, output);
@@ -407,7 +402,7 @@ internal sealed partial class VmRunnerService(
         TextWriter output,
         TextWriter error)
     {
-        foreach (RunCandidate candidate in runLock.Inspect(policy.SelectedId))
+        foreach (RunCandidate candidate in runLock.Inspect(policy.Selected))
         {
             if (candidate.Active
                 || string.Equals(candidate.RunId, ownRunId, StringComparison.Ordinal)
@@ -416,7 +411,7 @@ internal sealed partial class VmRunnerService(
                 continue;
             }
 
-            using IRunLease? staleLease = runLock.AcquireStale(policy.SelectedId, candidate);
+            using IRunLease? staleLease = runLock.AcquireStale(policy.Selected, candidate);
             if (staleLease is null)
             {
                 continue;
@@ -609,10 +604,15 @@ internal sealed partial class VmRunnerService(
         VmPolicy policy = policyGuard.Require(request.Root);
         var runId = runIds.Next();
         IAuditLog audit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
-        IVmDriver driver = driverFactory(policy, runId, audit);
+        IVmDriver driver = driverFactory(policy, request.Root, runId, audit);
         driver.Check();
         driver.VerifyIsolation();
-        return new GuestProvisioner(driver, audit, policy.Selected, runId, output, error).Run(request.Apply);
+        if (driver.QueryState() != VmPowerState.Running)
+        {
+            throw new DriverUnavailableException("provision requires the selected clone to be running; start it with a run first");
+        }
+
+        return new GuestProvisioner(driver, audit, policy.Selected, runId, output, error).Run();
     }
 
     public int Run(VmRunRequest request)
@@ -626,11 +626,11 @@ internal sealed partial class VmRunnerService(
             throw new EvidenceException($"evidence directory already exists: {runDirectory}");
         }
 
-        using IRunLease lease = runLock.Acquire(policy.SelectedId, runId, guestRoot);
+        using IRunLease lease = runLock.Acquire(policy.Selected, runId, guestRoot);
         IAuditLog primaryAudit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
         IAuditLog recoveryAudit = auditFactory(Path.Combine(runDirectory, "recovery-audit.jsonl"));
         var runAudit = new RecoveryAuditLog(primaryAudit, recoveryAudit);
-        IVmDriver driver = driverFactory(policy, runId, runAudit);
+        IVmDriver driver = driverFactory(policy, request.Root, runId, runAudit);
 
         var workspace = Path.GetFullPath(request.Workspace);
         var repo = $"{guestRoot}/{runId}/repo";
@@ -678,29 +678,15 @@ internal sealed partial class VmRunnerService(
                 policy.Selected,
                 "recovery",
                 "reserve",
-                ParallelsDriver.StopCommand(policy.SelectedId),
+                TartDriver.StopCommand(policy.Selected),
                 null,
                 null,
                 null,
                 null));
             logLines.Add("recovery=reserved");
-            using (runLock.AcquirePowerGate(policy.SelectedId))
+            using (runLock.AcquirePowerGate(policy.Selected))
             {
-                VmPowerState state = driver.QueryState();
-                logLines.Add($"vm_state={state}");
-                switch (state)
-                {
-                    case VmPowerState.Running:
-                        break;
-                    case VmPowerState.Stopped:
-                        Dispatch(driver, driver.Start, logLines, ref startDispatched);
-                        break;
-                    case VmPowerState.Suspended or VmPowerState.Paused:
-                        Dispatch(driver, driver.Resume, logLines, ref startDispatched);
-                        break;
-                    default:
-                        throw new DriverUnavailableException($"the selected VM is in an unsupported power state: {state}");
-                }
+                PrepareClonePower(driver, policy, runLock, runId, logLines, ref startDispatched);
             }
 
             started = true;
@@ -1044,14 +1030,18 @@ internal sealed partial class VmRunnerService(
 
         try
         {
-            using IPowerGateLease gate = runLock.AcquirePowerGate(policy.SelectedId);
-            if (runLock.HasOtherActiveRuns(policy.SelectedId, runId))
+            using IPowerGateLease gate = runLock.AcquirePowerGate(policy.Selected);
+            if (runLock.HasOtherActiveRuns(policy.Selected, runId))
             {
                 logLines.Add("cleanup=stop_skipped_other_active_run");
             }
-            else if (HasUnresolvedRunRecords(runLock, policy.SelectedId, runId))
+            else if (HasUnresolvedRunRecords(runLock, policy.Selected, runId))
             {
                 logLines.Add("cleanup=stop_skipped_pending_cleanup");
+            }
+            else if (!driver.HasOwnedClone())
+            {
+                logLines.Add("cleanup=stop_skipped_unowned_clone");
             }
             else
             {
@@ -1066,6 +1056,63 @@ internal sealed partial class VmRunnerService(
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             teardownError = exception.Message;
+        }
+    }
+
+    private static void PrepareClonePower(
+        IVmDriver driver,
+        VmPolicy policy,
+        IRunLock runLock,
+        string runId,
+        List<string> logLines,
+        ref bool startDispatched)
+    {
+        VmPowerState state = driver.QueryState();
+        logLines.Add($"vm_state={state}");
+        switch (state)
+        {
+            case VmPowerState.Running:
+                RequireOwnedClone(driver, policy, "reuse");
+                return;
+            case VmPowerState.Stopped:
+                ReplaceStoppedClone(driver, policy, runLock, runId, logLines);
+                Dispatch(driver, driver.Start, logLines, ref startDispatched);
+                return;
+            default:
+                throw new DriverUnavailableException($"the selected clone is in an unsupported power state: {state}");
+        }
+    }
+
+    private static void ReplaceStoppedClone(
+        IVmDriver driver,
+        VmPolicy policy,
+        IRunLock runLock,
+        string runId,
+        List<string> logLines)
+    {
+        if (!driver.CloneExists())
+        {
+            return;
+        }
+
+        RequireOwnedClone(driver, policy, "replace the existing");
+        if (runLock.HasOtherActiveRuns(policy.Selected, runId)
+            || HasUnresolvedRunRecords(runLock, policy.Selected, runId))
+        {
+            throw new DriverUnavailableException(
+                "refusing to replace the selected clone while run ownership records are active or pending cleanup; run recover first");
+        }
+
+        logLines.Add("cleanup=delete_stale_clone");
+        driver.Delete();
+    }
+
+    private static void RequireOwnedClone(IVmDriver driver, VmPolicy policy, string verb)
+    {
+        if (!driver.HasOwnedClone())
+        {
+            throw new DriverUnavailableException(
+                $"refusing to {verb} the selected clone '{policy.Selected}' because this runner has no local ownership receipt");
         }
     }
 
@@ -1116,7 +1163,7 @@ internal sealed partial class VmRunnerService(
     {
         var actualRunId = runId ?? runIds.Next();
         var auditPath = Path.Combine(root, ".fleet", "vm-audit", actualRunId + ".jsonl");
-        return driverFactory(policy, actualRunId, auditFactory(auditPath));
+        return driverFactory(policy, root, actualRunId, auditFactory(auditPath));
     }
 
     private void WaitForReady(IVmDriver driver)
@@ -1189,10 +1236,7 @@ internal sealed partial class VmRunnerService(
     /// not timed out) and only after a read-only check proves that this run has no agent and no
     /// pid record, so a retry can never start a second agent.
     /// </summary>
-    private static bool IsTransientLaunchFailure(ProcessResult launch) =>
-        launch.ExitCode == 255
-        && !launch.TimedOut
-        && Array.Exists(TransientLaunchMessages, message => launch.StdErr.Contains(message, StringComparison.Ordinal));
+    private static bool IsTransientLaunchFailure(ProcessResult launch) => TartDriver.IsTransientFailure(launch);
 
     private bool NoAgentAlive(IVmDriver driver, string runId)
     {

@@ -1,10 +1,15 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace OcFleet.VmRunner;
 
-internal static class VmPolicyParser
+internal static partial class VmPolicyParser
 {
     internal const int AllowlistCount = 3;
+    internal const string BaseVm = "ui-test-base";
+
+    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_.-]*$", RegexOptions.CultureInvariant)]
+    private static partial Regex SafeCloneName();
 
     public static PolicyResult Parse(string json)
     {
@@ -38,13 +43,13 @@ internal static class VmPolicyParser
             return PolicyResult.Denied(problem);
         }
 
-        problem = SelectedIdProblem(root, out Guid selectedId);
+        problem = SelectedIdProblem(root);
         if (problem is not null)
         {
             return PolicyResult.Denied(problem);
         }
 
-        return ParseAllowlist(root, selectedElement, selectedId);
+        return ParseAllowlist(root, selectedElement);
     }
 
     private static string? RootProblem(JsonElement root)
@@ -56,9 +61,9 @@ internal static class VmPolicyParser
 
         if (!root.TryGetProperty("driver", out JsonElement driver)
             || driver.ValueKind != JsonValueKind.String
-            || !string.Equals(driver.GetString(), "parallels", StringComparison.Ordinal))
+            || !string.Equals(driver.GetString(), "tart", StringComparison.Ordinal))
         {
-            return "VM policy driver must be parallels";
+            return "VM policy driver must be tart";
         }
 
         return null;
@@ -71,56 +76,57 @@ internal static class VmPolicyParser
             || selectedElement.ValueKind != JsonValueKind.String
             || string.IsNullOrWhiteSpace(selectedElement.GetString()))
         {
-            return "VM policy must name exactly one selected VM";
+            return "VM policy must name exactly one selected clone";
+        }
+
+        var selected = selectedElement.GetString()!;
+        if (!SafeCloneName().IsMatch(selected))
+        {
+            return "VM policy selected clone name must be a safe clone name";
+        }
+
+        if (string.Equals(selected, BaseVm, StringComparison.Ordinal))
+        {
+            return $"the reserved base VM '{BaseVm}' cannot be selected";
         }
 
         return null;
     }
 
-    private static string? SelectedIdProblem(JsonElement root, out Guid selectedId)
+    private static string? SelectedIdProblem(JsonElement root)
     {
-        selectedId = Guid.Empty;
         if (!root.TryGetProperty("selectedId", out JsonElement selectedIdElement)
             || selectedIdElement.ValueKind != JsonValueKind.String
             || string.IsNullOrWhiteSpace(selectedIdElement.GetString()))
         {
-            return "VM policy must bind the selected VM UUID in selectedId: add \"selectedId\" set to the selected VM's Parallels UUID (see docs/TESTING.md, Selected VM policy and allowlist)";
+            return $"VM policy must bind the reserved base VM in selectedId: add \"selectedId\" set to \"{BaseVm}\"";
         }
 
-        if (!Guid.TryParse(selectedIdElement.GetString(), out selectedId))
+        if (!string.Equals(selectedIdElement.GetString(), BaseVm, StringComparison.Ordinal))
         {
-            return "VM policy selectedId must be a UUID";
+            return $"VM policy selectedId must be the reserved base VM '{BaseVm}'";
         }
 
         return null;
     }
 
-    private static PolicyResult ParseAllowlist(
-        JsonElement root,
-        JsonElement selectedElement,
-        Guid selectedId)
+    private static PolicyResult ParseAllowlist(JsonElement root, JsonElement selectedElement)
     {
         if (!root.TryGetProperty("allowed", out JsonElement allowedElement)
             || allowedElement.ValueKind != JsonValueKind.Array
             || allowedElement.GetArrayLength() != AllowlistCount)
         {
             return PolicyResult.Denied(
-                $"VM policy allowlist must contain exactly {AllowlistCount} VM names");
+                $"VM policy allowlist must contain exactly {AllowlistCount} clone names");
         }
 
         var allowed = new List<string>(AllowlistCount);
         foreach (JsonElement item in allowedElement.EnumerateArray())
         {
-            if (item.ValueKind != JsonValueKind.String
-                || string.IsNullOrWhiteSpace(item.GetString()))
+            var entryProblem = AllowedEntryProblem(item, allowed, out var name);
+            if (entryProblem is not null)
             {
-                return PolicyResult.Denied("VM policy allowlist entries must be non-empty names");
-            }
-
-            var name = item.GetString()!;
-            if (allowed.Contains(name, StringComparer.Ordinal))
-            {
-                return PolicyResult.Denied($"VM policy allowlist repeats '{name}'");
+                return PolicyResult.Denied(entryProblem);
             }
 
             allowed.Add(name);
@@ -129,10 +135,35 @@ internal static class VmPolicyParser
         var selected = selectedElement.GetString()!;
         if (!allowed.Contains(selected, StringComparer.Ordinal))
         {
-            return PolicyResult.Denied("the selected VM is not in the three-name allowlist");
+            return PolicyResult.Denied("the selected clone is not in the three-name allowlist");
         }
 
-        return PolicyResult.Success(new VmPolicy("parallels", selected, selectedId.ToString("D"), allowed));
+        return PolicyResult.Success(new VmPolicy("tart", selected, BaseVm, allowed));
+    }
+
+    private static string? AllowedEntryProblem(JsonElement item, List<string> allowed, out string name)
+    {
+        name = string.Empty;
+        if (item.ValueKind != JsonValueKind.String
+            || string.IsNullOrWhiteSpace(item.GetString()))
+        {
+            return "VM policy allowlist entries must be non-empty clone names";
+        }
+
+        name = item.GetString()!;
+        if (!SafeCloneName().IsMatch(name))
+        {
+            return "VM policy allowlist entries must be safe clone names";
+        }
+
+        if (string.Equals(name, BaseVm, StringComparison.Ordinal))
+        {
+            return $"the reserved base VM '{BaseVm}' cannot appear in the allowlist";
+        }
+
+        return allowed.Contains(name, StringComparer.Ordinal)
+            ? $"VM policy allowlist repeats '{name}'"
+            : null;
     }
 }
 

@@ -55,11 +55,15 @@ internal interface IVmDriver
 
     VmPowerState QueryState();
 
+    bool CloneExists();
+
+    bool HasOwnedClone();
+
     void Start();
 
-    void Resume();
-
     void Stop();
+
+    void Delete();
 
     ProcessResult Execute(ExecCommand command);
 

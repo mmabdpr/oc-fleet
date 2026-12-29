@@ -73,10 +73,10 @@ public sealed class VmRunnerServiceTests
 
         public VmRunnerService Build(int readyAttempts = 5, int channelAttempts = 5, string installedPanelBuildStamp = "")
         {
-            var policy = new VmPolicy("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"]);
+            var policy = new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]);
             return new VmRunnerService(
                 new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy))),
-                (seen, runId, audit) =>
+                (seen, _, runId, audit) =>
                 {
                     SeenPolicies.Add(seen);
                     return new TestAuditedVmDriver(Driver, audit, runId, seen.Selected);
@@ -94,10 +94,10 @@ public sealed class VmRunnerServiceTests
 
         public VmRunnerService BuildWithDefaults()
         {
-            var policy = new VmPolicy("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"]);
+            var policy = new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]);
             return new VmRunnerService(
                 new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy))),
-                (seen, runId, audit) =>
+                (seen, _, runId, audit) =>
                 {
                     SeenPolicies.Add(seen);
                     return new TestAuditedVmDriver(Driver, audit, runId, seen.Selected);
@@ -464,7 +464,7 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        fixture.Driver.CheckError = new DriverUnavailableException("prlctl missing");
+        fixture.Driver.CheckError = new DriverUnavailableException("tart-ui missing");
         VmRunRequest request = fixture.Request() with { Workspace = workspace.Root };
         VmRunnerService service = fixture.Build();
 
@@ -473,7 +473,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.Contains("prlctl missing", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("tart-ui missing", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Equal(["check"], fixture.Driver.Operations);
         Assert.True(File.Exists(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log")));
     }
@@ -576,7 +576,7 @@ public sealed class VmRunnerServiceTests
         Assert.Equal("recovery", fixture.RecoveryAudit.Records[0].Phase);
         Assert.Equal("reserve", fixture.RecoveryAudit.Records[0].Action);
         Assert.Equal("selected-vm", fixture.RecoveryAudit.Records[0].Vm);
-        Assert.Contains("prlctl stop 11111111-2222-3333-4444-555555555555", fixture.RecoveryAudit.Records[0].Command, StringComparison.Ordinal);
+        Assert.Contains("tart-ui stop selected-vm", fixture.RecoveryAudit.Records[0].Command, StringComparison.Ordinal);
         Assert.Equal("intent", fixture.RecoveryAudit.Records[1].Phase);
         Assert.Equal("stop", fixture.RecoveryAudit.Records[1].Action);
         Assert.Equal("result", fixture.RecoveryAudit.Records[2].Phase);
@@ -972,7 +972,7 @@ public sealed class VmRunnerServiceTests
         {
             if (IsRootProbe(command) && ++attempts < 3)
             {
-                return new ProcessResult(timedOut ? 1 : 255, [], Encoding.UTF8.GetBytes("PrlJob_GetResult: Invalid argument"), timedOut);
+                return new ProcessResult(timedOut ? 1 : 255, [], Encoding.UTF8.GetBytes("tart exec: connection to guest agent failed"), timedOut);
             }
 
             return DefaultExecute(command);
@@ -1557,7 +1557,7 @@ public sealed class VmRunnerServiceTests
     public void RunStartSweepRemovesOnlyTheRecordedCustomGuestRootForAStaleRun()
     {
         // Arrange
-        const string selectedId = "11111111-2222-3333-4444-555555555555";
+        const string selectedId = "selected-vm";
         const string customRoot = "/var/tmp/oc-fleet-ui-custom";
         const string staleRunId = "run-stale-custom";
         const string nextRunId = "run-next";
@@ -1604,7 +1604,7 @@ public sealed class VmRunnerServiceTests
     public void RunKeepsAStaleRecordWithAnInvalidGuestRootPendingWhileTheNewRunSucceeds()
     {
         // Arrange
-        const string selectedId = "11111111-2222-3333-4444-555555555555";
+        const string selectedId = "selected-vm";
         using var locks = new TestWorkspace();
         using var workspace = new TestWorkspace();
         var vmDirectory = locks.PathFor($"vm-{selectedId}");
@@ -1646,7 +1646,7 @@ public sealed class VmRunnerServiceTests
     public void RunRejectsAnInvalidGuestRootBeforeCreatingARecord(string guestRoot)
     {
         // Arrange
-        const string selectedId = "11111111-2222-3333-4444-555555555555";
+        const string selectedId = "selected-vm";
         using var locks = new TestWorkspace();
         using var workspace = new TestWorkspace();
         var gate = new FileRunLock(locks.Root);
@@ -1699,7 +1699,7 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         var service = new VmRunnerService(
             new PolicyGuard(new FakePolicyStore(PolicyResult.Denied("policy missing"))),
-            (seen, _, _) => { fixture.SeenPolicies.Add(seen); return fixture.Driver; },
+            (seen, _, _, _) => { fixture.SeenPolicies.Add(seen); return fixture.Driver; },
             _ => fixture.Audit,
             fixture.RunLock,
             fixture.RunIds,
@@ -1963,7 +1963,7 @@ public sealed class VmRunnerServiceTests
         Func<ExecCommand, ProcessResult> defaults = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
             command.Arguments is ["npm", "ci"]
-                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("PrlJob_GetRetCode: Invalid argument.\n"))
+                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("tart exec: connection to guest agent failed.\n"))
                 : defaults(command);
         VmRunRequest request = fixture.Request(suite: "visual") with { Workspace = workspace.Root };
 
@@ -1973,7 +1973,7 @@ public sealed class VmRunnerServiceTests
         // Assert
         Assert.Equal(1, exit);
         Assert.Contains(
-            "command 'install dependencies' failed with exit 255: PrlJob_GetRetCode: Invalid argument.",
+            "command 'install dependencies' failed with exit 255: tart exec: connection to guest agent failed.",
             fixture.Error.ToString(),
             StringComparison.Ordinal);
         Assert.DoesNotContain("npm run test:visual", fixture.Executes.Keys);
@@ -3070,17 +3070,17 @@ public sealed class VmRunnerServiceTests
         Assert.False(File.Exists(readyPath));
     }
 
-    // Test kind: collaboration contract test for bounded transient retry of the new idempotent
-    // cleanup hold commands through the Parallels adapter.
+    // Test kind: collaboration contract test for bounded transient retry of the idempotent
+    // cleanup hold commands through the Tart adapter.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void InstalledPanelHoldCommandsRetryTransientFailureWithIdenticalRequests(bool arm)
     {
         // Arrange
-        const string selectedId = "11111111-2222-3333-4444-555555555555";
-        const string transient = "PrlJob_GetResult: Invalid argument";
-        var policy = new VmPolicy("parallels", "selected-vm", selectedId, ["selected-vm", "a", "b"]);
+        using var workspace = new TestWorkspace();
+        const string transient = "tart exec: connection to guest agent failed";
+        var policy = new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]);
         var requests = new List<ProcessRequest>();
         var guestResults = new Queue<ProcessResult>();
         var process = new FakeProcessPort
@@ -3092,7 +3092,10 @@ public sealed class VmRunnerServiceTests
                 {
                     return new ProcessResult(
                         0,
-                        Encoding.UTF8.GetBytes(ProcessParallelsTests.ValidIsolationJson("selected-vm")),
+                        Encoding.UTF8.GetBytes(
+                            "Source Name Disk Size Accessed State\n"
+                            + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
+                            + "local selected-vm 100 GB 32 GB 1 minute ago stopped\n"),
                         []);
                 }
 
@@ -3100,7 +3103,7 @@ public sealed class VmRunnerServiceTests
             },
         };
         var delays = new List<TimeSpan>();
-        var driver = new ParallelsDriver(policy, process, "prlctl", null, "/repo", false, delays.Add);
+        var driver = new TartDriver(policy, process, workspace.PathFor("receipts"), "tart-ui", "/repo", false, delays.Add);
         driver.VerifyIsolation();
         requests.Clear();
         guestResults.Enqueue(new ProcessResult(255, [], Encoding.UTF8.GetBytes(transient)));

@@ -32,6 +32,7 @@ internal static partial class SecretRedactor
 internal static class RecoveryActions
 {
     public const string Stop = "stop";
+    public const string Delete = "delete";
     public const string AgentStop = "agent-stop";
     public const string AgentVerify = "agent-verify";
     public const string RunCleanup = "run-cleanup";
@@ -46,7 +47,7 @@ internal sealed class RecoveryAuditLog(IAuditLog primary, IAuditLog recovery) : 
         {
             primary.Append(record);
         }
-        catch (AuditFailedException) when (record.Action is RecoveryActions.Stop or RecoveryActions.AgentStop or RecoveryActions.RunCleanup)
+        catch (AuditFailedException) when (record.Action is RecoveryActions.Stop or RecoveryActions.Delete or RecoveryActions.AgentStop or RecoveryActions.RunCleanup)
         {
             recovery.Append(record);
         }
@@ -132,7 +133,7 @@ internal sealed class AuditingProcessPort(
         AppendResult(
             action,
             command,
-            new AuditResult(result.ExitCode, ElapsedSince(startedAt), FormatOutput(result), failureText),
+            new AuditResult(result.ExitCode, ElapsedSince(startedAt), FormatOutput(result, action), failureText),
             dispatchedOperation: true);
         return result;
     }
@@ -167,8 +168,14 @@ internal sealed class AuditingProcessPort(
     private static string CommandFor(ProcessRequest request) =>
         ShellQuote.Join(new[] { request.FileName }.Concat(request.Arguments));
 
-    private static string? FormatOutput(ProcessResult result)
+    private static string? FormatOutput(ProcessResult result, string action)
     {
+        if (IsArchiveAction(action))
+        {
+            var error = Render(result.StandardError);
+            return error.Length == 0 ? null : error;
+        }
+
         var stdout = Render(result.StandardOutput);
         var stderr = Render(result.StandardError);
         if (stdout.Length == 0 && stderr.Length == 0)
@@ -188,6 +195,9 @@ internal sealed class AuditingProcessPort(
 
         return stdout + Environment.NewLine + stderr;
     }
+
+    private static bool IsArchiveAction(string action) =>
+        action is "copy-in" or "copy-out";
 
     private static string Render(byte[] bytes)
     {

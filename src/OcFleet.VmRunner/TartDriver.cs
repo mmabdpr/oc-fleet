@@ -1,0 +1,578 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace OcFleet.VmRunner;
+
+internal static partial class ShellQuote
+{
+    [GeneratedRegex("^[A-Za-z0-9_@%+=:,./-]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex SafeToken();
+
+    public static string Quote(string value)
+    {
+        if (value.Length > 0 && SafeToken().IsMatch(value))
+        {
+            return value;
+        }
+
+        return "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+    }
+
+    public static string Join(IEnumerable<string> arguments) =>
+        string.Join(' ', arguments.Select(Quote));
+}
+
+internal static class GuestCommandFormatter
+{
+    public static string Format(ExecCommand command)
+    {
+        if (command.Arguments.Count == 0)
+        {
+            throw new CommandPolicyException("guest command must include at least one argument");
+        }
+
+        IReadOnlyList<string> argv = command.Arguments;
+        var hasEnvironment = command.Environment is { Count: > 0 };
+        if (command.WorkingDirectory.Length > 0 || hasEnvironment)
+        {
+            var script = command.WorkingDirectory.Length > 0
+                ? $"cd {ShellQuote.Quote(command.WorkingDirectory)} && exec \"$@\""
+                : "exec \"$@\"";
+            var wrapped = new List<string> { "sh", "-c", script, "oc-fleet-ui" };
+            if (hasEnvironment)
+            {
+                wrapped.Add("env");
+                foreach (KeyValuePair<string, string> pair in command.Environment!.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                {
+                    wrapped.Add($"{pair.Key}={pair.Value}");
+                }
+            }
+
+            wrapped.AddRange(command.Arguments);
+            argv = wrapped;
+        }
+
+        if (command.AsRoot)
+        {
+            argv = ["sudo", "-n", .. argv];
+        }
+
+        return ShellQuote.Join(argv);
+    }
+}
+
+internal sealed record TartVmRow(string Name, string State);
+
+internal readonly record struct TartStateReading(
+    VmPowerState State,
+    string? Status,
+    bool Exists,
+    bool Ambiguous,
+    bool Malformed);
+
+internal static class TartState
+{
+    private const int MaxStatusLength = 40;
+
+    public static VmPowerState Parse(string output, string selected) => Read(output, selected).State;
+
+    public static TartStateReading Read(string output, string selected)
+    {
+        if (!TryReadLocalRows(output, out IReadOnlyList<TartVmRow> rows, out _))
+        {
+            return new TartStateReading(VmPowerState.Unknown, null, false, false, true);
+        }
+
+        List<TartVmRow> matches = rows.Where(row => string.Equals(row.Name, selected, StringComparison.Ordinal)).ToList();
+        if (matches.Count > 1)
+        {
+            return new TartStateReading(VmPowerState.Unknown, null, true, true, false);
+        }
+
+        if (matches.Count == 0)
+        {
+            return new TartStateReading(VmPowerState.Stopped, null, false, false, false);
+        }
+
+        var text = matches[0].State;
+        return text.ToLowerInvariant() switch
+        {
+            "running" => new TartStateReading(VmPowerState.Running, text, true, false, false),
+            "stopped" => new TartStateReading(VmPowerState.Stopped, text, true, false, false),
+            "suspended" => new TartStateReading(VmPowerState.Suspended, text, true, false, false),
+            "paused" => new TartStateReading(VmPowerState.Paused, text, true, false, false),
+            _ => new TartStateReading(VmPowerState.Unknown, Sanitize(text), true, false, false),
+        };
+    }
+
+    public static bool TryReadLocalRows(string output, out IReadOnlyList<TartVmRow> rows, out string? problem)
+    {
+        var parsed = new List<TartVmRow>();
+        rows = parsed;
+        problem = null;
+        string[] lines = output.Split('\n');
+        var headerSeen = false;
+        foreach (string rawLine in lines)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            if (!headerSeen)
+            {
+                string[] header = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (!header.Contains("Source", StringComparer.Ordinal)
+                    || !header.Contains("Name", StringComparer.Ordinal)
+                    || !header.Contains("State", StringComparer.Ordinal))
+                {
+                    problem = "the VM listing header is malformed";
+                    return false;
+                }
+
+                headerSeen = true;
+                continue;
+            }
+
+            string[] fields = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length < 3)
+            {
+                problem = "the VM listing contains a malformed row";
+                return false;
+            }
+
+            if (!string.Equals(fields[0], "local", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            parsed.Add(new TartVmRow(fields[1], fields[^1]));
+        }
+
+        if (!headerSeen)
+        {
+            problem = "the VM listing is empty";
+            return false;
+        }
+
+        return true;
+    }
+
+    public static string Sanitize(string text)
+    {
+        var safe = new string([.. text.Select(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or ' ' or '.' ? character : '?')]);
+        return safe.Length > MaxStatusLength ? safe[..MaxStatusLength] : safe;
+    }
+}
+
+internal sealed class TartDriver(
+    VmPolicy policy,
+    IProcessPort process,
+    string receiptDirectory,
+    string tartUi = "tart-ui",
+    string workingDirectory = "",
+    bool skipModes = false,
+    Action<TimeSpan>? delay = null) : IVmDriver
+{
+    internal const string BaseVm = "ui-test-base";
+    private const int MaxProbeAttempts = 3;
+    private const int TransientExecExitCode = 255;
+    private static readonly TimeSpan ProbeRetryDelay = TimeSpan.FromMilliseconds(500);
+
+    private static readonly string[] TransientExecMessages =
+    [
+        "tart exec: connection to guest agent failed",
+        "connection to the guest agent failed",
+        "guest agent is not running",
+    ];
+
+    private readonly Action<TimeSpan> _delay = delay ?? Thread.Sleep;
+    private bool _verified;
+
+    public static string StopCommand(string identity)
+    {
+        return ShellQuote.Join(["tart-ui", "stop", identity]);
+    }
+
+    public static bool IsTransientFailure(ProcessResult result) =>
+        result.ExitCode == TransientExecExitCode
+        && !result.TimedOut
+        && Array.Exists(TransientExecMessages, message => result.StdErr.Contains(message, StringComparison.OrdinalIgnoreCase));
+
+    public void Check()
+    {
+        try
+        {
+            RunChecked("check", ["--help"], workingDirectory, ProcessTimeouts.ProbeMilliseconds);
+        }
+        catch (ProcessUnavailableException error)
+        {
+            throw new DriverUnavailableException($"tart-ui is unavailable: {error.Message}");
+        }
+    }
+
+    public void VerifyIsolation()
+    {
+        _verified = false;
+        ProcessResult status = RunChecked("isolation", ["status"], workingDirectory, ProcessTimeouts.ProbeMilliseconds);
+        if (!TartState.TryReadLocalRows(status.StdOut, out IReadOnlyList<TartVmRow> rows, out string? problem))
+        {
+            throw new DriverUnavailableException(
+                $"refusing to boot the selected clone because isolation is unverified: {problem}");
+        }
+
+        var problems = new List<string>();
+        BaseProblems(rows, problems);
+        SelectedProblems(rows, status.StdOut, problems);
+        if (!policy.Allowed.Contains(policy.Selected, StringComparer.Ordinal)
+            || string.Equals(policy.Selected, policy.SelectedId, StringComparison.Ordinal))
+        {
+            problems.Add("the selected clone is not an allowlisted non-base clone");
+        }
+
+        if (problems.Count > 0)
+        {
+            throw new DriverUnavailableException(
+                "refusing to boot the selected clone because isolation is unverified: " + string.Join("; ", problems));
+        }
+
+        _verified = true;
+    }
+
+    private void BaseProblems(IReadOnlyList<TartVmRow> rows, List<string> problems)
+    {
+        List<TartVmRow> bases = rows.Where(row => string.Equals(row.Name, policy.SelectedId, StringComparison.Ordinal)).ToList();
+        if (bases.Count == 0)
+        {
+            problems.Add($"the reserved base VM '{policy.SelectedId}' is missing");
+        }
+        else if (bases.Count > 1)
+        {
+            problems.Add($"the reserved base VM '{policy.SelectedId}' is ambiguous");
+        }
+        else if (!string.Equals(bases[0].State, "stopped", StringComparison.OrdinalIgnoreCase))
+        {
+            problems.Add($"the reserved base VM '{policy.SelectedId}' must remain stopped");
+        }
+    }
+
+    private void SelectedProblems(IReadOnlyList<TartVmRow> rows, string output, List<string> problems)
+    {
+        List<TartVmRow> selectedRows = rows.Where(row => string.Equals(row.Name, policy.Selected, StringComparison.Ordinal)).ToList();
+        if (selectedRows.Count > 1)
+        {
+            problems.Add($"the selected clone '{policy.Selected}' is ambiguous");
+        }
+        else if (selectedRows.Count == 1 && TartState.Parse(output, policy.Selected) == VmPowerState.Unknown)
+        {
+            problems.Add($"the selected clone '{policy.Selected}' reports an unsupported status");
+        }
+    }
+
+    public VmPowerState QueryState()
+    {
+        ProcessResult status = RunChecked("state", ["status"], workingDirectory, ProcessTimeouts.ProbeMilliseconds);
+        TartStateReading reading = TartState.Read(status.StdOut, Target());
+        if (reading.Malformed)
+        {
+            throw new DriverUnavailableException("the selected clone power state output is malformed");
+        }
+
+        if (reading.Ambiguous)
+        {
+            throw new DriverUnavailableException($"the selected clone '{policy.Selected}' appears more than once in the VM listing");
+        }
+
+        if (reading.State == VmPowerState.Unknown)
+        {
+            throw new DriverUnavailableException($"the selected clone reports an unsupported status '{reading.Status}'");
+        }
+
+        return reading.State;
+    }
+
+    public bool CloneExists()
+    {
+        ProcessResult status = RunChecked("state", ["status"], workingDirectory, ProcessTimeouts.ProbeMilliseconds);
+        if (!TartState.TryReadLocalRows(status.StdOut, out IReadOnlyList<TartVmRow> rows, out string? problem))
+        {
+            throw new DriverUnavailableException($"the selected clone state output is malformed: {problem}");
+        }
+
+        var matches = rows.Count(row => string.Equals(row.Name, Target(), StringComparison.Ordinal));
+        if (matches > 1)
+        {
+            throw new DriverUnavailableException($"the selected clone '{policy.Selected}' appears more than once in the VM listing");
+        }
+
+        return matches == 1;
+    }
+
+    public bool HasOwnedClone()
+    {
+        RequireVerified();
+        var path = ReceiptPath();
+        try
+        {
+            var content = File.ReadAllText(path);
+            if (string.Equals(content, ExpectedReceipt(), StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            throw new DriverUnavailableException("the local clone ownership receipt is malformed");
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (IOException error)
+        {
+            throw new DriverUnavailableException($"cannot read the local clone ownership receipt: {error.Message}");
+        }
+        catch (UnauthorizedAccessException error)
+        {
+            throw new DriverUnavailableException($"cannot read the local clone ownership receipt: {error.Message}");
+        }
+    }
+
+    public void Start()
+    {
+        RequireVerified();
+        RunChecked(
+            "start",
+            ["new", policy.Selected],
+            workingDirectory,
+            environment: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["TART_UI_BASE"] = policy.SelectedId,
+            });
+        WriteReceipt();
+    }
+
+    public void Stop()
+    {
+        RequireVerified();
+        if (!HasOwnedClone())
+        {
+            throw new DriverUnavailableException("refusing to stop a clone without a local ownership receipt");
+        }
+
+        RunChecked("stop", ["stop", policy.Selected], workingDirectory);
+    }
+
+    public void Delete()
+    {
+        if (string.Equals(policy.Selected, BaseVm, StringComparison.Ordinal))
+        {
+            throw new DriverUnavailableException("refusing to delete the reserved base VM");
+        }
+
+        RequireVerified();
+        if (!HasOwnedClone())
+        {
+            throw new DriverUnavailableException("refusing to delete a clone without a local ownership receipt");
+        }
+
+        RunChecked("delete", ["delete", policy.Selected], workingDirectory);
+        DeleteReceipt();
+    }
+
+    public ProcessResult Execute(ExecCommand command)
+    {
+        RequireVerified();
+        var line = GuestCommandFormatter.Format(command);
+        return RunGuest(command.AuditAction ?? "exec", line, standardInput: null, command.TimeoutMilliseconds, command.ReadOnlyProbe || command.RetryTransient);
+    }
+
+    public ProcessResult ExecuteAsRoot(ExecCommand command)
+    {
+        RequireVerified();
+        var line = GuestCommandFormatter.Format(command with { AsRoot = true });
+        return RunWithProbeRetry(
+            new ProcessRequest(
+                tartUi,
+                ["exec", Target(), "--", "zsh", "-lc", line],
+                workingDirectory,
+                command.TimeoutMilliseconds,
+                AuditAction: "exec-root"),
+            command.ReadOnlyProbe || command.RetryTransient);
+    }
+
+    public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes)
+    {
+        RequireVerified();
+        var tar = new WorkspaceTar(excludes).Create(hostDirectory);
+        var payload = Convert.ToBase64String(tar) + "\n";
+        var script = $"set -o pipefail; mkdir -p {ShellQuote.Quote(guestDirectory)} && base64 -D | tar -C {ShellQuote.Quote(guestDirectory)} -x -f -";
+        ProcessResult result = RunGuest(
+            "copy-in",
+            ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]),
+            Encoding.UTF8.GetBytes(payload));
+        if (!result.Succeeded)
+        {
+            throw new CommandPolicyException($"copy into the selected VM failed with exit {result.ExitCode}");
+        }
+    }
+
+    public void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot)
+    {
+        RequireVerified();
+        var script = $"set -o pipefail; tar -C {ShellQuote.Quote(guestDirectory)} -c -f - . | base64";
+        ProcessResult result = RunGuest(
+            "copy-out",
+            ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]),
+            standardInput: null);
+        if (!result.Succeeded)
+        {
+            throw new CommandPolicyException($"copy from the selected VM failed with exit {result.ExitCode}");
+        }
+
+        byte[] tar;
+        try
+        {
+            tar = Convert.FromBase64String(Encoding.ASCII.GetString(result.StandardOutput));
+        }
+        catch (FormatException)
+        {
+            throw new CommandPolicyException("copy from the selected VM returned invalid base64");
+        }
+
+        WorkspaceTar.Extract(tar, approvedRoot, hostDirectory, skipModes);
+    }
+
+    public bool PathExists(string guestPath)
+    {
+        RequireVerified();
+        var line = GuestCommandFormatter.Format(new ExecCommand(["test", "-e", guestPath], string.Empty));
+        ProcessResult result = RunGuest("path-exists", line, standardInput: null);
+        if (result.ExitCode == 0)
+        {
+            return true;
+        }
+
+        if (result.ExitCode == 1)
+        {
+            return false;
+        }
+
+        throw new CommandPolicyException($"guest path probe failed with exit {result.ExitCode}");
+    }
+
+    private string ReceiptPath()
+    {
+        var safe = new string([.. policy.Selected.Select(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' ? character : '_')]);
+        return Path.Combine(receiptDirectory, "clone-" + safe + ".receipt");
+    }
+
+    private string ExpectedReceipt() =>
+        $"clone={policy.Selected}\nbase={policy.SelectedId}\n";
+
+    private void WriteReceipt()
+    {
+        var path = ReceiptPath();
+        try
+        {
+            Directory.CreateDirectory(receiptDirectory);
+            using var stream = File.Open(path, FileMode.Create, FileAccess.Write, FileShare.Read);
+            using var writer = new StreamWriter(stream, new UTF8Encoding(false));
+            writer.Write(ExpectedReceipt());
+            writer.Flush();
+            stream.Flush(flushToDisk: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new DriverUnavailableException($"cannot record the local clone ownership receipt: {error.Message}");
+        }
+    }
+
+    private void DeleteReceipt()
+    {
+        try
+        {
+            File.Delete(ReceiptPath());
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new DriverUnavailableException($"cannot remove the local clone ownership receipt: {error.Message}");
+        }
+    }
+
+    private string Target()
+    {
+        RequireVerified();
+        return policy.Selected;
+    }
+
+    private void RequireVerified()
+    {
+        if (!_verified)
+        {
+            throw new DriverUnavailableException("the selected clone has not been isolation-verified");
+        }
+    }
+
+    private ProcessResult RunChecked(
+        string action,
+        IReadOnlyList<string> arguments,
+        string cwd,
+        int timeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
+        IReadOnlyDictionary<string, string>? environment = null)
+    {
+        ProcessResult result = process.Run(new ProcessRequest(
+            tartUi,
+            arguments,
+            cwd,
+            timeoutMilliseconds,
+            Environment: environment,
+            AuditAction: action));
+        if (!result.Succeeded)
+        {
+            var detail = result.StdErr.Trim();
+            if (detail.Length == 0)
+            {
+                detail = $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}";
+            }
+
+            throw new DriverUnavailableException($"{tartUi} {string.Join(' ', arguments)} failed: {detail}");
+        }
+
+        return result;
+    }
+
+    private ProcessResult RunGuest(
+        string action,
+        string commandLine,
+        byte[]? standardInput,
+        int timeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
+        bool retryable = false)
+    {
+        return RunWithProbeRetry(
+            new ProcessRequest(
+                tartUi,
+                ["exec", Target(), "--", "zsh", "-lc", commandLine],
+                workingDirectory,
+                timeoutMilliseconds,
+                StandardInput: standardInput,
+                AuditAction: action),
+            retryable);
+    }
+
+    private ProcessResult RunWithProbeRetry(ProcessRequest request, bool retryable)
+    {
+        ProcessResult result = process.Run(request);
+        for (var attempt = 1; retryable && attempt < MaxProbeAttempts && IsTransientFailure(result); attempt++)
+        {
+            _delay(ProbeRetryDelay);
+            result = process.Run(request);
+        }
+
+        return result;
+    }
+}

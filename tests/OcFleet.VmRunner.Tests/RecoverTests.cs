@@ -6,9 +6,9 @@ namespace OcFleet.VmRunner.Tests;
 public sealed class RecoverTests
 {
     private readonly string Marker = $"run-{Guid.NewGuid():N}"[..16];
-    private const string SelectedId = "11111111-2222-3333-4444-555555555555";
-    private const string Transient = "PrlJob_GetResult: Invalid argument";
-    private const string TransientRetCode = "PrlJob_GetRetCode: Invalid argument";
+    private const string SelectedId = "selected-vm";
+    private const string Transient = "tart exec: connection to guest agent failed";
+    private const string TransientRetCode = "guest agent is not running";
 
     // ---- Verify script: true external-boundary tests through a real shell (read-only contract).
 
@@ -959,6 +959,8 @@ public sealed class RecoverTests
     public void IdempotentGuestRunStateCommandsRetryTransientHypervisorFailures(string action)
     {
         // Arrange
+        using var workspace = new TestWorkspace();
+        var receiptDirectory = workspace.PathFor("receipts");
         var results = new Queue<ProcessResult>([
             new(255, [], Encoding.UTF8.GetBytes(Transient)),
             new(0, [], []),
@@ -966,12 +968,12 @@ public sealed class RecoverTests
         var process = new FakeProcessPort
         {
             RunHandler = request => request.AuditAction == "isolation"
-                ? new ProcessResult(0, Encoding.UTF8.GetBytes(ProcessParallelsTests.ValidIsolationJson("selected-vm")), [])
+                ? new ProcessResult(0, Encoding.UTF8.GetBytes(StatusListing()), [])
                 : results.Dequeue(),
         };
         var delays = new List<TimeSpan>();
-        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
-        var driver = new ParallelsDriver(policy, process, "prlctl", null, "/repo", false, delays.Add);
+        var policy = new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]);
+        var driver = new TartDriver(policy, process, receiptDirectory, "tart-ui", "/repo", false, delays.Add);
         driver.VerifyIsolation();
         process.Requests.Clear();
 
@@ -997,15 +999,17 @@ public sealed class RecoverTests
     public void IdempotentGuestRunStateCommandsStopRetryingAfterThreeAttempts(string action)
     {
         // Arrange
+        using var workspace = new TestWorkspace();
+        var receiptDirectory = workspace.PathFor("receipts");
         var process = new FakeProcessPort
         {
             RunHandler = request => request.AuditAction == "isolation"
-                ? new ProcessResult(0, Encoding.UTF8.GetBytes(ProcessParallelsTests.ValidIsolationJson("selected-vm")), [])
+                ? new ProcessResult(0, Encoding.UTF8.GetBytes(StatusListing()), [])
                 : new ProcessResult(255, [], Encoding.UTF8.GetBytes(Transient)),
         };
         var delays = new List<TimeSpan>();
-        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
-        var driver = new ParallelsDriver(policy, process, "prlctl", null, "/repo", false, delays.Add);
+        var policy = new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]);
+        var driver = new TartDriver(policy, process, receiptDirectory, "tart-ui", "/repo", false, delays.Add);
         driver.VerifyIsolation();
         process.Requests.Clear();
 
@@ -1027,6 +1031,11 @@ public sealed class RecoverTests
 
     private static bool IsLaunch(ExecCommand command) =>
         command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal);
+
+    private static string StatusListing() =>
+        "Source Name Disk Size Accessed State\n"
+        + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
+        + "local selected-vm 100 GB 32 GB 1 minute ago stopped\n";
 
     private static ProcessResult Transient255(string message = Transient) =>
         new(255, [], Encoding.UTF8.GetBytes(message));
@@ -1151,7 +1160,7 @@ public sealed class RecoverTests
 
     // Test kind: collaboration guardrail; only the observed transient failure is retried.
     [Theory]
-    [InlineData(255, false, "some other prlctl failure")]
+    [InlineData(255, false, "some other tart failure")]
     [InlineData(1, false, Transient)]
     [InlineData(255, true, Transient)]
     public void RunDoesNotRetryAFailureThatIsNotTheTransientOne(int exitCode, bool timedOut, string message)
@@ -1332,7 +1341,7 @@ public sealed class RecoverTests
                 process,
                 new FakeClock(),
                 new FakeRunIdSource(),
-                new FakePolicyStore(PolicyResult.Success(new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm"]))),
+                new FakePolicyStore(PolicyResult.Success(new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]))),
                 new FakeWaiter(),
                 RunLock,
                 new GuestGuard(new FakeChannelFacts(), new FakeChannelClient(), new FakeGuestHostProbe(), new FakeNonceSource(), new FakePathResolver()),

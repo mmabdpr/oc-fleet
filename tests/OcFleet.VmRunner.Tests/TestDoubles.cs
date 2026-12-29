@@ -139,17 +139,23 @@ internal sealed class FakeVmDriver : IVmDriver
 
     public Action? StartCallback { get; set; }
 
-    public Action? ResumeCallback { get; set; }
-
     public Action? QueryStateCallback { get; set; }
 
     public Action? StopCallback { get; set; }
 
+    public Action? DeleteCallback { get; set; }
+
     public VmPowerState State { get; set; } = VmPowerState.Stopped;
+
+    public bool CloneExistsValue { get; set; }
+
+    public bool HasOwnedCloneValue { get; set; } = true;
 
     public Exception? QueryStateError { get; set; }
 
-    public Exception? ResumeError { get; set; }
+    public Exception? CloneExistsError { get; set; }
+
+    public Exception? HasOwnedCloneError { get; set; }
 
     public Func<ExecCommand, ProcessResult> ExecuteHandler { get; set; } =
         _ => new ProcessResult(0, [], []);
@@ -161,6 +167,8 @@ internal sealed class FakeVmDriver : IVmDriver
     public Exception? StartError { get; set; }
 
     public Exception? StopError { get; set; }
+
+    public Exception? DeleteError { get; set; }
 
     public Exception? VerifyIsolationError { get; set; }
 
@@ -200,14 +208,30 @@ internal sealed class FakeVmDriver : IVmDriver
         return State;
     }
 
-    public void Resume()
+    public int CloneExistsCalls { get; private set; }
+
+    public int HasOwnedCloneCalls { get; private set; }
+
+    public bool CloneExists()
     {
-        Operations.Add("resume");
-        ResumeCallback?.Invoke();
-        if (ResumeError is not null)
+        CloneExistsCalls++;
+        if (CloneExistsError is not null)
         {
-            throw ResumeError;
+            throw CloneExistsError;
         }
+
+        return CloneExistsValue;
+    }
+
+    public bool HasOwnedClone()
+    {
+        HasOwnedCloneCalls++;
+        if (HasOwnedCloneError is not null)
+        {
+            throw HasOwnedCloneError;
+        }
+
+        return HasOwnedCloneValue;
     }
 
     public void Start()
@@ -227,6 +251,16 @@ internal sealed class FakeVmDriver : IVmDriver
         if (StopError is not null)
         {
             throw StopError;
+        }
+    }
+
+    public void Delete()
+    {
+        Operations.Add("delete");
+        DeleteCallback?.Invoke();
+        if (DeleteError is not null)
+        {
+            throw DeleteError;
         }
     }
 
@@ -288,18 +322,22 @@ internal sealed class TestAuditedVmDriver(
     string runId,
     string vmName) : IVmDriver
 {
-    public void Check() => Record("check", "prlctl --version", inner.Check);
+    public void Check() => Record("check", "tart-ui --help", inner.Check);
 
     public void VerifyIsolation() =>
-        Record("isolation", $"prlctl list --info --json {vmName}", inner.VerifyIsolation);
+        Record("isolation", "tart-ui status", inner.VerifyIsolation);
 
     public VmPowerState QueryState() => inner.QueryState();
 
-    public void Resume() => Record("resume", $"prlctl resume {vmName}", inner.Resume, dispatchedOperation: true);
+    public bool CloneExists() => inner.CloneExists();
 
-    public void Start() => Record("start", $"prlctl start {vmName}", inner.Start, dispatchedOperation: true);
+    public bool HasOwnedClone() => inner.HasOwnedClone();
 
-    public void Stop() => Record("stop", $"prlctl stop {vmName}", inner.Stop);
+    public void Start() => Record("start", $"tart-ui new {vmName}", inner.Start, dispatchedOperation: true);
+
+    public void Stop() => Record("stop", $"tart-ui stop {vmName}", inner.Stop);
+
+    public void Delete() => Record("delete", $"tart-ui delete {vmName}", inner.Delete, dispatchedOperation: true);
 
     public ProcessResult Execute(ExecCommand command)
     {
