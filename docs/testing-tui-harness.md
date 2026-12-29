@@ -149,94 +149,31 @@ adapter contract and failure-class tests still run without a browser.
 
 The fixture suite proves the packaged GUI modules, but the installed plugin is
 what users load. This click-through launches a live Desktop host, so it must run
-only inside the single assigned VM through the fail-closed allowlist guard
+only inside the single assigned clone through the fail-closed allowlist guard
 described in [the isolated VM runner](testing-vm-runner.md), never against a
-user's live Desktop, OpenCode session, config, layout, or `drafts.sqlite`. The
-guarded runner automates the click-through as the `installed-panel` suite after
-the selected Ubuntu arm64 VM has the official OpenCode Desktop 2.6.1 arm64
-package installed; see
-[OpenCode Desktop and installed-panel verification](testing-vm-runner.md#opencode-desktop-and-installed-panel-verification)
-for the guarded package install, digest and metadata verification, rollback, and
-failure procedure. Use `--guest-root /var/tmp/oc-fleet-ui` when the guest default
-`/tmp` tmpfs is too small for the isolated plugin build.
+user's live Desktop, OpenCode session, config, layout, or `drafts.sqlite`.
 
-The suite attests the `installed-panel` surface before any profile write, then
-probes the guest operating system, architecture, package metadata, launchers,
-and required tools (`dbus-run-session`, `git`, `node`, `npm`, `dotnet`)
-read-only. It installs the checkout into an isolated temporary `HOME`/XDG
-profile with `bash install.sh` and `bash install.sh --verify`, using the short
-commit stamp, then starts a loopback OpenCode server and the installed OpenCode
-Desktop 2.6.1 launcher under `dbus-run-session` with a private Drive instance
-manifest. The harness drives the built-in OpenCode Drive loopback WebSocket
-interface and requires a `ui` role handshake with the `opencode-rune` 2.6.1
-server, the required UI capabilities, and the image surface. In a disposable
-generic git workspace it verifies:
+Runner support for live installed-panel verification is tracked in
+[Commands](testing-vm-runner.md#commands),
+[Provisioning probes](testing-vm-runner.md#provisioning-probes), and
+[Verification](testing-vm-runner.md#verification). The Desktop-host package
+provisioning and launcher setup for this suite have not been ported to the
+maintained clone workflow; do not run the click-through against the host or
+follow Linux-specific guest package, display-bus, or launcher instructions.
 
-1. Plugin consent (`Enable`) clears, and a composer prompt opens a session; the
-   harness then uses the Desktop command palette `Rename session` command to
-   open the session header rename input, replaces it with the deterministic
-   title `Greeting`, confirms with Enter, and observes the selected session
-   tab before any panel check. Model auto-titling and model availability are
-   not required, and a missing rename input or unconfirmed rename fails
-   closed.
-2. The default Desktop layout is observed as `Tabs` in Settings.
-3. A project with no fleet board shows the missing-board guidance naming
-   `fleet_init` and offers Check again; the harness invokes the installed
-   engine's `tool` request for `fleet_init` directly (no model turn required),
-   verifies `.fleet/board.sqlite3` is created in the generic workspace, and
-   chooses Check again to load the board.
-4. Task seeding through the installed engine and Check again loads the columns
-   and cards; task detail opens as an overlay and Escape dismisses it; the backlog
-   column scrolls vertically and the board scrolls horizontally, proven by
-   observed card element positions from `ui.state`.
-5. Current Desktop 2.6.1 layouts and explicit view actions are observed from
-   Drive snapshots and state: `Tabs` wide side panel (`Popup`), `Tabs` explicit
-   popup (`Side panel`), narrow `Tabs` popup (`Popup only`, observed
-   unfocusable), `Sidebar` side panel (`Popup`), and `Sidebar` explicit popup
-   (`Side panel`). Each case requires the selected session entry for its layout
-   as a route proxy (`route_source=selected-tab` or
-   `selected-sidebar-entry`, not a URL), reads `route_before` and `route_after`,
-   logs `popup_route=hidden` when no selected route title exists inside the
-   dialog, takes side actions and titles only outside dialogs, and scopes popup
-   action and title to dialog ancestry. Each case records an `observed=` line
-   with layout, route source, before/after route, popup route, view (`side` or
-   `popup`), action label, observed focusability (`focusable`, read from
-   `UiElement.Focusable`), `fleet-board` surface, and viewport (`1600x1000` or
-   `760x900`). Missing selection, unselected route or popup title, or missing
-   dialog ancestry fails closed with visible nodes instead of a label-only
-   fallback.
-6. Screenshots cover consent, desktop, missing board, `fleet_init`, columns, task
-   detail, scrolled column, horizontal scroll, popup, narrow, narrow popup,
-   Settings, Sidebar layout, selected sidebar session, sidebar panel, and sidebar
-   popup. Select layouts only through the Desktop Settings UI; never edit config
-   or database files to simulate a layout.
-
-Run the automated verification through the guarded runner:
-
-```sh
-bash scripts/oc-fleet-vm.sh run --guest-root /var/tmp/oc-fleet-ui --suite installed-panel
-```
-
-It writes screenshots, `app.log`, `server.log`, `opencode.log`, and `run.log`
-under `artifacts/installed-panel`, collected by the runner into
-`artifacts/ui-vm/<run-id>/artifacts/installed-panel`. Review the screenshots and
-observed lines for clipping, spacing, contrast, expected route/view-action state,
-plugin version/stamp, Desktop package version (2.6.1 arm64), and verified
-teardown result. Preflight attestation and the guest OS, architecture, package,
-launcher, and tool probes run before the evidence directory or isolated profile
-is created. A preflight failure stops the harness with an error diagnostic and
-writes no `failure=` record or evidence files, though the harness still emits
-the no-launch teardown receipt so the runner can discard its owned guest state.
-After preflight, the harness fails closed and records `failure=` in `run.log`
-when the server or Drive endpoint does not become ready or fails its handshake,
-required UI nodes or snapshots are missing, scroll or task overlay checks fail,
-`fleet_init` does not create the board, the installed engine rejects `fleet_init`
-or seeded tasks, required screenshots are missing or invalid, the rename input
-or selected route cannot be observed, or teardown or evidence collection cannot
-be completed. If failure evidence itself cannot be written, the run fails with
-`write run evidence failed` instead of reporting success. See
-[OpenCode Desktop and installed-panel verification](testing-vm-runner.md#opencode-desktop-and-installed-panel-verification)
-for the runner's preflight and evidence behavior.
+When a supported guest setup is available, the guarded `installed-panel` suite
+must attest the installed-panel surface before any profile write, then install
+the checkout into an isolated temporary profile with `bash install.sh` and
+`bash install.sh --verify`, launch the installed Desktop host against a
+loopback server, and fail closed when required UI nodes, snapshots, scroll or
+overlay behavior, `fleet_init` creation or seeding, screenshots, route
+selection, or teardown evidence is missing or invalid. Preflight failures write
+an error diagnostic and no `failure=` record or evidence files, while the
+no-launch teardown receipt still lets the runner discard its owned guest state.
+Failure evidence that cannot be written fails with `write run evidence failed`
+instead of reporting success. See
+[Verification](testing-vm-runner.md#verification) for runner evidence and
+teardown behavior.
 
 ## Coverage boundaries
 
