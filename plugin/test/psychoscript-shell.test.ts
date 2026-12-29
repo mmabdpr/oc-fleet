@@ -17,6 +17,9 @@ import {
 // onChange ports and never mock unowned host types.
 
 const shellModule = loadPsychoscript<ShellModule>(psychoscriptPath("shell.js"))
+const copyModule = loadPsychoscript<{ publicText(raw: unknown, fallback: string): string }>(
+    psychoscriptPath("board-model.js"),
+)
 
 function readyState(overrides: Partial<ShellState> = {}): ShellState {
     return {
@@ -97,12 +100,17 @@ async function readyController(
     recorder = bridgeRecorder(),
 ): Promise<{ controller: ShellController; recorder: BridgeRecorder; snapshots: ShellState[] }> {
     const snapshots: ShellState[] = []
-    const controller = shellModule.createShellController({
-        bridge: recorder.bridge,
-        onChange: (state) => {
-            snapshots.push(state)
-        },
-    })
+    const controller = shellModule.createShellController(
+        Object.assign(
+            {
+                bridge: recorder.bridge,
+                onChange: (state: ShellState) => {
+                    snapshots.push(state)
+                },
+            },
+            { publicText: copyModule.publicText },
+        ),
+    )
     await controller.refresh("/repo")
     snapshots.length = 0
     recorder.calls.length = 0
@@ -477,9 +485,22 @@ test("runTick calls only the command port and reports the started session", asyn
 
     // Assert
     assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
-    assert.equal(state.notice, "tick started (ses_loop)")
+    assert.equal(state.notice, "tick started")
     assert.equal(state.busy, false)
     assert.equal(state.error, "")
+})
+
+test("runTick falls back without an injected public sanitizer", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({ tick: async () => ({ started: false }) })
+    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    await controller.refresh("/repo")
+
+    // Act
+    const state = await controller.runTick()
+
+    // Assert
+    assert.equal(state.notice, "tick was not started")
 })
 
 test("runTick reports a started tick without a session", async () => {
@@ -518,6 +539,39 @@ test("runTick falls back to a generic notice when no reason is returned", async 
 
     // Assert
     assert.equal(state.notice, "tick was not started")
+})
+
+test("runTick hides an internal tick reason behind the generic notice", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        tick: async () => ({ started: false, reason: "session ses_abc123 failed at /Users/dev/project" }),
+    })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.runTick()
+
+    // Assert
+    assert.equal(state.notice, "tick was not started")
+})
+
+test("refresh hides internal details from a displayed error", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        ensure: async () => {
+            throw new Error("SQLite locked at /Users/dev/project/.fleet/board.sqlite3 ses_abc123")
+        },
+    })
+    const controller = shellModule.createShellController(
+        Object.assign({ bridge: recorder.bridge, onChange: () => {} }, { publicText: copyModule.publicText }),
+    )
+
+    // Act
+    const state = await controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.phase, "error")
+    assert.equal(state.error, "Check the Fleet log for details.")
 })
 
 test("runTick surfaces a command Error and restores the ready state", async () => {
@@ -755,12 +809,17 @@ test("a stale refresh failure leaves the current directory and busy state intact
         tick: () => tick.promise,
     })
     const snapshots: ShellState[] = []
-    const controller = shellModule.createShellController({
-        bridge: recorder.bridge,
-        onChange: (state) => {
-            snapshots.push(state)
-        },
-    })
+    const controller = shellModule.createShellController(
+        Object.assign(
+            {
+                bridge: recorder.bridge,
+                onChange: (state: ShellState) => {
+                    snapshots.push(state)
+                },
+            },
+            { publicText: copyModule.publicText },
+        ),
+    )
     await controller.refresh("/repo")
     snapshots.length = 0
 
@@ -845,6 +904,20 @@ test("resumeFleet reports the effective pause with its reason as a default notic
 test("resumeFleet reports the effective pause without a reason when none is given", async () => {
     // Arrange
     const recorder = bridgeRecorder({ resume: async () => ({ paused: true }) })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.resumeFleet()
+
+    // Assert
+    assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused.")
+})
+
+test("resumeFleet hides an internal pause reason while keeping the paused notice", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        resume: async () => ({ paused: true, paused_reason: "session ses_abc123 at /Users/dev/project" }),
+    })
     const { controller } = await readyController(recorder)
 
     // Act

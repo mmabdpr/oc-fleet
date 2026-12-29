@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import type { BoardTask, Postmortem, ProjectRule, SyncPlan, SyncStatus } from "../src/tui-types.ts"
 import {
+    attachmentFailure,
     availableTaskActions,
     chooseFleetCommand,
     chooseTaskAction,
@@ -788,6 +789,24 @@ test("runTaskAction adds dependencies and reports errors with and without Error 
     })
     await runTaskAction(stringError.api, task(), "deliver")
     assert.deepEqual(stringError.toasts, [{ message: "Deliver PR/MR failed: offline", variant: "error" }])
+})
+
+test("runTaskAction hides internal failure details", async () => {
+    // Arrange
+    const fake = fakeApi({
+        confirms: [true],
+        call: () => {
+            throw new Error("session ses_abc123 failed at /Users/dev/project/.fleet/board.sqlite3")
+        },
+    })
+
+    // Act
+    await runTaskAction(fake.api, task(), "deliver")
+
+    // Assert
+    assert.deepEqual(fake.toasts, [
+        { message: "Deliver PR/MR failed: Check the Fleet log for details.", variant: "error" },
+    ])
 })
 
 test("rulesMenu lists rules and aborts cleanly when the menu is dismissed", async () => {
@@ -2070,7 +2089,7 @@ test("syncStatusLine, quotaLine, and reviewRateLine render every state", () => {
     assert.equal(reviewRateLine(0.336), "review blocks 34%")
 })
 
-test("actionFailure names the real reason and references the log for engine failures", () => {
+test("actionFailure hides engine internals and references the log for engine failures", () => {
     // Arrange
     const engine = new Error(
         "oc-fleet engine timed out on status after 10s; engine busy with deliver (42s), retry when it finishes",
@@ -2089,9 +2108,52 @@ test("actionFailure names the real reason and references the log for engine fail
 
     // Assert
     assert.deepEqual(texts, [
-        "Sync action failed: oc-fleet engine timed out on status after 10s; engine busy with deliver (42s), retry when it finishes (see plugin.engine.rpc_failed)",
-        "Maintenance action failed: fleet call status failed (HTTP 500, host gave no reason); see plugin.engine.rpc_failed in the log",
+        "Sync action failed: Check the Fleet log for details. (see plugin.engine.rpc_failed)",
+        "Maintenance action failed: Check the Fleet log for details. (see plugin.engine.rpc_failed)",
         "Rules action failed: offline",
         "Rules action failed: plain",
     ])
+})
+
+test("attachmentFailure hides internal attachment error details", () => {
+    // Arrange
+    const error = new Error("session ses_abc123 failed at /Users/dev/project/.fleet/board.sqlite3")
+
+    // Act
+    const text = attachmentFailure("open", error)
+
+    // Assert
+    assert.equal(text, "Attachment open failed: Check the Fleet log for details.")
+})
+
+test("syncMenu hides internal board errors in the sync plan summary", async () => {
+    // Arrange
+    const plan = syncPlan({
+        board: {
+            provider: "github",
+            exists: true,
+            name: "Delivery",
+            error: "SQLite locked at /Users/dev/project/.fleet/board.sqlite3",
+            used_issues_fallback: false,
+        },
+    })
+    const fake = fakeApi({
+        root: "/sync/plan/internal",
+        selects: [...SYNC_SELECTS],
+        prompts: [...SYNC_PROMPTS],
+        call: (method) => {
+            if (method === "sync_status") return syncStatus()
+            if (method === "sync_plan") return plan
+            return undefined
+        },
+    })
+
+    // Act
+    await syncMenu(fake.api, undefined, "plan")
+
+    // Assert
+    const message = fake.alerts[0].message
+    assert.match(message, /board: Delivery/)
+    assert.equal(message.includes("ses_"), false)
+    assert.equal(message.includes(".fleet"), false)
 })

@@ -578,7 +578,7 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     )
 
     it(
-        "restarts the loop from the sidebar toolbar and reports the fresh session",
+        "restarts the loop from the sidebar toolbar and reports fixed copy",
         async () => {
             // Arrange
             const artifacts = createArtifacts("desktop-workflow", "restart-loop-sidebar")
@@ -601,9 +601,9 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 expect(
                     await waitUntil(
                         () => host.text("host-toast"),
-                        (value) => value === "Loop restarted. New session ses_loop_restart.",
+                        (value) => value === "Fleet loop restarted.",
                     ),
-                ).toBe("Loop restarted. New session ses_loop_restart.")
+                ).toBe("Fleet loop restarted.")
                 expect(await host.attribute("host-toast", "data-variant")).toBe("success")
                 expect(
                     server.rpcCalls().some((call) => call.method === "restart_loop" && call.directory === "/workspace"),
@@ -634,7 +634,7 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     )
 
     it(
-        "restarts the loop from the popup toolbar and reports the fresh session",
+        "restarts the loop from the popup toolbar and reports fixed copy",
         async () => {
             // Arrange
             const artifacts = createArtifacts("desktop-workflow", "restart-loop-popup")
@@ -662,9 +662,9 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 expect(
                     await waitUntil(
                         () => host.text("host-toast"),
-                        (value) => value === "Loop restarted. New session ses_loop_restart.",
+                        (value) => value === "Fleet loop restarted.",
                     ),
-                ).toBe("Loop restarted. New session ses_loop_restart.")
+                ).toBe("Fleet loop restarted.")
                 expect(await host.attribute("host-toast", "data-variant")).toBe("success")
                 expect(
                     server.rpcCalls().some((call) => call.method === "restart_loop" && call.directory === "/workspace"),

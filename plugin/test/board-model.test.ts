@@ -866,6 +866,11 @@ unitCases("countsLine", (status: BoardStatus) => model.countsLine(status), [
         input: { paused: true, counts: {} },
         expected: "PAUSED · 0 ready · 0 in progress · 0 review · 0 blocked · 0 done",
     },
+    {
+        name: "hides an internal pause reason",
+        input: { paused: true, paused_reason: "session ses_abc123 at /Users/dev/project", counts: {} },
+        expected: "PAUSED · 0 ready · 0 in progress · 0 review · 0 blocked · 0 done",
+    },
 ])
 
 unitCases("loadLine", (status: BoardStatus) => model.loadLine(status), [
@@ -875,6 +880,11 @@ unitCases("loadLine", (status: BoardStatus) => model.loadLine(status), [
         expected: "load 1/4 (manual) · busy",
     },
     { name: "defaults missing fields", input: {}, expected: "load 0/0 (auto) · " },
+    {
+        name: "hides an internal capacity reason",
+        input: { wip: { load: 1, max_load: 4, mode: "manual" }, capacity: { reason: "sqlite locked /repo" } },
+        expected: "load 1/4 (manual) · ",
+    },
 ])
 
 unitCases(
@@ -907,6 +917,31 @@ unitCases(
             name: "no tick needed without reasons or loop",
             input: { status: { needs_tick: false }, loop: null },
             expected: "needs tick: no",
+        },
+        {
+            name: "hides internal pause and queued reasons",
+            input: {
+                status: {
+                    paused: false,
+                    needs_tick: true,
+                    reasons: ["session ses_abc123", "/Users/dev/project", "ready"],
+                },
+                loop: null,
+            },
+            expected: "needs tick: yes · ready",
+        },
+        {
+            name: "hides an internal paused reason while keeping safe queued reasons",
+            input: {
+                status: {
+                    paused: true,
+                    paused_reason: "sqlite locked /repo",
+                    needs_tick: true,
+                    reasons: ["dirty"],
+                },
+                loop: null,
+            },
+            expected: "needs tick: suppressed (paused) · dirty",
         },
     ],
 )
@@ -2397,6 +2432,25 @@ test("boardModel projects an open glossary region and prioritizes it over rules"
     assert.equal(projected.rules?.rules[0]?.id, "R-0001")
 })
 
+test("boardModel hides internal paused reasons in the notice bar", () => {
+    // Arrange
+    const state = readyState({
+        status: {
+            paused: true,
+            paused_reason: "session ses_abc123 at /Users/dev/project/.fleet/board.sqlite3",
+            counts: {},
+        },
+    })
+
+    // Act
+    const projected = project(state, 8)
+
+    // Assert
+    assert.equal(projected.paused, true)
+    assert.equal(projected.noticeBar?.text, "Ready tasks won't start on their own.")
+    assert.equal(projected.noticeBar?.text.includes("ses_"), false)
+})
+
 test("boardModel treats an absent glossary state as closed", () => {
     // Arrange
     const state = { ...readyState(), glossary: undefined } as unknown as BoardState
@@ -3412,7 +3466,10 @@ test("loopRestartToast treats a missing reply as an unknown restart failure", ()
     const actual = model.loopRestartToast(reply)
 
     // Assert
-    assert.deepEqual(actual, { text: "Loop restart failed: unknown error.", variant: "error" })
+    assert.deepEqual(actual, {
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        variant: "error",
+    })
 })
 
 test("formatWhen formats timestamps and placeholders", () => {

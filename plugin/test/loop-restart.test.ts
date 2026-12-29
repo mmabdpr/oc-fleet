@@ -10,41 +10,41 @@ const guiBoardModel = loadPsychoscript<BoardModelModule>(psychoscriptPath("board
 
 // Boundary kind (R-0003): contract tests for the restart mapping both front ends rely on.
 const cases: ReadonlyArray<readonly [string, LoopRestartReply, RestartToastVariant, string]> = [
-    ["restarted", { ok: true, action: "restarted", session: "S-new" }, "success", "Loop restarted. New session S-new."],
+    ["restarted", { ok: true, action: "restarted", session: "S-new" }, "success", "Fleet loop restarted."],
     [
         "restarted with a failed retirement",
         { ok: true, action: "restarted", session: "S-new", retirement_failed: true, next_step: "Archive it." },
         "default",
-        "Loop restarted. New session S-new. The old session could not be retired. Archive it.",
+        "Fleet loop restarted. The previous Fleet loop could not be retired.",
     ],
-    [
-        "restarted without a session",
-        { ok: true, action: "restarted" },
-        "success",
-        "Loop restarted. New session unknown.",
-    ],
+    ["restarted without a session", { ok: true, action: "restarted" }, "success", "Fleet loop restarted."],
     [
         "already replaced",
         { ok: true, action: "already_replaced", session: "S-live" },
         "default",
-        "Loop already replaced. Live session S-live.",
+        "Fleet loop already replaced. Nothing was changed.",
     ],
     [
         "already replaced without a session",
         { action: "already_replaced" },
         "default",
-        "Loop already replaced. Live session unknown.",
+        "Fleet loop already replaced. Nothing was changed.",
     ],
-    ["busy", { action: "busy", next_step: "Retry." }, "default", "Another loop operation is running. Retry."],
-    ["no session", { action: "no_session" }, "default", "No live loop session."],
+    ["busy", { action: "busy", next_step: "Retry." }, "default", "Another Fleet loop operation is running. Try again."],
+    ["no session", { action: "no_session" }, "default", "No Fleet loop is running. Run a tick first."],
     [
         "failure with error",
         { action: "failed", error: "boom", next_step: "Retry." },
         "error",
-        "Loop restart failed: boom. Retry.",
+        "Fleet loop restart failed. Check Fleet loop status, then try again.",
     ],
-    ["failure with action only", { action: "config-error" }, "error", "Loop restart failed: config-error."],
-    ["empty reply", {}, "error", "Loop restart failed: unknown error."],
+    [
+        "failure with action only",
+        { action: "config-error" },
+        "error",
+        "Fleet loop restart failed. Check Fleet loop status, then try again.",
+    ],
+    ["empty reply", {}, "error", "Fleet loop restart failed. Check Fleet loop status, then try again."],
 ]
 
 for (const [name, reply, variant, text] of cases) {
@@ -95,6 +95,7 @@ function boardPorts(options: {
     reply?: unknown
     toasts: Array<{ message: string; variant?: string }>
     restarts?: unknown[]
+    restartLoop?: BoardPorts["restartLoop"]
 }): BoardPorts {
     return {
         call: async (method) => (method === "list" ? [] : method === "status" ? { root: "/repo", counts: {} } : {}),
@@ -104,6 +105,7 @@ function boardPorts(options: {
         pause: async (): Promise<PauseResult> => ({ paused: true }),
         resume: async () => ({}),
         restartLoop: async (input) => {
+            if (options.restartLoop) return await options.restartLoop(input)
             options.restarts?.push(input)
             return options.reply
         },
@@ -125,7 +127,7 @@ test("slash restart reads the live session and passes it as the expected session
 
     // Assert
     assert.deepEqual(restarts, [{ expectedSession: "S-old", parent: "S-parent" }])
-    assert.deepEqual(toasts, [{ message: "Loop restarted. New session S-new.", variant: "success" }])
+    assert.deepEqual(toasts, [{ message: "Fleet loop restarted.", variant: "success" }])
 })
 
 test("slash restart proceeds without an expected session when the loop read fails", async () => {
@@ -139,6 +141,27 @@ test("slash restart proceeds without an expected session when the loop read fail
 
     // Assert
     assert.deepEqual(restarts, [{ parent: "S-parent" }])
+})
+
+test("TUI board restart hides thrown internal restart errors behind fixed copy", async () => {
+    // Arrange
+    const toasts: Array<{ message: string; variant?: string }> = []
+    const ports = boardPorts({ toasts, restarts: [] })
+    ports.restartLoop = async () => {
+        throw new Error("socket closed at /Users/dev/project/.fleet/board.sqlite3:1:1")
+    }
+    const controller = createBoardController(ports)
+
+    // Act
+    await controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(toasts, [
+        {
+            message: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+            variant: "error",
+        },
+    ])
 })
 
 function actionPorts(options: {

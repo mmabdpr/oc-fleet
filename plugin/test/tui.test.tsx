@@ -1671,7 +1671,7 @@ describe("TUI board interaction wiring", () => {
             harness.setRoute({ type: "home" })
             press(mounted.container, "[ tick ]")
             await settle()
-            expect(harness.toasts.map((toast) => toast.message)).toContain("Fleet tick started.")
+            expect(harness.toasts.map((toast) => toast.message)).toContain("tick started")
             press(mounted.container, "[ refresh ]")
             await settle()
             press(mounted.container, "[ pause ]")
@@ -3198,10 +3198,7 @@ describe("TUI board panel width fitting (state-based render tests)", () => {
 })
 
 describe("TUI board panel display-width hardening (state-based render tests)", () => {
-    const longEngineError =
-        "engine unavailable: 日本語のワークスペース /workspaces/🚀-project is locked while the coordinator finishes its atomicity pass. ".repeat(
-            2,
-        )
+    const longEngineError = "maintenance notice: 日本語のワークスペースが長い説明文で表示されています。".repeat(4)
     const wideRoot = "/workspaces/日本語のとても長いプロジェクト/🚀-project"
     const wideBlockedReason = "待機中: 二つの競合するエージェントが同じファイルを同時に変更しています 🚀"
 
@@ -3273,7 +3270,7 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
             // Assert
             try {
                 const lines = [...mounted.container.querySelectorAll("text")].map((node) => node.textContent ?? "")
-                const errorLine = lines.find((line) => line.startsWith("engine unavailable"))
+                const errorLine = lines.find((line) => line.startsWith("maintenance notice"))
                 const retry = lines.find((line) => line === "[ retry ]")
                 expect(errorLine).toBeDefined()
                 expect(retry).toBeDefined()
@@ -3484,7 +3481,7 @@ describe("TUI keyboard board controls (collaboration tests)", () => {
 
             // Assert
             expect(harness.engine.calls.some((call) => call.method === "tick")).toBe(true)
-            expect(harness.toasts.map((toast) => toast.message)).toContain("Fleet tick started.")
+            expect(harness.toasts.map((toast) => toast.message)).toContain("tick started")
         } finally {
             mounted.dispose()
         }
@@ -4303,7 +4300,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
     ]
 
     for (const { name, options, home, detail } of layouts) {
-        it(`shows the restart control and reports the new session in the ${name} layout`, async () => {
+        it(`shows the restart control and reports fixed copy in the ${name} layout`, async () => {
             // Arrange
             const harness = createHarness(options)
             wireFullBoard(harness)
@@ -4323,7 +4320,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
                 // Assert
                 const call = harness.engine.calls.find((item) => item.method === "restart_loop")
                 expect(call?.params).toMatchObject({ expected_session: "s-loop" })
-                expect(harness.toasts.map((toast) => toast.message)).toContain("Loop restarted. New session s-new.")
+                expect(harness.toasts.map((toast) => toast.message)).toContain("Fleet loop restarted.")
             } finally {
                 mounted.dispose()
             }
@@ -4343,7 +4340,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
 
             // Assert
             expect(harness.toasts.map((toast) => toast.message)).toContain(
-                "Loop already replaced. Live session s-live.",
+                "Fleet loop already replaced. Nothing was changed.",
             )
         } finally {
             mounted.dispose()
@@ -4395,7 +4392,12 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
         // Arrange
         const harness = createHarness()
         wireFullBoard(harness)
-        harness.engine.on("restart_loop", () => ({ ok: false, action: "failed", error: "boom" }))
+        harness.engine.on("restart_loop", () => ({
+            ok: false,
+            action: "failed",
+            error: "boom ses_abc123 at /Users/dev/project/.fleet/board.sqlite3",
+            next_step: "Run fleet_status.",
+        }))
         const mounted = await mount(harness)
         try {
             // Act
@@ -4403,7 +4405,9 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
             await settle()
 
             // Assert
-            expect(harness.toasts.map((toast) => toast.message)).toContain("Loop restart failed: boom.")
+            expect(harness.toasts.map((toast) => toast.message)).toContain(
+                "Fleet loop restart failed. Check Fleet loop status, then try again.",
+            )
         } finally {
             mounted.dispose()
         }

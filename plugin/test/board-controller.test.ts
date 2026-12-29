@@ -494,6 +494,42 @@ test("refresh recognizes a missing-board RPC error as the uninitialized state", 
     assert.equal(state.refreshing, false)
 })
 
+test("refresh recognizes a missing-board error containing internal details on raw text first", async () => {
+    // Arrange
+    const harness = createBoardHarness({
+        queryErrors: {
+            board_tasks: new Error(
+                "no fleet board under /Users/dev/project/.fleet/board.sqlite3 run fleetctl init ses_abc123",
+            ),
+        },
+    })
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.fleetMissing, true)
+    assert.equal(state.error, "")
+    assert.equal(state.loaded, false)
+})
+
+test("refresh hides internal details from a displayed load error", async () => {
+    // Arrange
+    const harness = createBoardHarness({
+        queryErrors: {
+            board_tasks: new Error("SQLite busy at /Users/dev/project/.fleet/board.sqlite3 ses_abc123"),
+        },
+    })
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.fleetMissing, false)
+    assert.equal(state.error, "Check the Fleet log for details.")
+    assert.equal(state.loaded, false)
+})
+
 test("refresh keeps unrelated errors that mention initialization out of the empty state", async () => {
     // Arrange
     const harness = createBoardHarness({
@@ -851,7 +887,7 @@ test("runTick forces a tick through the command port and reloads the board", asy
     // Assert
     assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true } }])
     assert.deepEqual(harness.calls.notify.at(-1), {
-        text: "tick started (ses_tick)",
+        text: "tick started",
         variant: "default",
     })
     assert.equal(state.loaded, true)
@@ -946,6 +982,75 @@ test("resumeFleet notices instead of claiming a resume while a scheduled pause s
     })
 })
 
+test("resumeFleet hides internal pause reasons from the public notice", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        resumeResult: { paused: true, paused_reason: "session ses_abc123 at /Users/dev/project" },
+    })
+
+    // Act
+    await harness.controller.resumeFleet()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Manual pause cleared. Auto ticks remain paused.",
+        variant: "default",
+    })
+})
+
+test("runTick hides internal tick errors from the public notice", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tickError: new Error("engine busy at /Users/dev/project/.fleet/board.sqlite3 ses_abc123"),
+    })
+
+    // Act
+    await harness.controller.runTick()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Check the Fleet log for details.",
+        variant: "error",
+    })
+})
+
+test("pauseFleet hides internal pause errors from the public notice", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        pauseError: new Error("rpc failed for ses_abc123 at /Users/dev/project"),
+    })
+
+    // Act
+    await harness.controller.pauseFleet()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Check the Fleet log for details.",
+        variant: "error",
+    })
+})
+
+test("pause hides an internal paused reason while keeping the paused state", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        status: {
+            paused: true,
+            paused_reason: "session ses_abc123 at /Users/dev/project/.fleet/board.sqlite3",
+            counts: { ready: 1 },
+        },
+    })
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+    const projected = model.boardModel(state, 0)
+
+    // Assert
+    assert.equal(projected.paused, true)
+    assert.equal(projected.counts.includes("PAUSED"), true)
+    assert.equal(projected.counts.includes("ses_"), false)
+    assert.equal(projected.counts.includes("/Users/"), false)
+})
+
 test("restartLoop requires a ready workspace", async () => {
     // Arrange
     const harness = createBoardHarness()
@@ -969,7 +1074,7 @@ const restartReplyCases: Array<{
     {
         name: "restarted",
         reply: { ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" },
-        text: "Loop restarted. New session ses_new.",
+        text: "Fleet loop restarted.",
         variant: "success",
         loopSession: "ses_new",
     },
@@ -983,49 +1088,49 @@ const restartReplyCases: Array<{
             retirement_failed: true,
             next_step: "Retire it manually.",
         },
-        text: "Loop restarted. New session ses_new. The old session could not be retired. Retire it manually.",
+        text: "Fleet loop restarted. The previous Fleet loop could not be retired.",
         variant: "default",
         loopSession: "ses_new",
     },
     {
         name: "already_replaced",
         reply: { ok: true, action: "already_replaced", session: "ses_live" },
-        text: "Loop already replaced. Live session ses_live.",
+        text: "Fleet loop already replaced. Nothing was changed.",
         variant: "default",
         loopSession: "ses_loop",
     },
     {
         name: "busy",
         reply: { ok: false, action: "busy", next_step: "Wait for the tick." },
-        text: "Another loop operation is running. Wait for the tick.",
+        text: "Another Fleet loop operation is running. Try again.",
         variant: "default",
         loopSession: "ses_loop",
     },
     {
         name: "no_session",
         reply: { ok: false, action: "no_session", next_step: "Run a tick first." },
-        text: "No live loop session. Run a tick first.",
+        text: "No Fleet loop is running. Run a tick first.",
         variant: "default",
         loopSession: "ses_loop",
     },
     {
         name: "failed",
         reply: { ok: false, action: "failed", error: "engine refused" },
-        text: "Loop restart failed: engine refused.",
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
         variant: "error",
         loopSession: "ses_loop",
     },
     {
         name: "config-error",
         reply: { ok: false, action: "config-error", error: "invalid loop model" },
-        text: "Loop restart failed: invalid loop model.",
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
         variant: "error",
         loopSession: "ses_loop",
     },
     {
         name: "unknown action",
         reply: { ok: false, action: "mystery" },
-        text: "Loop restart failed: mystery.",
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
         variant: "error",
         loopSession: "ses_loop",
     },
@@ -1065,7 +1170,7 @@ test("restartLoop without a loop session omits expected_session and passes no pa
     // Assert
     assert.deepEqual(harness.calls.restartLoop, [{ root: "/repo", options: {} }])
     assert.deepEqual(harness.calls.notify.at(-1), {
-        text: "No live loop session. Run a tick first.",
+        text: "No Fleet loop is running. Run a tick first.",
         variant: "default",
     })
     assert.equal(state.loop, null)
@@ -1093,7 +1198,10 @@ test("restartLoop reports an RPC failure without refreshing the board", async ()
     const state = await harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
 
     // Assert
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "restart denied", variant: "error" })
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        variant: "error",
+    })
     assert.equal(harness.calls.query.filter((call) => call.method === "board_tasks").length, 1)
     assert.equal(state.restarting, false)
 })
@@ -1195,7 +1303,7 @@ test("restartLoop reload ignores a stale board response after the workspace swit
         assert.deepEqual(harness.controller.state().tasks, [])
         assert.equal(repoTaskCalls, repoLoads)
         assert.deepEqual(harness.calls.notify.at(-1), {
-            text: "Loop restarted. New session ses_restart.",
+            text: "Fleet loop restarted.",
             variant: "success",
         })
     } finally {
@@ -1226,7 +1334,7 @@ test("restartLoop ignores a repeat press while a restart is in flight", async ()
     }
 })
 
-test("restartLoop completion clears loading and reports the fresh session", async () => {
+test("restartLoop completion clears loading and reports fixed copy", async () => {
     // Arrange
     const gate = deferred<void>()
     const harness = await readyHarness({ restartGate: gate.promise })
@@ -1241,7 +1349,7 @@ test("restartLoop completion clears loading and reports the fresh session", asyn
     // Assert
     assert.equal(final.restarting, false)
     assert.deepEqual(harness.calls.notify.at(-1), {
-        text: "Loop restarted. New session ses_restart.",
+        text: "Fleet loop restarted.",
         variant: "success",
     })
 })
@@ -1594,6 +1702,20 @@ test("refreshRules reports query failures inline", async () => {
 
     // Assert
     assert.equal(state.rules.error, "rules unavailable")
+    assert.equal(state.rules.loading, false)
+})
+
+test("refreshRules hides internal details from its inline error", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryErrors: { rules: new Error("sqlite locked at /Users/dev/project/.fleet/board.sqlite3") },
+    })
+
+    // Act
+    const state = await harness.controller.refreshRules()
+
+    // Assert
+    assert.equal(state.rules.error, "Check the Fleet log for details.")
     assert.equal(state.rules.loading, false)
 })
 
@@ -5887,6 +6009,10 @@ test("loopMenu Run tick dispatches the existing tick command", async () => {
     // Assert
     assert.equal(harness.calls.tick.length, 1)
     assert.equal(harness.calls.command.length, 0)
+    assert.equal(
+        harness.calls.selects.at(-1)?.options?.some((option) => option.label === "Restart Fleet loop…"),
+        true,
+    )
 })
 
 test("loopMenu Pause dispatches the existing pause command", async () => {

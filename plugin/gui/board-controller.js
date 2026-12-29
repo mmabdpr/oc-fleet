@@ -65,6 +65,7 @@ function createBoardController(ports) {
         loadLine,
         loopRestartToast,
         message,
+        publicText,
         preferredView,
         sortChoiceOptions,
         sortDialogTitle,
@@ -88,8 +89,11 @@ function createBoardController(ports) {
     let restarting = false
     const syncDrafts = new Map()
 
+    const errorText = (error) => publicText(message(error), "Check the Fleet log for details.")
+
     const shell = ports.shellFactory({
         bridge: ports.bridge,
+        publicText,
         onChange: () => {
             publish()
         },
@@ -211,7 +215,7 @@ function createBoardController(ports) {
             if (MISSING_BOARD.test(message(error))) {
                 clearReadModel({ fleetMissing: true })
             } else {
-                clearReadModel({ error: message(error) })
+                clearReadModel({ error: errorText(error) })
             }
         }
         publish()
@@ -339,8 +343,11 @@ function createBoardController(ports) {
                 ports.notify(toast.text, toast.variant)
                 await loadBoard(root)
             }
-        } catch (error) {
-            if (shell.state().directory === root) ports.notify(message(error), "error")
+        } catch {
+            if (shell.state().directory === root) {
+                const messageText = loopRestartToast({ action: "failed" })
+                ports.notify(messageText.text, messageText.variant)
+            }
         } finally {
             restarting = false
             board = { ...board, restarting: false }
@@ -383,7 +390,7 @@ function createBoardController(ports) {
             ports.notify(`${created} created.`, "success")
             await loadBoard(root)
         } catch (error) {
-            ports.notify(message(error), "error")
+            ports.notify(errorText(error), "error")
         }
         return snapshot()
     }
@@ -529,7 +536,7 @@ function createBoardController(ports) {
             ? [
                   { value: "tick", label: "Run tick" },
                   { value: "pause", label: paused ? "Resume Fleet loop" : "Pause Fleet loop" },
-                  { value: "restart", label: "Restart loop…" },
+                  { value: "restart", label: "Restart Fleet loop…" },
                   { value: "open", label: "Open Fleet loop" },
               ]
             : [{ value: "open", label: "Open Fleet loop" }]
@@ -622,7 +629,7 @@ function createBoardController(ports) {
             const rules = result && Array.isArray(result.rules) ? result.rules : []
             board = { ...board, rules: { ...board.rules, rules, loading: false } }
         } catch (error) {
-            board = { ...board, rules: { ...board.rules, loading: false, error: message(error) } }
+            board = { ...board, rules: { ...board.rules, loading: false, error: errorText(error) } }
         }
         publish()
         return snapshot()
@@ -692,7 +699,7 @@ function createBoardController(ports) {
             const terms = result && Array.isArray(result.terms) ? result.terms : []
             board = { ...board, glossary: { ...board.glossary, terms, loading: false } }
         } catch (error) {
-            board = { ...board, glossary: { ...board.glossary, loading: false, error: message(error) } }
+            board = { ...board, glossary: { ...board.glossary, loading: false, error: errorText(error) } }
         }
         publish()
         return snapshot()
@@ -759,7 +766,7 @@ function createBoardController(ports) {
             ports.notify(`${id} remembered.`, "success")
             await refreshRules()
         } catch (error) {
-            ports.notify(message(error), "error")
+            ports.notify(errorText(error), "error")
         }
         return snapshot()
     }
@@ -779,7 +786,7 @@ function createBoardController(ports) {
             await refreshRules()
             ports.notify(`${rule.id} archived.`, "success")
         } catch (error) {
-            ports.notify(message(error), "error")
+            ports.notify(errorText(error), "error")
         }
         return snapshot()
     }
@@ -795,7 +802,7 @@ function createBoardController(ports) {
             ports.notify(`${rule.id} updated.`, "success")
         } catch (error) {
             if (error === CANCELLED) return snapshot()
-            ports.notify(message(error), "error")
+            ports.notify(errorText(error), "error")
         }
         return snapshot()
     }
@@ -826,7 +833,7 @@ function createBoardController(ports) {
             await reviewTaskFlow("rules_review_status", "rules_review", "Rules review", refreshRules)
         } catch (error) {
             if (error === CANCELLED) return snapshot()
-            ports.notify(`Rules review failed: ${message(error)}`, "error")
+            ports.notify(`Rules review failed: ${errorText(error)}`, "error")
         }
         return snapshot()
     }
@@ -862,7 +869,7 @@ function createBoardController(ports) {
             board = { ...board, detail: { ...board.detail, task: response.result || null, loading: false } }
         } catch (error) {
             if (seq !== detailSeq) return snapshot()
-            board = { ...board, detail: { ...board.detail, error: message(error), loading: false } }
+            board = { ...board, detail: { ...board.detail, error: errorText(error), loading: false } }
         }
         publish()
         return snapshot()
@@ -954,7 +961,7 @@ function createBoardController(ports) {
             await refreshDetail()
         } catch (error) {
             if (error === CANCELLED) return snapshot()
-            ports.notify(`Attachment add failed: ${message(error)}`, "error")
+            ports.notify(`Attachment add failed: ${errorText(error)}`, "error")
         }
         return snapshot()
     }
@@ -978,7 +985,7 @@ function createBoardController(ports) {
                 ].join("\n"),
             })
         } catch (error) {
-            ports.notify(`Attachment open failed: ${message(error)}`, "error")
+            ports.notify(`Attachment open failed: ${errorText(error)}`, "error")
         }
         return snapshot()
     }
@@ -997,7 +1004,7 @@ function createBoardController(ports) {
             await refreshDetail()
         } catch (error) {
             if (error === CANCELLED) return snapshot()
-            ports.notify(`Attachment remove failed: ${message(error)}`, "error")
+            ports.notify(`Attachment remove failed: ${errorText(error)}`, "error")
         }
         return snapshot()
     }
@@ -1235,7 +1242,7 @@ function createBoardController(ports) {
             await refreshDetail()
         } catch (error) {
             if (error === CANCELLED) return snapshot()
-            ports.notify(`${TASK_ACTION_LABELS[action]} failed: ${message(error)}`, "error")
+            ports.notify(`${TASK_ACTION_LABELS[action]} failed: ${errorText(error)}`, "error")
         }
         return snapshot()
     }
@@ -1278,7 +1285,7 @@ function createBoardController(ports) {
             return await runTaskAction(root, task, action)
         } catch (error) {
             if (error === CANCELLED) return snapshot()
-            ports.notify(`Task action failed: ${message(error)}`, "error")
+            ports.notify(`Task action failed: ${errorText(error)}`, "error")
             return snapshot()
         }
     }
@@ -1292,7 +1299,7 @@ function createBoardController(ports) {
                 response.result && typeof response.result.text === "string" ? response.result.text : "No context."
             await ports.dialogs.alert({ title: "Workspace context", body: text })
         } catch (error) {
-            ports.notify(message(error), "error")
+            ports.notify(errorText(error), "error")
         }
         return snapshot()
     }
@@ -1370,7 +1377,7 @@ function createBoardController(ports) {
             return snapshot()
         } catch (error) {
             if (error === CANCELLED) return snapshot()
-            ports.notify(`Rules action failed: ${message(error)}`, "error")
+            ports.notify(`Rules action failed: ${errorText(error)}`, "error")
             return snapshot()
         }
     }
@@ -1501,7 +1508,7 @@ function createBoardController(ports) {
             return snapshot()
         } catch (error) {
             if (error === CANCELLED) return snapshot()
-            ports.notify(`Maintenance action failed: ${message(error)}`, "error")
+            ports.notify(`Maintenance action failed: ${errorText(error)}`, "error")
             return snapshot()
         }
     }
@@ -1725,7 +1732,8 @@ function createBoardController(ports) {
             const boardLabel = planBoard.exists
                 ? defaultTo(defaultTo(planBoard.name, planBoard.url), "found")
                 : "missing"
-            const boardError = planBoard.error ? ` (${planBoard.error})` : ""
+            const publicBoardError = planBoard.error ? publicText(planBoard.error, "") : ""
+            const boardError = publicBoardError ? ` (${publicBoardError})` : ""
             const actions = Array.isArray(plan.actions) ? plan.actions : []
             const actionText =
                 actions
@@ -1762,7 +1770,7 @@ function createBoardController(ports) {
             return snapshot()
         } catch (error) {
             if (error === CANCELLED) return snapshot()
-            ports.notify(`Sync action failed: ${message(error)}`, "error")
+            ports.notify(`Sync action failed: ${errorText(error)}`, "error")
             return snapshot()
         }
     }

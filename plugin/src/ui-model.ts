@@ -1,4 +1,5 @@
 import type { BoardStatus, Delivery, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types"
+import { publicText } from "./public-copy.ts"
 import { deliveryBar, deliverySummary, formatMinutes, formatWhen, truncate } from "./tui-format.ts"
 
 export const TASK_DETAIL_SECTIONS = [
@@ -543,6 +544,7 @@ export function syncView(status?: SyncStatus) {
 }
 
 export function loopView(loop?: LoopInfo | null, state?: LoopState | null) {
+    const pausedReason = state?.paused_reason ?? loop?.paused_reason
     return {
         running: Boolean(loop?.running),
         session: loop?.session,
@@ -550,7 +552,7 @@ export function loopView(loop?: LoopInfo | null, state?: LoopState | null) {
         phase: state?.phase ?? (loop?.running ? "running" : "idle"),
         ticks: state?.ticks ?? loop?.ticks ?? 0,
         failures: state?.consecutive_failures ?? 0,
-        pausedReason: state?.paused_reason ?? loop?.paused_reason,
+        pausedReason: publicText(pausedReason, "") || undefined,
         next: state?.next_tick_at,
         backoffSeconds: state?.no_progress_backoff_seconds ?? 0,
     }
@@ -559,9 +561,10 @@ export function loopView(loop?: LoopInfo | null, state?: LoopState | null) {
 export function quotaView(quota?: QuotaPlan | null) {
     if (!quota) return "quota —"
     const selected = quota.selected?.map((item) => item.family).join("+")
+    const reason = publicText(quota.reason, "")
     return selected
         ? `quota ${selected}${quota.degraded ? " degraded" : ""}`
-        : `quota ${quota.degraded ? "degraded" : "healthy"}${quota.reason ? ` · ${quota.reason}` : ""}`
+        : `quota ${quota.degraded ? "degraded" : "healthy"}${reason ? ` · ${reason}` : ""}`
 }
 
 export function statsView(stats?: Stats | null) {
@@ -579,10 +582,10 @@ export function statusView(status?: BoardStatus | null) {
         counts: status?.counts ?? {},
         wip: status?.wip,
         paused: Boolean(status?.paused),
-        pausedReason: status?.paused_reason,
+        pausedReason: publicText(status?.paused_reason, "") || undefined,
         needsTick: Boolean(status?.needs_tick),
-        reasons: status?.reasons ?? [],
-        capacity: status?.capacity?.reason ?? "capacity unknown",
+        reasons: (status?.reasons ?? []).map((reason) => publicText(reason, "")).filter(Boolean),
+        capacity: publicText(status?.capacity?.reason, "capacity unknown"),
     }
 }
 

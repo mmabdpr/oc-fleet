@@ -484,6 +484,13 @@ test("quota view covers selected, degraded, healthy, and reason states", () => {
     )
 })
 
+test("quota view hides an internal reason", () => {
+    assert.equal(
+        quotaView(quotaPlan({ selected: [], degraded: true, reason: "session ses_abc123 at /repo" })),
+        "quota degraded",
+    )
+})
+
 test("stats view formats throughput, cycle time, and block rate", () => {
     assert.deepEqual(statsView(), {
         throughput: "0/7d",
@@ -552,6 +559,29 @@ test("status view surfaces counts, capacity, and tick state", () => {
         reasons: ["tick"],
         capacity: "capacity unknown",
     })
+})
+
+test("status view hides internal reasons and capacity details", () => {
+    assert.deepEqual(
+        statusView(
+            boardStatus({
+                paused: true,
+                paused_reason: "session ses_abc123 at /Users/dev/project",
+                needs_tick: true,
+                reasons: ["sqlite locked /repo", "ready"],
+                capacity: { mode: "normal", reason: "session ses_abc123" },
+            }),
+        ),
+        {
+            counts: {},
+            wip: { doing: 0, max: 2, review: 0, load: 0, max_load: 2, mode: "normal" },
+            paused: true,
+            pausedReason: undefined,
+            needsTick: true,
+            reasons: ["ready"],
+            capacity: "capacity unknown",
+        },
+    )
 })
 
 test("renderTaskDetail renders metadata only for a sparse task", () => {
@@ -697,6 +727,17 @@ test("status view surfaces the pause reason", () => {
     assert.equal(view.pausedReason, "maintenance")
 })
 
+test("status view hides internal pause reasons", () => {
+    // Arrange
+    const status = boardStatus({ paused: true, paused_reason: "session ses_abc123 at /repo" })
+
+    // Act
+    const view = statusView(status)
+
+    // Assert
+    assert.equal(view.pausedReason, undefined)
+})
+
 test("loop view surfaces the loop pause reason", () => {
     // Arrange
     const loop: LoopInfo = { paused: true, paused_reason: "maintenance" }
@@ -725,6 +766,17 @@ test("loop view prefers the observed pause reason", () => {
 
     // Assert
     assert.equal(view.pausedReason, "deploy")
+})
+
+test("loop view hides internal pause reasons", () => {
+    // Arrange
+    const loop: LoopInfo = { paused: true, paused_reason: "session ses_abc123 at /repo" }
+
+    // Act
+    const view = loopView(loop)
+
+    // Assert
+    assert.equal(view.pausedReason, undefined)
 })
 
 function sortableTask(overrides: Partial<SortableTask> = {}): SortableTask {

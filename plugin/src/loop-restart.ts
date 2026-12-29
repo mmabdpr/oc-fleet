@@ -20,23 +20,23 @@ export interface LoopRestartReply {
 
 /** Pure mapping from a restart reply to the toast the board shows. */
 export function loopRestartToast(reply: LoopRestartReply): { text: string; variant: RestartToastVariant } {
-    const next = reply.next_step ? ` ${reply.next_step}` : ""
     switch (reply.action) {
-        case "restarted": {
-            const text = `Loop restarted. New session ${reply.session ?? "unknown"}.`
+        case "restarted":
             return reply.retirement_failed
-                ? { text: `${text} The old session could not be retired.${next}`, variant: "default" }
-                : { text, variant: "success" }
-        }
+                ? {
+                      text: "Fleet loop restarted. The previous Fleet loop could not be retired.",
+                      variant: "default",
+                  }
+                : { text: "Fleet loop restarted.", variant: "success" }
         case "already_replaced":
-            return { text: `Loop already replaced. Live session ${reply.session ?? "unknown"}.`, variant: "default" }
+            return { text: "Fleet loop already replaced. Nothing was changed.", variant: "default" }
         case "busy":
-            return { text: `Another loop operation is running.${next}`, variant: "default" }
+            return { text: "Another Fleet loop operation is running. Try again.", variant: "default" }
         case "no_session":
-            return { text: `No live loop session.${next}`, variant: "default" }
+            return { text: "No Fleet loop is running. Run a tick first.", variant: "default" }
         default:
             return {
-                text: `Loop restart failed: ${reply.error ?? reply.action ?? "unknown error"}.${next}`,
+                text: "Fleet loop restart failed. Check Fleet loop status, then try again.",
                 variant: "error",
             }
     }

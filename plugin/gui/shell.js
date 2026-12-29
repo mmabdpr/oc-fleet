@@ -17,6 +17,11 @@ function failureMessage(error) {
     return error instanceof Error ? error.message : String(error)
 }
 
+function defaultPublicText(raw, fallback) {
+    const text = typeof raw === "string" ? raw.trim() : ""
+    return text || fallback
+}
+
 function beginRefresh(state, directory) {
     return { ...state, phase: "loading", directory, notice: "", error: "", version: state.version + 1 }
 }
@@ -41,11 +46,11 @@ function completeAction(state, notice, variant) {
 
 // Resuming only clears the manual marker; the engine reports whether a
 // scheduled pause still holds ticks, and the notice must not claim otherwise.
-function resumeOutcome(result) {
+function resumeOutcome(result, publicText) {
     if (!result || result.paused !== true) {
         return { notice: "fleet resumed" }
     }
-    const reason = typeof result.paused_reason === "string" ? result.paused_reason.trim() : ""
+    const reason = typeof result.paused_reason === "string" ? publicText(result.paused_reason, "") : ""
     return {
         notice: reason
             ? `Manual pause cleared. Auto ticks remain paused: ${reason}`
@@ -58,11 +63,11 @@ function failAction(state, message) {
     return { ...state, busy: false, notice: "", error: message, version: state.version + 1 }
 }
 
-function tickNotice(result) {
+function tickNotice(result, publicText) {
     if (result.started) {
-        return result.session ? `tick started (${result.session})` : "tick started"
+        return "tick started"
     }
-    return result.reason || "tick was not started"
+    return publicText(result.reason, "tick was not started")
 }
 
 function actionGuard(state) {
@@ -84,6 +89,8 @@ function createShellController(ports) {
         throw new TypeError("fleet shell requires bridge query/command ports and an onChange callback")
     }
     const onChange = ports.onChange
+    const publicText = typeof ports.publicText === "function" ? ports.publicText : defaultPublicText
+    const errorText = (error) => publicText(failureMessage(error), "Check the Fleet log for details.")
     let state = initialShellState()
     let refreshGeneration = 0
 
@@ -107,7 +114,7 @@ function createShellController(ports) {
             const done = typeof outcome === "string" ? { notice: outcome } : outcome
             return publish((current) => completeAction(current, done.notice, done.variant))
         } catch (error) {
-            return publish((current) => failAction(current, failureMessage(error)))
+            return publish((current) => failAction(current, errorText(error)))
         }
     }
 
@@ -132,7 +139,7 @@ function createShellController(ports) {
             if (generation !== refreshGeneration) {
                 return state
             }
-            return publish((current) => failRefresh(current, failureMessage(error)))
+            return publish((current) => failRefresh(current, errorText(error)))
         }
     }
 
@@ -144,7 +151,7 @@ function createShellController(ports) {
         runTick() {
             return perform(async (directory) => {
                 const result = await bridge.command.tick(directory, { force: true })
-                return tickNotice(result)
+                return tickNotice(result, publicText)
             })
         },
         pauseFleet() {
@@ -155,7 +162,7 @@ function createShellController(ports) {
         },
         resumeFleet() {
             return perform(async (directory) => {
-                return resumeOutcome(await bridge.command.resume(directory))
+                return resumeOutcome(await bridge.command.resume(directory), publicText)
             })
         },
     }

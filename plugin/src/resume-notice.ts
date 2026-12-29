@@ -1,3 +1,5 @@
+import { publicText } from "./public-copy.ts"
+
 /** The user-facing outcome of a resume request. */
 export interface ResumeNotice {
     readonly message: string
@@ -14,7 +16,7 @@ export function resumeNotice(result: unknown, resumedMessage: string): ResumeNot
     if (effective.paused !== true) {
         return { message: resumedMessage, variant: "success" }
     }
-    const reason = typeof effective.paused_reason === "string" ? effective.paused_reason.trim() : ""
+    const reason = typeof effective.paused_reason === "string" ? publicText(effective.paused_reason, "") : ""
     return {
         message: reason
             ? `Manual pause cleared. Auto-ticks remain paused: ${reason}`

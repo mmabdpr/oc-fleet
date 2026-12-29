@@ -150,6 +150,7 @@ const strictTsFiles = [
     "src/loop-stall.ts",
     "src/opencode-overrides.ts",
     "src/plugin-log.ts",
+    "src/public-copy.ts",
     "src/resume-notice.ts",
     "src/session-liveness.ts",
     "src/version-label.ts",

@@ -1829,7 +1829,7 @@ test("keeps the loop and orchestrator actions out of the toolbar when the Fleet 
     assert.equal(findUiNode(node, "fleet-open-orchestrator"), undefined)
 })
 
-test("the packaged GUI sidebar Restart loop button restarts the loop, names the new session, and refreshes loop state", async () => {
+test("the packaged GUI sidebar Restart loop button restarts the loop with fixed copy and refreshes loop state", async () => {
     // Arrange
     let loopSession = "ses_loop"
     const fixture = createPsychoscriptHostFixture({
@@ -1868,12 +1868,12 @@ test("the packaged GUI sidebar Restart loop button restarts the loop, names the 
     )
     assert.equal(fixture.rpcCalls.filter((call) => call.method === "loop").length, 1)
     assert.deepEqual(fixture.toastCalls.at(-1), {
-        title: "Loop restarted. New session ses_new.",
+        title: "Fleet loop restarted.",
         variant: "success",
     })
 })
 
-test("the packaged GUI popup Restart loop button sends restart_loop and toasts the fresh session", async () => {
+test("the packaged GUI popup Restart loop button sends restart_loop and toasts fixed copy", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         routed,
@@ -1900,8 +1900,39 @@ test("the packaged GUI popup Restart loop button sends restart_loop and toasts t
         [{ root: "/repo", expected_session: "ses_loop", parent: "ses_main" }],
     )
     assert.deepEqual(fixture.toastCalls.at(-1), {
-        title: "Loop restarted. New session ses_new.",
+        title: "Fleet loop restarted.",
         variant: "success",
+    })
+})
+
+test("the packaged GUI restart hides internal failure details from the toast", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: rpcWith({
+            loop: { paused: false, running: true, ticks: 3, session: "ses_loop" },
+            restart_loop: {
+                ok: false,
+                action: "failed",
+                error: "engine refused ses_abc at /Users/dev/project/.fleet/board.sqlite3",
+                next_step: "Run fleet_status.",
+            },
+        }),
+        dialog: {
+            select: (options: Record<string, unknown>) => (options.title === "Fleet loop" ? "restart" : null),
+            confirm: () => true,
+        },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+
+    // Act
+    await activateButton(panel, task, "fleet-loop")
+
+    // Assert
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        variant: "error",
     })
 })
 

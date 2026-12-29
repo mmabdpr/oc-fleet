@@ -1,0 +1,125 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import test from "node:test"
+import { publicText } from "../src/public-copy.ts"
+import { loadPsychoscript, psychoscriptPath, type BoardModelModule } from "./support/psychoscript.ts"
+
+// Test kind: state-based unit and contract tests for the shared public copy
+// sanitizer. Both the TypeScript copy and the standalone GUI copy are driven
+// with the same table so no user-facing sink can drift.
+
+const guiModel = loadPsychoscript<BoardModelModule & { publicText(raw: unknown, fallback: string): string }>(
+    psychoscriptPath("board-model.js"),
+)
+
+const FALLBACK = "Check the Fleet log for details."
+
+const cases: ReadonlyArray<readonly [string, unknown, string]> = [
+    ["a safe sentence", "  backup store not initialized; retry  ", "backup store not initialized; retry"],
+    ["a safe pause reason", "peak hours (01:00-04:00 UTC)", "peak hours (01:00-04:00 UTC)"],
+    [
+        "the actionable timeout copy",
+        'Fleet request "ensure" did not finish within 30 seconds, so the panel stopped waiting for it. ' +
+            "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart.",
+        'Fleet request "ensure" did not finish within 30 seconds, so the panel stopped waiting for it. ' +
+            "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart.",
+    ],
+    [
+        "the fixed restart failure copy",
+        "Fleet loop restart failed. Check Fleet loop status, then try again.",
+        "Fleet loop restart failed. Check Fleet loop status, then try again.",
+    ],
+    ["empty text", "   ", FALLBACK],
+    ["missing text", undefined, FALLBACK],
+    ["null text", null, FALLBACK],
+    ["a session id", "session ses_abc123 could not be opened", FALLBACK],
+    ["an absolute path", "open /Users/dev/project failed", FALLBACK],
+    ["a root-relative path", "no board under /repo", FALLBACK],
+    ["a home path", "cannot read ~/project/board", FALLBACK],
+    ["a windows path", "cannot read C:\\Users\\dev\\project", FALLBACK],
+    ["an internal fleet path", "cannot read .fleet/board.sqlite3", FALLBACK],
+    ["a stack frame", "Error: boom\n    at run (/repo/src/app.ts:12:3)", FALLBACK],
+    ["a source location", "failed in plugin/src/app.ts:12:3", FALLBACK],
+    ["an internal tool name", "run fleet_status and retry", FALLBACK],
+    ["an engine error", "oc-fleet engine timed out on status", FALLBACK],
+    ["an engine busy status", "engine busy with deliver, retry when it finishes", FALLBACK],
+    ["an rpc error name", "plugin.engine.rpc_failed", FALLBACK],
+    ["an rpc failure", "rpc failed while reading status", FALLBACK],
+    ["a sqlite error", "SQLite database is locked", FALLBACK],
+    ["an http status", "fleet call status failed (HTTP 500)", FALLBACK],
+    ["an http status line", "HTTP 503 from the host", FALLBACK],
+    ["a stale loop session phrase", "the background loop session is missing", FALLBACK],
+    ["an unexpected number", 7, FALLBACK],
+    ["an unexpected object", {}, FALLBACK],
+]
+
+for (const [name, raw, expected] of cases) {
+    test(`publicText keeps only public copy for ${name}`, () => {
+        // Arrange
+        const input = raw
+        const fallback = FALLBACK
+
+        // Act
+        const actual = publicText(input, fallback)
+
+        // Assert
+        assert.equal(actual, expected)
+    })
+}
+
+for (const [name, raw, expected] of cases) {
+    test(`GUI publicText mirrors the shared contract for ${name}`, () => {
+        // Arrange
+        const input = raw
+        const fallback = FALLBACK
+
+        // Act
+        const actual = guiModel.publicText(input, fallback)
+
+        // Assert
+        assert.equal(actual, expected)
+        assert.equal(actual, publicText(input, fallback))
+    })
+}
+
+test("publicText uses the caller fallback whenever raw text is hidden", () => {
+    // Arrange
+    const raw = "session ses_abc123 failed"
+    const fallback = "Nothing to show."
+
+    // Act
+    const actual = publicText(raw, fallback)
+
+    // Assert
+    assert.equal(actual, "Nothing to show.")
+})
+
+test("loop pause and resume docs publish the restart copy and labels", () => {
+    // Arrange
+    const docs = readFileSync(new URL("../../docs/loop-pause-resume.md", import.meta.url), "utf8")
+
+    // Act
+    const expected = [
+        "**Fleet: Restart Fleet loop**",
+        "`restarted` | `Fleet loop restarted.`",
+        "`already_replaced` | `Fleet loop already replaced. Nothing was changed.`",
+        "`busy` | `Another Fleet loop operation is running. Try again.`",
+        "`no_session` | `No Fleet loop is running. Run a tick first.`",
+        "`failed`, `config-error` | `Fleet loop restart failed. Check Fleet loop status, then try again.`",
+    ]
+
+    // Assert
+    for (const text of expected) assert.ok(docs.includes(text), `docs should mention ${text}`)
+})
+
+test("panel mockup uses the reviewed Fleet loop restart copy", () => {
+    // Arrange
+    const mockup = readFileSync(new URL("../../docs/design/fleet-panel-mockup.html", import.meta.url), "utf8")
+
+    // Act
+    const stale = ["background loop session", "Open Fleet loop", "Restart loop…", "Restart loop<"]
+
+    // Assert
+    assert.ok(mockup.includes("Restart Fleet loop"))
+    for (const text of stale) assert.equal(mockup.includes(text), false, `mockup should not mention ${text}`)
+})

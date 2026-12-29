@@ -3,6 +3,7 @@ import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
 import { FORCE_TICK_PROMPT, TICK_PROMPT, redactSessionIds } from "./loop-session.ts"
 import { loopRestartToast, type LoopRestartReply, type RestartToastVariant } from "./loop-restart.ts"
 import { resumeNotice } from "./resume-notice.ts"
+import { publicText } from "./public-copy.ts"
 import {
     effectiveTags,
     NO_TAG_FILTERS,
@@ -50,9 +51,17 @@ async function restartAndReport(
         const reply = (await restart(input)) as LoopRestartReply
         const result = loopRestartToast(reply)
         toast(result.text, RESTART_VARIANTS[result.variant])
-    } catch (cause) {
-        toast(message(cause), "error")
+    } catch {
+        const failed = loopRestartToast({ action: "failed" })
+        toast(failed.text, RESTART_VARIANTS[failed.variant])
     }
+}
+
+const PUBLIC_ERROR_FALLBACK = "Check the Fleet log for details."
+const TICK_NOT_STARTED = "tick was not started"
+
+function publicError(error: unknown): string {
+    return publicText(message(error), PUBLIC_ERROR_FALLBACK)
 }
 
 export type DialogPort = {
@@ -430,7 +439,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         try {
             return (await ports.call("status")) as BoardStatus
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
             return null
         }
     }
@@ -443,7 +452,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
                 message: snapshot.text ?? "No context.",
             })
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
         }
     }
 
@@ -458,7 +467,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
                 ports.navigateSession(loop.session)
             }
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
         }
     }
 
@@ -475,7 +484,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
                 open()
             }
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
         }
     }
 
@@ -484,15 +493,15 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             const parent = ports.currentSession()
             const result = await ports.tick({ force: true, parent })
             if (result.started) {
-                ports.toast("Fleet tick started.")
+                ports.toast("tick started")
                 if (result.session) {
                     ports.navigateSession(result.session)
                 }
             } else {
-                ports.toast(result.reason ?? "Nothing to do.", "warning")
+                ports.toast(publicText(result.reason, TICK_NOT_STARTED), "warning")
             }
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
         }
     }
 
@@ -522,7 +531,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             ports.toast(cleared > 0 ? "Fleet auto-ticks paused. Queued ticks cleared." : "Fleet auto-ticks paused.")
             await refreshStatus()
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
         }
     }
 
@@ -532,7 +541,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             ports.toast(notice.message, notice.variant)
             await refreshStatus()
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
         }
     }
 
@@ -560,7 +569,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             const data = (await ports.call("glossary", {})) as { terms?: readonly GlossaryRow[] }
             view = projectGlossary(data.terms)
         } catch (error) {
-            view = projectGlossary(undefined, message(error))
+            view = projectGlossary(undefined, publicError(error))
         }
         await api().alert("Project glossary", glossaryLines(view, GLOSSARY_WIDTH).join("\n"))
     }
@@ -575,7 +584,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         try {
             await ports.ensure()
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
             return
         }
         await syncMenu(api())
@@ -631,7 +640,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             })) as { id?: string }
             ports.toast(result.id ? `${result.id} remembered.` : "Rule recorded.")
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
         }
     }
 
@@ -658,7 +667,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             })) as { id?: string; status?: string }
             ports.toast(result.id ? `${result.id} created (${result.status ?? "backlog"}).` : "Task created.")
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
         }
     }
 
@@ -667,7 +676,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         try {
             tasks = await loadAllTasks(ports.call)
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
             return
         }
         if (tasks.length === 0) {
@@ -709,7 +718,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             await refreshStatus()
             ports.toast("Board refreshed.")
         } catch (error) {
-            ports.toast(message(error), "error")
+            ports.toast(publicError(error), "error")
         }
     }
 
@@ -1062,7 +1071,7 @@ export function createBoardController(ports: BoardPorts): BoardController {
                     refreshing = false
                     return
                 }
-                commit({ error: message(cause), loading: false })
+                commit({ error: publicError(cause), loading: false })
                 refreshing = false
                 return
             }
@@ -1094,7 +1103,7 @@ export function createBoardController(ports: BoardPorts): BoardController {
                     markFleetMissing()
                     return
                 }
-                commit({ error: message(cause) })
+                commit({ error: publicError(cause) })
             })
 
         const [statusResult, loopResult] = await Promise.allSettled([statusPromise, loopPromise, boardDone])
@@ -1110,7 +1119,7 @@ export function createBoardController(ports: BoardPorts): BoardController {
             refreshing = false
             return
         } else if (!state.error) {
-            commit({ error: message(statusResult.reason) })
+            commit({ error: publicError(statusResult.reason) })
         }
         if (loopResult.status === "fulfilled") {
             commit({ loop: loopResult.value })
@@ -1144,10 +1153,10 @@ export function createBoardController(ports: BoardPorts): BoardController {
         try {
             const result = await ports.tick({ force: true, parent: ports.currentSession() })
             if (!result.started) {
-                ports.toast(result.reason ?? "Nothing to do.", "warning")
+                ports.toast(publicText(result.reason, TICK_NOT_STARTED), "warning")
                 return
             }
-            ports.toast("Fleet tick started.", "success")
+            ports.toast("tick started", "success")
             if (result.session) {
                 if (!ports.focusSession(result.session)) {
                     ports.navigateSession(result.session)
@@ -1155,7 +1164,7 @@ export function createBoardController(ports: BoardPorts): BoardController {
             }
             await refresh()
         } catch (cause) {
-            ports.toast(message(cause), "error")
+            ports.toast(publicError(cause), "error")
         }
     }
 
@@ -1170,7 +1179,7 @@ export function createBoardController(ports: BoardPorts): BoardController {
             }
             await refresh()
         } catch (cause) {
-            ports.toast(message(cause), "error")
+            ports.toast(publicError(cause), "error")
         }
     }
 
@@ -1196,7 +1205,7 @@ export function createBoardController(ports: BoardPorts): BoardController {
             const full = (await ports.call("show", { id: task.id, reviews: true })) as BoardTask
             commit(openedTaskState(state, full))
         } catch (cause) {
-            ports.toast(message(cause), "error")
+            ports.toast(publicError(cause), "error")
         }
     }
 

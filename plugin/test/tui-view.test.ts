@@ -125,6 +125,12 @@ test("a pause without a reason still shows a paused header", () => {
     assert.equal(header, "PAUSED  ")
 })
 
+test("a paused header hides an internal pause reason", () => {
+    const header = pausedHeader(status({ paused: true, paused_reason: "session ses_abc123 at /Users/dev/project" }))
+
+    assert.equal(header, "PAUSED  ")
+})
+
 test("a line that fits the pane width is unchanged", () => {
     // Arrange
     const value = "PAUSED · maintenance"
@@ -420,6 +426,12 @@ test("an idle board reports no pending tick", () => {
     assert.equal(line, "needs tick: no")
 })
 
+test("a missing board status reports no pending tick", () => {
+    const line = needsTickLine(null)
+
+    assert.equal(line, "needs tick: no")
+})
+
 test("a pending tick lists its queued reasons", () => {
     const line = needsTickLine(status({ needs_tick: true, reasons: ["ready", "review"] }))
 
@@ -438,6 +450,25 @@ test("a paused tick without a reason still lists queued reasons", () => {
     const line = needsTickLine(status({ paused: true, paused_reason: null, needs_tick: true, reasons: ["queued"] }))
 
     assert.equal(line, "needs tick: suppressed (paused) — queued")
+})
+
+test("a paused tick hides an internal pause reason", () => {
+    const line = needsTickLine(
+        status({
+            paused: true,
+            paused_reason: "session ses_abc123 at /Users/dev/project",
+            needs_tick: true,
+            reasons: ["queued"],
+        }),
+    )
+
+    assert.equal(line, "needs tick: suppressed (paused) — queued")
+})
+
+test("needs tick hides internal queued reasons", () => {
+    const line = needsTickLine(status({ needs_tick: true, reasons: ["session ses_abc123", "ready"] }))
+
+    assert.equal(line, "needs tick: yes — ready")
 })
 
 test("a paused tick without a reason or queue is suppressed plainly", () => {
@@ -531,6 +562,18 @@ test("the loop line appends the loop pause reason", () => {
     assert.equal(line, "loop paused · ticks 5 · next — · failures 0 · backoff 0s · paused: maintenance")
 })
 
+test("loopLine hides an internal pause reason", () => {
+    const line = loopLine({
+        phase: "paused",
+        ticks: 5,
+        failures: 0,
+        backoffSeconds: 0,
+        pausedReason: "session ses_abc123 at /Users/dev/project",
+    })
+
+    assert.equal(line, "loop paused · ticks 5 · next — · failures 0 · backoff 0s")
+})
+
 test("a blocked reason row draws its bar and truncates the reason", () => {
     const line = blockedRow("dependency", 2, 4)
 
@@ -557,6 +600,12 @@ test("the capacity line surfaces the engine capacity reason", () => {
 
 test("the capacity line falls back when capacity is absent", () => {
     const line = capacityLine(status())
+
+    assert.equal(line, "capacity unknown")
+})
+
+test("the capacity line hides an internal capacity reason", () => {
+    const line = capacityLine(status({ capacity: { reason: "sqlite locked at /repo" } }))
 
     assert.equal(line, "capacity unknown")
 })
@@ -1256,4 +1305,15 @@ test("glossary lines show the error state", () => {
 
     // Assert
     assert.deepEqual(lines, ["Glossary unavailable: engine down"])
+})
+
+test("glossary lines hide internal read errors", () => {
+    // Arrange
+    const view = projectGlossary(undefined, "session ses_abc123 at /Users/dev/project")
+
+    // Act
+    const lines = glossaryLines(view, 80)
+
+    // Assert
+    assert.deepEqual(lines, ["Glossary unavailable: Check the Fleet log for details."])
 })

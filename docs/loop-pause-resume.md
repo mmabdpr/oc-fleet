@@ -370,10 +370,10 @@ while the marker exists. It is an operator request, not automatic admission,
 and it does not clear the marker. Automatic ticks stay suppressed until
 resume.
 
-## Restarting the loop session
+## Restarting the Fleet loop
 
-`fleet_loop_restart` stops the background loop session and starts a fresh one
-with an empty context. Unlike `fleet_model_recover`, it replaces the session
+`fleet_loop_restart` stops the Fleet loop and starts a fresh one
+with an empty context. Unlike `fleet_model_recover`, it replaces the loop
 even when its model already matches the configuration, which is useful when the
 loop context has grown stale or confused.
 
@@ -431,22 +431,23 @@ and only then archives it:
 
 ### Restarting from the board
 
-The graphical board has a **Restart loop** button. The terminal board has a
-`[ restart loop ]` control in the action row of every layout (side panel,
-popup, and task detail), a `/fleet restart-loop` slash command
-(alias `/fleet restart`), and the palette entry **Fleet: Restart loop
-session**. All of them call the same restart contract, and the terminal control
-is not shown when the workspace has no board yet (the slash command and palette
-entry remain available). The board passes the loop session it last
-read as the expected session, so a stale view cannot replace a newer loop. The
-result appears as a notification:
+The graphical board has a **Restart Fleet loop…** action in its Fleet loop
+menu. The terminal board has a `[ restart loop ]` control in the action row of
+every layout (side panel, popup, and task detail), a `/fleet restart-loop` slash
+command (alias `/fleet restart`), and the palette entry
+**Fleet: Restart Fleet loop**. All of them call the same restart contract, and the terminal control is
+not shown when the workspace has no board yet (the slash command and palette
+entry remain available). The board passes the loop session it last read as the
+expected session, so a stale view cannot replace a newer loop. The result
+appears as a notification:
 
 | Result | Notification |
 | --- | --- |
-| `restarted` | The new session id (a warning is added if the old session could not be retired). |
-| `already_replaced` | The session that is live now; nothing was changed. |
-| `busy`, `no_session` | The reason and the suggested next step. |
-| `failed`, `config-error` | An error with the engine's next step; the old session stays live. |
+| `restarted` | `Fleet loop restarted.` (adds `The previous Fleet loop could not be retired.` when the old loop could not be retired). |
+| `already_replaced` | `Fleet loop already replaced. Nothing was changed.` |
+| `busy` | `Another Fleet loop operation is running. Try again.` |
+| `no_session` | `No Fleet loop is running. Run a tick first.` |
+| `failed`, `config-error` | `Fleet loop restart failed. Check Fleet loop status, then try again.` |
 
 The control ignores repeated clicks while a restart runs, and the board
 refreshes afterwards.

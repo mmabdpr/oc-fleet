@@ -51,3 +51,14 @@ test("resume notice stays honest without a reason", () => {
     // Assert
     assert.deepEqual(notice, { message: "Manual pause cleared. Auto-ticks remain paused.", variant: "warning" })
 })
+
+test("resume notice hides internal pause details", () => {
+    // Arrange
+    const result = { paused: true, paused_reason: "session ses_abc123 at /Users/dev/project" }
+
+    // Act
+    const notice = resumeNotice(result, RESUMED)
+
+    // Assert
+    assert.deepEqual(notice, { message: "Manual pause cleared. Auto-ticks remain paused.", variant: "warning" })
+})
