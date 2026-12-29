@@ -328,45 +328,218 @@ internal static class AgentScripts
             }
             '
 
+            mac_env_awk='
+            function is_ws(c) { return c == " " || c == "\t" || c == "\r" }
+            function ltrim(s,   i, n, c) {
+              n = length(s)
+              i = 1
+              while (i <= n) {
+                c = substr(s, i, 1)
+                if (is_ws(c) == 0) break
+                i = i + 1
+              }
+              return substr(s, i)
+            }
+            function is_number(s,   i, n, c) {
+              n = length(s)
+              if (n == 0) return 0
+              i = 1
+              while (i <= n) {
+                c = substr(s, i, 1)
+                if (index("0123456789", c) == 0) return 0
+                i = i + 1
+              }
+              return 1
+            }
+            BEGIN {
+              marker = ENVIRON["OC_REAP_MARKER"]
+              prefix = "OC_FLEET_UI_ISOLATION_RUN="
+              plen = length(prefix)
+              argv = ltrim(ENVIRON["OC_REAP_ARGV"])
+              printed = 0
+              failed = 0
+            }
+            {
+              line = ltrim($0)
+              if (length(line) == 0) next
+              n = length(line)
+              i = 1
+              while (i <= n) {
+                c = substr(line, i, 1)
+                if (is_ws(c) == 1) break
+                i = i + 1
+              }
+              pid = substr(line, 1, i - 1)
+              if (is_number(pid) == 0) {
+                print "cannot parse process environment" > "/dev/stderr"
+                failed = 1
+                next
+              }
+              rest = ltrim(substr(line, i))
+              if (length(argv) == 0) {
+                print "cannot separate process arguments" > "/dev/stderr"
+                failed = 1
+                next
+              }
+              if (rest == argv) {
+                env_text = ""
+              } else if (substr(rest, 1, length(argv) + 1) == argv " ") {
+                env_text = substr(rest, length(argv) + 2)
+              } else {
+                print "cannot separate process environment" > "/dev/stderr"
+                failed = 1
+                next
+              }
+              own = 0
+              foreign = 0
+              m = length(env_text)
+              j = 1
+              while (j <= m) {
+                while (j <= m && is_ws(substr(env_text, j, 1)) == 1) j = j + 1
+                if (j > m) break
+                start = j
+                while (j <= m && is_ws(substr(env_text, j, 1)) == 0) j = j + 1
+                token = substr(env_text, start, j - start)
+                if (token == marker) {
+                  own = 1
+                } else if (substr(token, 1, plen) == prefix) {
+                  foreign = 1
+                }
+              }
+              if (foreign == 1) print "foreign"
+              else if (own == 1) print "own"
+              else print "none"
+              printed = 1
+            }
+            END {
+              if (failed == 1) exit 2
+              if (printed == 0) exit 2
+            }
+            '
+
+            proc_env_state() {
+              _env_pid="$1"
+              _env_file="$proc_root/$_env_pid/environ"
+              if [ ! -d "$proc_root/$_env_pid" ]; then
+                printf 'gone\n'
+                return 0
+              fi
+              _env_rc=0
+              _env_count="$(grep -z -E -x -c -- '^OC_FLEET_UI_ISOLATION_RUN=.+' "$_env_file" 2>/dev/null)" || _env_rc=$?
+              if [ "$_env_rc" -eq 1 ] && [ "$_env_count" = "0" ]; then
+                if [ ! -d "$proc_root/$_env_pid" ]; then printf 'gone\n'; return 0; fi
+                printf 'none\n'
+                return 0
+              fi
+              if [ "$_env_rc" -ne 0 ]; then
+                if [ ! -d "$proc_root/$_env_pid" ]; then printf 'gone\n'; return 0; fi
+                return 2
+              fi
+              if [ "$_env_count" -gt 1 ]; then
+                if [ ! -d "$proc_root/$_env_pid" ]; then printf 'gone\n'; return 0; fi
+                printf 'foreign\n'
+                return 0
+              fi
+              if grep -z -F -x -q -- "$marker" "$_env_file" 2>/dev/null; then
+                _env_rc=0
+              else
+                _env_rc=$?
+              fi
+              if [ "$_env_rc" -eq 0 ]; then
+                printf 'own\n'
+                return 0
+              fi
+              if [ "$_env_rc" -eq 1 ]; then
+                if [ ! -d "$proc_root/$_env_pid" ]; then printf 'gone\n'; return 0; fi
+                printf 'foreign\n'
+                return 0
+              fi
+              if [ ! -d "$proc_root/$_env_pid" ]; then printf 'gone\n'; return 0; fi
+              return 2
+            }
+
+            env_state_pid() {
+              _state_pid="$1"
+              if [ -r "$proc_root/self/environ" ]; then
+                proc_env_state "$_state_pid"
+                return $?
+              fi
+              _state_rc=0
+              _state_argv="$(ps -ww -p "$_state_pid" -o args= 2>/dev/null)" || _state_rc=$?
+              if [ "$_state_rc" -ne 0 ]; then
+                if [ "$_state_rc" -eq 1 ] && [ -z "$_state_argv" ]; then printf 'gone\n'; return 0; fi
+                return 2
+              fi
+              if [ -z "$_state_argv" ]; then printf 'gone\n'; return 0; fi
+              _state_rc=0
+              _state_combined="$(ps -Eww -p "$_state_pid" -o pid=,args= 2>/dev/null)" || _state_rc=$?
+              if [ "$_state_rc" -ne 0 ]; then
+                if [ "$_state_rc" -eq 1 ] && [ -z "$_state_combined" ]; then printf 'gone\n'; return 0; fi
+                return 2
+              fi
+              if [ -z "$_state_combined" ]; then printf 'gone\n'; return 0; fi
+              _state_out="$(printf '%s\n' "$_state_combined" | OC_REAP_ARGV="$_state_argv" OC_REAP_MARKER="$marker" awk "$mac_env_awk")" || return 2
+              if [ "$_state_out" = "own" ] || [ "$_state_out" = "foreign" ] || [ "$_state_out" = "none" ] || [ "$_state_out" = "gone" ]; then
+                printf '%s\n' "$_state_out"
+              else
+                return 2
+              fi
+            }
+
             scan_owned() {
               plain_out="$(ps -ww -A -o pid=,args= 2>/dev/null)" || return 2
               plain_scan="$(printf '%s\n' "$plain_out" | OC_REAP_TEMP="$temp_path" OC_REAP_GUEST="$guest_run" OC_REAP_EXCLUDED="$excluded" awk "$scan_plain_awk")" || return 2
-              path_out=""
-              pid_list=""
-              while IFS=' ' read -r scan_pid scan_flag; do
-                if [ -z "$scan_pid" ]; then continue; fi
-                pid_list="$pid_list$scan_pid
+              owned_raw=""
+              if [ -r "$proc_root/self/environ" ]; then
+                while IFS=' ' read -r scan_pid scan_flag; do
+                  if [ -z "$scan_pid" ]; then continue; fi
+                  env_state="$(env_state_pid "$scan_pid")" || return 2
+                  if [ "$env_state" = "own" ]; then
+                    owned_raw="$owned_raw$scan_pid
             "
-                if [ "$scan_flag" = "1" ]; then
-                  path_out="$path_out$scan_pid
+                  elif [ "$env_state" = "none" ]; then
+                    if [ "$scan_flag" = "1" ]; then
+                      owned_raw="$owned_raw$scan_pid
             "
-                fi
-              done <<EOF
+                    fi
+                  elif [ "$env_state" = "foreign" ] || [ "$env_state" = "gone" ]; then
+                    :
+                  else
+                    return 2
+                  fi
+                done <<EOF
             $plain_scan
             EOF
-              env_out=""
-              if [ -r "$proc_root/self/environ" ]; then
-                env_out="$(
-                  while IFS= read -r proc_pid; do
-                    if [ -z "$proc_pid" ]; then continue; fi
-                    if [ -r "$proc_root/$proc_pid/environ" ]; then
-                      if tr '\0' '\n' < "$proc_root/$proc_pid/environ" 2>/dev/null | grep -F -x -q -- "$marker"; then
-                        printf '%s\n' "$proc_pid"
-                      else
-                        grc=$?
-                        if [ "$grc" -ne 1 ]; then exit 2; fi
-                      fi
-                    fi
-                  done <<EOF
-            $pid_list
-            EOF
-                )" || return 2
               else
+                while IFS=' ' read -r scan_pid scan_flag; do
+                  if [ -z "$scan_pid" ]; then continue; fi
+                  if [ "$scan_flag" != "1" ]; then continue; fi
+                  env_state="$(env_state_pid "$scan_pid")" || return 2
+                  if [ "$env_state" = "own" ] || [ "$env_state" = "none" ]; then
+                    owned_raw="$owned_raw$scan_pid
+            "
+                  elif [ "$env_state" = "foreign" ] || [ "$env_state" = "gone" ]; then
+                    :
+                  else
+                    return 2
+                  fi
+                done <<EOF
+            $plain_scan
+            EOF
                 env_list="$(ps -Eww -A -o pid=,args= 2>/dev/null)" || return 2
-                env_out="$(printf '%s\n' "$env_list" | OC_REAP_MARKER="$marker" OC_REAP_EXCLUDED="$excluded" awk "$env_awk")" || return 2
+                env_candidates="$(printf '%s\n' "$env_list" | OC_REAP_MARKER="$marker" OC_REAP_EXCLUDED="$excluded" awk "$env_awk")" || return 2
+                while IFS= read -r scan_pid; do
+                  if [ -z "$scan_pid" ]; then continue; fi
+                  env_state="$(env_state_pid "$scan_pid")" || return 2
+                  if [ "$env_state" = "own" ]; then
+                    owned_raw="$owned_raw$scan_pid
+            "
+                  fi
+                done <<EOF
+            $env_candidates
+            EOF
               fi
-              combined="$(printf '%s\n%s\n' "$path_out" "$env_out" | awk "$dedupe_awk")" || return 2
-              printf '%s\n' "$combined"
+              printf '%s\n' "$owned_raw" | awk "$dedupe_awk"
             }
 
             probe_pid() {
@@ -378,34 +551,17 @@ internal static class AgentScripts
                 return 2
               fi
               if [ -z "$_probe_out" ]; then return 1; fi
+              _probe_state="$(env_state_pid "$_probe_pid")" || return 2
+              if [ "$_probe_state" = "gone" ]; then return 1; fi
+              if [ "$_probe_state" = "own" ]; then return 0; fi
+              if [ "$_probe_state" = "foreign" ]; then return 1; fi
+              if [ "$_probe_state" != "none" ]; then return 2; fi
               if printf '%s\n' "$_probe_out" | OC_REAP_TEMP="$temp_path" OC_REAP_GUEST="$guest_run" awk "$match_path_awk"; then
                 return 0
               else
                 _probe_rc=$?
               fi
               if [ "$_probe_rc" -ne 1 ]; then return 2; fi
-              if [ -r "$proc_root/self/environ" ]; then
-                if [ -r "$proc_root/$_probe_pid/environ" ]; then
-                  if tr '\0' '\n' < "$proc_root/$_probe_pid/environ" 2>/dev/null | grep -F -x -q -- "$marker"; then
-                    return 0
-                  else
-                    _probe_rc=$?
-                    if [ "$_probe_rc" -ne 1 ]; then return 2; fi
-                    return 1
-                  fi
-                fi
-                _probe_rc=0
-                _probe_out="$(ps -ww -p "$_probe_pid" -o args= 2>/dev/null)" || _probe_rc=$?
-                if [ "$_probe_rc" -eq 1 ] && [ -z "$_probe_out" ]; then return 1; fi
-              fi
-              _probe_rc=0
-              _probe_out="$(ps -Eww -p "$_probe_pid" -o pid=,args= 2>&1)" || _probe_rc=$?
-              if [ "$_probe_rc" -ne 0 ]; then
-                if [ "$_probe_rc" -eq 1 ] && [ -z "$_probe_out" ]; then return 1; fi
-                return 2
-              fi
-              _probe_matched="$(printf '%s\n' "$_probe_out" | OC_REAP_MARKER="$marker" OC_REAP_EXCLUDED="" awk "$env_awk")" || return 2
-              if [ -n "$_probe_matched" ]; then return 0; fi
               return 1
             }
 
