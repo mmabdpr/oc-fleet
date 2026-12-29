@@ -28,10 +28,34 @@ public sealed class VmPolicyAuditTests
     }
 
     // Test kind: state-based unit test.
+    [Fact]
+    public void PolicyParserAcceptsUbuntuBaseSelectedId()
+    {
+        // Arrange
+        const string json = "{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base-ubuntu-26.04\",\"allowed\":[\"selected-clone\",\"clone-a\",\"clone-b\"]}";
+
+        // Act
+        PolicyResult result = VmPolicyParser.Parse(json);
+
+        // Assert
+        Assert.True(result.Ok);
+        Assert.Equal("selected-clone", result.Policy!.Selected);
+        Assert.Equal("ui-test-base-ubuntu-26.04", result.Policy.SelectedId);
+        Assert.Equal(["selected-clone", "clone-a", "clone-b"], result.Policy.Allowed);
+    }
+
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("{\"driver\":\"tart\",\"selected\":\"ui-test-base\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"ui-test-base\",\"a\",\"b\"]}", "reserved")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"ui-test-base-ubuntu-26.04\",\"selectedId\":\"ui-test-base-ubuntu-26.04\",\"allowed\":[\"ui-test-base-ubuntu-26.04\",\"a\",\"b\"]}", "reserved")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"UI-TEST-BASE\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"UI-TEST-BASE\",\"a\",\"b\"]}", "reserved")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"UI-TEST-BASE-UBUNTU-26.04\",\"selectedId\":\"ui-test-base-ubuntu-26.04\",\"allowed\":[\"UI-TEST-BASE-UBUNTU-26.04\",\"a\",\"b\"]}", "reserved")]
     [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"ui-test-base\",\"b\"]}", "reserved")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base-ubuntu-26.04\",\"allowed\":[\"selected-clone\",\"ui-test-base-ubuntu-26.04\",\"b\"]}", "reserved")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"UI-TEST-BASE\",\"b\"]}", "reserved")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base-ubuntu-26.04\",\"allowed\":[\"selected-clone\",\"UI-TEST-BASE-UBUNTU-26.04\",\"b\"]}", "reserved")]
     [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"other-base\",\"allowed\":[\"selected-clone\",\"a\",\"b\"]}", "selectedId")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"UI-TEST-BASE\",\"allowed\":[\"selected-clone\",\"a\",\"b\"]}", "selectedId")]
     [InlineData("{\"driver\":\"tart\",\"selected\":\"../escape\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"../escape\",\"a\",\"b\"]}", "safe")]
     public void PolicyParserRejectsTartPolicyViolatingReservedBaseOrSafeCloneNames(string json, string message)
     {
@@ -42,6 +66,25 @@ public sealed class VmPolicyAuditTests
         // Assert
         Assert.False(result.Ok);
         Assert.Contains(message, result.Problem, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\"}")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"other-base\"}")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"UI-TEST-BASE\"}")]
+    public void PolicyParserSelectedIdErrorsNameReservedBaseChoices(string json)
+    {
+        // Arrange
+        // Act
+        PolicyResult result = VmPolicyParser.Parse(json);
+
+        // Assert
+        Assert.False(result.Ok);
+        Assert.Contains("reserved base", result.Problem, StringComparison.Ordinal);
+        Assert.Contains("selectedId", result.Problem, StringComparison.Ordinal);
+        Assert.Contains("ui-test-base", result.Problem, StringComparison.Ordinal);
+        Assert.Contains("ui-test-base-ubuntu-26.04", result.Problem, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test.
@@ -787,8 +830,8 @@ public sealed class VmPolicyAuditTests
         };
         var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
         string[] arguments = action == "copy-in"
-            ? ["exec", "-i", "selected-clone", "zsh", "-lc", "base64 -D | tar -x -f -"]
-            : ["exec", "selected-clone", "zsh", "-lc", "tar -c -f - . | base64"];
+            ? ["exec", "-i", "selected-clone", "zsh", "-lc", "bash -c 'set -o pipefail; base64 -d | tar -x -f -' oc-fleet-copy"]
+            : ["exec", "selected-clone", "zsh", "-lc", "bash -c 'set -o pipefail; tar -c -f - . | base64' oc-fleet-copy"];
         var request = new ProcessRequest("tart-ui", arguments, "/repo", AuditAction: action);
 
         // Act

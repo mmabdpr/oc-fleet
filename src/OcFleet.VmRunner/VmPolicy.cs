@@ -6,7 +6,12 @@ namespace OcFleet.VmRunner;
 internal static partial class VmPolicyParser
 {
     internal const int AllowlistCount = 3;
-    internal const string BaseVm = "ui-test-base";
+    internal const string MacBaseVm = "ui-test-base";
+    internal const string UbuntuBaseVm = "ui-test-base-ubuntu-26.04";
+
+    internal static bool IsReservedBase(string name) =>
+        string.Equals(name, MacBaseVm, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, UbuntuBaseVm, StringComparison.OrdinalIgnoreCase);
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_.-]*$", RegexOptions.CultureInvariant)]
     private static partial Regex SafeCloneName();
@@ -43,13 +48,13 @@ internal static partial class VmPolicyParser
             return PolicyResult.Denied(problem);
         }
 
-        problem = SelectedIdProblem(root);
+        problem = SelectedIdProblem(root, out string selectedId);
         if (problem is not null)
         {
             return PolicyResult.Denied(problem);
         }
 
-        return ParseAllowlist(root, selectedElement);
+        return ParseAllowlist(root, selectedElement, selectedId);
     }
 
     private static string? RootProblem(JsonElement root)
@@ -85,32 +90,36 @@ internal static partial class VmPolicyParser
             return "VM policy selected clone name must be a safe clone name";
         }
 
-        if (string.Equals(selected, BaseVm, StringComparison.Ordinal))
+        if (IsReservedBase(selected))
         {
-            return $"the reserved base VM '{BaseVm}' cannot be selected";
+            return $"the reserved base VM '{selected}' cannot be selected";
         }
 
         return null;
     }
 
-    private static string? SelectedIdProblem(JsonElement root)
+    private static string? SelectedIdProblem(JsonElement root, out string selectedId)
     {
+        selectedId = string.Empty;
         if (!root.TryGetProperty("selectedId", out JsonElement selectedIdElement)
             || selectedIdElement.ValueKind != JsonValueKind.String
             || string.IsNullOrWhiteSpace(selectedIdElement.GetString()))
         {
-            return $"VM policy must bind the reserved base VM in selectedId: add \"selectedId\" set to \"{BaseVm}\"";
+            return $"VM policy must bind the reserved base VM in selectedId: add \"selectedId\" set to \"{MacBaseVm}\" or \"{UbuntuBaseVm}\"";
         }
 
-        if (!string.Equals(selectedIdElement.GetString(), BaseVm, StringComparison.Ordinal))
+        string candidate = selectedIdElement.GetString()!;
+        if (!string.Equals(candidate, MacBaseVm, StringComparison.Ordinal)
+            && !string.Equals(candidate, UbuntuBaseVm, StringComparison.Ordinal))
         {
-            return $"VM policy selectedId must be the reserved base VM '{BaseVm}'";
+            return $"VM policy selectedId must name the reserved base VM: \"{MacBaseVm}\" or \"{UbuntuBaseVm}\"";
         }
 
+        selectedId = candidate;
         return null;
     }
 
-    private static PolicyResult ParseAllowlist(JsonElement root, JsonElement selectedElement)
+    private static PolicyResult ParseAllowlist(JsonElement root, JsonElement selectedElement, string selectedId)
     {
         if (!root.TryGetProperty("allowed", out JsonElement allowedElement)
             || allowedElement.ValueKind != JsonValueKind.Array
@@ -138,7 +147,7 @@ internal static partial class VmPolicyParser
             return PolicyResult.Denied("the selected clone is not in the three-name allowlist");
         }
 
-        return PolicyResult.Success(new VmPolicy("tart", selected, BaseVm, allowed));
+        return PolicyResult.Success(new VmPolicy("tart", selected, selectedId, allowed));
     }
 
     private static string? AllowedEntryProblem(JsonElement item, List<string> allowed, out string name)
@@ -156,9 +165,9 @@ internal static partial class VmPolicyParser
             return "VM policy allowlist entries must be safe clone names";
         }
 
-        if (string.Equals(name, BaseVm, StringComparison.Ordinal))
+        if (IsReservedBase(name))
         {
-            return $"the reserved base VM '{BaseVm}' cannot appear in the allowlist";
+            return $"the reserved base VM '{name}' cannot appear in the allowlist";
         }
 
         return allowed.Contains(name, StringComparer.Ordinal)
