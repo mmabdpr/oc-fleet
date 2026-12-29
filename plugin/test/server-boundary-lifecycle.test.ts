@@ -6,7 +6,7 @@
 // seeds a live loop session with one tick so its no-archive assertion is not
 // vacuous.
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -18,7 +18,7 @@ import { nodeEnvironment, nodeFilesystem } from "../src/ports.ts"
 import { loadPluginVersion } from "../src/version.ts"
 import { withTimeout } from "./contracts/contract-suite.ts"
 import { defineSessionClientContracts } from "./contracts/session-client.ts"
-import { ROOT, createHarness, engineMethods, flush, harness } from "./support/server-boundary.ts"
+import { AGENT_MODEL_CONFIG, ROOT, createHarness, engineMethods, flush, harness } from "./support/server-boundary.ts"
 
 // Contract tests for the session-client and id adapters the composition root
 // wires into the server, plus the lifecycle collaboration tests below.
@@ -336,23 +336,25 @@ test("default plugin definition wires the real composition root", async () => {
         stop: () => undefined,
     }
     const h = await harness({ root, canonical: root })
+    let cleanup: Awaited<ReturnType<typeof defaultPlugin.setup>> | undefined
     try {
         // The fake host is cast to the plugin's setup ctx shape here, mirroring
         // the production composition root's ctx-as-host cast. The fake
         // implements only the narrow FleetServerHost contract that setup uses.
-        const cleanup = await defaultPlugin.setup(h.host as unknown as Parameters<typeof defaultPlugin.setup>[0])
+        cleanup = await defaultPlugin.setup(h.host as unknown as Parameters<typeof defaultPlugin.setup>[0])
         assert.equal(typeof cleanup, "function")
+        const resolvedRoot = realpathSync(root)
         const batch = await withTimeout(firstIngest, "composition root log ingest")
-        assert.deepEqual(calls, [`ensure:${root}`])
+        assert.deepEqual(calls, [`ensure:${resolvedRoot}`])
         assert.equal(batch.origin, "plugin")
-        assert.equal(batch.root, root)
+        assert.equal(batch.root, resolvedRoot)
         assert.ok(
             batch.records.some(
                 (record) => record.event === "plugin.engine.lifecycle" && record.attrs.action === "ready",
             ),
         )
-        if (typeof cleanup === "function") cleanup()
     } finally {
+        if (typeof cleanup === "function") await cleanup()
         if (previousEngine === undefined) {
             delete process.env.OC_FLEET_ENGINE
         } else {
@@ -410,6 +412,255 @@ test("reports structured engine failures thrown as objects", async () => {
     }
 })
 
+// Test kind: contract test loading the shipped package export.
+test("package export loads the shipped server entry", async () => {
+    // Arrange
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+        exports: Record<string, string>
+    }
+    const entry = new URL(`../${manifest.exports["."]}`, import.meta.url)
+
+    // Act
+    const loaded = (await import(entry.href)) as {
+        default?: { setup?: unknown }
+        setupFleetServer?: unknown
+        serverDeps?: unknown
+    }
+
+    // Assert
+    assert.equal(typeof loaded.default?.setup, "function")
+    assert.equal(typeof loaded.setupFleetServer, "function")
+    assert.equal(typeof loaded.serverDeps, "object")
+})
+
+// Test kind: collaboration test between worktree setup, the injected root
+// query, routing config, and host surfaces. A managed worktree reads the main
+// board's routing and registers tools/RPC, but installs no poll timer and
+// claims or releases no ticker lease.
+test("worktree setup reads main routing and registers surfaces without a poll timer", async () => {
+    // Arrange
+    const mainRoot = "/main"
+    const worktreeRoot = "/worktree"
+    const localConfig = JSON.stringify({
+        agent_models: {
+            fleet: "provider-x/local-fleet",
+            "fleet-loop": "provider-x/local-loop",
+            worker: "provider-x/local-worker",
+            verifier: "provider-x/local-verifier",
+            scout: "provider-x/local-scout",
+        },
+    })
+    const h = await harness({
+        root: worktreeRoot,
+        canonical: mainRoot,
+        boardRoot: {
+            async resolve(location) {
+                const directory = typeof location.directory === "string" ? location.directory.trim() : ""
+                if (directory === worktreeRoot) return { ok: true, root: mainRoot, worktree: true }
+                return { ok: true, root: directory, worktree: false }
+            },
+        },
+        configByRoot: { [mainRoot]: AGENT_MODEL_CONFIG, [worktreeRoot]: localConfig },
+    })
+    try {
+        // Act
+        const toolCount = h.registrations.tools.size
+        const rpcRegistered = h.registrations.handlers !== undefined
+        h.runCleanup()
+        await flush()
+
+        // Assert
+        assert.equal(h.engineRoots[0], mainRoot)
+        assert.deepEqual(h.configRoots, [mainRoot])
+        assert.deepEqual(h.overrideRoots, [mainRoot])
+        assert.deepEqual(h.agentModels.get("fleet-worker"), { providerID: "provider-x", id: "worker-model" })
+        assert.ok(toolCount > 40)
+        assert.equal(rpcRegistered, true)
+        assert.deepEqual(h.setIntervalCalls, [])
+        assert.deepEqual(h.clearIntervalCalls, [])
+        assert.deepEqual(
+            h.engineCalls.filter((call) => call.method === "loop_ticker"),
+            [],
+        )
+        assert.equal(
+            h.engineCalls.some((call) => call.root === worktreeRoot),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// Test kind: collaboration test between invalid setup location resolution and
+// the injected engine, storage, timer, and host registration ports.
+test("invalid setup location starts no engine, timer, storage write, or registration", async () => {
+    // Arrange
+    const worktreeRoot = "/worktree"
+    const h = await harness({
+        root: worktreeRoot,
+        boardRoot: {
+            async resolve() {
+                return { ok: false, reason: "managed_without_linkage" }
+            },
+        },
+    })
+    try {
+        // Act
+        const state = {
+            engineRoots: [...h.engineRoots],
+            engineCalls: [...h.engineCalls],
+            setIntervalCalls: [...h.setIntervalCalls],
+            storageSets: [...h.storage.sets],
+            storageRemoves: [...h.storage.removes],
+            rpc: h.registrations.handlers,
+            tools: h.registrations.tools.size,
+            namespace: h.registrations.namespace,
+            hook: h.registrations.hook,
+            errors: [...h.logs.error],
+        }
+
+        // Assert
+        assert.deepEqual(state.engineRoots, [])
+        assert.deepEqual(state.engineCalls, [])
+        assert.deepEqual(state.setIntervalCalls, [])
+        assert.deepEqual(state.storageSets, [])
+        assert.deepEqual(state.storageRemoves, [])
+        assert.equal(state.rpc, undefined)
+        assert.equal(state.tools, 0)
+        assert.equal(state.namespace, undefined)
+        assert.equal(state.hook, undefined)
+        assert.equal(state.errors.length, 1)
+        assert.match(state.errors[0] ?? "", /managed_without_linkage/)
+        assert.equal(state.errors[0]?.includes(worktreeRoot), false)
+        assert.deepEqual(h.boardRootCalls, [{ directory: worktreeRoot, canonical: worktreeRoot }])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// Test kind: collaboration test between a main instance and a worktree
+// instance sharing one recording board port. Only the main instance polls,
+// claims, ticks, and releases its ticker lease.
+test("main and worktree instances sharing a board port poll with a single ticker", async () => {
+    // Arrange
+    const mainRoot = "/main"
+    const worktreeRoot = "/worktree"
+    const main = await harness({ root: mainRoot, canonical: mainRoot })
+    const worktree = await harness({
+        root: worktreeRoot,
+        canonical: mainRoot,
+        engine: main.engine,
+        boardRoot: {
+            async resolve(location) {
+                const directory = typeof location.directory === "string" ? location.directory.trim() : ""
+                if (directory === worktreeRoot) return { ok: true, root: mainRoot, worktree: true }
+                return { ok: true, root: directory, worktree: false }
+            },
+        },
+        configByRoot: { [mainRoot]: AGENT_MODEL_CONFIG },
+    })
+    try {
+        // Act
+        main.interval()
+        await flush()
+
+        // Assert
+        const claims = main.engineCalls
+            .filter((call) => call.method === "loop_ticker" && call.params.action === "claim")
+            .map((call) => call.root)
+        const ticks = main.engineCalls.filter((call) => call.method === "loop_tick").map((call) => call.root)
+        assert.deepEqual(claims, [mainRoot])
+        assert.deepEqual(ticks, [mainRoot])
+        assert.equal(
+            main.engineCalls.some((call) => call.root === worktreeRoot),
+            false,
+        )
+        assert.deepEqual(
+            [...main.setIntervalCalls, ...worktree.setIntervalCalls].filter((ms) => ms === 15_000),
+            [15_000],
+        )
+        assert.deepEqual(worktree.setIntervalCalls, [])
+        assert.deepEqual(
+            main.engineCalls.filter((call) => call.method === "loop_ticker" && call.params.action === "release"),
+            [],
+        )
+    } finally {
+        main.runCleanup()
+        worktree.runCleanup()
+        await flush()
+    }
+})
+
+// Test kind: collaboration test between worktree disposal and the shared
+// recording board port. Disposing the worktree instance releases no lease.
+test("disposing a worktree instance releases no ticker lease", async () => {
+    // Arrange
+    const mainRoot = "/main"
+    const worktreeRoot = "/worktree"
+    const main = await harness({ root: mainRoot, canonical: mainRoot })
+    const worktree = await harness({
+        root: worktreeRoot,
+        canonical: mainRoot,
+        engine: main.engine,
+        boardRoot: {
+            async resolve(location) {
+                const directory = typeof location.directory === "string" ? location.directory.trim() : ""
+                if (directory === worktreeRoot) return { ok: true, root: mainRoot, worktree: true }
+                return { ok: true, root: directory, worktree: false }
+            },
+        },
+        configByRoot: { [mainRoot]: AGENT_MODEL_CONFIG },
+    })
+    try {
+        // Act
+        worktree.runCleanup()
+        await flush()
+
+        // Assert
+        const releases = main.engineCalls.filter(
+            (call) => call.method === "loop_ticker" && call.params.action === "release",
+        )
+        assert.deepEqual(releases, [])
+        assert.deepEqual(worktree.clearIntervalCalls, [])
+    } finally {
+        main.runCleanup()
+        worktree.runCleanup()
+        await flush()
+    }
+})
+
+// Test kind: collaboration test between worktree setup and the injected root
+// query when the location cannot be resolved.
+test("worktree setup with a failed probe reports no path and starts no ticker", async () => {
+    // Arrange
+    const worktreeRoot = "/secret/worktree"
+    const h = await harness({
+        root: worktreeRoot,
+        boardRoot: {
+            async resolve() {
+                return { ok: false, reason: "probe_failed" }
+            },
+        },
+    })
+    try {
+        // Act
+        const errors = [...h.logs.error]
+        h.runCleanup()
+        await flush()
+
+        // Assert
+        assert.equal(errors.length, 1)
+        assert.match(errors[0] ?? "", /probe_failed/)
+        assert.equal(errors[0]?.includes(worktreeRoot), false)
+        assert.deepEqual(h.engineCalls, [])
+        assert.deepEqual(h.setIntervalCalls, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("skips the tool guard when the host has no hook", async () => {
     const h = await harness({ hook: "missing" })
     h.runCleanup()
@@ -433,6 +684,30 @@ test("reports missing RPC registration", async () => {
     await h.ready()
     try {
         assert.match(h.logs.info[0] ?? "", /rpc=missing/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("worktree setup without RPC registration reports missing RPC and installs no timer", async () => {
+    // Arrange
+    const h = createHarness({
+        root: "/worktree",
+        boardRoot: {
+            async resolve() {
+                return { ok: true, root: "/main", worktree: true }
+            },
+        },
+    })
+    h.host.rpc.register = async () => undefined
+
+    // Act
+    await h.ready()
+
+    // Assert
+    try {
+        assert.match(h.logs.info[0] ?? "", /worktree session; rpc=missing/)
+        assert.deepEqual(h.setIntervalCalls, [])
     } finally {
         h.runCleanup()
     }

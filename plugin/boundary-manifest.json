@@ -1,6 +1,7 @@
 {
   "pureCore": [
     "src/attachment-capture.ts",
+    "src/board-root.ts",
     "src/config-acceptance.ts",
     "src/fleet-guard.ts",
     "src/fleet-state.ts",
@@ -30,6 +31,7 @@
     "gui/board-controller.js"
   ],
   "adapters": [
+    "src/board-root-node.ts",
     "src/engine.ts",
     "src/ports.ts",
     "src/rpc.ts",

@@ -12,6 +12,7 @@ import type { OverrideScan } from "../../src/opencode-overrides.ts"
 import { validatePluginLogRecord } from "../../src/plugin-log.ts"
 import type { PluginLogOrigin, PluginLogRecord, PluginLogTimer } from "../../src/plugin-log.ts"
 import type { SessionModel } from "../../src/ports.ts"
+import type { BoardRootLocation, BoardRootQuery, BoardRootResolution } from "../../src/board-root.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../../src/engine.ts"
 import { LOOP_AGENT, LOOP_TITLE } from "../../src/loop-session.ts"
 
@@ -101,6 +102,22 @@ export type HarnessOptions = {
     realLogTimer?: boolean
     /** Omit the fake engine ingest port to simulate an engine without log_ingest support. */
     withoutEngineIngest?: boolean
+    /** Read-only root resolution port; defaults to a recording identity resolver. */
+    boardRoot?: BoardRootQuery
+    /** Per-root raw config text; falls back to `config` when the root is absent. */
+    configByRoot?: Record<string, string | undefined>
+    /** Per-root override scans; falls back to `overrides` when the root is absent. */
+    overridesByRoot?: Record<string, OverrideScan>
+    /** Share one recording engine port across server instances. */
+    engine?: FleetEnginePort
+}
+
+function defaultBoardRootResolution(location: BoardRootLocation): BoardRootResolution {
+    const directory = typeof location.directory === "string" ? location.directory.trim() : ""
+    if (directory.length === 0) return { ok: false, reason: "missing_location" }
+    if (!directory.startsWith("/")) return { ok: false, reason: "ambiguous_location" }
+    const root = directory.length > 1 ? directory.replace(/\/+$/, "") : directory
+    return { ok: true, root, worktree: false }
 }
 
 export function memoryMaintenanceLease(): MaintenanceLease {
@@ -143,6 +160,10 @@ export function createHarness(options: HarnessOptions = {}) {
     }
     const engineCalls: Array<{ method: string; params: Record<string, unknown>; root: string | undefined }> = []
     const engineRoots: string[] = []
+    const boardRootCalls: BoardRootLocation[] = []
+    const configRoots: string[] = []
+    const overrideRoots: string[] = []
+    const setIntervalCalls: number[] = []
     const engineIngestCalls: Array<{
         origin: PluginLogOrigin
         records: readonly PluginLogRecord[]
@@ -420,27 +441,50 @@ export function createHarness(options: HarnessOptions = {}) {
     const setConfig = (value: string | Error | undefined): void => {
         liveConfig = { value }
     }
-    const readConfig = (): string | undefined => {
-        const value = liveConfig ? liveConfig.value : (options.config ?? AGENT_MODEL_CONFIG)
-        if (value instanceof Error) {
-            throw value
+    const readConfig = (projectRoot: string): string | undefined => {
+        configRoots.push(projectRoot)
+        if (liveConfig) {
+            const value = liveConfig.value
+            if (value instanceof Error) throw value
+            return value
         }
-        return value
+        if (options.configByRoot && Object.hasOwn(options.configByRoot, projectRoot)) {
+            return options.configByRoot[projectRoot]
+        }
+        return options.config ?? AGENT_MODEL_CONFIG
+    }
+
+    const readOverrides = (projectRoot: string): OverrideScan => {
+        overrideRoots.push(projectRoot)
+        if (options.overridesByRoot && Object.hasOwn(options.overridesByRoot, projectRoot)) {
+            return options.overridesByRoot[projectRoot]
+        }
+        return options.overrides ?? { overrides: [], unreadable: [] }
+    }
+
+    const boardRoot: BoardRootQuery = {
+        async resolve(location) {
+            boardRootCalls.push({ ...location })
+            if (options.boardRoot) return await options.boardRoot.resolve(location)
+            return defaultBoardRootResolution(location)
+        },
     }
 
     const deps: FleetServerDeps = {
         engine: (projectRoot) => {
             engineRoots.push(projectRoot)
-            return engine
+            return options.engine ?? engine
         },
         ...(options.realPluginLog ? (options.realLogTimer ? {} : { logTimer }) : { pluginLog }),
+        boardRoot,
         config: readConfig,
-        overrides: () => options.overrides ?? { overrides: [], unreadable: [] },
+        overrides: readOverrides,
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
         ids: { uuid: () => "ticker-owner" },
         clock: { now: () => 1234 },
         pid: 4242,
         setInterval: (callback, ms) => {
+            setIntervalCalls.push(ms)
             // The loop lease renews on its own 30s timer; keep it apart from the ticker.
             if (ms === 30_000) {
                 leaseRenewals.push(callback)
@@ -492,9 +536,14 @@ export function createHarness(options: HarnessOptions = {}) {
         root,
         host,
         deps,
+        engine,
         behavior,
         engineCalls,
         engineRoots,
+        boardRootCalls,
+        configRoots,
+        overrideRoots,
+        setIntervalCalls,
         engineIngestCalls,
         pluginRecords,
         logTimerDelays,

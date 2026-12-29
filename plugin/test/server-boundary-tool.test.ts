@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
 import { loopSessionKey } from "../src/loop-session.ts"
-import { ROOT, flush, harness, sessionInfo } from "./support/server-boundary.ts"
+import { AGENT_MODEL_CONFIG, ROOT, flush, harness, sessionInfo } from "./support/server-boundary.ts"
 
 // ---------------------------------------------------------------------------
 // Tool execution and session root resolution
@@ -36,7 +36,7 @@ test("tool execution rejects a session with a blank project root", async () => {
         const noRoot = await h.tool("fleet_show").execute({ id: "T-1" }, { sessionID: "ses_blank" })
 
         // Assert
-        assert.equal(noRoot.content, "fleet error: fleet tool session ses_blank has no project root")
+        assert.equal(noRoot.content, "fleet error: fleet tool session has no project root")
     } finally {
         h.runCleanup()
         await flush()
@@ -55,7 +55,7 @@ test("tool execution treats an unreadable session as having no project root", as
         const unreadable = await h.tool("fleet_show").execute({ id: "T-1" }, { sessionID: "ses_error" })
 
         // Assert
-        assert.equal(unreadable.content, "fleet error: fleet tool session ses_error has no project root")
+        assert.equal(unreadable.content, "fleet error: fleet tool session has no project root")
     } finally {
         h.runCleanup()
         await flush()
@@ -235,11 +235,12 @@ test("fleet_import verify_only routes manifest, checksum, and attachment verific
     }
 })
 
-test("tool execution remembers a second project root for ticker release", async () => {
+test("command tool execution remembers a second project root for ticker release", async () => {
     const h = await harness()
     try {
         h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/second" } })
-        await h.tool("fleet_board").execute({}, { sessionID: "ses_second" })
+        h.setEngine("tool", () => ({ content: "ok" }))
+        await h.tool("fleet_add").execute({ title: "second" }, { sessionID: "ses_second" })
         h.runCleanup()
         await flush()
         const releaseRoots = h.engineCalls
@@ -251,7 +252,48 @@ test("tool execution remembers a second project root for ticker release", async 
     }
 })
 
-test("rpc roots are remembered for the ticker loop", async () => {
+test("query tool execution does not enroll a second project root", async () => {
+    const h = await harness()
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/second" } })
+        h.setEngine("tool", () => ({ content: "ok" }))
+        await h.tool("fleet_board").execute({}, { sessionID: "ses_second" })
+        h.runCleanup()
+        await flush()
+        const releaseRoots = h.engineCalls
+            .filter((call) => call.method === "loop_ticker" && call.params.action === "release")
+            .map((call) => call.root)
+        assert.deepEqual(releaseRoots, ["/repo"])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("command RPC roots are remembered for the ticker loop", async () => {
+    const h = await harness()
+    try {
+        h.setEngine("ensure", () => ({
+            ok: true,
+            root: "",
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+            restarted: false,
+        }))
+        await h.handlers().ensure({ root: " /other " })
+        h.interval()
+        await flush()
+        const claims = h.engineCalls
+            .filter((call) => call.method === "loop_ticker" && call.params.action === "claim")
+            .map((call) => call.root)
+        assert.deepEqual(claims.sort(), ["/other", "/repo"])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("query RPC roots are not remembered for the ticker loop", async () => {
     const h = await harness()
     try {
         h.setEngine("ping", () => ({
@@ -267,7 +309,177 @@ test("rpc roots are remembered for the ticker loop", async () => {
         const claims = h.engineCalls
             .filter((call) => call.method === "loop_ticker" && call.params.action === "claim")
             .map((call) => call.root)
-        assert.deepEqual(claims.sort(), ["/other", "/repo"])
+        assert.deepEqual(claims, ["/repo"])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("Board queries never enroll a ticker or write board state", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/other" } })
+        h.setEngine("tool", () => ({ content: "tool output" }))
+        h.setEngine("ping", () => ({
+            ok: true,
+            root: "/other",
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+        }))
+        h.setEngine("status", () => ({ initialized: true }))
+        h.setEngine("loop_ticker", (params) => (params.action === "claim" ? false : undefined))
+        const queries = async () => {
+            await h.tool("fleet_board").execute({}, { sessionID: "ses_other" })
+            await h.handlers().ping({ root: "/other" })
+            await h.handlers().loop({ root: "/other" })
+            await h.handlers().call({ root: "/other", method: "status" })
+        }
+
+        // Act
+        await queries()
+        h.interval()
+        await flush()
+
+        // Assert
+        const claims = h.engineCalls
+            .filter((call) => call.method === "loop_ticker" && call.params.action === "claim")
+            .map((call) => call.root)
+        assert.deepEqual(claims, ["/repo"])
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+        assert.deepEqual(h.setIntervalCalls, [15_000])
+        assert.equal(
+            h.engineCalls.some((call) => call.root === "/other" && call.method === "loop_ticker"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("Managed worktree commands target the main board", async () => {
+    // Arrange
+    const mainRoot = "/repo"
+    const worktreeRoot = "/worktree"
+    const h = await harness({
+        root: mainRoot,
+        boardRoot: {
+            async resolve(location) {
+                const directory = typeof location.directory === "string" ? location.directory.trim() : ""
+                if (directory === worktreeRoot) return { ok: true, root: mainRoot, worktree: true }
+                return { ok: true, root: directory, worktree: false }
+            },
+        },
+    })
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: worktreeRoot } })
+        h.setEngine("tool", () => ({ content: "ok" }))
+
+        // Act
+        const result = await h.tool("fleet_add").execute({ title: "worktree command" }, { sessionID: "ses_worktree" })
+
+        // Assert
+        assert.equal(result.content, "ok")
+        const toolCall = h.engineCalls.findLast((call) => call.method === "tool")
+        assert.equal(toolCall?.root, mainRoot)
+        assert.deepEqual(toolCall?.params, {
+            name: "fleet_add",
+            input: { title: "worktree command" },
+            session: "ses_worktree",
+        })
+        assert.equal(
+            h.engineCalls.some((call) => call.root === worktreeRoot),
+            false,
+        )
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("worktree status reads main config instead of conflicting local config", async () => {
+    // Arrange
+    const mainRoot = "/repo"
+    const worktreeRoot = "/worktree"
+    const conflictingConfig = JSON.stringify({
+        agent_models: {
+            fleet: "provider-x/local-fleet",
+            "fleet-loop": "provider-x/local-loop",
+            worker: "provider-x/local-worker",
+            verifier: "provider-x/local-verifier",
+            scout: "provider-x/local-scout",
+        },
+    })
+    const h = await harness({
+        root: mainRoot,
+        boardRoot: {
+            async resolve(location) {
+                const directory = typeof location.directory === "string" ? location.directory.trim() : ""
+                if (directory === worktreeRoot) return { ok: true, root: mainRoot, worktree: true }
+                return { ok: true, root: directory, worktree: false }
+            },
+        },
+        configByRoot: { [mainRoot]: AGENT_MODEL_CONFIG, [worktreeRoot]: conflictingConfig },
+    })
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: worktreeRoot } })
+
+        // Act
+        const result = await h.tool("fleet_status").execute({}, { sessionID: "ses_worktree" })
+
+        // Assert
+        assert.equal(result.content, "tool output")
+        const toolCall = h.engineCalls.findLast((call) => call.method === "tool")
+        assert.equal(toolCall?.root, mainRoot)
+        assert.equal(toolCall?.params.session, "ses_worktree")
+        assert.ok(h.configRoots.length > 0)
+        assert.equal(
+            h.configRoots.every((root) => root === mainRoot),
+            true,
+        )
+        assert.equal(
+            h.overrideRoots.every((root) => root === mainRoot),
+            true,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tool execution with an unresolvable session location dispatches no board call", async () => {
+    // Arrange
+    const mainRoot = "/repo"
+    const secretRoot = "/secret/worktree"
+    const h = await harness({
+        root: mainRoot,
+        boardRoot: {
+            async resolve(location) {
+                const directory = typeof location.directory === "string" ? location.directory.trim() : ""
+                if (directory === secretRoot) return { ok: false, reason: "managed_without_linkage" }
+                return { ok: true, root: directory, worktree: false }
+            },
+        },
+    })
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: secretRoot } })
+        const before = h.engineCalls.length
+
+        // Act
+        const result = await h.tool("fleet_show").execute({ id: "T-1" }, { sessionID: "ses_secret" })
+
+        // Assert
+        assert.equal(result.content, "fleet error: board root is unavailable (managed_without_linkage)")
+        assert.equal(h.engineCalls.length, before)
+        assert.equal(result.content.includes(secretRoot), false)
+        assert.equal(result.content.includes("ses_secret"), false)
+        assert.deepEqual(h.storage.sets, [])
     } finally {
         h.runCleanup()
         await flush()
