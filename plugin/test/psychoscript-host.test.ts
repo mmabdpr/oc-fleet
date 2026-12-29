@@ -18,6 +18,7 @@ import {
     PsychoscriptHostUnavailableError,
     type BoardModel,
     type BoardModelModule,
+    type BoardNotifyVariant,
     type BoardTask,
     type BoardViewHandlers,
     type FakeHostResponse,
@@ -882,7 +883,7 @@ test("the panel refresh button schedules a workspace refresh through the host bo
     assert.equal(rpcMethods(fixture).includes("board_tasks"), true)
 })
 
-test("the panel Run tick button sends a forced tick command through the host boundary", async () => {
+test("the panel Run tick button sends a forced tick parented to the focused session", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         rpc: rpcWith({
@@ -908,10 +909,96 @@ test("the panel Run tick button sends a forced tick command through the host bou
     assert.deepEqual(fixture.rpcCalls[0], {
         rpcId: "oc-fleet",
         method: "tick",
-        input: { root: "/repo", force: true },
+        input: { root: "/repo", force: true, parent: "ses_main" },
         options: { directory: "/repo" },
     })
+    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet tick started.", variant: "success" })
     assert.equal(rpcMethods(fixture).includes("board_tasks"), true)
+})
+
+test("the panel Run tick button toasts a warning when the tick does not start", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            status: {
+                result: {
+                    paused: false,
+                    needs_tick: true,
+                    reasons: ["dirty"],
+                    counts: { ready: 1, doing: 0, review: 0, blocked: 0, done: 0 },
+                    wip: { load: 0, max_load: 4, mode: "auto" },
+                    capacity: { reason: "ok" },
+                },
+            },
+            tick: { started: false, reason: "a fleet tick is already running" },
+        }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-run")
+
+    // Assert
+    assert.deepEqual(fixture.rpcCalls[0]?.input, { root: "/repo", force: true, parent: "ses_main" })
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "a fleet tick is already running",
+        variant: "default",
+        icon: "warning",
+    })
+})
+
+test("the panel Run tick button toasts a generic warning when no reason is returned", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            status: {
+                result: {
+                    paused: false,
+                    needs_tick: true,
+                    reasons: ["dirty"],
+                    counts: { ready: 1, doing: 0, review: 0, blocked: 0, done: 0 },
+                    wip: { load: 0, max_load: 4, mode: "auto" },
+                    capacity: { reason: "ok" },
+                },
+            },
+            tick: { started: false },
+        }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-run")
+
+    // Assert
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "Nothing to do.",
+        variant: "default",
+        icon: "warning",
+    })
+})
+
+test("the Fleet loop menu offers canonical Fleet loop actions", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({ dialog: { select: () => null } })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.dialogCalls.length = 0
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-loop")
+
+    // Assert
+    const select = fixture.dialogCalls.find((call) => call.kind === "select")
+    assert.equal(select?.options?.title, "Fleet loop")
+    assert.deepEqual((select?.options as { options?: unknown } | undefined)?.options, [
+        { value: "tick", label: "Run tick" },
+        { value: "pause", label: "Pause Fleet loop" },
+        { value: "restart", label: "Restart Fleet loop…" },
+        { value: "open", label: "Open Fleet loop" },
+    ])
+    assert.equal(fixture.rpcCalls.length, 0)
 })
 
 test("the Fleet loop menu Pause item sends a pause command and toasts success", async () => {
@@ -954,7 +1041,46 @@ test("the panel Resume button sends a resume command and toasts success", async 
 
     // Assert
     assert.equal(rpcMethods(fixture).includes("resume"), true)
+    assert.deepEqual(
+        fixture.rpcCalls.filter((call) => call.method === "resume").map((call) => call.input),
+        [{ root: "/repo" }],
+    )
     assert.deepEqual(fixture.toastCalls.at(-1), { title: "Auto ticks resumed.", variant: "success" })
+})
+
+test("the panel Resume button toasts a warning while a scheduled pause still holds", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            status: {
+                result: {
+                    paused: true,
+                    needs_tick: false,
+                    reasons: [],
+                    counts: { ready: 0, doing: 0, review: 0, blocked: 0, done: 0 },
+                    wip: { load: 0, max_load: 1, mode: "auto" },
+                    capacity: { reason: "ok" },
+                },
+            },
+            resume: { paused: true, paused_reason: "peak hours 01:00-04:00 UTC" },
+        }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-pause")
+
+    // Assert
+    assert.deepEqual(
+        fixture.rpcCalls.filter((call) => call.method === "resume").map((call) => call.input),
+        [{ root: "/repo" }],
+    )
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "Manual pause cleared. Auto ticks remain paused: peak hours 01:00-04:00 UTC",
+        variant: "default",
+        icon: "warning",
+    })
 })
 
 test("the Add task button prompts and dispatches the add command through the host boundary", async () => {
@@ -1829,7 +1955,7 @@ test("keeps the loop and orchestrator actions out of the toolbar when the Fleet 
     assert.equal(findUiNode(node, "fleet-open-orchestrator"), undefined)
 })
 
-test("the packaged GUI sidebar Restart loop button restarts the loop, names the new session, and refreshes loop state", async () => {
+test("the packaged GUI sidebar Restart loop button restarts the loop, reports public copy, and refreshes loop state", async () => {
     // Arrange
     let loopSession = "ses_loop"
     const fixture = createPsychoscriptHostFixture({
@@ -1868,12 +1994,12 @@ test("the packaged GUI sidebar Restart loop button restarts the loop, names the 
     )
     assert.equal(fixture.rpcCalls.filter((call) => call.method === "loop").length, 1)
     assert.deepEqual(fixture.toastCalls.at(-1), {
-        title: "Loop restarted. New session ses_new.",
+        title: "Fleet loop restarted.",
         variant: "success",
     })
 })
 
-test("the packaged GUI popup Restart loop button sends restart_loop and toasts the fresh session", async () => {
+test("the packaged GUI popup Restart loop button sends restart_loop and toasts public copy", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         routed,
@@ -1900,7 +2026,7 @@ test("the packaged GUI popup Restart loop button sends restart_loop and toasts t
         [{ root: "/repo", expected_session: "ses_loop", parent: "ses_main" }],
     )
     assert.deepEqual(fixture.toastCalls.at(-1), {
-        title: "Loop restarted. New session ses_new.",
+        title: "Fleet loop restarted.",
         variant: "success",
     })
 })
@@ -2081,7 +2207,7 @@ test("the view palette command toggles the board from the side panel to the popu
     assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet board opens as a popup.", variant: "default" })
 })
 
-test("the run palette command focuses the routed session and dispatches a forced tick", async () => {
+test("the run palette command focuses the routed session and dispatches a parented forced tick", async () => {
     // Arrange
     const { fixture, task, command } = startPlugin(
         createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] }),
@@ -2092,7 +2218,11 @@ test("the run palette command focuses the routed session and dispatches a forced
 
     // Assert
     assert.equal(rpcMethods(fixture)[0], "ensure")
-    assert.equal(rpcMethods(fixture).includes("tick"), true)
+    assert.deepEqual(
+        fixture.rpcCalls.filter((call) => call.method === "tick").map((call) => call.input),
+        [{ root: "/repo", force: true, parent: "ses_main" }],
+    )
+    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet tick started.", variant: "success" })
     assert.equal(
         fixture.toastCalls.some((call) => call.title === "no workspace folder is available"),
         false,
@@ -2138,7 +2268,10 @@ test("the pause palette command focuses the routed session and dispatches pause"
 
     // Assert
     assert.equal(rpcMethods(fixture)[0], "ensure")
-    assert.equal(rpcMethods(fixture).includes("pause"), true)
+    assert.deepEqual(
+        fixture.rpcCalls.filter((call) => call.method === "pause").map((call) => call.input),
+        [{ root: "/repo" }],
+    )
     assert.equal(
         fixture.toastCalls.some((call) => call.title === "no workspace folder is available"),
         false,
@@ -2155,7 +2288,10 @@ test("the resume palette command focuses the routed session and dispatches resum
 
     // Assert
     assert.equal(rpcMethods(fixture)[0], "ensure")
-    assert.equal(rpcMethods(fixture).includes("resume"), true)
+    assert.deepEqual(
+        fixture.rpcCalls.filter((call) => call.method === "resume").map((call) => call.input),
+        [{ root: "/repo" }],
+    )
     assert.equal(
         fixture.toastCalls.some((call) => call.title === "no workspace folder is available"),
         false,
@@ -2363,29 +2499,31 @@ test("the host adapter dialog alert forwards its fields to the dialog service", 
     assert.deepEqual(fixture.dialogCalls, [{ kind: "alert", options: { title: "Alert", body: "Body" } }])
 })
 
-test("the host adapter notify shows a toast through the toast service", () => {
-    // Arrange
-    const { fixture, host } = createHost()
+const hostNotifyCases: ReadonlyArray<{
+    name: string
+    variant: BoardNotifyVariant | undefined
+    expected: Record<string, unknown>
+}> = [
+    { name: "success", variant: "success", expected: { title: "Saved", variant: "success" } },
+    { name: "error", variant: "error", expected: { title: "Saved", variant: "error" } },
+    { name: "warning", variant: "warning", expected: { title: "Saved", variant: "default", icon: "warning" } },
+    { name: "default", variant: "default", expected: { title: "Saved", variant: "default" } },
+    { name: "omitted", variant: undefined, expected: { title: "Saved", variant: "default" } },
+    { name: "unknown", variant: "mystery" as BoardNotifyVariant, expected: { title: "Saved", variant: "default" } },
+]
 
-    // Act
-    host.notify("Saved", "success")
+for (const entry of hostNotifyCases) {
+    test(`the host adapter notify maps the ${entry.name} notice variant to a supported Desktop toast`, () => {
+        // Arrange
+        const { fixture, host } = createHost()
 
-    // Assert
-    assert.deepEqual(fixture.toastCalls, [{ title: "Saved", variant: "success" }])
-})
+        // Act
+        host.notify("Saved", entry.variant)
 
-test("the host adapter notify forwards the default variant with the pause reason as the toast title", () => {
-    // Arrange
-    const { fixture, host } = createHost()
-
-    // Act
-    host.notify("Manual pause cleared. Auto ticks remain paused: peak hours", "default")
-
-    // Assert
-    assert.deepEqual(fixture.toastCalls, [
-        { title: "Manual pause cleared. Auto ticks remain paused: peak hours", variant: "default" },
-    ])
-})
+        // Assert
+        assert.deepEqual(fixture.toastCalls, [entry.expected])
+    })
+}
 
 test("the host adapter openSide opens the panel through the layout service", () => {
     // Arrange

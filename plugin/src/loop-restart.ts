@@ -19,25 +19,28 @@ export interface LoopRestartReply {
 }
 
 /** Pure mapping from a restart reply to the toast the board shows. */
-export function loopRestartToast(reply: LoopRestartReply): { text: string; variant: RestartToastVariant } {
-    const next = reply.next_step ? ` ${reply.next_step}` : ""
-    switch (reply.action) {
-        case "restarted": {
-            const text = `Loop restarted. New session ${reply.session ?? "unknown"}.`
-            return reply.retirement_failed
-                ? { text: `${text} The old session could not be retired.${next}`, variant: "default" }
-                : { text, variant: "success" }
-        }
+export function loopRestartToast(reply: LoopRestartReply | null): { text: string; variant: RestartToastVariant } {
+    const source = reply ?? {}
+    switch (source.action) {
+        case "restarted":
+            return source.retirement_failed
+                ? {
+                      text: "Fleet loop restarted. The previous Fleet loop could not be retired. Retire it manually.",
+                      variant: "default",
+                  }
+                : { text: "Fleet loop restarted.", variant: "success" }
         case "already_replaced":
-            return { text: `Loop already replaced. Live session ${reply.session ?? "unknown"}.`, variant: "default" }
+            return { text: "The Fleet loop has already been replaced.", variant: "default" }
         case "busy":
-            return { text: `Another loop operation is running.${next}`, variant: "default" }
+            return { text: "Another Fleet loop operation is running. Try again shortly.", variant: "default" }
         case "no_session":
-            return { text: `No live loop session.${next}`, variant: "default" }
-        default:
+            return { text: "No live Fleet loop. Run a tick to start one.", variant: "default" }
+        case "config-error":
             return {
-                text: `Loop restart failed: ${reply.error ?? reply.action ?? "unknown error"}.${next}`,
+                text: "Fleet loop restart failed. Check the Fleet loop model configuration.",
                 variant: "error",
             }
+        default:
+            return { text: "Fleet loop restart failed.", variant: "error" }
     }
 }

@@ -2240,7 +2240,7 @@ test("board controller restartLoop passes the live session, toasts, and refreshe
 
     // Assert
     assert.deepEqual(harness.rec.restarts, [{ expectedSession: "S-old", parent: "S-parent" }])
-    assert.deepEqual(harness.rec.toasts.at(-1), { message: "Loop restarted. New session S-new.", variant: "success" })
+    assert.deepEqual(harness.rec.toasts.at(-1), { message: "Fleet loop restarted.", variant: "success" })
     assert.ok(harness.rec.calls.filter((call) => call.method === "list").length > listsBefore)
 })
 
@@ -2272,7 +2272,7 @@ test("board controller restartLoop ignores a second click while one is in flight
     // Assert
     assert.equal(harness.rec.restarts.length, 1)
     assert.deepEqual(harness.rec.toasts.at(-1), {
-        message: "Loop already replaced. Live session S-live.",
+        message: "The Fleet loop has already been replaced.",
         variant: "info",
     })
 })

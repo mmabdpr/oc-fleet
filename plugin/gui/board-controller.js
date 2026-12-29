@@ -279,19 +279,20 @@ function createBoardController(ports) {
         return refresh(nextDirectory)
     }
 
-    async function runTick() {
+    async function runTick(session) {
         const root = shell.state().directory
         if (!root) {
             ports.notify("no workspace folder is available", "error")
             return snapshot()
         }
-        const next = await shell.runTick()
+        const parent = (session && session.id) || board.sessionId
+        const next = await shell.runTick(parent)
         if (next.busy) return snapshot()
         if (next.error) {
             ports.notify(next.error, "error")
             return snapshot()
         }
-        ports.notify(next.notice, "default")
+        ports.notify(next.notice, next.noticeVariant)
         await loadBoard(next.directory)
         return snapshot()
     }
@@ -353,8 +354,8 @@ function createBoardController(ports) {
         return lifecycle(
             (controller) => controller.resumeFleet(),
             (next) =>
-                next.noticeVariant === "default"
-                    ? { text: next.notice, variant: "default" }
+                next.noticeVariant === "warning"
+                    ? { text: next.notice, variant: "warning" }
                     : { text: "Auto ticks resumed.", variant: "success" },
         )
     }
@@ -529,7 +530,7 @@ function createBoardController(ports) {
             ? [
                   { value: "tick", label: "Run tick" },
                   { value: "pause", label: paused ? "Resume Fleet loop" : "Pause Fleet loop" },
-                  { value: "restart", label: "Restart loop…" },
+                  { value: "restart", label: "Restart Fleet loop…" },
                   { value: "open", label: "Open Fleet loop" },
               ]
             : [{ value: "open", label: "Open Fleet loop" }]
@@ -537,7 +538,7 @@ function createBoardController(ports) {
         if (typeof choice !== "string") return snapshot()
         if (choice === "open") return openLoop()
         if (!ready) return snapshot()
-        if (choice === "tick") return runTick()
+        if (choice === "tick") return runTick(session)
         if (choice === "pause") return togglePause()
         if (choice === "restart") {
             try {

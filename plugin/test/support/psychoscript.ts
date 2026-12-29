@@ -10,6 +10,9 @@ import vm from "node:vm"
 
 const pluginRoot = fileURLToPath(new URL("../../", import.meta.url))
 
+// The installed Desktop ToastService accepts only these four variants.
+const SUPPORTED_TOAST_VARIANTS = new Set(["default", "success", "error", "loading"])
+
 export function psychoscriptPath(name: string): string {
     return join(pluginRoot, "gui", name)
 }
@@ -103,8 +106,9 @@ export type ShellState = {
     phase: "idle" | "loading" | "ready" | "error"
     directory: string
     initialized: boolean
-    loop: { paused: boolean; ticks: number } | null
+    loop: { paused: boolean; ticks: number; parent?: string } | null
     notice: string
+    noticeVariant?: BoardNotifyVariant
     error: string
     busy: boolean
     version: number
@@ -136,7 +140,7 @@ export type ShellCommandPort = {
 export type ShellController = {
     state(): ShellState
     refresh(directory: unknown): Promise<ShellState>
-    runTick(): Promise<ShellState>
+    runTick(parent?: string): Promise<ShellState>
     pauseFleet(): Promise<ShellState>
     resumeFleet(): Promise<ShellState>
 }
@@ -597,16 +601,18 @@ export type BoardModelModule = {
     applyBoardSort(state: BoardSortState, choice: string, direction?: string): BoardSortState
     flipBoardSort(state: BoardSortState): BoardSortState
     loadLine(status: BoardStatus): string
-    loopRestartToast(reply: {
-        ok?: boolean
-        action?: string
-        session?: string
-        previous_session?: string
-        paused?: boolean
-        retirement_failed?: boolean
-        error?: string
-        next_step?: string
-    }): { text: string; variant: "default" | "success" | "error" }
+    loopRestartToast(
+        reply: {
+            ok?: boolean
+            action?: string
+            session?: string
+            previous_session?: string
+            paused?: boolean
+            retirement_failed?: boolean
+            error?: string
+            next_step?: string
+        } | null,
+    ): { text: string; variant: "default" | "success" | "error" }
     message(error: unknown): string
     otherDirection(direction: string): string
     preferredView(
@@ -655,7 +661,7 @@ export type BoardDialogsPort = {
     alert(options: BoardDialogAlert): Promise<void> | void
 }
 
-export type BoardNotifyVariant = "default" | "success" | "error"
+export type BoardNotifyVariant = "default" | "success" | "warning" | "error"
 
 export type BoardSession = { id: string; directory: string }
 
@@ -697,7 +703,7 @@ export type BoardController = {
     state(): BoardState
     refresh(directory: unknown): Promise<BoardState>
     focus(session: BoardSession | null): Promise<BoardState>
-    runTick(): Promise<BoardState>
+    runTick(session?: BoardSession | null): Promise<BoardState>
     togglePause(): Promise<BoardState>
     pauseFleet(): Promise<BoardState>
     resumeFleet(): Promise<BoardState>
@@ -1247,6 +1253,12 @@ export function createPsychoscriptHostFixture(options: HostFixtureOptions = {}):
         },
         Toast: {
             Show(spec: Record<string, unknown>) {
+                const variant = spec.variant
+                if (variant !== undefined && !(typeof variant === "string" && SUPPORTED_TOAST_VARIANTS.has(variant))) {
+                    throw new Error(
+                        `unsupported Desktop toast variant: ${typeof variant === "string" ? variant : typeof variant}`,
+                    )
+                }
                 toastCalls.push(spec)
                 return { Dismiss() {} }
             },

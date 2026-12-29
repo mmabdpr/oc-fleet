@@ -3349,10 +3349,10 @@ for (const entry of actionParityCases) {
 }
 
 const restartToastCases: Array<{ name: string; reply: LoopRestartReply }> = [
-    { name: "restarted names the fresh session", reply: { ok: true, action: "restarted", session: "ses_new" } },
-    { name: "restarted without a session names unknown", reply: { ok: true, action: "restarted" } },
+    { name: "restarted reports public copy", reply: { ok: true, action: "restarted", session: "ses_new" } },
+    { name: "restarted without a session reports public copy", reply: { ok: true, action: "restarted" } },
     {
-        name: "restarted retirement failure keeps the default variant and appends the next step",
+        name: "restarted retirement failure reports public manual-retirement copy",
         reply: {
             ok: true,
             action: "restarted",
@@ -3362,33 +3362,39 @@ const restartToastCases: Array<{ name: string; reply: LoopRestartReply }> = [
         },
     },
     {
-        name: "restarted retirement failure without a next step omits the suffix",
+        name: "restarted retirement failure without a next step reports public manual-retirement copy",
         reply: { ok: true, action: "restarted", session: "ses_new", retirement_failed: true },
     },
     {
-        name: "restarted with a next step keeps the success text",
+        name: "restarted with a next step reports public copy without the next step",
         reply: { ok: true, action: "restarted", session: "ses_new", next_step: "Run a tick." },
     },
     {
-        name: "already_replaced names the live session",
+        name: "already_replaced reports public copy without the session",
         reply: { ok: true, action: "already_replaced", session: "ses_live" },
     },
-    { name: "already_replaced without a session names unknown", reply: { action: "already_replaced" } },
-    { name: "busy includes the next step", reply: { action: "busy", next_step: "Wait for the tick." } },
-    { name: "busy without a next step omits the suffix", reply: { action: "busy" } },
-    { name: "no_session includes the next step", reply: { action: "no_session", next_step: "Run a tick first." } },
-    { name: "no_session without a next step omits the suffix", reply: { action: "no_session" } },
+    { name: "already_replaced without a session reports public copy", reply: { action: "already_replaced" } },
     {
-        name: "failed reports the error and next step",
+        name: "busy reports public recovery copy without the next step",
+        reply: { action: "busy", next_step: "Wait for the tick." },
+    },
+    { name: "busy without a next step reports public recovery copy", reply: { action: "busy" } },
+    {
+        name: "no_session reports public recovery copy without the next step",
+        reply: { action: "no_session", next_step: "Run a tick first." },
+    },
+    { name: "no_session without a next step reports public recovery copy", reply: { action: "no_session" } },
+    {
+        name: "failed reports public failure copy without the error or next step",
         reply: { action: "failed", error: "engine refused", next_step: "Check the log." },
     },
-    { name: "failed without an error reports the action", reply: { action: "failed" } },
+    { name: "failed without an error reports public failure copy", reply: { action: "failed" } },
     {
-        name: "config-error reports the configuration error",
+        name: "config-error reports public configuration recovery copy",
         reply: { action: "config-error", error: "invalid loop model" },
     },
-    { name: "unknown action reports the action name", reply: { action: "mystery" } },
-    { name: "empty reply reports unknown error", reply: {} },
+    { name: "unknown action reports public failure copy", reply: { action: "mystery" } },
+    { name: "empty reply reports public failure copy", reply: {} },
 ]
 
 for (const entry of restartToastCases) {
@@ -3406,13 +3412,13 @@ for (const entry of restartToastCases) {
 
 test("loopRestartToast treats a missing reply as an unknown restart failure", () => {
     // Arrange
-    const reply = null as unknown as LoopRestartReply
+    const reply = null
 
     // Act
     const actual = model.loopRestartToast(reply)
 
     // Assert
-    assert.deepEqual(actual, { text: "Loop restart failed: unknown error.", variant: "error" })
+    assert.deepEqual(actual, { text: "Fleet loop restart failed.", variant: "error" })
 })
 
 test("formatWhen formats timestamps and placeholders", () => {

@@ -1404,25 +1404,27 @@ function toggledView(mode, surface) {
 
 function loopRestartToast(reply) {
     const source = reply || {}
-    const next = source.next_step ? ` ${source.next_step}` : ""
     switch (source.action) {
-        case "restarted": {
-            const text = `Loop restarted. New session ${source.session ?? "unknown"}.`
+        case "restarted":
             return source.retirement_failed
-                ? { text: `${text} The old session could not be retired.${next}`, variant: "default" }
-                : { text, variant: "success" }
-        }
+                ? {
+                      text: "Fleet loop restarted. The previous Fleet loop could not be retired. Retire it manually.",
+                      variant: "default",
+                  }
+                : { text: "Fleet loop restarted.", variant: "success" }
         case "already_replaced":
-            return { text: `Loop already replaced. Live session ${source.session ?? "unknown"}.`, variant: "default" }
+            return { text: "The Fleet loop has already been replaced.", variant: "default" }
         case "busy":
-            return { text: `Another loop operation is running.${next}`, variant: "default" }
+            return { text: "Another Fleet loop operation is running. Try again shortly.", variant: "default" }
         case "no_session":
-            return { text: `No live loop session.${next}`, variant: "default" }
-        default:
+            return { text: "No live Fleet loop. Run a tick to start one.", variant: "default" }
+        case "config-error":
             return {
-                text: `Loop restart failed: ${source.error ?? source.action ?? "unknown error"}.${next}`,
+                text: "Fleet loop restart failed. Check the Fleet loop model configuration.",
                 variant: "error",
             }
+        default:
+            return { text: "Fleet loop restart failed.", variant: "error" }
     }
 }
 
