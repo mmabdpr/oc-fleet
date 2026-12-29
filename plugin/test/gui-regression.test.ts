@@ -533,7 +533,7 @@ test("mockup: desktop placement renders every board button at 40px", () => {
     for (const button of buttons) assert.equal(button.props.minH, 40, String(button.props.key))
 })
 
-test("mockup: mobile placement renders detail and text dialog buttons at 44x44px", () => {
+test("mockup: mobile placement renders detail buttons at 44x44px", () => {
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
@@ -548,6 +548,22 @@ test("mockup: mobile placement renders detail and text dialog buttons at 44x44px
 
     // Act
     const detail = boardView().renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    const buttons = collectButtons(detail)
+    assert.ok(buttons.some((button) => button.props.key === "fleet-detail-close"))
+    for (const button of buttons) {
+        assert.equal(button.props.minH, 44, String(button.props.key))
+        assert.equal(button.props.minW, 44, String(button.props.key))
+    }
+})
+
+test("mockup: mobile placement renders text dialog buttons at 44x44px", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+
+    // Act
     const text = boardView().renderTextDialog(
         ui,
         fixture.view,
@@ -556,8 +572,7 @@ test("mockup: mobile placement renders detail and text dialog buttons at 44x44px
     )
 
     // Assert
-    const buttons = [...collectButtons(detail), ...collectButtons(text)]
-    assert.ok(buttons.some((button) => button.props.key === "fleet-detail-close"))
+    const buttons = collectButtons(text)
     assert.ok(buttons.some((button) => button.props.key === "fleet-text-close"))
     for (const button of buttons) {
         assert.equal(button.props.minH, 44, String(button.props.key))

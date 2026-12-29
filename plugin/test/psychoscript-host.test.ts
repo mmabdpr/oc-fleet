@@ -2872,7 +2872,7 @@ test("the List and Board controls switch presentation view without bridge reques
     assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("lane and group controls update presentation state without bridge requests", async () => {
+test("the Ready lane control filters the board without bridge requests", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
@@ -2882,9 +2882,31 @@ test("lane and group controls update presentation state without bridge requests"
 
     // Act
     await activateButton(panel, task, "fleet-lane-ready")
+
+    // Assert
+    const node = renderedNode(panel)
+    assert.equal(findUiNode(node, "fleet-lane-ready")?.props.pressed, true)
+    assert.equal(findUiNode(node, "fleet-lane-all")?.props.pressed, false)
+    assert.ok(findUiNode(node, "fleet-column-cards-ready"))
+    assert.equal(findUiNode(node, "fleet-column-done"), undefined)
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the Ready group toggle collapses the group without bridge requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
     await activateButton(panel, task, "fleet-group-toggle-ready")
 
     // Assert
+    const node = renderedNode(panel)
+    assert.equal(findUiNode(node, "fleet-group-toggle-ready")?.props.text, "▸ Ready 1")
+    assert.equal(findUiNode(node, "fleet-column-cards-ready"), undefined)
     assert.equal(fixture.rpcCalls.length, 0)
 })
 

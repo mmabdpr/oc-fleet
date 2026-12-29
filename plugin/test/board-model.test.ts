@@ -3264,8 +3264,8 @@ for (const entry of deliveryParityCases) {
 
         // Assert
         const canonicalSummary =
-            expected && expected.summary.startsWith("PR · ")
-                ? `change request${expected.summary.slice(2)}`
+            expected && !entry.input?.pull_request_number
+                ? `change request · ${expected.summary.split(" · ").slice(1).join(" · ")}`
                 : expected?.summary
         assert.deepEqual(actual, expected && { ...expected, summary: canonicalSummary })
     })
@@ -4222,190 +4222,337 @@ test("cardTagLine matches the shared chip line for a tagged task", () => {
     assert.equal(actual, sharedTagChipLine(tags, 32))
 })
 
-test("board model helpers cover unknown statuses and every next action", () => {
-    // Arrange
-    const custom = task("T-0009", { status: "custom", title: "Custom" })
-    const make = (overrides: Record<string, unknown>) => model.detailNextAction({ ...task("T-0001", {}), ...overrides })
+unitCases<string, string>("statusLabel", (status: string) => model.statusLabel(status), [
+    { name: "falls back to the visible custom status", input: "custom", expected: "custom" },
+    { name: "uses an em dash for a blank status", input: "", expected: "—" },
+])
 
-    // Act
-    const actual = {
-        statusLabel: model.statusLabel("custom"),
-        statusLabelBlank: model.statusLabel(""),
-        statusGlyph: model.statusGlyph("custom"),
-        cardStatus: model.cardModel({ id: "T-0001", title: "No status" } as never).status,
-        reviewVerified: model.taskStages({
-            ...task("T-0001", {}),
-            review_count: 0,
-            verify_required: true,
-            verified: true,
-        })[2]?.value,
-        backlog: make({ status: "backlog" }),
-        doingOwner: make({ status: "doing", owner: "worker" }),
-        doingNoOwner: make({ status: "doing" }),
-        reviewVerify: make({ status: "review", verify_required: true, verified: false }),
-        reviewNoVerify: make({ status: "review", verify_required: false }),
-        blockedReason: make({ status: "blocked", blocked_reason: "waiting" }),
-        blockedNoReason: make({ status: "blocked" }),
-        done: make({ status: "done" }),
-        cancelledReason: make({ status: "cancelled", blocked_reason: "obsolete" }),
-        cancelledNoReason: make({ status: "cancelled" }),
-        fallback: make({ status: "custom" }),
-        nullAction: model.detailNextAction(null),
-        customCardStatus: model.cardModel(custom).status,
-    }
+unitCases<string, string>("statusGlyph", (status: string) => model.statusGlyph(status), [
+    { name: "uses the default glyph for an unknown status", input: "custom", expected: "○" },
+])
 
-    // Assert
-    assert.equal(actual.statusLabel, "custom")
-    assert.equal(actual.statusLabelBlank, "—")
-    assert.equal(actual.statusGlyph, "○")
-    assert.equal(actual.cardStatus, "")
-    assert.equal(actual.customCardStatus, "custom")
-    assert.equal(actual.reviewVerified, "verified")
-    assert.equal(actual.backlog!.title, "Backlog")
-    assert.equal(actual.backlog!.detail, "Move this task to ready when work can begin.")
-    assert.equal(actual.doingOwner!.detail, "Owned by worker.")
-    assert.equal(actual.doingNoOwner!.detail, "No owner assigned.")
-    assert.equal(actual.reviewVerify!.title, "Awaiting review")
-    assert.match(actual.reviewVerify!.detail, /Complete verification/)
-    assert.match(actual.reviewNoVerify!.detail, /Record a review/)
-    assert.equal(actual.blockedReason!.detail, "waiting")
-    assert.equal(actual.blockedNoReason!.detail, "Resolve the blocker to continue.")
-    assert.equal(actual.done!.title, "Done")
-    assert.equal(actual.cancelledReason!.detail, "obsolete")
-    assert.equal(actual.cancelledNoReason!.detail, "This task is cancelled.")
-    assert.equal(actual.fallback!.title, "Next step")
-    assert.equal(actual.nullAction, null)
-})
+unitCases<BoardTask, string | undefined>("cardModel", (input: BoardTask) => model.cardModel(input).status, [
+    {
+        name: "defaults a missing status to an empty string",
+        input: { id: "T-0001", title: "No status" } as never,
+        expected: "",
+    },
+    {
+        name: "preserves a custom status",
+        input: task("T-0009", { status: "custom", title: "Custom" }),
+        expected: "custom",
+    },
+])
 
-test("taskStages maps engine delivery values, merge blockers, and fallbacks", () => {
-    // Arrange
-    const nullStages = model.taskStages(null)
-    const failing = model.taskStages(
-        task("T-0001", {
-            status: "doing",
-            delivery: {
-                checks_state: "failure",
-                review_state: "fleet_blocked",
-                mergeable: "CONFLICTING",
+type NextAction = { title: string; detail: string; actionLabel: string } | null
+
+unitCases<BoardTask | null, NextAction>(
+    "detailNextAction",
+    (input: BoardTask | null) => model.detailNextAction(input),
+    [
+        { name: "returns null for a missing task", input: null, expected: null },
+        {
+            name: "describes backlog tasks",
+            input: task("T-0001", { status: "backlog" }),
+            expected: {
+                title: "Backlog",
+                detail: "Move this task to ready when work can begin.",
+                actionLabel: "Task actions",
             },
-        }),
-    )
-    const dirty = model.taskStages(
-        task("T-0002", {
-            status: "done",
-            delivery: { checks_state: "pending", review_state: "pending", merge_state: "DIRTY" },
-        }),
-    )
-    const clean = model.taskStages(
-        task("T-0003", {
-            status: "done",
-            delivery: { checks_state: "success", review_state: "fleet_approved", mergeable: "MERGEABLE" },
-        }),
-    )
-    const none = model.taskStages(
-        task("T-0004", {
-            status: "ready",
-            delivery: { checks_state: "none", mergeable: "UNKNOWN" },
-        }),
-    )
-    const blockedBeforeMergeable = model.taskStages(
-        task("T-0005", {
-            status: "review",
-            delivery: { mergeable: "MERGEABLE", merge_state: "BLOCKED" },
-        }),
-    )
-    const unstable = model.taskStages(
-        task("T-0006", {
-            status: "review",
-            delivery: { merge_state: "UNSTABLE" },
-        }),
-    )
-    const merged = model.taskStages(
-        task("T-0007", {
-            status: "done",
-            delivery: { merged: true, merge_state: "BLOCKED" },
-        }),
-    )
+        },
+        {
+            name: "describes ready tasks",
+            input: task("T-0001", { status: "ready" }),
+            expected: {
+                title: "Ready to start",
+                detail: "Claim this task to begin work.",
+                actionLabel: "Task actions",
+            },
+        },
+        {
+            name: "names the owner of a doing task",
+            input: task("T-0001", { status: "doing", owner: "worker" }),
+            expected: { title: "Work in progress", detail: "Owned by worker.", actionLabel: "Task actions" },
+        },
+        {
+            name: "notes a doing task without an owner",
+            input: task("T-0001", { status: "doing" }),
+            expected: { title: "Work in progress", detail: "No owner assigned.", actionLabel: "Task actions" },
+        },
+        {
+            name: "asks for verification before review when required",
+            input: task("T-0001", { status: "review", verify_required: true, verified: false }),
+            expected: {
+                title: "Awaiting review",
+                detail: "Complete verification, then record a review or finish.",
+                actionLabel: "Task actions",
+            },
+        },
+        {
+            name: "describes review without verification",
+            input: task("T-0001", { status: "review", verify_required: false }),
+            expected: {
+                title: "Awaiting review",
+                detail: "Record a review or finish when approved.",
+                actionLabel: "Task actions",
+            },
+        },
+        {
+            name: "shows a blocked reason",
+            input: task("T-0001", { status: "blocked", blocked_reason: "waiting" }),
+            expected: { title: "Blocked", detail: "waiting", actionLabel: "Task actions" },
+        },
+        {
+            name: "falls back for a blocked task without a reason",
+            input: task("T-0001", { status: "blocked" }),
+            expected: {
+                title: "Blocked",
+                detail: "Resolve the blocker to continue.",
+                actionLabel: "Task actions",
+            },
+        },
+        {
+            name: "describes done tasks",
+            input: task("T-0001", { status: "done" }),
+            expected: { title: "Done", detail: "No further action needed.", actionLabel: "Task actions" },
+        },
+        {
+            name: "shows a cancellation reason",
+            input: task("T-0001", { status: "cancelled", blocked_reason: "obsolete" }),
+            expected: { title: "Cancelled", detail: "obsolete", actionLabel: "Task actions" },
+        },
+        {
+            name: "falls back for a cancelled task without a reason",
+            input: task("T-0001", { status: "cancelled" }),
+            expected: { title: "Cancelled", detail: "This task is cancelled.", actionLabel: "Task actions" },
+        },
+        {
+            name: "falls back for an unknown status",
+            input: task("T-0001", { status: "custom" }),
+            expected: {
+                title: "Next step",
+                detail: "Open Task actions to continue.",
+                actionLabel: "Task actions",
+            },
+        },
+    ],
+)
+
+type StageEntry = { value: string; tone: string }
+
+function stageSnapshot(stages: ReturnType<BoardModelModule["taskStages"]>): Record<string, StageEntry> {
+    return Object.fromEntries(stages.map((stage) => [stage.id, { value: stage.value, tone: stage.tone }]))
+}
+
+unitCases<BoardTask | null, Record<string, StageEntry>>(
+    "taskStages",
+    (input: BoardTask | null) => stageSnapshot(model.taskStages(input)),
+    [
+        {
+            name: "uses em dashes for a missing task",
+            input: null,
+            expected: {
+                work: { value: "—", tone: "" },
+                ci: { value: "—", tone: "" },
+                review: { value: "—", tone: "" },
+                merge: { value: "—", tone: "" },
+            },
+        },
+        {
+            name: "marks failing checks, blocked review, and conflicting merge",
+            input: task("T-0001", {
+                status: "doing",
+                delivery: {
+                    checks_state: "failure",
+                    review_state: "fleet_blocked",
+                    mergeable: "CONFLICTING",
+                },
+            }),
+            expected: {
+                work: { value: "In progress", tone: "run" },
+                ci: { value: "0/0 failure", tone: "bad" },
+                review: { value: "blocked", tone: "bad" },
+                merge: { value: "CONFLICTING", tone: "bad" },
+            },
+        },
+        {
+            name: "marks pending checks, pending review, and dirty merge",
+            input: task("T-0002", {
+                status: "done",
+                delivery: { checks_state: "pending", review_state: "pending", merge_state: "DIRTY" },
+            }),
+            expected: {
+                work: { value: "Done", tone: "ok" },
+                ci: { value: "0/0 pending", tone: "run" },
+                review: { value: "pending", tone: "rev" },
+                merge: { value: "DIRTY", tone: "bad" },
+            },
+        },
+        {
+            name: "marks clean checks, approved review, and mergeable delivery",
+            input: task("T-0003", {
+                status: "done",
+                delivery: { checks_state: "success", review_state: "fleet_approved", mergeable: "MERGEABLE" },
+            }),
+            expected: {
+                work: { value: "Done", tone: "ok" },
+                ci: { value: "0/0 success", tone: "ok" },
+                review: { value: "approved", tone: "ok" },
+                merge: { value: "MERGEABLE", tone: "ok" },
+            },
+        },
+        {
+            name: "leaves absent delivery states neutral and unknown merge in review",
+            input: task("T-0004", {
+                status: "ready",
+                delivery: { checks_state: "none", mergeable: "UNKNOWN" },
+            }),
+            expected: {
+                work: { value: "Ready", tone: "" },
+                ci: { value: "0/0 none", tone: "" },
+                review: { value: "—", tone: "" },
+                merge: { value: "UNKNOWN", tone: "rev" },
+            },
+        },
+        {
+            name: "treats a blocked merge state as blocked even when mergeable",
+            input: task("T-0005", {
+                status: "review",
+                delivery: { mergeable: "MERGEABLE", merge_state: "BLOCKED" },
+            }),
+            expected: {
+                work: { value: "Review", tone: "" },
+                ci: { value: "0/0 ?", tone: "" },
+                review: { value: "—", tone: "rev" },
+                merge: { value: "MERGEABLE", tone: "bad" },
+            },
+        },
+        {
+            name: "treats an unstable merge state as blocked",
+            input: task("T-0006", {
+                status: "review",
+                delivery: { merge_state: "UNSTABLE" },
+            }),
+            expected: {
+                work: { value: "Review", tone: "" },
+                ci: { value: "0/0 ?", tone: "" },
+                review: { value: "—", tone: "rev" },
+                merge: { value: "UNSTABLE", tone: "bad" },
+            },
+        },
+        {
+            name: "marks merged delivery complete despite a blocked merge state",
+            input: task("T-0007", {
+                status: "done",
+                delivery: { merged: true, merge_state: "BLOCKED" },
+            }),
+            expected: {
+                work: { value: "Done", tone: "ok" },
+                ci: { value: "0/0 ?", tone: "" },
+                review: { value: "—", tone: "" },
+                merge: { value: "Merged", tone: "ok" },
+            },
+        },
+        {
+            name: "reports verified review when verification is required",
+            input: task("T-0001", {
+                status: "ready",
+                review_count: 0,
+                verify_required: true,
+                verified: true,
+            }),
+            expected: {
+                work: { value: "Ready", tone: "" },
+                ci: { value: "—", tone: "" },
+                review: { value: "verified", tone: "" },
+                merge: { value: "—", tone: "" },
+            },
+        },
+    ],
+)
+
+test("detailModel handles a blank detail id", () => {
+    // Arrange
+    const detail: BoardState["detail"] = { id: "", task: null, history: [], loading: false, error: "" }
 
     // Act
-    const actual = {
-        nullWork: nullStages[0]?.value,
-        nullCi: nullStages[1]?.value,
-        nullMerge: nullStages[3]?.value,
-        failingCi: failing[1]?.tone,
-        failingReview: failing[2]?.tone,
-        failingMerge: failing[3]?.tone,
-        dirtyMerge: dirty[3]?.tone,
-        otherCheck: dirty[1]?.tone,
-        otherReview: dirty[2]?.tone,
-        cleanCi: clean[1]?.tone,
-        cleanReview: clean[2]?.tone,
-        cleanMerge: clean[3]?.tone,
-        noneCi: none[1]?.tone,
-        noneReview: none[2]?.tone,
-        unknownMerge: none[3]?.tone,
-        blockedMerge: blockedBeforeMergeable[3]?.tone,
-        unstableMerge: unstable[3]?.tone,
-        mergedTone: merged[3]?.tone,
-        blockedReviewValue: failing[2]?.value,
-        approvedReviewValue: clean[2]?.value,
-    }
+    const actual = model.detailModel(detail, [])
 
     // Assert
-    assert.equal(actual.nullWork, "—")
-    assert.equal(actual.nullCi, "—")
-    assert.equal(actual.nullMerge, "—")
-    assert.equal(actual.failingCi, "bad")
-    assert.equal(actual.failingReview, "bad")
-    assert.equal(actual.failingMerge, "bad")
-    assert.equal(actual.dirtyMerge, "bad")
-    assert.equal(actual.otherCheck, "run")
-    assert.equal(actual.otherReview, "rev")
-    assert.equal(actual.cleanCi, "ok")
-    assert.equal(actual.cleanReview, "ok")
-    assert.equal(actual.cleanMerge, "ok")
-    assert.equal(actual.noneCi, "")
-    assert.equal(actual.noneReview, "")
-    assert.equal(actual.unknownMerge, "rev")
-    assert.equal(actual.blockedMerge, "bad")
-    assert.equal(actual.unstableMerge, "bad")
-    assert.equal(actual.mergedTone, "ok")
-    assert.equal(actual.blockedReviewValue, "blocked")
-    assert.equal(actual.approvedReviewValue, "approved")
+    assert.equal(actual?.canPrev, false)
 })
 
-test("detailModel handles a blank detail id and taskOrder tolerates missing state", () => {
+test("taskOrder tolerates missing state", () => {
     // Arrange
-    const blankDetail = model.detailModel({ id: "", task: null, history: [], loading: false, error: "" }, [])
+    const state = {}
 
     // Act
-    const order = model.taskOrder({})
+    const order = model.taskOrder(state)
 
     // Assert
-    assert.equal(blankDetail!.canPrev, false)
     assert.deepEqual(order, [])
 })
 
-test("board sort helpers handle default order, missing active sort, and balanced helpers", () => {
+test("applyBoardSort resets to the default order", () => {
     // Arrange
-    const sort = model.defaultSortState()
+    const sort = defaultSortFixture()
 
     // Act
     const reset = model.applyBoardSort(sort, "default")
-    const flipped = model.flipBoardSort({ sync: true, columns: {}, active: undefined })
 
     // Assert
     assert.equal(reset.active, undefined)
     assert.deepEqual(reset.columns, {})
+})
+
+test("flipBoardSort flips from the default sort when active sort is missing", () => {
+    // Arrange
+    const state: BoardSortState = { sync: true, columns: {}, active: undefined }
+
+    // Act
+    const flipped = model.flipBoardSort(state)
+
+    // Assert
     assert.equal(flipped.active?.key, "updated")
     assert.equal(flipped.active?.direction, "asc")
 })
 
-test("boardModel honours lane filters, rejects unknown lanes, and handles blank plugin versions", () => {
+test("boardModel honours a valid lane filter", () => {
     // Arrange
     const tasks = [task("T-0001", { status: "ready", updated_at: "2026-01-02T00:00:00Z" })]
     const laneState = readyState({ tasks, lane: "ready" })
+
+    // Act
+    const readyOnly = project(laneState, 0)
+
+    // Assert
+    assert.equal(readyOnly.lane, "ready")
+    assert.deepEqual(
+        readyOnly.listColumns!.map((column) => column.id),
+        ["ready"],
+    )
+    assert.deepEqual(
+        readyOnly.boardColumns!.map((column) => column.id),
+        ["ready"],
+    )
+})
+
+test("boardModel rejects an unknown lane filter", () => {
+    // Arrange
+    const tasks = [task("T-0001", { status: "ready", updated_at: "2026-01-02T00:00:00Z" })]
     const invalidLane = readyState({ tasks, lane: "custom" })
+
+    // Act
+    const allLanes = project(invalidLane, 0)
+
+    // Assert
+    assert.equal(allLanes.lane, "")
+    assert.equal(allLanes.listColumns!.length, 1)
+})
+
+test("boardModel handles a blank plugin version", () => {
+    // Arrange
+    const tasks = [task("T-0001", { status: "ready", updated_at: "2026-01-02T00:00:00Z" })]
     const blankVersion = readyState({
         tasks,
         status: {
@@ -4421,36 +4568,41 @@ test("boardModel honours lane filters, rejects unknown lanes, and handles blank 
     })
 
     // Act
-    const readyOnly = project(laneState, 0)
-    const allLanes = project(invalidLane, 0)
     const version = project(blankVersion, 0)
 
     // Assert
-    assert.equal(readyOnly.lane, "ready")
-    assert.deepEqual(
-        readyOnly.listColumns!.map((column) => column.id),
-        ["ready"],
-    )
-    assert.deepEqual(
-        readyOnly.boardColumns!.map((column) => column.id),
-        ["ready"],
-    )
-    assert.equal(allLanes.lane, "")
-    assert.equal(allLanes.listColumns!.length, 1)
     assert.equal(version.footerVersion, "plugin ? · engine 1.0.0 · protocol 4")
 })
 
-test("boardModel projects view button labels for forced popup, compact, and popup modes", () => {
+test("boardModel projects the forced popup view button label", () => {
     // Arrange
     const base = readyState({ tasks: [task("T-0001", { status: "ready" })] })
 
     // Act
     const forced = project({ ...base, viewForced: true } as never, 0)
-    const compact = project({ ...base, placement: "mobile" }, 0)
-    const popup = project({ ...base, viewMode: "popup", placement: "popup", width: 623 } as never, 0)
 
     // Assert
     assert.equal(forced.viewButtonLabel, "Popup only")
+})
+
+test("boardModel projects the compact view button label", () => {
+    // Arrange
+    const base = readyState({ tasks: [task("T-0001", { status: "ready" })] })
+
+    // Act
+    const compact = project({ ...base, placement: "mobile" }, 0)
+
+    // Assert
     assert.equal(compact.viewButtonLabel, "⤢")
+})
+
+test("boardModel projects the popup view button label", () => {
+    // Arrange
+    const base = readyState({ tasks: [task("T-0001", { status: "ready" })] })
+
+    // Act
+    const popup = project({ ...base, viewMode: "popup", placement: "popup", width: 623 } as never, 0)
+
+    // Assert
     assert.equal(popup.viewButtonLabel, "Side panel")
 })

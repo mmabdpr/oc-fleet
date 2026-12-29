@@ -2121,43 +2121,55 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
-        name: "pins documented lanes, detail stages, tabs, canonical Fleet loop copy, and no banned aliases",
+        name: "pins documented board lanes, canonical Fleet loop copy, and no banned aliases",
         run(_t, subject) {
             // Arrange
             const { handlers } = createRecorder()
 
             // Act
-            const board = subject.render(
-                modelFor({ detail: closedDetail, rules: closedRules, glossary: closedGlossary }),
-                handlers,
-            )
-            const detail = subject.renderDetail(detailModel, handlers)
-            const texts = [...collectText(board.node), ...collectText(detail.node)]
+            const board = subject.render(boardModelFor(), handlers)
+            const texts = collectText(board.node)
 
             // Assert
             assert.ok(texts.some((text) => text.startsWith("In progress ")))
-            for (const label of [
-                "Fleet board",
-                "Run tick",
-                "List",
-                "Board",
-                "Archived",
-                "Work",
-                "CI",
-                "Review",
-                "Merge",
-                "Overview",
-                "Reviews",
-                "Activity",
-                "Files",
-                "Fleet actions",
-            ]) {
+            for (const label of ["Fleet board", "Run tick", "List", "Board", "Archived", "Fleet actions"]) {
+                assert.ok(texts.includes(label), `missing documented label ${label}`)
+            }
+            assert.equal(findUiNode(board.node, "fleet-loop")?.props.text, "● Fleet loop running")
+            for (const text of texts) {
+                assert.equal(/loop session|background loop|inbox/i.test(text), false, `banned copy: ${text}`)
+            }
+        },
+    },
+    {
+        name: "pins documented detail stages, tabs, and no banned aliases",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const detail = subject.renderDetail(detailModel, handlers)
+            const texts = collectText(detail.node)
+
+            // Assert
+            for (const label of ["Work", "CI", "Review", "Merge", "Overview", "Reviews", "Activity", "Files"]) {
                 assert.ok(texts.includes(label), `missing documented label ${label}`)
             }
             for (const text of texts) {
                 assert.equal(/loop session|background loop|inbox/i.test(text), false, `banned copy: ${text}`)
             }
-            const states = modelModule.PANEL_DESIGN_TOKENS.interaction
+        },
+    },
+    {
+        name: "pins the documented interaction states and error recovery",
+        run(_t, _subject) {
+            // Arrange
+            const tokens = modelModule.PANEL_DESIGN_TOKENS
+
+            // Act
+            const states = tokens.interaction
+
+            // Assert
             assert.deepEqual(Object.keys(states), [
                 "default",
                 "hover",
@@ -2184,14 +2196,14 @@ for (const control of controls) {
                 ? subject.renderDetail(control.model ?? detailModel, recorder.handlers)
                 : subject.render(control.model ?? boardModel, recorder.handlers)
             const node = findUiNode(rendered.node, control.key)
-            assert.ok(node, `missing control ${control.key}`)
-            const onPress = node.props.onPress
-            assert.equal(typeof onPress, "function")
+            const onPress = node?.props.onPress as ((...args: unknown[]) => void) | undefined
 
             // Act
-            ;(onPress as (...args: unknown[]) => void)(event)
+            onPress?.(event)
 
             // Assert
+            assert.ok(node, `missing control ${control.key}`)
+            assert.equal(typeof onPress, "function")
             assert.equal(recorder.calls.length, 1)
             const call = recorder.calls[0]
             assert.equal(call?.name, control.handler)
