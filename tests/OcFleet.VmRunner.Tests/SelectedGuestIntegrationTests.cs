@@ -17,6 +17,13 @@ public sealed class SelectedGuestIntegrationTests
             return;
         }
 
+        string? tartHome = Environment.GetEnvironmentVariable("TART_HOME");
+        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (tartHome is not null)
+        {
+            environment["TART_HOME"] = tartHome;
+        }
+
         using var locks = new TestWorkspace();
         var process = new SystemProcessPort();
         var application = new CliApplication(
@@ -39,7 +46,7 @@ public sealed class SelectedGuestIntegrationTests
         // Act
         var exit = application.Run(
             ["exec", "--", "true"],
-            new Dictionary<string, string?>(StringComparer.Ordinal),
+            environment,
             Environment.CurrentDirectory);
 
         // Assert

@@ -304,3 +304,11 @@ cmp "$scratch/vm-smoke/marker.bin" "$artifacts/$run_id/plugin/coverage/marker.bi
 Verify the successful stop and stop-verify result records in the primary audit `.fleet/vm-audit/<run-id>.jsonl`; stop records go to `$artifacts/$run_id/recovery-audit.jsonl` only when the primary append fails, so use the recovery file as the fallback for stop entries when that happens. Confirm `cleanup=stop` in `$artifacts/$run_id/run.log` with the clone stopped. A byte mismatch, missing returned marker file, absent successful stop or stop-verify result, or kept clone fails the smoke. Do not pass `--keep`; the run must stop the clone on teardown.
 
 This smoke requires a stopped or absent allowlisted clone and live guest transfer, so it stays opt-in; automated argv tests do not claim verified transfer or stop timing.
+
+### Opt-in selected-guest integration test
+
+The selected-guest integration test is an opt-in true external-boundary check against the selected clone. It runs `oc-fleet-vm exec -- true`, which requires the durable ownership receipt and therefore needs a running, owned clone: prepare the selected clone with `oc-fleet-vm run --keep` before running it. The test forwards `TART_HOME` from the host environment so it uses the same resolved Tart home as the runner, and it returns without touching any clone unless `OC_FLEET_VM_INTEGRATION=1` is set. Run only this test in Release:
+
+```sh
+OC_FLEET_VM_INTEGRATION=1 dotnet test tests/OcFleet.VmRunner.Tests -c Release --filter "FullyQualifiedName~SelectedGuestIntegrationTests"
+```
