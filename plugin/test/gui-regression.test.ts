@@ -377,6 +377,19 @@ test("mockup: board view applies reviewed line heights and active detail tab hie
     const status = findUiNode(detail, "fleet-detail-status")
     assert.equal(status?.props.lineHeight, 18)
     assert.equal(findUiNode(detail, "fleet-detail-meta-label-0")?.props.lineHeight, 18)
+    for (const tab of ["overview", "reviews", "activity", "files"]) {
+        const node = findUiNode(detail, `fleet-detail-tab-${tab}`)
+        assert.equal(node?.props.minH, 40, tab)
+        assert.equal(node?.props.minW, 40, tab)
+    }
+    assert.deepEqual(
+        findUiNode(detail, "fleet-detail-meta-row-0")?.children?.map((child) => child.props.key),
+        ["fleet-detail-meta-0", "fleet-detail-meta-1"],
+    )
+    assert.deepEqual(
+        findUiNode(detail, "fleet-detail-meta-row-1")?.children?.map((child) => child.props.key),
+        ["fleet-detail-meta-2", "fleet-detail-meta-3"],
+    )
     const overview = findUiNode(detail, "fleet-detail-tab-label-overview")
     assert.equal(overview?.text, "Overview")
     assert.equal(overview?.props.color, "text-base")
@@ -389,6 +402,58 @@ test("mockup: board view applies reviewed line heights and active detail tab hie
     }
 })
 
+test("mockup: narrow rows keep glyph beside a wrapping title and render card flags", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const flagged: BoardTask = {
+        ...richTask,
+        owner: "worker",
+        deps: ["T-0000"],
+        delivery: {
+            pull_request_number: 42,
+            checks_state: "success",
+            review_state: "fleet_blocked",
+        },
+    }
+    const state = { ...boardState({ tasks: [flagged, standardTask] }), placement: "popup" as const, width: 360 }
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const node = boardView().renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-card-top-T-0001")?.props.wrap, false)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.minW, 0)
+    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.props.grow, 1)
+    assert.equal(
+        findUiNode(node, "fleet-card-flags-T-0001")?.text,
+        "worker · deps 1 · PR #42 · CI success · review fleet_blocked",
+    )
+})
+
+test("mockup: mobile detail tabs use 44px touch targets", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = {
+        ...boardState({ detail: { id: "T-0001", task: richTask, history: [], loading: false, error: "" } }),
+        placement: "mobile" as const,
+        width: 360,
+    }
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = boardView().renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    for (const tab of ["overview", "reviews", "activity", "files"]) {
+        const node = findUiNode(detail, `fleet-detail-tab-${tab}`)
+        assert.equal(node?.props.minH, 44, tab)
+        assert.equal(node?.props.minW, 44, tab)
+    }
+})
+
 test("mockup: detail stages project delivery CI and Merge and omit the duplicate review summary", () => {
     // Arrange
     const ui = createFakeUi()
@@ -396,7 +461,7 @@ test("mockup: detail stages project delivery CI and Merge and omit the duplicate
     const deliveryTask: BoardTask = {
         ...richTask,
         delivery: {
-            checks_state: "passing",
+            checks_state: "success",
             checks_passing: 2,
             checks_total: 3,
             merged: true,
@@ -409,7 +474,7 @@ test("mockup: detail stages project delivery CI and Merge and omit the duplicate
     const detail = boardView().renderTaskDetail(ui, uiFixture.view, model, {} as BoardViewHandlers)
 
     // Assert
-    assert.equal(findUiNode(detail, "fleet-detail-stage-value-ci")?.text, "2/3 passing")
+    assert.equal(findUiNode(detail, "fleet-detail-stage-value-ci")?.text, "2/3 success")
     assert.equal(findUiNode(detail, "fleet-detail-stage-value-merge")?.text, "Merged")
     assert.equal(findUiNode(detail, "fleet-detail-stage-value-review")?.text, "—")
     assert.equal(findUiNode(detail, "fleet-detail-review-summary"), undefined)

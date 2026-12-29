@@ -195,8 +195,8 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   resolves those dark-theme roles to sRGB (`rgb(111, 200, 255)`,
   `rgb(255, 141, 143)`, `rgb(124, 221, 147)`, `rgb(181, 191, 203)`), and
   the `gui-tokens` baseline records those resolved colors. The view renders
-  risk badge text with the semantic `riskTone` token name (the model also keeps
-  a `riskColor` CSS-variable field for state assertions), and a dedicated
+  risk badge text with the semantic `riskTone` token as its color (the model
+  also keeps a `riskColor` CSS-variable field for state assertions), and a dedicated
   browser check compares every fixture dark-theme CSS variable against the
   OKLCH roles in `PANEL_DESIGN_TOKENS`. Risk badges render a visible subtle
   border; badge text uses the 12 px metadata size in bordered, 4 px-radius,
@@ -266,9 +266,8 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   shortcuts, Undo toasts, inline search, tag search input, Run architect
   action, external change request link, Archived list or count, sync time, or
   add-task form; wide actions stay text for accessible names; container nodes
-  have no surface fill prop so cards use border, radius, and padding. The
-  engine-owned loop restart copy remains on the engine module outside this GUI;
-  the GUI view uses canonical "Fleet loop" copy. Installed-panel real-host
+  have no surface fill prop so cards use border, radius, and padding. The GUI view uses the canonical
+  "Fleet loop" name. Installed-panel real-host
   checks cover shipped Desktop labels, selecting Board before scrolling, task
   dialog, popup, narrow popup, focus, and scroll behavior; container fill,
   status-warn color, and touch-target rendering on real host nodes are not

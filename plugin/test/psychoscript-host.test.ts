@@ -278,8 +278,8 @@ const sampleTask: BoardTask = {
     deps: ["T-0000"],
     delivery: {
         pull_request_number: 42,
-        checks_state: "passing",
-        review_state: "approved",
+        checks_state: "success",
+        review_state: "fleet_approved",
         stack_parent_id: "T-0000",
         stack_order: 2,
         base_branch: "dev",
@@ -1082,6 +1082,69 @@ test("the sort menu link action updates the in-process projection without host r
     // Assert
     assert.equal(fixture.signalFires() > signalFires, true)
     assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the per-column sort dialog applies a column sort without host requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+        dialog: { select: () => "priority" },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-sort-ready")
+
+    // Assert
+    assert.equal(
+        fixture.dialogCalls
+            .filter((call) => call.kind === "select")
+            .map((call) => call.options?.title)
+            .join(","),
+        "Sort Ready",
+    )
+    assert.equal(fixture.rpcCalls.length, 0)
+    assert.equal(findUiNode(renderedNode(panel), "fleet-sort-ready")?.props.text, "Priority")
+})
+
+test("the per-column sort direction flip updates the projection without host requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+    const before = findUiNode(renderedNode(panel), "fleet-sort-flip-ready")?.props.text
+
+    // Act
+    await activateButton(panel, task, "fleet-sort-flip-ready")
+
+    // Assert
+    assert.notEqual(findUiNode(renderedNode(panel), "fleet-sort-flip-ready")?.props.text, before)
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the per-column tag prompt filters that column without host requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [{ ...sampleTask, tags: ["core", "ui"] }] } }),
+        dialog: { prompt: () => "core" },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-tag-ready")
+
+    // Assert
+    const prompts = fixture.dialogCalls.filter((call) => call.kind === "prompt")
+    assert.equal(prompts.length, 1)
+    assert.equal(prompts[0]?.options?.title, "Filter Ready by tags")
+    assert.equal(fixture.rpcCalls.length, 0)
+    assert.equal(findUiNode(renderedNode(panel), "fleet-tag-ready")?.props.text, "#1")
 })
 
 test("the view switch button opens the popup from the side panel, loads the board, and toasts", async () => {

@@ -214,12 +214,12 @@ const richTask: BoardTask = {
     delivery: {
         url: "https://example.test/pr/42",
         pull_request_number: 42,
-        checks_state: "passing",
+        checks_state: "success",
         checks_passing: 2,
         checks_total: 3,
         checks_pending: 0,
         checks_failing: 1,
-        review_state: "approved",
+        review_state: "fleet_approved",
         merged: true,
         stack_parent_id: "T-0000",
         stack_order: 2,
@@ -407,6 +407,14 @@ const controls: readonly ControlCase[] = [
     { key: "fleet-lane-all", handler: "setLane", derivedArgs: [""] },
     { key: "fleet-lane-ready", handler: "setLane", derivedArgs: ["ready"] },
     { key: "fleet-group-toggle-ready", handler: "toggleGroup", derivedArgs: ["ready"] },
+    {
+        key: "fleet-tag-ready",
+        handler: "chooseColumnTags",
+        model: boardModelFor({ tasks: [{ ...richTask, tags: ["core", "ui"] }, quietTask] }),
+        derivedArgs: ["ready"],
+    },
+    { key: "fleet-sort-ready", handler: "chooseSort", derivedArgs: ["ready"] },
+    { key: "fleet-sort-flip-ready", handler: "flipSort", derivedArgs: ["ready"] },
     {
         key: "fleet-pause",
         handler: "resume",
@@ -752,6 +760,78 @@ const cases: ContractCase<BoardUiSubject>[] = [
                     "fleet-card-deps-T-0001",
                     "fleet-card-badge-risk-T-0001",
                 ],
+            )
+        },
+    },
+    {
+        name: "renders factored card flags for owner, dependencies, reviews, delivery, and stack",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(boardModel, handlers)
+
+            // Assert
+            assert.equal(
+                findUiNode(rendered.node, "fleet-card-flags-T-0001")?.text,
+                "worker · deps 2 · review 1/2 · lease expired · integrated · PR #42 · CI success · review fleet_approved · base dev · stack T-0000 #2",
+            )
+        },
+    },
+    {
+        name: "maps engine delivery failure states to danger stages before a mergeable flag",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const blockedTask: BoardTask = {
+                ...richTask,
+                delivery: {
+                    ...richTask.delivery,
+                    merged: false,
+                    checks_state: "failure",
+                    review_state: "fleet_blocked",
+                    mergeable: "MERGEABLE",
+                    merge_state: "BLOCKED",
+                },
+            }
+            const model = modelFor({
+                rules: closedRules,
+                glossary: closedGlossary,
+                tasks: [blockedTask, quietTask],
+                detail: { id: "T-0001", task: blockedTask, history: [], loading: false, error: "" },
+            })
+
+            // Act
+            const rendered = subject.renderDetail(model, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-detail-stage-marker-ci")?.props.color, "status-danger")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-stage-marker-review")?.props.color, "status-danger")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-stage-marker-merge")?.props.color, "status-danger")
+        },
+    },
+    {
+        name: "gives backlog its own next action instead of ready start copy",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const backlogTask: BoardTask = { ...richTask, status: "backlog", blocked_reason: undefined }
+            const model = modelFor({
+                rules: closedRules,
+                glossary: closedGlossary,
+                tasks: [backlogTask, quietTask],
+                detail: { id: "T-0001", task: backlogTask, history: [], loading: false, error: "" },
+            })
+
+            // Act
+            const rendered = subject.renderDetail(model, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-detail-next-title")?.text, "Backlog")
+            assert.equal(
+                findUiNode(rendered.node, "fleet-detail-next-text")?.text,
+                "Move this task to ready when work can begin.",
             )
         },
     },
@@ -1111,7 +1191,9 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(text("fleet-detail-stage-review"), "Review")
             assert.equal(text("fleet-detail-stage-merge"), "Merge")
             assert.equal(text("fleet-detail-stage-value-work"), "Ready")
-            assert.equal(text("fleet-detail-stage-value-ci"), "2/3 passing")
+            assert.equal(text("fleet-detail-stage-value-ci"), "2/3 success")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-stage-marker-ci")?.props.color, "status-success")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-stage-marker-review")?.props.color, "status-success")
             assert.equal(text("fleet-detail-stage-value-review"), "1/2 approvals · verification required")
             assert.equal(text("fleet-detail-stage-value-merge"), "Merged")
             assert.equal(findUiNode(rendered.node, "fleet-detail-stage-card-ci")?.props.border, "border-weak")
@@ -1123,6 +1205,11 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(text("fleet-detail-tab-label-overview"), "Overview")
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-label-overview")?.props.color, "text-base")
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-label-overview")?.props.weight, 600)
+            for (const tab of ["reviews", "activity", "files"]) {
+                const node = findUiNode(rendered.node, `fleet-detail-tab-${tab}`)
+                assert.equal(node?.props.minH, 40, tab)
+                assert.equal(node?.props.minW, 40, tab)
+            }
             assert.equal(text("fleet-detail-tab-label-reviews"), "Reviews")
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-label-reviews")?.props.color, "text-weak")
             assert.equal(findUiNode(rendered.node, "fleet-detail-tab-label-reviews")?.props.weight, 400)
@@ -1130,6 +1217,14 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(text("fleet-detail-tab-label-files"), "Files")
             assert.ok(findUiNode(rendered.node, "fleet-detail-properties"))
             assert.equal(text("fleet-detail-properties-heading"), "Properties")
+            assert.deepEqual(
+                findUiNode(rendered.node, "fleet-detail-meta-row-0")?.children?.map((child) => child.props.key),
+                ["fleet-detail-meta-0", "fleet-detail-meta-1"],
+            )
+            assert.deepEqual(
+                findUiNode(rendered.node, "fleet-detail-meta-row-1")?.children?.map((child) => child.props.key),
+                ["fleet-detail-meta-2", "fleet-detail-meta-3"],
+            )
             const pair = (index: number) => [
                 text(`fleet-detail-meta-label-${index}`),
                 text(`fleet-detail-meta-value-${index}`),
@@ -1750,7 +1845,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const rendered = subject.render(model, handlers)
 
             // Assert
-            assert.equal(findUiNode(rendered.node, "fleet-tag-filter"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-tag-ready")?.props.text, "#")
             assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0001")?.text, "#core #ui")
             assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0001")?.props.wrap, false)
             assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0001")?.props.size, 12)

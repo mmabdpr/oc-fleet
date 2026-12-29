@@ -162,16 +162,23 @@ states. In the active GUI, collaboration tests through the owned view and host
 ports render default, disabled, loading, empty, and error states and observe
 their output, while guarded browser tests assert default, hover, active, and
 focus computed CSS. Detail Work, CI, Review, and Merge stages project the task
-status, delivery passing/total and merge state, and approval summary; CI and
-Merge use "—" only when no delivery exists. Overview, Reviews, Activity, and
-Files tabs switch in controller memory, with Overview (two-column properties),
-Reviews, Activity, and Files contents. The presentation view defaults to a
-collapsed-Done/Cancelled list with Board view available; the lane strip carries
-All plus seven lanes and an inert Archived entry. Presentation state (view,
-lane, collapsed groups, risk filter, detail tab) lives only in controller memory
-without bridge calls. Engine-owned loop restart copy remains on the engine
-module outside this GUI; GUI copy uses canonical "Fleet loop" and omits banned
-aliases. At short panel heights board columns keep a 192 px minimum height
+status, delivery state, and approval summary. CI maps engine checks values
+success to success, failure to danger, pending to in-review, and none to
+neutral; review maps fleet_approved to success, fleet_blocked to danger, and
+pending to in-review; merge checks blocked, dirty, unstable, and conflicting
+states before showing MERGEABLE as mergeable. CI and merge use "—" only when no
+delivery exists. Overview, Reviews, Activity, and Files tabs switch in
+controller memory, with Overview (two-column properties), Reviews, Activity,
+and Files contents. Rows render the existing card flags for owner,
+dependencies, review approvals, lease expiry, quota wait, integration, change
+request CI/review state, and stack position. Each lane header restores per-lane
+tag filter, sort choice, and direction flip controls; board-wide tags and sort
+linking route through the Filter and Sort dialogs. The presentation view
+defaults to a list with Done and Cancelled collapsed and Board view available;
+the lane strip carries All plus seven lanes and an inert Archived entry.
+Presentation state (view, lane, collapsed groups, risk filter, detail tab)
+lives only in controller memory without bridge calls. GUI copy uses the
+canonical name "Fleet loop". At short panel heights board columns keep a 192 px minimum height
 while the panel scrolls, and each card list keeps its own vertical scroll.
 Mobile placement applies 44 × 44 px touch targets to every board, detail, and
 text-dialog button while desktop controls remain 40 px; a dialog opened before
@@ -190,7 +197,7 @@ Layout coverage is preserved across the supported surfaces:
   `fleet-board-narrow-popup`, and `fleet-board-components`: dense host shell and
   side-panel list with loop state, capacity load, notice bar, lane strip
   including Archived, search/filter/sort, list/board toggle, grouped rows,
-  board columns, footer sync, detail drawer with Work/CI/Review/Merge stages and
+  board columns, single version footer without sync, detail drawer with Work/CI/Review/Merge stages and
   next-action panel, Overview/Reviews/Activity/Files tabs, and loop, filter,
   task, capacity, sort, and lane-sort popovers; popup compact list/detail,
   command palette, add-task validation, restart loop, shortcuts, toasts with
@@ -224,7 +231,7 @@ the mockup are not copied.
   replaced by dense list/board, detail drawer, popover, and dialog surfaces.
 - **Preserved:** dense host/side-panel hierarchy, header/notice/lane strip/
   toolbar/footer order, list and board views, detail stages and tabs, popovers
-  and dialogs, narrow collapse, footer sync, Archived lane, current layout and
+  and dialogs, narrow collapse, single version footer without sync, Archived lane, current layout and
   state coverage, WCAG contrast pairs, and accessibility target rules. No
   retired or legacy view is present.
 - **Untouched:** the TUI and standalone board app artifacts and previews remain
@@ -296,7 +303,7 @@ The 30 failing checks were:
 After the rebuild, the same suite reported **48 total, 0 failed** (48 passed;
 nodes 3195, texts 1354, frames 1217, component sets 20, bound paints 2856, raw
 paints 0, color variables 51). The red/green evidence is reproducible with
-`openpencil eval <file> --stdin --json` on the committed sources (artifact validation only, no Python).
+`openpencil eval <file> --stdin --json` on the committed sources.
 
 ## Post-edit verification results
 

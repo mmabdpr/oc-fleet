@@ -272,4 +272,22 @@ test("red: narrow layout omits bars, size, engine and protocol and uses icon act
     assert.equal(findUiNode(rendered, "fleet-add")?.props.text, "+")
     assert.equal(findUiNode(rendered, "fleet-card-size-T-0001"), undefined)
     assert.doesNotMatch(String(findUiNode(rendered, "fleet-footer-version")?.text), /engine|protocol/)
+    assert.equal(findUiNode(rendered, "fleet-card-top-T-0001")?.props.wrap, false)
+    assert.equal(findUiNode(rendered, "fleet-card-title-T-0001")?.props.minW, 0)
+})
+
+test("red: mobile detail tabs meet 44px touch targets", () => {
+    const rendered = viewModule.createView(modelModule.PANEL_DESIGN_TOKENS).renderTaskDetail(
+        createFakeUi(),
+        createFakeView().view,
+        modelForState({
+            placement: "mobile",
+            detail: { id: "T-0001", task: reviewState().tasks[0], history: [], loading: false, error: "" },
+        }),
+        redHandlers(),
+    )
+    for (const tab of ["overview", "reviews", "activity", "files"]) {
+        assert.equal(findUiNode(rendered, `fleet-detail-tab-${tab}`)?.props.minH, 44, tab)
+        assert.equal(findUiNode(rendered, `fleet-detail-tab-${tab}`)?.props.minW, 44, tab)
+    }
 })

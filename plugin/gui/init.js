@@ -301,6 +301,9 @@
  * @property {(column: string) => void} toggleGroup
  * @property {() => void} filterMenu
  * @property {() => void} sortMenu
+ * @property {(column: string) => void} chooseColumnTags
+ * @property {(column: string) => void} chooseSort
+ * @property {(column: string) => void} flipSort
  * @property {() => void} switchView
  * @property {(id: string) => void} openTask
  * @property {(id: string) => void} openLinkedTask
@@ -507,6 +510,9 @@ module.exports = plugin.defineWindow((ctx) => {
             toggleGroup: (column) => controller.toggleGroup(column),
             filterMenu: () => host.spawn(() => controller.filterMenu()),
             sortMenu: () => host.spawn(() => controller.sortMenu()),
+            chooseColumnTags: (column) => host.spawn(() => controller.chooseColumnTags(column)),
+            chooseSort: (column) => host.spawn(() => controller.chooseSort(column)),
+            flipSort: (column) => controller.flipSort(column),
             switchView: () => host.spawn(() => controller.switchView(session)),
             openTask: (id) => host.spawn(() => controller.openTask(id)),
             openLinkedTask: (id) => host.spawn(() => controller.openLinkedTask(id)),

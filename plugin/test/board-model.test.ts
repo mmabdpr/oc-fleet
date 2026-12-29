@@ -984,7 +984,7 @@ unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
                 checks_total: 3,
                 checks_pending: 1,
                 checks_failing: 4,
-                review_state: "approved",
+                review_state: "fleet_approved",
                 merged: true,
                 stack_parent_id: "T-0000",
                 stack_order: 2,
@@ -1226,8 +1226,8 @@ unitCases(
                 blocked_reason: "waiting",
                 delivery: {
                     pull_request_number: 42,
-                    checks_state: "passing",
-                    review_state: "approved",
+                    checks_state: "success",
+                    review_state: "fleet_approved",
                     stack_parent_id: "T-0000",
                     stack_order: 2,
                     base_branch: "dev",
@@ -1240,7 +1240,7 @@ unitCases(
                 risk: "standard",
                 priority: "P2",
                 riskColor: "var(--status-info)",
-                flags: "worker · deps 1 · review 1/2 · lease expired · integrated · PR #42 · CI passing · review approved · base dev · stack T-0000 #2",
+                flags: "worker · deps 1 · review 1/2 · lease expired · integrated · PR #42 · CI success · review fleet_approved · base dev · stack T-0000 #2",
                 blocked: "Blocked: waiting",
             },
         },
@@ -1620,12 +1620,12 @@ const fullDetailTask = task("T-0001", {
     delivery: {
         url: "https://example.test/pr/1",
         pull_request_number: 7,
-        checks_state: "passing",
+        checks_state: "success",
         checks_passing: 2,
         checks_total: 3,
         checks_pending: 1,
         checks_failing: 0,
-        review_state: "approved",
+        review_state: "fleet_approved",
     },
     sync_reference: "#24",
     attachments: [
@@ -1765,9 +1765,9 @@ test("detailSections renders every optional section and trims activity to the la
     assert.deepEqual(byKey.get("reviews")?.lines, ["APPROVE primary · looks good"])
     assert.deepEqual(byKey.get("verification")?.lines, ["PASS · tests pass"])
     assert.deepEqual(byKey.get("delivery")?.lines, [
-        "#7 · CI 2/3 passing · review approved · merge ?",
+        "#7 · CI 2/3 success · review fleet_approved · merge ?",
         "CI ███████░░░ 2/3  https://example.test/pr/1",
-        "2/3 passing · 1 pending · 0 failing · review approved · merge ?",
+        "2/3 passing · 1 pending · 0 failing · review fleet_approved · merge ?",
     ])
     assert.deepEqual(byKey.get("sync"), { key: "sync", title: "Remote sync", lines: ["#24"] })
     assert.deepEqual(byKey.get("attachments"), {
@@ -1813,7 +1813,7 @@ test("detailSections renders full delivery facts in the Delivery section includi
             checks_total: 2,
             checks_pending: 0,
             checks_failing: 0,
-            review_state: "approved",
+            review_state: "fleet_approved",
             merged: true,
             stack_parent_id: "T-0000",
             stack_order: 1,
@@ -1830,9 +1830,9 @@ test("detailSections renders full delivery facts in the Delivery section includi
             key: "delivery",
             title: "Delivery",
             lines: [
-                "PR · CI 1/2 ? · review approved · merge ?",
+                "PR · CI 1/2 ? · review fleet_approved · merge ?",
                 "CI █████░░░░░ 1/2",
-                "1/2 passing · 0 pending · 0 failing · review approved · merge MERGED",
+                "1/2 passing · 0 pending · 0 failing · review fleet_approved · merge MERGED",
                 "base dev · stack T-0000 #1",
             ],
         },
@@ -2069,7 +2069,7 @@ unitCases(
                     id: "T-0001",
                     task: task("T-0001", {
                         delivery: {
-                            checks_state: "passing",
+                            checks_state: "success",
                             checks_passing: 2,
                             checks_total: 3,
                             merged: true,
@@ -2081,7 +2081,7 @@ unitCases(
                 },
                 tasks: [],
             },
-            expected: { ciSummary: "2/3 passing", mergeSummary: "Merged" },
+            expected: { ciSummary: "2/3 success", mergeSummary: "Merged" },
         },
         {
             name: "projects mergeable fallback when delivery is not merged",
@@ -2090,10 +2090,10 @@ unitCases(
                     id: "T-0001",
                     task: task("T-0001", {
                         delivery: {
-                            checks_state: "failing",
+                            checks_state: "failure",
                             checks_passing: 1,
                             checks_total: 2,
-                            mergeable: "CLEAN",
+                            mergeable: "MERGEABLE",
                         } as unknown as BoardTask["delivery"],
                     }),
                     history: [],
@@ -2102,7 +2102,7 @@ unitCases(
                 },
                 tasks: [],
             },
-            expected: { ciSummary: "1/2 failing", mergeSummary: "CLEAN" },
+            expected: { ciSummary: "1/2 failure", mergeSummary: "MERGEABLE" },
         },
         {
             name: "handles an incomplete delivery payload and merge-state fallback",
@@ -3232,12 +3232,12 @@ const deliveryParityCases: Array<{ name: string; input: BoardTask["delivery"] }>
         input: {
             url: "https://example.test/pr/1",
             pull_request_number: 7,
-            checks_state: "passing",
+            checks_state: "success",
             checks_passing: 2,
             checks_total: 3,
             checks_pending: 1,
             checks_failing: 4,
-            review_state: "approved",
+            review_state: "fleet_approved",
             merged: true,
             stack_parent_id: "T-0000",
             stack_order: 2,
@@ -3246,11 +3246,11 @@ const deliveryParityCases: Array<{ name: string; input: BoardTask["delivery"] }>
     },
     {
         name: "merged timestamp",
-        input: { merged_at: "2026-01-02T03:04:05Z", mergeable: "CLEAN" } as unknown as BoardTask["delivery"],
+        input: { merged_at: "2026-01-02T03:04:05Z", mergeable: "MERGEABLE" } as unknown as BoardTask["delivery"],
     },
     {
         name: "merged without timestamp",
-        input: { merged: true, merge_state: "BLOCKED" } as unknown as BoardTask["delivery"],
+        input: { merged: true, merge_state: "BLOCKED" },
     },
 ]
 
@@ -4154,7 +4154,8 @@ test("board model helpers cover unknown statuses and every next action", () => {
     assert.equal(actual.cardStatus, "")
     assert.equal(actual.customCardStatus, "custom")
     assert.equal(actual.reviewVerified, "verified")
-    assert.equal(actual.backlog!.title, "Ready to start")
+    assert.equal(actual.backlog!.title, "Backlog")
+    assert.equal(actual.backlog!.detail, "Move this task to ready when work can begin.")
     assert.equal(actual.doingOwner!.detail, "Owned by worker.")
     assert.equal(actual.doingNoOwner!.detail, "No owner assigned.")
     assert.equal(actual.reviewVerify!.title, "Awaiting review")
@@ -4169,25 +4170,53 @@ test("board model helpers cover unknown statuses and every next action", () => {
     assert.equal(actual.nullAction, null)
 })
 
-test("taskStages covers null tasks, failing checks, blocked reviews, and merge fallbacks", () => {
+test("taskStages maps engine delivery values, merge blockers, and fallbacks", () => {
     // Arrange
     const nullStages = model.taskStages(null)
     const failing = model.taskStages(
         task("T-0001", {
             status: "doing",
-            delivery: { checks_state: "failing", review_state: "blocked", mergeable: "clean" } as never,
+            delivery: {
+                checks_state: "failure",
+                review_state: "fleet_blocked",
+                mergeable: "CONFLICTING",
+            },
         }),
     )
     const dirty = model.taskStages(
         task("T-0002", {
             status: "done",
-            delivery: { checks_state: "pending", review_state: "pending", merge_state: "dirty" } as never,
+            delivery: { checks_state: "pending", review_state: "pending", merge_state: "DIRTY" },
         }),
     )
     const clean = model.taskStages(
         task("T-0003", {
             status: "done",
-            delivery: { checks_state: "passing", review_state: "approved", mergeable: "clean" } as never,
+            delivery: { checks_state: "success", review_state: "fleet_approved", mergeable: "MERGEABLE" },
+        }),
+    )
+    const none = model.taskStages(
+        task("T-0004", {
+            status: "ready",
+            delivery: { checks_state: "none", mergeable: "UNKNOWN" },
+        }),
+    )
+    const blockedBeforeMergeable = model.taskStages(
+        task("T-0005", {
+            status: "review",
+            delivery: { mergeable: "MERGEABLE", merge_state: "BLOCKED" },
+        }),
+    )
+    const unstable = model.taskStages(
+        task("T-0006", {
+            status: "review",
+            delivery: { merge_state: "UNSTABLE" },
+        }),
+    )
+    const merged = model.taskStages(
+        task("T-0007", {
+            status: "done",
+            delivery: { merged: true, merge_state: "BLOCKED" },
         }),
     )
 
@@ -4198,11 +4227,19 @@ test("taskStages covers null tasks, failing checks, blocked reviews, and merge f
         nullMerge: nullStages[3]?.value,
         failingCi: failing[1]?.tone,
         failingReview: failing[2]?.tone,
-        cleanMerge: failing[3]?.tone,
+        failingMerge: failing[3]?.tone,
         dirtyMerge: dirty[3]?.tone,
         otherCheck: dirty[1]?.tone,
         otherReview: dirty[2]?.tone,
-        passingCi: clean[1]?.tone,
+        cleanCi: clean[1]?.tone,
+        cleanReview: clean[2]?.tone,
+        cleanMerge: clean[3]?.tone,
+        noneCi: none[1]?.tone,
+        noneReview: none[2]?.tone,
+        unknownMerge: none[3]?.tone,
+        blockedMerge: blockedBeforeMergeable[3]?.tone,
+        unstableMerge: unstable[3]?.tone,
+        mergedTone: merged[3]?.tone,
     }
 
     // Assert
@@ -4211,11 +4248,19 @@ test("taskStages covers null tasks, failing checks, blocked reviews, and merge f
     assert.equal(actual.nullMerge, "—")
     assert.equal(actual.failingCi, "bad")
     assert.equal(actual.failingReview, "bad")
-    assert.equal(actual.cleanMerge, "ok")
+    assert.equal(actual.failingMerge, "bad")
     assert.equal(actual.dirtyMerge, "bad")
     assert.equal(actual.otherCheck, "run")
     assert.equal(actual.otherReview, "rev")
-    assert.equal(actual.passingCi, "ok")
+    assert.equal(actual.cleanCi, "ok")
+    assert.equal(actual.cleanReview, "ok")
+    assert.equal(actual.cleanMerge, "ok")
+    assert.equal(actual.noneCi, "")
+    assert.equal(actual.noneReview, "")
+    assert.equal(actual.unknownMerge, "rev")
+    assert.equal(actual.blockedMerge, "bad")
+    assert.equal(actual.unstableMerge, "bad")
+    assert.equal(actual.mergedTone, "ok")
 })
 
 test("detailModel handles a blank detail id and taskOrder tolerates missing state", () => {

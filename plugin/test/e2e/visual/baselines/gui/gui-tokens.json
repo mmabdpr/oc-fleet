@@ -115,6 +115,8 @@
     "fleet-refresh",
     "fleet-search",
     "fleet-sort",
+    "fleet-sort-backlog",
+    "fleet-sort-flip-backlog",
     "fleet-switch-view",
     "fleet-title",
     "fleet-toolbar",

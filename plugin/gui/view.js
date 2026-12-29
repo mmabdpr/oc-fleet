@@ -63,7 +63,7 @@ function createView(tokens) {
             {
                 key: `fleet-card-badge-${name}-${id}`,
                 minW: 0,
-                shrink: true,
+                shrink: false,
                 gap: 0,
                 pad: SPACE.xs,
                 border: "border-weak",
@@ -391,12 +391,40 @@ function createView(tokens) {
         )
     }
 
+    function columnHeaderControls(ui, view, column, handlers, model) {
+        const controls = []
+        if (model.showTagControls) {
+            controls.push(
+                btn(ui, view, `fleet-tag-${column.id}`, column.tagLabel, "ghost", false, false, () =>
+                    handlers.chooseColumnTags(column.id),
+                ),
+            )
+        }
+        controls.push(
+            btn(ui, view, `fleet-sort-${column.id}`, column.sortLabel, "ghost", false, false, () =>
+                handlers.chooseSort(column.id),
+            ),
+        )
+        if (column.hasSort) {
+            controls.push(
+                btn(ui, view, `fleet-sort-flip-${column.id}`, column.direction, "ghost", false, false, () =>
+                    handlers.flipSort(column.id),
+                ),
+            )
+        }
+        return controls
+    }
+
     function cardNode(ui, view, item, handlers, model) {
         const top = [
-            txt(ui, `fleet-card-glyph-${item.id}`, item.glyph, TYPE.meta, item.statusColor, { wrap: false }),
+            txt(ui, `fleet-card-glyph-${item.id}`, item.glyph, TYPE.meta, item.statusColor, {
+                wrap: false,
+                shrink: false,
+            }),
             txt(ui, `fleet-card-title-${item.id}`, item.title, TYPE.cardTitle, "text-base", {
                 weight: 600,
                 grow: 1,
+                minW: 0,
             }),
         ]
         if (!model.compact) {
@@ -414,12 +442,15 @@ function createView(tokens) {
                     shrink: true,
                     gap: SPACE.sm,
                     align: "center",
-                    wrap: true,
+                    wrap: false,
                 },
                 top,
             ),
             cardMetaRow(ui, item),
         ]
+        if (item.flags) {
+            children.push(blockTxt(ui, `fleet-card-flags-${item.id}`, item.flags, TYPE.meta, "text-weak"))
+        }
         if (item.blocked) {
             children.push(blockTxt(ui, `fleet-card-reason-${item.id}`, item.blocked, TYPE.meta, "status-danger"))
         }
@@ -464,7 +495,7 @@ function createView(tokens) {
                     align: "center",
                     wrap: false,
                 },
-                [header],
+                [header, ...columnHeaderControls(ui, view, column, handlers, model)],
             ),
         ]
         if (!closed) {
@@ -505,7 +536,10 @@ function createView(tokens) {
                     weight: 600,
                     grow: 1,
                 }),
-                txt(ui, `fleet-column-count-${column.id}`, column.countText, TYPE.meta, "text-base"),
+                ...columnHeaderControls(ui, view, column, handlers, model),
+                txt(ui, `fleet-column-count-${column.id}`, column.countText, TYPE.meta, "text-base", {
+                    wrap: false,
+                }),
             ],
         )
         const cards = column.items.map((item) => cardNode(ui, view, item, handlers, model))
@@ -847,32 +881,65 @@ function createView(tokens) {
         return txt(ui, key, row.value, TYPE.meta, color, { grow: 1 })
     }
 
+    function propertyCell(ui, view, detail, row, handlers) {
+        return ui.col(
+            {
+                key: `fleet-detail-meta-${row.index}`,
+                w: 0,
+                minW: 0,
+                grow: 1,
+                shrink: true,
+                gap: SPACE.xs,
+            },
+            [
+                txt(ui, `fleet-detail-meta-label-${row.index}`, row.label, TYPE.meta, "text-weak"),
+                metaValue(ui, view, detail, row, handlers),
+            ],
+        )
+    }
+
     function propertyGrid(ui, view, detail, handlers) {
-        return ui.row(
+        const rows = []
+        for (let at = 0; at < detail.meta.length; at += 2) {
+            const cells = detail.meta.slice(at, at + 2).map((row) => propertyCell(ui, view, detail, row, handlers))
+            if (cells.length === 1) {
+                cells.push(
+                    ui.col(
+                        {
+                            key: `fleet-detail-meta-spacer-${at / 2}`,
+                            w: 0,
+                            minW: 0,
+                            grow: 1,
+                            shrink: true,
+                        },
+                        [],
+                    ),
+                )
+            }
+            rows.push(
+                ui.row(
+                    {
+                        key: `fleet-detail-meta-row-${at / 2}`,
+                        w: "full",
+                        minW: 0,
+                        shrink: true,
+                        gap: SPACE.sm,
+                        align: "start",
+                        wrap: false,
+                    },
+                    cells,
+                ),
+            )
+        }
+        return ui.col(
             {
                 key: "fleet-detail-properties",
                 w: "full",
                 minW: 0,
                 shrink: true,
                 gap: SPACE.sm,
-                align: "start",
-                wrap: true,
             },
-            detail.meta.map((row) =>
-                ui.col(
-                    {
-                        key: `fleet-detail-meta-${row.index}`,
-                        minW: 150,
-                        grow: 1,
-                        shrink: true,
-                        gap: SPACE.xs,
-                    },
-                    [
-                        txt(ui, `fleet-detail-meta-label-${row.index}`, row.label, TYPE.meta, "text-weak"),
-                        metaValue(ui, view, detail, row, handlers),
-                    ],
-                ),
-            ),
+            rows,
         )
     }
 
@@ -1001,18 +1068,21 @@ function createView(tokens) {
         )
     }
 
-    function tabsRow(ui, view, detail, handlers) {
+    function tabsRow(ui, view, detail, handlers, touchTargets) {
+        const target = touchTargets ? TARGETS.touch : TARGETS.desktop
         return ui.row(
             { key: "fleet-detail-tabs", w: "full", minW: 0, shrink: true, gap: SPACE.sm, align: "center", wrap: true },
             detail.tabs.map((tab) =>
                 ui.col(
                     {
                         key: `fleet-detail-tab-${tab.id}`,
-                        minW: 0,
+                        minW: target,
+                        minH: target,
                         shrink: true,
                         focusable: true,
                         pad: SPACE.xs,
                         radius: RADIUS.control,
+                        align: "center",
                         onPress: view.Handler(() => handlers.setDetailTab(tab.id)),
                         ...(tab.active ? { border: "border-weak" } : {}),
                     },
@@ -1120,7 +1190,7 @@ function createView(tokens) {
         )
     }
 
-    function detailNode(ui, view, detail, handlers) {
+    function detailNode(ui, view, detail, handlers, touchTargets) {
         const action = (key, label, disabled, loading, onPress) =>
             btn(ui, view, key, label, "ghost", disabled, loading, onPress, { shrink: false })
         const top = [
@@ -1166,7 +1236,7 @@ function createView(tokens) {
         if (detail.error) children.push(blockTxt(ui, "fleet-detail-error", detail.error, TYPE.body, "status-danger"))
         if (detail.stages.length > 0) children.push(stageCards(ui, detail.stages))
         if (detail.nextAction) children.push(nextActionCard(ui, view, detail, handlers))
-        children.push(tabsRow(ui, view, detail, handlers))
+        children.push(tabsRow(ui, view, detail, handlers, touchTargets))
         const sections = new Map(detail.sections.map((section) => [section.key, section]))
         const addSections = (keys) => {
             for (const key of keys) {
@@ -1266,7 +1336,9 @@ function createView(tokens) {
     function renderTaskDetail(ui, view, model, handlers) {
         if (!model.detail) return null
         ui = uiFor(ui, Boolean(model.touchTargets))
-        return view.Memo("fleet-task-detail", model.version, () => detailNode(ui, view, model.detail, handlers))
+        return view.Memo("fleet-task-detail", model.version, () =>
+            detailNode(ui, view, model.detail, handlers, Boolean(model.touchTargets)),
+        )
     }
 
     // Long plain text (repository context, rules, sync plan, postmortems) shown in

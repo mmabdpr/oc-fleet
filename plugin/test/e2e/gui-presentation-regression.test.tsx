@@ -406,12 +406,12 @@ function createDeliveryTaskPort(): BoardDataPort {
             return {
                 ...(result as Record<string, unknown>),
                 delivery: {
-                    checks_state: "passing",
+                    checks_state: "success",
                     checks_passing: 2,
                     checks_total: 3,
                     checks_pending: 0,
                     checks_failing: 1,
-                    review_state: "approved",
+                    review_state: "fleet_approved",
                     merged: true,
                     base_branch: "dev",
                 },
@@ -828,6 +828,7 @@ describe(
             const probe = await host.evaluate<{
                 overview: { color: string; weight: string }
                 reviews: { color: string; weight: string }
+                tabs: Array<{ key: string; width: number; height: number }>
             }>(`(() => {
               const style = (key) => {
                 const el = document.querySelector('[data-key="' + key + '"]')
@@ -835,12 +836,133 @@ describe(
                 const computed = getComputedStyle(el)
                 return { color: computed.color, weight: computed.fontWeight }
               }
-              return { overview: style("fleet-detail-tab-label-overview"), reviews: style("fleet-detail-tab-label-reviews") }
+              const tabs = ["overview", "reviews", "activity", "files"].map((id) => {
+                const rect = document.querySelector('[data-key="fleet-detail-tab-' + id + '"]').getBoundingClientRect()
+                return { key: id, width: rect.width, height: rect.height }
+              })
+              return { overview: style("fleet-detail-tab-label-overview"), reviews: style("fleet-detail-tab-label-reviews"), tabs }
             })()`)
 
             // Assert
             expect(probe.overview).toEqual({ color: "rgb(234, 239, 245)", weight: "600" })
             expect(probe.reviews).toEqual({ color: "rgb(181, 191, 203)", weight: "400" })
+            for (const tab of probe.tabs) {
+                expect(tab.width, tab.key).toBeGreaterThanOrEqual(40)
+                expect(tab.height, tab.key).toBeGreaterThanOrEqual(40)
+            }
+        })
+
+        it("lays out detail properties in exactly two fixed columns", async () => {
+            // Arrange
+            await openPanel(host, `${richDetailServer.url}/?mode=side`)
+            await host.clickKey("fleet-card-T-0102")
+            await host.waitForKey("fleet-detail-properties", 4000)
+
+            // Act
+            const probe = await host.evaluate<{
+                rows: Array<{ key: string; children: string[] }>
+                columns: number[]
+                firstRowWidths: number[]
+            }>(`(() => {
+              const grid = document.querySelector('[data-key="fleet-detail-properties"]')
+              const rows = Array.from(grid.children).map((row) => ({
+                key: row.dataset.key || "",
+                children: Array.from(row.children).map((child) => child.dataset.key || ""),
+              }))
+              const metas = Array.from(grid.querySelectorAll('[data-key^="fleet-detail-meta-"]'))
+                .filter((el) => /^(fleet-detail-meta-\\d+)$/.test(el.dataset.key || ""))
+              const columns = [...new Set(metas.map((el) => Math.round(el.getBoundingClientRect().x)))]
+              const first = grid.children[0]
+              const firstRowWidths = first ? Array.from(first.children).map((el) => el.getBoundingClientRect().width) : []
+              return { rows, columns, firstRowWidths }
+            })()`)
+
+            // Assert
+            expect(probe.rows.length).toBeGreaterThan(1)
+            expect(probe.rows[0]).toEqual({
+                key: "fleet-detail-meta-row-0",
+                children: ["fleet-detail-meta-0", "fleet-detail-meta-1"],
+            })
+            expect(probe.rows[1]).toEqual({
+                key: "fleet-detail-meta-row-1",
+                children: ["fleet-detail-meta-2", "fleet-detail-meta-3"],
+            })
+            for (const row of probe.rows) expect(row.children.length).toBeLessThanOrEqual(2)
+            expect(probe.columns).toHaveLength(2)
+            expect(probe.firstRowWidths).toHaveLength(2)
+            expect(Math.abs(probe.firstRowWidths[0] - probe.firstRowWidths[1])).toBeLessThanOrEqual(1)
+        })
+
+        it("keeps glyph and wrapping title on one row in the narrow popup", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=popup&width=360`)
+
+            // Act
+            const probe = await host.evaluate<{
+                flexWrap: string
+                topScrollWidth: number
+                topClientWidth: number
+                glyph: { left: number; right: number; top: number; bottom: number }
+                title: { left: number; right: number; top: number; bottom: number; width: number; height: number }
+            }>(`(() => {
+              const top = document.querySelector('[data-key="fleet-card-top-T-0103"]')
+              const glyph = document.querySelector('[data-key="fleet-card-glyph-T-0103"]').getBoundingClientRect()
+              const title = document.querySelector('[data-key="fleet-card-title-T-0103"]').getBoundingClientRect()
+              const rect = (r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom })
+              return {
+                flexWrap: getComputedStyle(top).flexWrap,
+                topScrollWidth: top.scrollWidth,
+                topClientWidth: top.clientWidth,
+                glyph: rect(glyph),
+                title: { ...rect(title), width: title.width, height: title.height },
+              }
+            })()`)
+
+            // Assert
+            expect(probe.flexWrap).toBe("nowrap")
+            expect(probe.topScrollWidth).toBeLessThanOrEqual(probe.topClientWidth + 1)
+            expect(probe.glyph.right).toBeLessThanOrEqual(probe.title.left + 1)
+            expect(probe.title.width).toBeGreaterThan(0)
+            expect(probe.title.height).toBeGreaterThanOrEqual(20)
+            const glyphCenter = (probe.glyph.top + probe.glyph.bottom) / 2
+            expect(glyphCenter).toBeGreaterThanOrEqual(probe.title.top - 1)
+            expect(glyphCenter).toBeLessThanOrEqual(probe.title.bottom + 1)
+        })
+
+        it("renders existing card flags for owner and dependencies", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side`)
+
+            // Act
+            const flags = await host.evaluate<string>(`(() => {
+              const el = document.querySelector('[data-key="fleet-card-flags-T-0103"]')
+              return el ? (el.textContent || "").trim() : ""
+            })()`)
+
+            // Assert
+            expect(flags).toContain("coordinator-with-a-long-name")
+            expect(flags).toContain("deps 2")
+        })
+
+        it("renders every mobile detail tab at least 44x44px", async () => {
+            // Arrange
+            await openPanel(host, `${populatedServer.url}/?mode=side&placement=mobile`)
+            await host.clickKey("fleet-card-T-0101")
+            await host.waitForKey("fleet-detail-title", 4000)
+
+            // Act
+            const tabs = await host.evaluate<Array<{ key: string; width: number; height: number }>>(
+                `["overview", "reviews", "activity", "files"].map((id) => {
+                  const rect = document.querySelector('[data-key="fleet-detail-tab-' + id + '"]').getBoundingClientRect()
+                  return { key: id, width: rect.width, height: rect.height }
+                })`,
+            )
+
+            // Assert
+            for (const tab of tabs) {
+                expect(tab.width, tab.key).toBeGreaterThanOrEqual(44)
+                expect(tab.height, tab.key).toBeGreaterThanOrEqual(44)
+            }
         })
 
         it("renders delivery CI and Merge stages and omits the duplicate review summary in the task dialog", async () => {
@@ -855,19 +977,29 @@ describe(
             const probe = await host.evaluate<{
                 ci: string
                 merge: string
+                ciColor: string
+                reviewColor: string
                 reviewSummaryCount: number
             }>(`(() => {
               const text = (key) => (document.querySelector('[data-key="' + key + '"]')?.textContent || "").trim()
+              const color = (key) => {
+                const el = document.querySelector('[data-key="' + key + '"]')
+                return el ? getComputedStyle(el).color : ""
+              }
               return {
                 ci: text("fleet-detail-stage-value-ci"),
                 merge: text("fleet-detail-stage-value-merge"),
+                ciColor: color("fleet-detail-stage-marker-ci"),
+                reviewColor: color("fleet-detail-stage-marker-review"),
                 reviewSummaryCount: document.querySelectorAll('[data-key="fleet-detail-review-summary"]').length,
               }
             })()`)
 
             // Assert
-            expect(probe.ci).toBe("2/3 passing")
+            expect(probe.ci).toBe("2/3 success")
             expect(probe.merge).toBe("Merged")
+            expect(probe.ciColor).toBe("rgb(124, 221, 147)")
+            expect(probe.reviewColor).toBe("rgb(124, 221, 147)")
             expect(probe.reviewSummaryCount).toBe(0)
         })
 

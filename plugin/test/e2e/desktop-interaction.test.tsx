@@ -135,6 +135,21 @@ async function applyTagFilter(
     return { title: shown, closed: await waitForMissing(host, "host-prompt-dialog") }
 }
 
+async function applyColumnTagFilter(
+    host: DesktopGuiHost,
+    controlKey: string,
+    title: string,
+    value: string,
+): Promise<{ title: string; closed: boolean }> {
+    await host.clickKey(controlKey)
+    await host.waitForKey("host-prompt-dialog")
+    const shown = await waitForText(host, "host-prompt-title", title)
+    await host.clickKey("host-prompt-input")
+    await host.typeText(value)
+    await host.clickKey("host-prompt-confirm")
+    return { title: shown, closed: await waitForMissing(host, "host-prompt-dialog") }
+}
+
 const tagLayouts = [
     { name: "sidebar", query: "?width=360", container: "host-panel" },
     { name: "popup", query: "?mode=popup&width=360", container: "host-dialog-board" },
@@ -231,6 +246,78 @@ describe(
                 "T-0101",
             ])
             expect(await host.text("fleet-sort")).toBe("Priority")
+            expect(await host.exists("host-select-dialog")).toBe(false)
+        })
+
+        it("does not change backlog sort on mouse press before release", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/`)
+            const beforeDirection = await host.text("fleet-sort-flip-backlog")
+            const beforeOrder = await host.cardOrder("backlog")
+
+            // Act
+            await host.pressKey("fleet-sort-flip-backlog")
+            let directionAfterPress: string | undefined
+            let orderAfterPress: string[] | undefined
+            try {
+                directionAfterPress = await host.text("fleet-sort-flip-backlog")
+                orderAfterPress = await host.cardOrder("backlog")
+            } finally {
+                await host.releaseKey("fleet-sort-flip-backlog")
+            }
+
+            // Assert
+            expect(directionAfterPress).toBe(beforeDirection)
+            expect(orderAfterPress).toEqual(beforeOrder)
+        })
+
+        it("flips backlog sort direction when the mouse release completes the click", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/`)
+            const beforeDirection = await host.text("fleet-sort-flip-backlog")
+
+            // Act
+            await host.clickKey("fleet-sort-flip-backlog")
+
+            // Assert
+            const expectedDirection = beforeDirection === "Desc ↓" ? "Asc ↑" : "Desc ↓"
+            expect(await waitForText(host, "fleet-sort-flip-backlog", expectedDirection)).toBe(expectedDirection)
+            expect(await waitForCards(host, "backlog", ["T-0101", "T-0103", "T-0102"])).toEqual([
+                "T-0101",
+                "T-0103",
+                "T-0102",
+            ])
+        })
+
+        it("opens the column sort choices dialog from a mouse press and release", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/`)
+
+            // Act
+            await host.clickKey("fleet-sort-backlog")
+
+            // Assert
+            await host.waitForKey("host-select-dialog")
+            expect(await host.text("host-select-title")).toBe("Sort Backlog")
+            expect(await host.text("host-select-option-1")).toBe("Priority")
+        })
+
+        it("applies the priority sort chosen per column with a mouse click in the sort dialog", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/`)
+            await host.clickKey("fleet-sort-backlog")
+            await host.waitForKey("host-select-option-1")
+
+            // Act
+            await host.clickKey("host-select-option-1")
+
+            // Assert
+            expect(await waitForCards(host, "backlog", ["T-0102", "T-0103", "T-0101"])).toEqual([
+                "T-0102",
+                "T-0103",
+                "T-0101",
+            ])
+            expect(await host.text("fleet-sort-backlog")).toBe("Priority")
             expect(await host.exists("host-select-dialog")).toBe(false)
         })
 
@@ -666,6 +753,23 @@ describe(
                     expect(tagsBox.x + tagsBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 0.5)
                     expect(tagsBox.y + tagsBox.height).toBeLessThanOrEqual(cardBox.y + cardBox.height + 0.5)
                 }
+            })
+
+            it(`filters only the backlog column by tag in the ${layout.name} board at narrow width`, async () => {
+                // Arrange
+                await openPanel(host, `${taggedServer.url}/${layout.query}`)
+
+                // Act
+                const prompt = await applyColumnTagFilter(host, "fleet-tag-backlog", "Filter Backlog by tags", "alpha")
+
+                // Assert
+                expect(prompt).toEqual({ title: "Filter Backlog by tags", closed: true })
+                expect(await waitForCards(host, "backlog", ["T-0103", "T-0101"])).toEqual(["T-0103", "T-0101"])
+                expect(await host.exists("fleet-card-T-0102")).toBe(false)
+                expect(await host.exists("fleet-card-T-0202")).toBe(true)
+                expect(await host.exists("fleet-card-T-0203")).toBe(true)
+                expect(await host.text("fleet-tag-backlog")).toBe("#1")
+                await saveDesktopScreenshot(host, `${layout.name}-column-tag-filter`)
             })
 
             it(`filters the ${layout.name} board by Risky only at narrow width`, async () => {

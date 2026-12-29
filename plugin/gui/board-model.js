@@ -1227,31 +1227,33 @@ function taskStages(task) {
               : ""
     const ciTone = !delivery
         ? ""
-        : checks === "passing"
+        : checks === "success"
           ? "ok"
-          : checks === "failing" || checks === "failure" || checks === "error"
+          : checks === "failure"
             ? "bad"
-            : "run"
+            : checks === "pending"
+              ? "run"
+              : ""
     const reviewTone =
-        reviewState === "approved"
+        reviewState === "fleet_approved"
             ? "ok"
-            : reviewState === "blocked" || reviewState === "changes_requested"
+            : reviewState === "fleet_blocked"
               ? "bad"
-              : reviewState
+              : reviewState || status === "review"
                 ? "rev"
-                : status === "review"
-                  ? "rev"
-                  : ""
-    const mergeable = delivery ? delivery.mergeable : ""
-    const mergeState = delivery ? delivery.merge_state : ""
+                : ""
+    const mergeable = String(delivery ? delivery.mergeable || "" : "").toUpperCase()
+    const mergeState = String(delivery ? delivery.merge_state || "" : "").toUpperCase()
+    const mergeBlocked =
+        mergeState === "DIRTY" || mergeState === "BLOCKED" || mergeState === "UNSTABLE" || mergeable === "CONFLICTING"
     const mergeTone = !delivery
         ? ""
         : delivery.merged
           ? "ok"
-          : mergeable === "MERGEABLE" || mergeable === "clean"
-            ? "ok"
-            : mergeState === "dirty" || mergeState === "blocked" || mergeState === "unstable"
-              ? "bad"
+          : mergeBlocked
+            ? "bad"
+            : mergeable === "MERGEABLE"
+              ? "ok"
               : "rev"
     const review = task ? detailReviewSummary(task) : "—"
     return [
@@ -1278,6 +1280,11 @@ function detailNextAction(task) {
     if (!task) return null
     switch (task.status) {
         case "backlog":
+            return {
+                title: "Backlog",
+                detail: "Move this task to ready when work can begin.",
+                actionLabel: "Task actions",
+            }
         case "ready":
             return { title: "Ready to start", detail: "Claim this task to begin work.", actionLabel: "Task actions" }
         case "doing":

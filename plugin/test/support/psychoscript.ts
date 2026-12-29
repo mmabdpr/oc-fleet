@@ -197,6 +197,8 @@ export type BoardTask = {
         checks_pending?: number
         checks_failing?: number
         review_state?: string
+        mergeable?: string
+        merge_state?: string
         merged?: boolean
         stack_parent_id?: string
         stack_order?: number

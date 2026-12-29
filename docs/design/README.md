@@ -116,7 +116,7 @@ retired view.
 
 | Frame name | Preview | Dimensions | Purpose |
 | --- | --- | --- | --- |
-| `fleet-board-side-panel` | [`fleet-board-side-panel.png`](fleet-board-side-panel.png) | 1536 × 2532 | Host shell, dense list panel with header, loop and capacity controls, notice bar, lane strip including Archived, search and view toolbar, grouped task rows, footer sync, board view, and task detail drawer with stages, next action, and tabs |
+| `fleet-board-side-panel` | [`fleet-board-side-panel.png`](fleet-board-side-panel.png) | 1536 × 2532 | Host shell, dense list panel with header, loop and capacity controls, notice bar, lane strip including Archived, search and view toolbar, grouped task rows, single version footer without sync, board view, and task detail drawer with stages, next action, and tabs |
 | `fleet-board-popup` | [`fleet-board-popup.png`](fleet-board-popup.png) | 1536 × 2056 | Compact popup list and detail panels, anchored loop/filter/task/capacity/sort/lane-sort popovers, toasts with Undo, command palette, add-task validation, restart loop, and keyboard shortcuts dialogs |
 | `fleet-board-narrow-popup` | [`fleet-board-narrow-popup.png`](fleet-board-narrow-popup.png) | 1536 × 1312 | Narrow popup list with collapsed secondary labels and icon-only Add task, narrow detail overlay, and loading, empty, error with Retry, paused, and no-matches states |
 | `fleet-board-components` | [`fleet-board-components.png`](fleet-board-components.png) | 1536 × 4350 | 51 OKLCH swatches, spacing scale, light and dark theme specimens, 60/30/10 proportion, grayscale-first hierarchy, ranked information architecture, 40 px and 44 × 44 targets, two elevation levels, six-item navigation specimen, eight-state interaction contract, and 20 component sets |
@@ -140,9 +140,9 @@ retired view.
   action, utility controls stay quiet, desktop controls are at least 40 px tall,
   and touch specimens are 44 × 44 px. Every status, risk, severity, size, and
   rule-severity token pairs its color with a text label and glyph.
-- Narrow widths collapse secondary labels, footer diagnostics, load bars, and
-  priority suffixes, replace Add task with its icon, and keep the board usable
-  at popup and narrow-popup sizes. System states cover populated, loading,
+- Narrow widths omit load bars, size badges, and footer engine/protocol text,
+  keep the status glyph beside a wrapping title, replace Add task with "+",
+  and keep the board usable at popup and narrow-popup sizes. System states cover populated, loading,
   empty, no matches with Clear filters, error with Retry, paused with reason,
   command palette, add-task validation, restart confirmation, shortcuts, and
   toasts with Undo.
@@ -162,7 +162,7 @@ artifact maps the mockup onto the reviewed system as follows:
   surfaces.
 - **Preserved:** the dense host/side-panel information architecture, header and
   notice hierarchy, lane strip, list/board toggle, detail stages and tabs,
-  popover and dialog coverage, footer sync, narrow collapse, Archived lane,
+  popover and dialog coverage, single version footer without sync, narrow collapse, Archived lane,
   current layout/state coverage, contrast pairs, and accessibility targets.
 - **Untouched:** the TUI and standalone board app artifacts keep their existing
   sources and previews; the board GUI implementation adopts the reviewed board
@@ -245,17 +245,24 @@ tags and Risky only, Sort offers the existing sort choices, and List/Board
 switches the presentation view. List is the default; Done and Cancelled start
 collapsed unless filtered or selected as a lane. Rows and board cards show the
 status glyph, title, priority/size, reference, stage rail, change request
-reference, status, dependencies, risk, tags, and block reason.
+reference, status, dependencies, risk, tags, block reason, and existing card
+flags for owner, dependencies, reviews, lease expiry, quota wait, integration,
+delivery CI/review state, and stack position. Each lane header also keeps its
+per-lane tag filter, sort choice, and direction flip controls; board-wide tags
+and sort linking use the Filter and Sort dialogs.
 
 Detail shows Back, previous/next, change request reference, refresh, actions,
-and close above the title, four stage cards projecting task and delivery data
-with "—" only without delivery, a factual next-action card whose button opens
-Task actions, and Overview/Reviews/Activity/Files tabs that switch in controller
-memory. Overview has Summary and a two-column Properties grid alongside
+and close above the title, four stage cards projecting task status, engine
+delivery states (CI success, failure, pending, or none; review fleet_approved,
+fleet_blocked, or pending; blocked, dirty, unstable, or conflicting merge state
+before MERGEABLE), and "—" only without delivery, a factual next-action card
+whose button opens Task actions, and Overview/Reviews/Activity/Files tabs that
+switch in controller memory. Overview has Summary and a two-column Properties grid alongside
 dependencies and acceptance criteria. Narrow widths at or below 520 px omit the
-load bars, size badge, and footer engine/protocol text, use icon header actions
-and "+", and show loading, empty, error with Retry, and no-match with Clear
-filters cards. The footer shows the plugin version once without sync status.
+load bars, size badge, and footer engine/protocol text, keep the status glyph
+beside a title that wraps in its own shrinking box, use icon header actions and
+"+", and show loading, empty, error with Retry, and no-match with Clear filters
+cards. The footer shows the plugin version once without sync status.
 Desktop controls are 40 px and mobile placement applies 44 × 44 px targets to
 every board, detail, and text-dialog button; a dialog opened before the mobile
 panel render keeps 40 px targets. Board columns keep a 192 px minimum height
