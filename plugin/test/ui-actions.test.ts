@@ -1673,6 +1673,40 @@ test("syncMenu plans a full configuration and reports actions, warnings, and boa
     assert.match(message, /warnings:\n- first warning/)
 })
 
+test("syncMenu hides raw board errors and warnings from the plan dialog", async () => {
+    // Arrange
+    const rawError = "session ses_abc123 at /Users/dev/project/.fleet/board.sqlite3"
+    const plan = syncPlan({
+        board: {
+            provider: "github",
+            exists: true,
+            name: "Delivery",
+            error: rawError,
+            used_issues_fallback: false,
+        },
+        warnings: [rawError, "safe warning"],
+    })
+    const fake = fakeApi({
+        root: "/sync/plan/redacted",
+        selects: [...SYNC_SELECTS],
+        prompts: [...SYNC_PROMPTS],
+        call: (method) => (method === "sync_plan" ? plan : syncStatus()),
+    })
+
+    // Act
+    await syncMenu(fake.api, undefined, "plan")
+
+    // Assert
+    const message = fake.alerts[0].message
+    assert.match(message, /board: Delivery\n/)
+    assert.match(message, /warnings:\n- safe warning\n?$/)
+    assert.equal(message.includes("ses_abc123"), false)
+    assert.equal(message.includes("/Users/dev"), false)
+    assert.equal(message.includes(".fleet"), false)
+    assert.equal(message.includes("sqlite"), false)
+    assert.equal(message.includes("- session"), false)
+})
+
 test("syncMenu plans sparse configurations with fallbacks and missing boards", async () => {
     const sparse = fakeApi({
         root: "/sync/plan/sparse",

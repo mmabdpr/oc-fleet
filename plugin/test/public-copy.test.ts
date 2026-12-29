@@ -37,6 +37,8 @@ const cases: ReadonlyArray<readonly [string, unknown, string]> = [
     ["a root-relative path", "no board under /repo", FALLBACK],
     ["a home path", "cannot read ~/project/board", FALLBACK],
     ["a windows path", "cannot read C:\\Users\\dev\\project", FALLBACK],
+    ["a windows UNC path", "cannot read \\\\server\\share\\project", FALLBACK],
+    ["a unicode absolute path", "cannot read /проект/файл", FALLBACK],
     ["an internal fleet path", "cannot read .fleet/board.sqlite3", FALLBACK],
     ["a stack frame", "Error: boom\n    at run (/repo/src/app.ts:12:3)", FALLBACK],
     ["a source location", "failed in plugin/src/app.ts:12:3", FALLBACK],
@@ -117,9 +119,11 @@ test("panel mockup uses the reviewed Fleet loop restart copy", () => {
     const mockup = readFileSync(new URL("../../docs/design/fleet-panel-mockup.html", import.meta.url), "utf8")
 
     // Act
-    const stale = ["background loop session", "Open Fleet loop", "Restart loop…", "Restart loop<"]
+    const stale = ["background loop session", "loop session", "Open Fleet loop", "Restart loop…", "Restart loop<"]
 
     // Assert
     assert.ok(mockup.includes("Restart Fleet loop"))
+    assert.ok(mockup.includes("Opens the Fleet loop"))
+    assert.equal(mockup.includes("S.paused=false"), false, "restart must preserve the paused state")
     for (const text of stale) assert.equal(mockup.includes(text), false, `mockup should not mention ${text}`)
 })

@@ -16,7 +16,15 @@ import {
 // controller tests drive the shell through its narrow owned bridge and
 // onChange ports and never mock unowned host types.
 
-const shellModule = loadPsychoscript<ShellModule>(psychoscriptPath("shell.js"))
+type ShellModuleWithCopyPolicy = Omit<ShellModule, "createShellController"> & {
+    createShellController(ports?: {
+        bridge?: { query?: ShellQueryPort; command?: ShellCommandPort }
+        onChange?: (state: ShellState) => void
+        publicText?: (raw: unknown, fallback: string) => string
+    }): ShellController
+}
+
+const shellModule = loadPsychoscript<ShellModuleWithCopyPolicy>(psychoscriptPath("shell.js"))
 const copyModule = loadPsychoscript<{ publicText(raw: unknown, fallback: string): string }>(
     psychoscriptPath("board-model.js"),
 )
@@ -258,6 +266,8 @@ test("a non-busy panel without a directory cannot act", () => {
 // Collaboration tests through the owned bridge and onChange ports
 // ---------------------------------------------------------------------------
 
+const REQUIRED_PORTS_MESSAGE = /requires bridge query\/command ports, an onChange callback, and a publicText policy/
+
 test("the controller requires ports with an onChange callback", () => {
     // Arrange
     const shell = shellModule
@@ -266,7 +276,7 @@ test("the controller requires ports with an onChange callback", () => {
     const create = () => shell.createShellController()
 
     // Assert
-    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+    assert.throws(create, REQUIRED_PORTS_MESSAGE)
 })
 
 test("the controller requires an onChange callback", () => {
@@ -274,43 +284,52 @@ test("the controller requires an onChange callback", () => {
     const recorder = bridgeRecorder()
 
     // Act
-    const create = () => shellModule.createShellController({ bridge: recorder.bridge })
+    const create = () =>
+        shellModule.createShellController({ bridge: recorder.bridge, publicText: copyModule.publicText })
 
     // Assert
-    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+    assert.throws(create, REQUIRED_PORTS_MESSAGE)
 })
 
 test("the controller requires a bridge port", () => {
     // Arrange
-    const ports = { onChange: () => {} }
+    const ports = { onChange: () => {}, publicText: copyModule.publicText }
 
     // Act
     const create = () => shellModule.createShellController(ports)
 
     // Assert
-    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+    assert.throws(create, REQUIRED_PORTS_MESSAGE)
 })
 
 test("the controller requires a query port on the bridge", () => {
     // Arrange
-    const ports = { onChange: () => {}, bridge: { command: bridgeRecorder().bridge.command } }
+    const ports = {
+        onChange: () => {},
+        publicText: copyModule.publicText,
+        bridge: { command: bridgeRecorder().bridge.command },
+    }
 
     // Act
     const create = () => shellModule.createShellController(ports)
 
     // Assert
-    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+    assert.throws(create, REQUIRED_PORTS_MESSAGE)
 })
 
 test("the controller requires a command port on the bridge", () => {
     // Arrange
-    const ports = { onChange: () => {}, bridge: { query: bridgeRecorder().bridge.query } }
+    const ports = {
+        onChange: () => {},
+        publicText: copyModule.publicText,
+        bridge: { query: bridgeRecorder().bridge.query },
+    }
 
     // Act
     const create = () => shellModule.createShellController(ports)
 
     // Assert
-    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+    assert.throws(create, REQUIRED_PORTS_MESSAGE)
 })
 
 test("the controller starts idle and publishes nothing before an action", () => {
@@ -321,6 +340,7 @@ test("the controller starts idle and publishes nothing before an action", () => 
     // Act
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: (state) => {
             snapshots.push(state)
         },
@@ -338,6 +358,7 @@ test("refresh runs the command ensure before querying loop state and publishes l
     const snapshots: ShellState[] = []
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: (state) => {
             snapshots.push(state)
         },
@@ -370,7 +391,11 @@ test("refresh runs the command ensure before querying loop state and publishes l
 test("refresh records an uninitialized workspace result", async () => {
     // Arrange
     const recorder = bridgeRecorder({ ensure: async () => ({ initialized: false }) })
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.refresh("/repo")
@@ -383,7 +408,11 @@ test("refresh records an uninitialized workspace result", async () => {
 test("refresh reports a missing directory without calling the bridge", async () => {
     // Arrange
     const recorder = bridgeRecorder()
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.refresh(undefined)
@@ -397,7 +426,11 @@ test("refresh reports a missing directory without calling the bridge", async () 
 test("refresh rejects a blank directory without calling the bridge", async () => {
     // Arrange
     const recorder = bridgeRecorder()
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.refresh("   ")
@@ -418,6 +451,7 @@ test("refresh converts a non-Error query rejection into text", async () => {
     const snapshots: ShellState[] = []
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: (state) => {
             snapshots.push(state)
         },
@@ -440,7 +474,11 @@ test("refresh fails before querying loop when the command ensure rejects", async
             throw new Error("ensure failed")
         },
     })
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.refresh("/repo")
@@ -465,7 +503,11 @@ test("refresh surfaces an actionable timeout when the engine does not answer", a
             )
         },
     })
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.refresh("/repo")
@@ -490,17 +532,16 @@ test("runTick calls only the command port and reports the started session", asyn
     assert.equal(state.error, "")
 })
 
-test("runTick falls back without an injected public sanitizer", async () => {
+test("the controller requires a publicText policy", () => {
     // Arrange
-    const recorder = bridgeRecorder({ tick: async () => ({ started: false }) })
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
-    await controller.refresh("/repo")
+    const recorder = bridgeRecorder()
+    const ports = { bridge: recorder.bridge, onChange: () => {} }
 
     // Act
-    const state = await controller.runTick()
+    const create = () => shellModule.createShellController(ports)
 
     // Assert
-    assert.equal(state.notice, "tick was not started")
+    assert.throws(create, /requires bridge query\/command ports, an onChange callback, and a publicText policy/)
 })
 
 test("runTick reports a started tick without a session", async () => {
@@ -626,7 +667,11 @@ test("resumeFleet calls only the command resume port", async () => {
 test("an action before a workspace is loaded fails without touching either port", async () => {
     // Arrange
     const recorder = bridgeRecorder()
-    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+        publicText: copyModule.publicText,
+    })
 
     // Act
     const state = await controller.pauseFleet()
@@ -684,6 +729,7 @@ test("a routed refresh racing an in-flight tick keeps the latest directory and c
     })
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: () => {},
     })
     await controller.refresh("/old")
@@ -725,6 +771,7 @@ test("a routed refresh racing an in-flight pause keeps the latest directory and 
     })
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: () => {},
     })
     await controller.refresh("/old")
@@ -762,6 +809,7 @@ test("overlapping routed refreshes that complete out of order keep the newer ini
     const snapshots: ShellState[] = []
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
+        publicText: copyModule.publicText,
         onChange: (state) => {
             snapshots.push(state)
         },

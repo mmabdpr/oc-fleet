@@ -1387,14 +1387,13 @@ export async function syncMenu(
         if (!collected) return
         const plan = (await api.call("sync_plan", collected.config)) as SyncPlan
         const boardError = publicText(plan.board.error, "")
+        const warnings = plan.warnings.map((item) => publicText(item, "")).filter(Boolean)
         const summary = [
             collected.summary,
             `board: ${plan.board.exists ? (plan.board.name ?? plan.board.url ?? "found") : "missing"}${boardError ? ` (${boardError})` : ""}`,
             `remote: ${plan.remote_count} · linked: ${plan.linked_count}`,
             `actions: ${plan.actions.map((item) => `${item.action}${item.task_id ? ` ${item.task_id}` : ""}${item.remote_id ? ` ${item.remote_id}` : ""}`).join(", ") || "none"}`,
-            plan.warnings.length > 0
-                ? `warnings:\n${plan.warnings.map((item) => `- ${item}`).join("\n")}`
-                : "warnings: none",
+            warnings.length > 0 ? `warnings:\n${warnings.map((item) => `- ${item}`).join("\n")}` : "warnings: none",
         ].join("\n")
         if (action === "plan") {
             await api.alert("Sync plan", summary)

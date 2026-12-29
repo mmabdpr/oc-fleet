@@ -1742,7 +1742,9 @@ function createBoardController(ports) {
                             `${item.action}${item.task_id ? ` ${item.task_id}` : ""}${item.remote_id ? ` ${item.remote_id}` : ""}`,
                     )
                     .join(", ") || "none"
-            const warnings = Array.isArray(plan.warnings) ? plan.warnings : []
+            const warnings = (Array.isArray(plan.warnings) ? plan.warnings : [])
+                .map((item) => publicText(item, ""))
+                .filter(Boolean)
             const warningText =
                 warnings.length > 0 ? `warnings:\n${warnings.map((item) => `- ${item}`).join("\n")}` : "warnings: none"
             const summary = [

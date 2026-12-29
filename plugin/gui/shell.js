@@ -17,11 +17,6 @@ function failureMessage(error) {
     return error instanceof Error ? error.message : String(error)
 }
 
-function defaultPublicText(raw, fallback) {
-    const text = typeof raw === "string" ? raw.trim() : ""
-    return text || fallback
-}
-
 function beginRefresh(state, directory) {
     return { ...state, phase: "loading", directory, notice: "", error: "", version: state.version + 1 }
 }
@@ -81,15 +76,19 @@ function actionGuard(state) {
 }
 
 function createShellController(ports) {
-    if (!ports || typeof ports.onChange !== "function") {
-        throw new TypeError("fleet shell requires bridge query/command ports and an onChange callback")
+    if (!ports || typeof ports.onChange !== "function" || typeof ports.publicText !== "function") {
+        throw new TypeError(
+            "fleet shell requires bridge query/command ports, an onChange callback, and a publicText policy",
+        )
     }
     const bridge = ports.bridge
     if (!bridge || !bridge.query || !bridge.command) {
-        throw new TypeError("fleet shell requires bridge query/command ports and an onChange callback")
+        throw new TypeError(
+            "fleet shell requires bridge query/command ports, an onChange callback, and a publicText policy",
+        )
     }
     const onChange = ports.onChange
-    const publicText = typeof ports.publicText === "function" ? ports.publicText : defaultPublicText
+    const publicText = ports.publicText
     const errorText = (error) => publicText(failureMessage(error), "Check the Fleet log for details.")
     let state = initialShellState()
     let refreshGeneration = 0

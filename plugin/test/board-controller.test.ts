@@ -5293,6 +5293,41 @@ test("syncMenu plans a full configuration with actions and warnings", async () =
     })
 })
 
+test("board controller syncMenu hides raw board errors and warnings from the plan dialog", async () => {
+    // Arrange
+    const rawError = "session ses_abc123 at /Users/dev/project/.fleet/board.sqlite3"
+    const harness = await readyHarness({
+        queryResults: {
+            sync_status: {
+                config_exists: true,
+                config: { provider: "github", mode: "bidirectional", board: { name: "Delivery" } },
+            },
+            sync_plan: {
+                board: { exists: true, name: "Delivery", error: rawError },
+                remote_count: 1,
+                linked_count: 0,
+                actions: [],
+                warnings: [rawError, "safe warning"],
+            },
+        },
+        selects: ["plan", "github", "bidirectional", "true", "false", "false", "skip"],
+        prompts: ["group", "project", "12", "Board", "B", "R", "D", "V", "K", "C"],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    const body = harness.calls.alerts.at(-1)?.body ?? ""
+    assert.equal(body.includes("board: Delivery\n"), true)
+    assert.equal(body.includes("warnings:\n- safe warning"), true)
+    assert.equal(body.includes("ses_abc123"), false)
+    assert.equal(body.includes("/Users/dev"), false)
+    assert.equal(body.includes(".fleet"), false)
+    assert.equal(body.includes("sqlite"), false)
+    assert.equal(body.includes("- session"), false)
+})
+
 test("syncMenu plans a sparse configuration with fallback labels", async () => {
     // Arrange
     const harness = await readyHarness({

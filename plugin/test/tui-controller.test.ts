@@ -1016,45 +1016,92 @@ test("init prefers the direct port when the route has no session", async () => {
     assert.deepEqual(configured.rec.panels, [])
 })
 
-test("fleet actions init and run path the engine results", async () => {
+test("fleet actions init calls init and opens the board panel", async () => {
+    // Arrange
     const initialized = actionPorts()
+
+    // Act
     await createFleetActions(initialized.ports).init()
+
+    // Assert
     assert.deepEqual(initialized.rec.calls[0], { method: "init", params: {} })
     assert.equal(initialized.rec.toasts[0].message, "Fleet initialized.")
     assert.deepEqual(initialized.rec.panels, ["panel"])
+})
 
+test("fleet actions init reports a failed init", async () => {
+    // Arrange
     const initFailure = actionPorts({ call: async () => Promise.reject(new Error("init failed")) })
-    await createFleetActions(initFailure.ports).init()
-    assert.equal(initFailure.rec.toasts[0].message, "init failed")
 
+    // Act
+    await createFleetActions(initFailure.ports).init()
+
+    // Assert
+    assert.equal(initFailure.rec.toasts[0].message, "init failed")
+})
+
+test("fleet actions run passes the parent session and force flag to tick", async () => {
+    // Arrange
     const started = actionPorts({ currentSession: () => "parent" })
     started.ports.tick = async (input) => {
         started.rec.ticks.push(input)
         return { started: true, session: "loop" }
     }
+
+    // Act
     await createFleetActions(started.ports).run()
+
+    // Assert
     assert.deepEqual(started.rec.ticks, [{ force: true, parent: "parent" }])
     assert.equal(started.rec.toasts[0].message, "tick started")
     assert.deepEqual(started.rec.navigate, ["loop"])
+})
 
+test("fleet actions run skips navigation when the started tick has no session", async () => {
+    // Arrange
     const noSession = actionPorts()
     noSession.ports.tick = async () => ({ started: true })
-    await createFleetActions(noSession.ports).run()
-    assert.deepEqual(noSession.rec.navigate, [])
 
+    // Act
+    await createFleetActions(noSession.ports).run()
+
+    // Assert
+    assert.deepEqual(noSession.rec.navigate, [])
+})
+
+test("fleet actions run reports a tick reason as a warning", async () => {
+    // Arrange
     const idleReason = actionPorts()
     idleReason.ports.tick = async () => ({ started: false, reason: "busy" })
-    await createFleetActions(idleReason.ports).run()
-    assert.deepEqual(idleReason.rec.toasts[0], { message: "busy", variant: "warning" })
 
+    // Act
+    await createFleetActions(idleReason.ports).run()
+
+    // Assert
+    assert.deepEqual(idleReason.rec.toasts[0], { message: "busy", variant: "warning" })
+})
+
+test("fleet actions run falls back when the tick has no reason", async () => {
+    // Arrange
     const idle = actionPorts()
     idle.ports.tick = async () => ({ started: false })
-    await createFleetActions(idle.ports).run()
-    assert.deepEqual(idle.rec.toasts[0], { message: "tick was not started", variant: "warning" })
 
+    // Act
+    await createFleetActions(idle.ports).run()
+
+    // Assert
+    assert.deepEqual(idle.rec.toasts[0], { message: "tick was not started", variant: "warning" })
+})
+
+test("fleet actions run reports a tick failure", async () => {
+    // Arrange
     const tickFailure = actionPorts()
     tickFailure.ports.tick = async () => Promise.reject(new Error("tick failed"))
+
+    // Act
     await createFleetActions(tickFailure.ports).run()
+
+    // Assert
     assert.equal(tickFailure.rec.toasts[0].message, "tick failed")
 })
 
@@ -2165,36 +2212,76 @@ test("contract: GUI and TUI project identical columns after status changes and s
     assert.equal(doing.includes("T-3001"), false)
 })
 
-test("board controller ticks and pauses through narrow ports", async () => {
+test("board controller tick ticks with force and focuses the started loop", async () => {
+    // Arrange
     const started = boardPorts({ tick: async () => ({ started: true, session: "loop" }) })
-    const startedController = createBoardController(started.ports)
-    await startedController.tick()
+    const controller = createBoardController(started.ports)
+
+    // Act
+    await controller.tick()
+
+    // Assert
     assert.deepEqual(started.rec.ticks, [{ force: true, parent: undefined }])
     assert.deepEqual(started.rec.focus, ["loop"])
     assert.deepEqual(started.rec.toasts[0], { message: "tick started", variant: "success" })
+})
 
+test("board controller tick navigates when focus fails", async () => {
+    // Arrange
     const navigated = boardPorts({
         tick: async () => ({ started: true, session: "loop" }),
         focusResult: false,
     })
+
+    // Act
     await createBoardController(navigated.ports).tick()
+
+    // Assert
     assert.deepEqual(navigated.rec.navigate, ["loop"])
+})
 
+test("board controller tick reports an idle reason as a warning", async () => {
+    // Arrange
     const idle = boardPorts({ tick: async () => ({ started: false, reason: "busy" }) })
+
+    // Act
     await createBoardController(idle.ports).tick()
+
+    // Assert
     assert.deepEqual(idle.rec.toasts[0], { message: "busy", variant: "warning" })
+})
 
+test("board controller tick falls back when the tick has no reason", async () => {
+    // Arrange
     const quiet = boardPorts({ tick: async () => ({ started: false }) })
+
+    // Act
     await createBoardController(quiet.ports).tick()
+
+    // Assert
     assert.deepEqual(quiet.rec.toasts[0], { message: "tick was not started", variant: "warning" })
+})
 
+test("board controller tick skips focus when the started tick has no session", async () => {
+    // Arrange
     const noSession = boardPorts({ tick: async () => ({ started: true }) })
-    await createBoardController(noSession.ports).tick()
-    assert.deepEqual(noSession.rec.focus, [])
 
+    // Act
+    await createBoardController(noSession.ports).tick()
+
+    // Assert
+    assert.deepEqual(noSession.rec.focus, [])
+})
+
+test("board controller tick reports a failure", async () => {
+    // Arrange
     const failed = boardPorts({ tick: async () => Promise.reject(new Error("tick down")) })
+
+    // Act
     await createBoardController(failed.ports).tick()
-    assert.equal(failed.rec.toasts[0].message, "tick down")
+
+    // Assert
+    assert.deepEqual(failed.rec.toasts[0], { message: "tick down", variant: "error" })
 })
 
 test("board controller togglePause picks pause or resume from status", async () => {
