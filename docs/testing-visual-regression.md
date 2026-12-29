@@ -242,7 +242,7 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   no-match cards, canonical "Fleet loop" copy, and the absence of banned
   aliases. Collaboration tests through the owned view and controller
   ports render default, disabled, loading, empty, and error states, show that
-  view/lane/group/tab/filter/sort and menu cancel actions make zero bridge calls
+  view/lane/group/tab/filter/sort and menu cancel actions make zero bridge calls; Filter count and Clear filters include per-lane tag filters
   or only reuse existing commands/queries, and observe their output. Real-browser
   tests in `gui-presentation-regression.test.tsx` assert the computed
   typography and exact line heights, spacing, 40 px desktop control heights,

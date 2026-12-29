@@ -395,6 +395,22 @@ function createLongDoneColumnPort(): BoardDataPort {
     }
 }
 
+function createPopulatedOwnerPort(): BoardDataPort {
+    const base = createBoardDataPort()
+    return {
+        ...base,
+        call(method, params) {
+            const result = base.call(method, params)
+            if ((method !== "board_tasks" && method !== "list") || !Array.isArray(result)) return result
+            return result.map((entry) => {
+                if (!entry || typeof entry !== "object") return entry
+                const id = (entry as { id?: unknown }).id
+                return id === "T-0103" ? { ...entry, owner: "orchestrator-with-a-long-name" } : entry
+            })
+        },
+    }
+}
+
 function createDeliveryTaskPort(): BoardDataPort {
     const base = createBoardDataPort()
     return {
@@ -446,7 +462,7 @@ describe(
         let shortHost: DesktopGuiHost
 
         beforeAll(async () => {
-            populatedServer = await startPluginHostServer()
+            populatedServer = await startPluginHostServer({ boardPort: createPopulatedOwnerPort() })
             richDetailServer = await startPluginHostServer({ boardPort: createRichDetailPort() })
             blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
             longColumnServer = await startPluginHostServer({ boardPort: createLongDoneColumnPort() })
@@ -943,7 +959,7 @@ describe(
             })()`)
 
             // Assert
-            expect(probe.flags).toBe("coordinator-with-a-long-name")
+            expect(probe.flags).toBe("orchestrator-with-a-long-name")
             expect(probe.deps).toBe("2 deps")
         })
 

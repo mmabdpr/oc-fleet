@@ -775,13 +775,13 @@ function truncateText(value) {
 
 function deliverySummary(delivery) {
     if (!delivery) return "no delivery"
-    const pr = delivery.pull_request_number ? `#${delivery.pull_request_number}` : "PR"
+    const changeRequest = delivery.pull_request_number ? `#${delivery.pull_request_number}` : "change request"
     const checks = `${delivery.checks_passing || 0}/${delivery.checks_total || 0} ${delivery.checks_state || "?"}`
     const review = delivery.review_state || "?"
     const merge = delivery.merged_at
         ? `merged ${formatWhen(delivery.merged_at)}`
         : delivery.mergeable || delivery.merge_state || "merge ?"
-    return `${pr} · CI ${checks} · review ${review} · ${merge}`
+    return `${changeRequest} · CI ${checks} · review ${review} · ${merge}`
 }
 
 function deliveryBar(delivery, width = 8) {
@@ -1588,7 +1588,8 @@ function boardModel(state, signalVersion) {
             : state.loaded
               ? tasks.filter((task) => task.status === "ready").length
               : 0
-    const activeFilterCount = (tagFilters.board.length > 0 ? 1 : 0) + (riskFilter ? 1 : 0)
+    const laneTagsActive = Object.values(tagFilters.lanes).some((tags) => (tags ?? []).length > 0)
+    const activeFilterCount = (tagFilters.board.length > 0 ? 1 : 0) + (riskFilter ? 1 : 0) + (laneTagsActive ? 1 : 0)
     const filterButtonLabel = activeFilterCount > 0 ? `Filter ${activeFilterCount}` : "Filter"
     const laneTagDetail = BOARD_COLUMNS.map((column) => {
         const tags = tagFilters.lanes[column.id] ?? []

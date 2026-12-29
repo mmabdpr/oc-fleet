@@ -455,12 +455,15 @@ function createBoardController(ports) {
     }
 
     async function filterMenu() {
-        const tagsActive = Boolean(board.tagFilters && board.tagFilters.board.length > 0)
+        const tagFilters = board.tagFilters
+        const tagsActive = tagFilters.board.length > 0
+        const laneTagsActive = Object.values(tagFilters.lanes).some((tags) => tags.length > 0)
+        const anyTagsActive = tagsActive || laneTagsActive
         const options = [
-            { value: "tags", label: tagsActive ? "Tags… (active)" : "Tags…" },
+            { value: "tags", label: anyTagsActive ? "Tags… (active)" : "Tags…" },
             { value: "risky", label: board.riskFilter ? "Risky only ✓" : "Risky only" },
         ]
-        if (tagsActive || board.riskFilter || board.filter || board.lane) {
+        if (anyTagsActive || board.riskFilter || board.filter || board.lane) {
             options.push({ value: "clear", label: "Clear filters" })
         }
         const choice = await ports.dialogs.select({ title: "Filter", options })

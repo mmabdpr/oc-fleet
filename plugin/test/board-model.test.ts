@@ -1318,7 +1318,7 @@ unitCases(
             },
         },
         {
-            name: "handles a PR without review state and a review count without approvals",
+            name: "handles a change request without review state and a review count without approvals",
             input: task("T-0001", {
                 review_count: 1,
                 delivery: { pull_request_number: 7 },
@@ -1830,7 +1830,7 @@ test("detailSections renders full delivery facts in the Delivery section includi
             key: "delivery",
             title: "Delivery",
             lines: [
-                "PR · CI 1/2 ? · review approved · merge ?",
+                "change request · CI 1/2 ? · review approved · merge ?",
                 "CI █████░░░░░ 1/2",
                 "1/2 passing · 0 pending · 0 failing · review approved · merge MERGED",
                 "base dev · stack T-0000 #1",
@@ -1866,7 +1866,7 @@ test("detailSections falls back for delivery placeholders and events without met
             key: "delivery",
             title: "Delivery",
             lines: [
-                "PR · CI 0/0 ? · review ? · merge ?",
+                "change request · CI 0/0 ? · review ? · merge ?",
                 "CI ░░░░░░░░░░ —",
                 "0/0 passing · 0 pending · 0 failing · review ? · merge ?",
             ],
@@ -3263,9 +3263,24 @@ for (const entry of deliveryParityCases) {
         const actual = model.deliveryView(entry.input)
 
         // Assert
-        assert.deepEqual(actual, expected)
+        const canonicalSummary =
+            expected && expected.summary.startsWith("PR · ")
+                ? `change request${expected.summary.slice(2)}`
+                : expected?.summary
+        assert.deepEqual(actual, expected && { ...expected, summary: canonicalSummary })
     })
 }
+
+test("deliverySummary uses canonical change request wording for an empty delivery payload", () => {
+    // Arrange
+    const empty = {}
+
+    // Act
+    const summary = model.deliverySummary(empty)
+
+    // Assert
+    assert.equal(summary, "change request · CI 0/0 ? · review ? · merge ?")
+})
 
 test("deliverySummary falls back when no delivery payload is present", () => {
     // Arrange
@@ -3888,6 +3903,7 @@ test("boardModel applies search AND board tag filters AND column tag filters", (
     assert.equal(projected.showTagControls, true)
     assert.equal(projected.boardTagLabel, "Tags: #GUI")
     assert.equal(ready?.tagLabel, "#1")
+    assert.equal(projected.filterButtonLabel, "Filter 2")
 })
 
 test("boardModel keeps tagged cards aside from untagged cards and collapses long tag lists", () => {
