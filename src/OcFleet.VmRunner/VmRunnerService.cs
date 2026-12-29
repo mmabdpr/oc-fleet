@@ -614,7 +614,8 @@ internal sealed partial class VmRunnerService(
         driver.VerifyIsolation();
         if (driver.QueryState() != VmPowerState.Running)
         {
-            throw new DriverUnavailableException("provision requires the selected clone to be running; start it with a run first");
+            throw new DriverUnavailableException(
+                "provision requires the selected clone to be running; start it with 'run --keep' first so teardown leaves it running");
         }
 
         RequireOwnedClone(driver, policy, "provision");

@@ -453,6 +453,7 @@ public sealed class ProvisioningTests
 
         // Assert
         Assert.Contains("requires the selected clone to be running", error.Message, StringComparison.Ordinal);
+        Assert.Contains("run --keep", error.Message, StringComparison.Ordinal);
         Assert.Equal(["check", "verify-isolation", "query-state"], driver.Operations);
     }
 

@@ -53,7 +53,7 @@ oc-fleet-vm installed-panel probe|run ...
 - `--help`, `-h`, and `help` print usage and exit 0.
 - `run --dry-run` validates the local policy and reports the selected clone and reserved base without creating a driver or mutating any VM.
 - `check` never boots a clone. It checks the policy, driver availability, base/selected isolation, active ownership records, and stale guest records when the selected clone is running. Before any stale guest probe it requires the durable ownership receipt.
-- `provision` is read-only and requires the selected clone to be running and owned by this runner; it never boots a clone or changes the guest.
+- `provision` is read-only and requires the selected clone to be running and owned by this runner; start it with `run --keep` because a normal `run` stops a clone it started at teardown. It never boots a clone or changes the guest.
 - `exec` runs one command in the selected clone through the guarded guest command path and requires the durable ownership receipt.
 - `recover` clears stale run ownership records only for a clone this runner owns; it never executes guest recovery commands without the receipt.
 
@@ -126,7 +126,7 @@ Every probe is audited as a provision step with a satisfied or missing outcome.
 - `check` requires ownership before probing stale guest state; `exec`, `provision`, `recover`, and stale-run cleanup require the same started ownership receipt before any guest execution. Refusal leaves the run ownership record and guest state untouched.
 - `recover` inspects stale ownership records for the selected clone, leaves active runs untouched, exclusively acquires one stale record at a time while holding the power gate, verifies the guest agent and cleanup state through the trusted channel, removes only that run's guest state, writes the recovery verdict, and clears the record only after the verdict. If a stopped clone's stale record cannot be cleared, `recover` keeps it cleanup-pending; inspect the guest and remove the stale record manually from the host-local registry before replacing the clone.
 - Cleanup holds and pending installed-panel teardown keep the ownership record and guest state; `recover` reports them as pending instead of clearing them.
-- Audit logs are JSONL records with intent before dispatch and result afterwards. Secrets and authorization values are redacted. When the primary audit log fails for stop, delete, agent-stop, or run-cleanup, the record is written to the per-run recovery audit file so teardown evidence is retained. The run recovery log reserves the stop operation before boot so teardown evidence survives a primary audit failure.
+- Audit logs are JSONL records under `.fleet/vm-audit/<runId>.jsonl` with intent before dispatch and result afterwards. Secrets and authorization values are redacted. When the primary audit log fails for stop, delete, agent-stop, or run-cleanup, the record is written to the per-run recovery audit file so teardown evidence is retained. The run recovery log reserves the stop operation before boot so teardown evidence survives a primary audit failure.
 
 ## Verification
 

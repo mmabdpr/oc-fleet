@@ -338,6 +338,22 @@ public sealed partial class StaticGuardrailTests
         Assert.Empty(violations);
     }
 
+    // Test kind: state-based unit test over VM runner documentation.
+    [Theory]
+    [InlineData(".fleet/vm-audit/")]
+    [InlineData("run --keep")]
+    public void VmRunnerDocsDocumentAuditLogLocationAndKeptRunProvisioning(string required)
+    {
+        // Arrange
+        var docs = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "testing-vm-runner.md"));
+
+        // Act
+        var present = docs.Contains(required, StringComparison.Ordinal);
+
+        // Assert
+        Assert.True(present);
+    }
+
     // Test kind: state-based unit test over the raw-script catalog scan (regression: a script that starts with sudo).
     [Theory]
     [InlineData("sudo -n id", true)]

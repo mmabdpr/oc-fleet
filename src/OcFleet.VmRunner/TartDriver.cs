@@ -435,11 +435,6 @@ internal sealed class TartDriver(
             throw new DriverUnavailableException(
                 $"refusing to mark the selected clone '{policy.Selected}' stopped because its power state after stop is {state}");
         }
-
-        if (string.Equals(receipt.State, ReceiptStarted, StringComparison.Ordinal))
-        {
-            WriteReceipt(ReceiptStopped, receipt.Identity);
-        }
     }
 
     public void Delete()
@@ -602,11 +597,14 @@ internal sealed class TartDriver(
         return current is not null && string.Equals(current, identity, StringComparison.Ordinal);
     }
 
+    internal static string ResolveTartHome(string? tartHome, string userProfile) =>
+        string.IsNullOrWhiteSpace(tartHome)
+            ? Path.Combine(userProfile, ".tart")
+            : tartHome;
+
     private string? ReadCloneIdentity(string clone)
     {
-        var home = string.IsNullOrWhiteSpace(tartHome)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tart")
-            : tartHome;
+        var home = ResolveTartHome(tartHome, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         var path = Path.Combine(home, "vms", clone, "config.json");
         try
         {
