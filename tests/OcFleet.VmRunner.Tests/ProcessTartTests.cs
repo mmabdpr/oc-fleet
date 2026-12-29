@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Formats.Tar;
+using System.Globalization;
+using System.Net.Sockets;
 using System.Text;
 
 namespace OcFleet.VmRunner.Tests;
@@ -110,6 +113,34 @@ public sealed class ProcessTartTests
             }
 
             inner.Append(record);
+        }
+    }
+
+    private sealed class FailingInitialCopyInIntentAuditLog : IAuditLog
+    {
+        private bool _failed;
+
+        public void Append(AuditRecord record)
+        {
+            if (!_failed && record.Action == "copy-in" && record.Phase == "intent")
+            {
+                _failed = true;
+                throw new AuditFailedException("copy-in intent audit unavailable");
+            }
+        }
+    }
+
+    private sealed class FailingInitialCopyInResultAuditLog : IAuditLog
+    {
+        private bool _failed;
+
+        public void Append(AuditRecord record)
+        {
+            if (!_failed && record.Action == "copy-in" && record.Phase == "result")
+            {
+                _failed = true;
+                throw new AuditFailedException("copy-in result audit unavailable");
+            }
         }
     }
 
@@ -236,6 +267,181 @@ public sealed class ProcessTartTests
         // Assert
         Assert.True(result.TimedOut);
         Assert.Equal(124, result.ExitCode);
+    }
+
+    // Test kind: contract test at the real OS process boundary for a stalled standard-input consumer.
+    [Fact]
+    public async Task SystemProcessPortBoundsStalledStandardInputDeliveryByTimeout()
+    {
+        // Arrange
+        var port = new SystemProcessPort();
+        var payload = new byte[4 * 1024 * 1024];
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", "sleep 5"],
+            Directory.GetCurrentDirectory(),
+            TimeoutMilliseconds: 200,
+            StandardInput: payload);
+        var stopwatch = Stopwatch.StartNew();
+
+        // Act
+        Task<ProcessResult> run = Task.Run(() => port.Run(request));
+        ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+        stopwatch.Stop();
+
+        // Assert
+        Assert.True(result.TimedOut);
+        Assert.Equal(124, result.ExitCode);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"elapsed {stopwatch.Elapsed}");
+        Assert.True(run.IsCompleted);
+    }
+
+    // Test kind: contract test at the real OS process boundary for an early exit during standard-input delivery.
+    [Fact]
+    public void SystemProcessPortSwallowsBrokenPipeWhenProcessExitsBeforeReadingStandardInput()
+    {
+        // Arrange
+        var port = new SystemProcessPort();
+        var payload = new byte[4 * 1024 * 1024];
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", "printf done"],
+            Directory.GetCurrentDirectory(),
+            TimeoutMilliseconds: 5_000,
+            StandardInput: payload);
+
+        // Act
+        ProcessResult result = port.Run(request);
+
+        // Assert
+        Assert.False(result.TimedOut);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("done", result.StdOut);
+    }
+
+    // Test kind: contract test at the real OS process boundary for a child that exits while a descendant keeps the standard-input pipe open.
+    [Fact]
+    public async Task SystemProcessPortBoundsInheritedStandardInputPipeAfterDirectChildExits()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var port = new SystemProcessPort();
+        var payload = new byte[4 * 1024 * 1024];
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", "sleep 5 0<&0 >/dev/null 2>&1 & exit 0"],
+            Directory.GetCurrentDirectory(),
+            TimeoutMilliseconds: 250,
+            StandardInput: payload);
+        var stopwatch = Stopwatch.StartNew();
+
+        // Act
+        Task<ProcessResult> run = Task.Run(() => port.Run(request));
+        ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+        stopwatch.Stop();
+
+        // Assert
+        Assert.True(result.TimedOut);
+        Assert.Equal(124, result.ExitCode);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"elapsed {stopwatch.Elapsed}");
+        Assert.True(run.IsCompleted);
+    }
+
+    // Test kind: contract test for unexpected standard-input I/O failures through the adapter stream seam.
+    [Theory]
+    [InlineData("write")]
+    [InlineData("flush")]
+    [InlineData("close")]
+    public void SystemProcessPortPropagatesUnexpectedStandardInputIoFailure(string operation)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        Exception failure = operation switch
+        {
+            "write" => new IOException("write failed"),
+            "flush" => new IOException("flush failed", new SocketException(13)),
+            _ => new IOException("close failed"),
+        };
+        var port = new SystemProcessPort(
+            process => new ConfigurableInputStream(process.StandardInput.BaseStream, operation, failure));
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", "printf done"],
+            Directory.GetCurrentDirectory(),
+            TimeoutMilliseconds: 5_000,
+            StandardInput: Encoding.UTF8.GetBytes("payload"));
+
+        // Act
+        IOException error = Assert.Throws<IOException>(() => port.Run(request));
+
+        // Assert
+        Assert.Contains(operation, error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for confirmed broken-pipe closure through the adapter stream seam.
+    [Fact]
+    public void SystemProcessPortSuppressesConfirmedBrokenPipeWhenClosingStandardInput()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var brokenPipe = new IOException("pipe broken", new SocketException(109));
+        var port = new SystemProcessPort(
+            process => new ConfigurableInputStream(process.StandardInput.BaseStream, "close", brokenPipe));
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", "printf done"],
+            Directory.GetCurrentDirectory(),
+            TimeoutMilliseconds: 5_000,
+            StandardInput: Encoding.UTF8.GetBytes("payload"));
+
+        // Act
+        ProcessResult result = port.Run(request);
+
+        // Assert
+        Assert.False(result.TimedOut);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("done", result.StdOut);
+    }
+
+    // Test kind: contract test for cancellation not caused by a process timeout.
+    [Fact]
+    public void SystemProcessPortPropagatesStandardInputCancellationWhenProcessHasNotTimedOut()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var port = new SystemProcessPort(
+            process => new ConfigurableInputStream(
+                process.StandardInput.BaseStream,
+                "cancel",
+                new OperationCanceledException("unexpected cancellation")));
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", "printf done"],
+            Directory.GetCurrentDirectory(),
+            TimeoutMilliseconds: 5_000,
+            StandardInput: Encoding.UTF8.GetBytes("payload"));
+
+        // Act
+        OperationCanceledException error = Assert.Throws<OperationCanceledException>(() => port.Run(request));
+
+        // Assert
+        Assert.Contains("unexpected cancellation", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test for default command timeout.
@@ -2682,36 +2888,145 @@ public sealed class ProcessTartTests
         Assert.Empty(delays);
     }
 
-    // Test kind: collaboration test between Tart adapter and fake process port.
+    // Test kind: collaboration test between Tart adapter, auditing adapter, and stateful guest double behind the process port.
     [Fact]
-    public void TartDriverCopyInUsesBase64TarOverStdio()
+    public void TartDriverCopyInChunksLargeWorkspaceAndAuditsEveryStep()
+    {
+        // Arrange
+        using var source = new TestWorkspace();
+        const int fileSize = 6 * 1024 * 1024;
+        WriteDeterministicFile(source.PathFor("large.bin"), fileSize);
+        var expectedPayload = Encoding.UTF8.GetBytes(
+            Convert.ToBase64String(new WorkspaceTar([]).Create(source.Root)) + "\n");
+        var guest = new StatefulCopyInGuest();
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction == "isolation"
+                ? StatusResult()
+                : guest.Handle(request),
+        };
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var audit = new FakeAuditLog();
+        var driver = new TartDriver(
+            Policy,
+            new AuditingProcessPort(process, audit, new FakeClock(), "run-copy", Selected),
+            workspace.PathFor("receipts"),
+            "tart-ui",
+            "/repo",
+            false,
+            null,
+            tartHome);
+        driver.VerifyIsolation();
+        process.Requests.Clear();
+        audit.Records.Clear();
+
+        // Act
+        driver.CopyIn(source.Root, "/guest", []);
+
+        // Assert
+        Assert.True(guest.Uploads.Count > 1);
+        Assert.All(guest.Uploads, upload => Assert.InRange(upload.Bytes.Length, 1, 4_194_304));
+        Assert.All(guest.Uploads.Take(guest.Uploads.Count - 1), upload => Assert.Equal(4_194_304, upload.Bytes.Length));
+        string staging = Assert.Single(guest.StagingDirectories);
+        Assert.Equal(
+            Enumerable.Range(0, guest.Uploads.Count).Select(index => $"part-{index:D5}"),
+            guest.Uploads.Select(upload => upload.PartPath[(upload.PartPath.LastIndexOf('/') + 1)..]));
+        Assert.All(guest.Uploads, upload => Assert.Equal(staging, upload.PartPath[..upload.PartPath.LastIndexOf('/')]));
+        byte[] uploaded = guest.Uploads.SelectMany(upload => upload.Bytes).ToArray();
+        Assert.Equal(expectedPayload, uploaded);
+        Assert.All(process.Requests, request => Assert.Equal("copy-in", request.AuditAction));
+        Assert.Equal(guest.Uploads.Count, process.Requests.Count(request => request.StandardInput is not null));
+        Assert.All(
+            process.Requests,
+            request => Assert.Equal(request.StandardInput is not null, request.Arguments.Contains("-i")));
+        Assert.Equal(guest.Uploads.Count + 2, process.Requests.Count);
+        Assert.All(audit.Records, record => Assert.Equal("copy-in", record.Action));
+        Assert.Equal(process.Requests.Count * 2, audit.Records.Count);
+        var firstChunkText = Encoding.ASCII.GetString(guest.Uploads[0].Bytes.AsSpan(0, 64));
+        Assert.DoesNotContain(audit.Records, record => record.Command.Contains(firstChunkText, StringComparison.Ordinal));
+        Assert.Equal(1, guest.ExtractCount);
+        Assert.Equal(0, guest.CleanupCount);
+        Assert.Equal(0, guest.TransportFailureCount);
+    }
+
+    // Test kind: collaboration test between Tart adapter and stateful guest double behind the process port.
+    [Fact]
+    public void TartDriverCopyInTransfersLargeWorkspaceWithoutTransportFailure()
+    {
+        // Arrange
+        using var source = new TestWorkspace();
+        const int fileSize = 19 * 1024 * 1024;
+        byte[] content = CreateDeterministicBytes(fileSize);
+        File.WriteAllBytes(source.PathFor("large.bin"), content);
+        File.WriteAllText(source.PathFor("note.txt"), "large-workspace");
+        var guest = new StatefulCopyInGuest();
+        (TartDriver driver, FakeProcessPort _, TestWorkspace workspace) = Verified(
+            handler: request => request.AuditAction == "isolation"
+                ? StatusResult()
+                : guest.Handle(request));
+        using var workspaceScope = workspace;
+
+        // Act
+        Exception? failure = Record.Exception(() => driver.CopyIn(source.Root, "/guest", []));
+
+        // Assert
+        Assert.Empty(guest.TransportFailureMessages);
+        Assert.Null(failure);
+        Assert.Equal(0, guest.TransportFailureCount);
+        Assert.Equal(1, guest.ExtractCount);
+        Assert.Equal(0, guest.CleanupCount);
+        Assert.Equal(content, guest.ExtractedFiles["large.bin"]);
+        Assert.Equal("large-workspace", Encoding.UTF8.GetString(guest.ExtractedFiles["note.txt"]));
+        Assert.True(guest.Uploads.Count > 1);
+        Assert.All(guest.Uploads, upload => Assert.InRange(upload.Bytes.Length, 1, 4_194_304));
+        Assert.True(guest.Uploads.Sum(upload => upload.Bytes.Length) > 25 * 1024 * 1024);
+    }
+
+    // Test kind: collaboration test between Tart adapter and stateful guest double behind the process port.
+    [Fact]
+    public void TartDriverCopyInStagesChunksThenExtractsWithGuardedScript()
     {
         // Arrange
         using var source = new TestWorkspace();
         File.WriteAllText(source.PathFor("file.txt"), "content");
-        var process = new FakeProcessPort
-        {
-            RunHandler = request => request.AuditAction == "isolation"
-                ? new ProcessResult(0, Encoding.UTF8.GetBytes(Status()), [])
-                : new ProcessResult(0, [], []),
-        };
-        using var workspace = new TestWorkspace();
-        var driver = CreateDriver(process, workspace.Root);
-        driver.VerifyIsolation();
+        var guest = new StatefulCopyInGuest();
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = VerifiedCopyIn(guest);
+        using var _ = workspace;
 
         // Act
         driver.CopyIn(source.Root, "/guest dir", ["skip"]);
 
         // Assert
-        ProcessRequest request = process.Requests[^1];
-        Assert.Equal("copy-in", request.AuditAction);
-        Assert.NotNull(request.StandardInput);
-        Assert.Equal(["exec", "-i", Selected, "zsh", "-lc"], request.Arguments.Take(5));
-        Assert.Equal(6, request.Arguments.Count);
-        Assert.DoesNotContain("--", request.Arguments);
-        Assert.StartsWith("bash -c ", request.Arguments[5], StringComparison.Ordinal);
-        Assert.Contains("base64 -d", request.Arguments[5], StringComparison.Ordinal);
-        Assert.DoesNotContain("base64 -D", request.Arguments[5], StringComparison.Ordinal);
+        Assert.All(process.Requests, request => Assert.DoesNotContain("--", request.Arguments));
+        Assert.Equal(1, guest.MkdirCount);
+        Assert.Equal(1, guest.ExtractCount);
+        string staging = Assert.Single(guest.StagingDirectories);
+        Assert.True(IsStagingDirectory(staging));
+        Assert.Equal($"umask 077; mkdir {staging}", guest.Scripts[0]);
+        Assert.Equal(guest.Uploads.Count + 2, guest.Scripts.Count);
+        for (var index = 0; index < guest.Uploads.Count; index++)
+        {
+            Assert.Equal($"umask 077; cat > {staging}/part-{index:D5}", guest.Scripts[index + 1]);
+        }
+
+        var payloadBytes = guest.Uploads.Sum(upload => upload.Bytes.Length);
+        var extractScript = guest.Scripts[^1];
+        Assert.StartsWith("set -o pipefail; trap ", extractScript, StringComparison.Ordinal);
+        Assert.Contains($"trap 'rm -rf {staging}' EXIT; ", extractScript, StringComparison.Ordinal);
+        Assert.Contains($"test \"$(cat {staging}/part-* | wc -c)\" -eq {payloadBytes}", extractScript, StringComparison.Ordinal);
+        Assert.Contains(
+            $" && mkdir -p '/guest dir' && cat {staging}/part-* | base64 -d | tar -C '/guest dir' -x -f -",
+            extractScript,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("base64 -D", extractScript, StringComparison.Ordinal);
+        ProcessRequest mkdirRequest = process.Requests[0];
+        Assert.Equal(["exec", Selected, "zsh", "-lc"], mkdirRequest.Arguments.Take(4));
+        Assert.Equal(5, mkdirRequest.Arguments.Count);
+        Assert.StartsWith("bash -c ", mkdirRequest.Arguments[4], StringComparison.Ordinal);
+        Assert.EndsWith(" oc-fleet-copy", mkdirRequest.Arguments[4], StringComparison.Ordinal);
+        Assert.Null(mkdirRequest.StandardInput);
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.
@@ -2739,6 +3054,157 @@ public sealed class ProcessTartTests
         Assert.Contains("failed with exit 4", error.Message, StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test between Tart adapter, auditing adapter, and stateful guest double behind the process port.
+    [Fact]
+    public void TartDriverCopyInSkipsGuestCleanupWhenInitialAuditIntentRejectsDispatch()
+    {
+        // Arrange
+        using var source = new TestWorkspace();
+        File.WriteAllText(source.PathFor("file.txt"), "content");
+        var guest = new StatefulCopyInGuest();
+        using var workspace = new TestWorkspace();
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction == "isolation"
+                ? StatusResult()
+                : guest.Handle(request),
+        };
+        var driver = new TartDriver(
+            Policy,
+            new AuditingProcessPort(
+                process,
+                new FailingInitialCopyInIntentAuditLog(),
+                new FakeClock(),
+                "run-copy",
+                Selected),
+            workspace.PathFor("receipts"),
+            "tart-ui",
+            "/repo",
+            false,
+            null,
+            tartHome);
+        driver.VerifyIsolation();
+        process.Requests.Clear();
+
+        // Act
+        AuditFailedException error = Assert.Throws<AuditFailedException>(
+            () => driver.CopyIn(source.Root, "/guest", []));
+
+        // Assert
+        Assert.False(error.Dispatched);
+        Assert.True(error.IntentRejected);
+        Assert.Equal("copy-in intent audit unavailable", error.Message);
+        Assert.Empty(process.Requests);
+        Assert.Empty(guest.Requests);
+        Assert.Empty(guest.Scripts);
+        Assert.Equal(0, guest.MkdirCount);
+        Assert.Equal(0, guest.CleanupCount);
+        Assert.Equal(0, guest.ExtractCount);
+    }
+
+    // Test kind: collaboration test between Tart adapter, auditing adapter, and stateful guest double behind the process port.
+    [Fact]
+    public void TartDriverCopyInCleansStagingWhenInitialAuditResultFailsAfterDispatch()
+    {
+        // Arrange
+        using var source = new TestWorkspace();
+        File.WriteAllText(source.PathFor("file.txt"), "content");
+        var guest = new StatefulCopyInGuest();
+        using var workspace = new TestWorkspace();
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction == "isolation"
+                ? StatusResult()
+                : guest.Handle(request),
+        };
+        var driver = new TartDriver(
+            Policy,
+            new AuditingProcessPort(
+                process,
+                new FailingInitialCopyInResultAuditLog(),
+                new FakeClock(),
+                "run-copy",
+                Selected),
+            workspace.PathFor("receipts"),
+            "tart-ui",
+            "/repo",
+            false,
+            null,
+            tartHome);
+        driver.VerifyIsolation();
+        process.Requests.Clear();
+
+        // Act
+        AuditFailedException error = Assert.Throws<AuditFailedException>(
+            () => driver.CopyIn(source.Root, "/guest", []));
+
+        // Assert
+        Assert.True(error.Dispatched);
+        Assert.False(error.IntentRejected);
+        Assert.Contains("copy-in result audit unavailable", error.Message, StringComparison.Ordinal);
+        Assert.Equal(1, guest.MkdirCount);
+        Assert.Equal(1, guest.CleanupCount);
+        Assert.Empty(guest.Uploads);
+        Assert.Equal(0, guest.ExtractCount);
+        string staging = Assert.Single(guest.StagingDirectories);
+        Assert.Equal(staging, Assert.Single(guest.CleanupDirectories));
+    }
+
+    // Test kind: collaboration test between Tart adapter, auditing adapter, and stateful guest double behind the process port.
+    [Fact]
+    public void TartDriverCopyInCleansStagingWhenInnerFailureAndResultAuditFailsAfterDispatch()
+    {
+        // Arrange
+        using var source = new TestWorkspace();
+        File.WriteAllText(source.PathFor("file.txt"), "content");
+        var guest = new StatefulCopyInGuest { MkdirException = new IOException("mkdir transport failed") };
+        using var workspace = new TestWorkspace();
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction == "isolation"
+                ? StatusResult()
+                : guest.Handle(request),
+        };
+        var driver = new TartDriver(
+            Policy,
+            new AuditingProcessPort(
+                process,
+                new FailingInitialCopyInResultAuditLog(),
+                new FakeClock(),
+                "run-copy",
+                Selected),
+            workspace.PathFor("receipts"),
+            "tart-ui",
+            "/repo",
+            false,
+            null,
+            tartHome);
+        driver.VerifyIsolation();
+        process.Requests.Clear();
+
+        // Act
+        AuditFailedException error = Assert.Throws<AuditFailedException>(
+            () => driver.CopyIn(source.Root, "/guest", []));
+
+        // Assert
+        Assert.False(error.Dispatched);
+        Assert.False(error.IntentRejected);
+        Assert.Equal("copy-in result audit unavailable", error.Message);
+        string staging = Assert.Single(guest.StagingDirectories);
+        Assert.True(IsStagingDirectory(staging));
+        Assert.Equal(1, guest.MkdirCount);
+        Assert.Equal(1, guest.CleanupCount);
+        Assert.Equal(staging, Assert.Single(guest.CleanupDirectories));
+        Assert.Empty(guest.Uploads);
+        Assert.Equal(0, guest.ExtractCount);
+    }
+
     // Test kind: collaboration test between Tart adapter and a tart-ui/Tart argument-parsing double.
     [Fact]
     public void TartDriverCopyInArgvReachesZshUnderTartUiAndTartParsing()
@@ -2746,32 +3212,180 @@ public sealed class ProcessTartTests
         // Arrange
         using var source = new TestWorkspace();
         File.WriteAllText(source.PathFor("marker.txt"), "content");
+        var guest = new StatefulCopyInGuest();
         var process = new FakeProcessPort
         {
             RunHandler = request => request.AuditAction switch
             {
                 "isolation" => new ProcessResult(0, Encoding.UTF8.GetBytes(Status()), []),
-                _ when TartGuestProgram(request) == "zsh" => new ProcessResult(0, [], []),
+                "copy-in" when TartGuestProgram(request) == "zsh" => guest.Handle(request),
                 _ => new ProcessResult(127, [], Encoding.UTF8.GetBytes("tart: cannot run program")),
             },
         };
         using var workspace = new TestWorkspace();
         var driver = CreateDriver(process, workspace.Root);
         driver.VerifyIsolation();
+        process.Requests.Clear();
 
         // Act
         driver.CopyIn(source.Root, "/guest dir", ["skip"]);
 
         // Assert
-        ProcessRequest request = process.Requests[^1];
-        Assert.Equal(["exec", "-i", Selected, "zsh", "-lc"], request.Arguments.Take(5));
-        Assert.Equal(6, request.Arguments.Count);
-        Assert.DoesNotContain("--", request.Arguments);
-        Assert.Equal("zsh", TartGuestProgram(request));
-        Assert.NotNull(request.StandardInput);
-        Assert.StartsWith("bash -c ", request.Arguments[5], StringComparison.Ordinal);
-        Assert.Contains("base64 -d", request.Arguments[5], StringComparison.Ordinal);
-        Assert.DoesNotContain("base64 -D", request.Arguments[5], StringComparison.Ordinal);
+        Assert.All(process.Requests, request => Assert.Equal("zsh", TartGuestProgram(request)));
+        Assert.All(process.Requests, request => Assert.DoesNotContain("--", request.Arguments));
+        Assert.Equal(guest.Uploads.Count + 2, process.Requests.Count);
+        foreach (ProcessRequest request in process.Requests)
+        {
+            if (request.StandardInput is not null)
+            {
+                Assert.Equal(["exec", "-i", Selected, "zsh", "-lc"], request.Arguments.Take(5));
+                Assert.Equal(6, request.Arguments.Count);
+            }
+            else
+            {
+                Assert.Equal(["exec", Selected, "zsh", "-lc"], request.Arguments.Take(4));
+                Assert.Equal(5, request.Arguments.Count);
+            }
+
+            Assert.StartsWith("bash -c ", request.Arguments[^1], StringComparison.Ordinal);
+        }
+
+        Assert.Equal(1, guest.ExtractCount);
+    }
+
+    // Test kind: collaboration test between Tart adapter and stateful guest double behind the process port.
+    [Theory]
+    [InlineData("mkdir", 3)]
+    [InlineData("middle-chunk", 7)]
+    [InlineData("extract", 9)]
+    [InlineData("timeout", 124)]
+    public void TartDriverCopyInFailureStopsTransferAndCleansStagingOnce(string scenario, int expectedExit)
+    {
+        // Arrange
+        using var source = new TestWorkspace();
+        WriteDeterministicFile(source.PathFor("large.bin"), 6 * 1024 * 1024);
+        var guest = new StatefulCopyInGuest();
+        switch (scenario)
+        {
+            case "mkdir":
+                guest.FailMkdirAttempt = 1;
+                guest.FailMkdirExitCode = expectedExit;
+                break;
+            case "middle-chunk":
+                guest.FailUploadOrdinal = 2;
+                guest.FailUploadExitCode = expectedExit;
+                break;
+            case "extract":
+                guest.FailExtractExitCode = expectedExit;
+                break;
+            case "timeout":
+                guest.FailUploadOrdinal = 2;
+                guest.FailUploadExitCode = expectedExit;
+                guest.UploadTimedOut = true;
+                break;
+            default:
+                throw new InvalidOperationException($"unknown scenario {scenario}");
+        }
+
+        (TartDriver driver, FakeProcessPort _, TestWorkspace workspace) = VerifiedCopyIn(guest);
+        using var _ = workspace;
+
+        // Act
+        CommandPolicyException error = Assert.Throws<CommandPolicyException>(
+            () => driver.CopyIn(source.Root, "/guest", []));
+
+        // Assert
+        Assert.Contains($"failed with exit {expectedExit}", error.Message, StringComparison.Ordinal);
+        Assert.Equal(1, guest.MkdirCount);
+        Assert.Equal(1, guest.CleanupCount);
+        string staging = Assert.Single(guest.StagingDirectories);
+        Assert.Equal(staging, Assert.Single(guest.CleanupDirectories));
+        if (scenario == "mkdir")
+        {
+            Assert.Empty(guest.Uploads);
+            Assert.Equal(0, guest.ExtractCount);
+        }
+        else if (scenario is "middle-chunk" or "timeout")
+        {
+            Assert.Single(guest.Uploads);
+            Assert.Equal(0, guest.ExtractCount);
+            Assert.Equal(2, guest.UploadAttempts.Count);
+        }
+        else
+        {
+            Assert.NotEmpty(guest.Uploads);
+            Assert.Equal(1, guest.ExtractCount);
+        }
+    }
+
+    // Test kind: collaboration test between Tart adapter and stateful guest double behind the process port.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TartDriverCopyInPreservesPrimaryFailureWhenCleanupAlsoThrows(bool auditFailure)
+    {
+        // Arrange
+        using var source = new TestWorkspace();
+        WriteDeterministicFile(source.PathFor("large.bin"), 6 * 1024 * 1024);
+        var guest = new StatefulCopyInGuest
+        {
+            UploadExceptionOrdinal = 2,
+            UploadException = auditFailure
+                ? new AuditFailedException("upload audit failed", dispatched: true)
+                : new IOException("upload transport broke"),
+            CleanupException = auditFailure
+                ? new AuditFailedException("cleanup audit failed", dispatched: true)
+                : new IOException("cleanup transport broke"),
+        };
+        (TartDriver driver, FakeProcessPort _, TestWorkspace workspace) = VerifiedCopyIn(guest);
+        using var _ = workspace;
+
+        // Act
+        Exception error = auditFailure
+            ? Assert.Throws<AuditFailedException>(() => driver.CopyIn(source.Root, "/guest", []))
+            : Assert.Throws<IOException>(() => driver.CopyIn(source.Root, "/guest", []));
+
+        // Assert
+        Assert.Equal(auditFailure ? "upload audit failed" : "upload transport broke", error.Message);
+        Assert.Equal(1, guest.CleanupCount);
+        Assert.Equal(0, guest.ExtractCount);
+        Assert.Single(guest.Uploads);
+        Assert.Equal(2, guest.UploadAttempts.Count);
+    }
+
+    // Test kind: collaboration test between Tart adapter and stateful guest double behind the process port.
+    [Fact]
+    public void TartDriverCopyInNewAttemptUsesFreshStagingDirectoryAfterFailure()
+    {
+        // Arrange
+        using var source = new TestWorkspace();
+        File.WriteAllText(source.PathFor("file.txt"), "content");
+        var guest = new StatefulCopyInGuest { FailMkdirAttempt = 1, FailMkdirExitCode = 4 };
+        (TartDriver driver, FakeProcessPort _, TestWorkspace workspace) = VerifiedCopyIn(guest);
+        using var workspaceScope = workspace;
+
+        // Act
+        Exception?[] failures = RunCopyInAttempts();
+
+        // Assert
+        CommandPolicyException first = Assert.IsType<CommandPolicyException>(failures[0]);
+        Assert.Contains("failed with exit 4", first.Message, StringComparison.Ordinal);
+        Assert.Null(failures[1]);
+        Assert.Equal(2, guest.StagingDirectories.Count);
+        string firstStaging = guest.StagingDirectories[0];
+        string secondStaging = guest.StagingDirectories[1];
+        Assert.True(IsStagingDirectory(firstStaging));
+        Assert.True(IsStagingDirectory(secondStaging));
+        Assert.NotEqual(firstStaging, secondStaging);
+        Assert.Equal(firstStaging, Assert.Single(guest.CleanupDirectories));
+        Assert.Equal(1, guest.CleanupCount);
+        Assert.Equal(1, guest.ExtractCount);
+
+        Exception?[] RunCopyInAttempts() =>
+        [
+            Record.Exception(() => driver.CopyIn(source.Root, "/guest", [])),
+            Record.Exception(() => driver.CopyIn(source.Root, "/guest", [])),
+        ];
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.
@@ -3573,6 +4187,415 @@ public sealed class ProcessTartTests
 
         // Assert
         Assert.False(owned);
+    }
+
+    private static (TartDriver Driver, FakeProcessPort Process, TestWorkspace Workspace) VerifiedCopyIn(
+        StatefulCopyInGuest guest)
+    {
+        var workspace = new TestWorkspace();
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction == "isolation"
+                ? StatusResult()
+                : guest.Handle(request),
+        };
+        var driver = CreateDriver(process, workspace.PathFor("receipts"), Policy, tartHome: tartHome);
+        driver.VerifyIsolation();
+        process.Requests.Clear();
+        return (driver, process, workspace);
+    }
+
+    private static byte[] CreateDeterministicBytes(int length)
+    {
+        var data = new byte[length];
+        for (var index = 0; index < data.Length; index++)
+        {
+            data[index] = (byte)((index % 251) + 1);
+        }
+
+        return data;
+    }
+
+    private static void WriteDeterministicFile(string path, int length) =>
+        File.WriteAllBytes(path, CreateDeterministicBytes(length));
+
+    private static bool IsStagingDirectory(string value)
+    {
+        const string prefix = "/tmp/oc-fleet-copy-";
+        return value.StartsWith(prefix, StringComparison.Ordinal)
+            && value.Length == prefix.Length + 32
+            && value[prefix.Length..].All(character => char.IsAsciiHexDigitLower(character) || char.IsAsciiDigit(character));
+    }
+
+    private static class TartGuestScript
+    {
+        public static string Script(ProcessRequest request)
+        {
+            var commandLine = request.Arguments[^1];
+            const string prefix = "bash -c ";
+            const string suffix = " oc-fleet-copy";
+            if (!commandLine.StartsWith(prefix, StringComparison.Ordinal)
+                || !commandLine.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"unexpected guest command wrapper: {commandLine}");
+            }
+
+            return Unquote(commandLine[prefix.Length..^suffix.Length]);
+        }
+
+        public static string Unquote(string token)
+        {
+            if (token.Length >= 2 && token[0] == '\'' && token[^1] == '\'')
+            {
+                return token[1..^1].Replace("'\\''", "'", StringComparison.Ordinal);
+            }
+
+            return token;
+        }
+    }
+
+    private sealed class ConfigurableInputStream(Stream inner, string operation, Exception failure) : Stream
+    {
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+            if (operation == "flush")
+            {
+                throw failure;
+            }
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) =>
+            operation == "flush" ? Task.FromException(failure) : Task.CompletedTask;
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (operation is "write" or "cancel")
+            {
+                throw failure;
+            }
+        }
+
+        public override ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default) =>
+            operation is "write" or "cancel"
+                ? ValueTask.FromException(failure)
+                : ValueTask.CompletedTask;
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (operation == "close")
+                {
+                    throw failure;
+                }
+
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class StatefulCopyInGuest
+    {
+        private const int MaxInteractiveStdinBytes = 12_500_000;
+        private readonly Dictionary<string, Dictionary<string, byte[]>> _parts = new(StringComparer.Ordinal);
+
+        public List<ProcessRequest> Requests { get; } = [];
+
+        public List<string> Scripts { get; } = [];
+
+        public List<string> TransportFailureMessages { get; } = [];
+
+        public List<string> StagingDirectories { get; } = [];
+
+        public List<string> CleanupDirectories { get; } = [];
+
+        public List<(string StagingDirectory, string PartPath, byte[] Bytes)> Uploads { get; } = [];
+
+        public List<(string StagingDirectory, string PartPath, byte[] Bytes)> UploadAttempts { get; } = [];
+
+        public Dictionary<string, byte[]> ExtractedFiles { get; } = new(StringComparer.Ordinal);
+
+        public int MkdirCount { get; private set; }
+
+        public int ExtractCount { get; private set; }
+
+        public int CleanupCount { get; private set; }
+
+        public int TransportFailureCount { get; private set; }
+
+        public int? FailMkdirAttempt { get; set; }
+
+        public int? FailMkdirExitCode { get; set; }
+
+        public int? FailUploadOrdinal { get; set; }
+
+        public int? FailUploadExitCode { get; set; }
+
+        public bool UploadTimedOut { get; set; }
+
+        public int? FailExtractExitCode { get; set; }
+
+        public int? UploadExceptionOrdinal { get; set; }
+
+        public Exception? UploadException { get; set; }
+
+        public Exception? MkdirException { get; set; }
+
+        public Exception? CleanupException { get; set; }
+
+        public ProcessResult Handle(ProcessRequest request)
+        {
+            Requests.Add(request);
+            ValidateRequest(request);
+            if (request.StandardInput is { Length: > MaxInteractiveStdinBytes } input)
+            {
+                TransportFailureCount++;
+                var message = $"Error: unavailable (14): Transport became inactive ({input.Length} bytes)\n";
+                TransportFailureMessages.Add(message);
+                return new ProcessResult(1, [], Encoding.UTF8.GetBytes(message));
+            }
+
+            var script = TartGuestScript.Script(request);
+            Scripts.Add(script);
+            return DispatchScript(script, request);
+        }
+
+        private static void ValidateRequest(ProcessRequest request)
+        {
+            if (request.AuditAction != "copy-in")
+            {
+                throw new InvalidOperationException($"unexpected copy-in audit action: {request.AuditAction}");
+            }
+
+            var interactive = IsInteractive(request.Arguments);
+            var nonInteractive = IsNonInteractive(request.Arguments);
+            if (!interactive && !nonInteractive)
+            {
+                throw new InvalidOperationException($"unexpected copy-in argv: {string.Join(' ', request.Arguments)}");
+            }
+
+            if (interactive != (request.StandardInput is not null))
+            {
+                throw new InvalidOperationException("copy-in interactive flag and standard input disagree");
+            }
+        }
+
+        private static bool IsInteractive(IReadOnlyList<string> arguments) =>
+            arguments.Count == 6
+            && arguments[0] == "exec"
+            && arguments[1] == "-i"
+            && arguments[2] == Selected
+            && arguments[3] == "zsh"
+            && arguments[4] == "-lc";
+
+        private static bool IsNonInteractive(IReadOnlyList<string> arguments) =>
+            arguments.Count == 5
+            && arguments[0] == "exec"
+            && arguments[1] == Selected
+            && arguments[2] == "zsh"
+            && arguments[3] == "-lc";
+
+        private ProcessResult DispatchScript(string script, ProcessRequest request)
+        {
+            if (script.StartsWith("umask 077; mkdir ", StringComparison.Ordinal))
+            {
+                return HandleMkdir(script);
+            }
+
+            if (script.StartsWith("umask 077; cat > ", StringComparison.Ordinal))
+            {
+                return HandleUpload(request, script);
+            }
+
+            if (script.StartsWith("rm -rf ", StringComparison.Ordinal))
+            {
+                return HandleCleanup(script);
+            }
+
+            if (script.StartsWith("set -o pipefail; trap ", StringComparison.Ordinal))
+            {
+                return HandleExtract(script);
+            }
+
+            throw new InvalidOperationException($"unexpected copy-in script: {script}");
+        }
+
+        private ProcessResult HandleMkdir(string script)
+        {
+            const string prefix = "umask 077; mkdir ";
+            var staging = TartGuestScript.Unquote(script[prefix.Length..]);
+            StagingDirectories.Add(staging);
+            MkdirCount++;
+            if (MkdirException is not null)
+            {
+                throw MkdirException;
+            }
+
+            if (FailMkdirExitCode is int exitCode && (FailMkdirAttempt is null || FailMkdirAttempt == MkdirCount))
+            {
+                return new ProcessResult(exitCode, [], Encoding.UTF8.GetBytes("mkdir failed"));
+            }
+
+            _parts[staging] = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            return new ProcessResult(0, [], []);
+        }
+
+        private ProcessResult HandleUpload(ProcessRequest request, string script)
+        {
+            const string prefix = "umask 077; cat > ";
+            var partPath = TartGuestScript.Unquote(script[prefix.Length..]);
+            var slash = partPath.LastIndexOf('/');
+            var staging = partPath[..slash];
+            var partName = partPath[(slash + 1)..];
+            if (!_parts.TryGetValue(staging, out Dictionary<string, byte[]>? parts))
+            {
+                return new ProcessResult(1, [], Encoding.UTF8.GetBytes("staging directory is missing"));
+            }
+
+            byte[] bytes = request.StandardInput!;
+            UploadAttempts.Add((staging, partPath, bytes));
+            if (UploadExceptionOrdinal == UploadAttempts.Count && UploadException is not null)
+            {
+                throw UploadException;
+            }
+
+            if (FailUploadOrdinal == UploadAttempts.Count)
+            {
+                return new ProcessResult(
+                    FailUploadExitCode ?? 1,
+                    [],
+                    Encoding.UTF8.GetBytes("upload failed"),
+                    TimedOut: UploadTimedOut);
+            }
+
+            if (parts.ContainsKey(partName))
+            {
+                throw new InvalidOperationException($"duplicate copy-in part: {partName}");
+            }
+
+            byte[] copy = bytes.ToArray();
+            parts[partName] = copy;
+            Uploads.Add((staging, partPath, copy));
+            return new ProcessResult(0, [], []);
+        }
+
+        private ProcessResult HandleCleanup(string script)
+        {
+            const string prefix = "rm -rf ";
+            var staging = TartGuestScript.Unquote(script[prefix.Length..]);
+            CleanupCount++;
+            CleanupDirectories.Add(staging);
+            if (CleanupException is not null)
+            {
+                throw CleanupException;
+            }
+
+            _parts.Remove(staging);
+            return new ProcessResult(0, [], []);
+        }
+
+        private ProcessResult HandleExtract(string script)
+        {
+            const string prefix = "set -o pipefail; trap ";
+            const string trapSuffix = " EXIT; test \"$(cat ";
+            const string directorySuffix = "/part-* | wc -c)\" -eq ";
+            const string sizeSuffix = " && mkdir -p ";
+            const string guestSuffix = " && cat ";
+            var trapEnd = script.IndexOf(trapSuffix, prefix.Length, StringComparison.Ordinal);
+            var stagingStart = trapEnd + trapSuffix.Length;
+            var directoryEnd = script.IndexOf(directorySuffix, stagingStart, StringComparison.Ordinal);
+            var staging = script[stagingStart..directoryEnd];
+            var sizeStart = directoryEnd + directorySuffix.Length;
+            var sizeEnd = script.IndexOf(sizeSuffix, sizeStart, StringComparison.Ordinal);
+            var expectedSize = int.Parse(script[sizeStart..sizeEnd], CultureInfo.InvariantCulture);
+            var guestStart = sizeEnd + sizeSuffix.Length;
+            var guestEnd = script.IndexOf(guestSuffix, guestStart, StringComparison.Ordinal);
+            var quotedGuest = script[guestStart..guestEnd];
+            var tailStart = guestEnd + guestSuffix.Length;
+            var expectedTail = $"{staging}/part-* | base64 -d | tar -C {quotedGuest} -x -f -";
+            if (!string.Equals(script[tailStart..], expectedTail, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"unexpected copy-in extract script: {script}");
+            }
+
+            var trapCommand = TartGuestScript.Unquote(script[prefix.Length..trapEnd]);
+            if (!string.Equals(trapCommand, $"rm -rf {staging}", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"unexpected copy-in trap: {trapCommand}");
+            }
+
+            ExtractCount++;
+            if (FailExtractExitCode is int exitCode)
+            {
+                return new ProcessResult(exitCode, [], Encoding.UTF8.GetBytes("extract failed"));
+            }
+
+            if (!_parts.TryGetValue(staging, out Dictionary<string, byte[]>? parts))
+            {
+                return new ProcessResult(1, [], Encoding.UTF8.GetBytes("staging directory is missing"));
+            }
+
+            byte[] payload = parts.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                .SelectMany(pair => pair.Value)
+                .ToArray();
+            if (payload.Length != expectedSize)
+            {
+                return new ProcessResult(1, [], Encoding.UTF8.GetBytes("size check failed"));
+            }
+
+            byte[] tar;
+            try
+            {
+                tar = Convert.FromBase64String(Encoding.ASCII.GetString(payload));
+            }
+            catch (FormatException)
+            {
+                return new ProcessResult(1, [], Encoding.UTF8.GetBytes("invalid base64"));
+            }
+
+            using var stream = new MemoryStream(tar, writable: false);
+            using var reader = new TarReader(stream);
+            while (reader.GetNextEntry() is { } entry)
+            {
+                if (entry.EntryType != TarEntryType.RegularFile || entry.DataStream is null)
+                {
+                    continue;
+                }
+
+                using var data = new MemoryStream();
+                entry.DataStream.CopyTo(data);
+                ExtractedFiles[entry.Name] = data.ToArray();
+            }
+
+            _parts.Remove(staging);
+            return new ProcessResult(0, [], []);
+        }
     }
 
     private static byte[] CreateTar(string name, string content)

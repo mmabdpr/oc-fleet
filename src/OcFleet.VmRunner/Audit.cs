@@ -226,17 +226,25 @@ internal sealed class AuditingProcessPort(
     private DateTimeOffset AppendIntent(string action, string command)
     {
         DateTimeOffset now = clock.UtcNow;
-        audit.Append(new AuditRecord(
-            FormatTime(now),
-            runId,
-            vmName,
-            "intent",
-            action,
-            SecretRedactor.Redact(command),
-            null,
-            null,
-            null,
-            null));
+        try
+        {
+            audit.Append(new AuditRecord(
+                FormatTime(now),
+                runId,
+                vmName,
+                "intent",
+                action,
+                SecretRedactor.Redact(command),
+                null,
+                null,
+                null,
+                null));
+        }
+        catch (AuditFailedException error)
+        {
+            throw new AuditFailedException(error.Message, intentRejected: true);
+        }
+
         return now;
     }
 

@@ -406,6 +406,7 @@ public sealed class VmPolicyAuditTests
         // Assert
         Assert.Equal("disk full", error.Message);
         Assert.False(error.Dispatched);
+        Assert.True(error.IntentRejected);
         Assert.Empty(inner.Requests);
     }
 
@@ -484,6 +485,7 @@ public sealed class VmPolicyAuditTests
         // Assert
         Assert.Equal("full", error.Message);
         Assert.True(error.Dispatched);
+        Assert.False(error.IntentRejected);
         Assert.Single(inner.Requests);
         Assert.Single(audit.Records);
     }
@@ -504,6 +506,7 @@ public sealed class VmPolicyAuditTests
         // Assert
         Assert.Equal("full", error.Message);
         Assert.True(error.Dispatched);
+        Assert.False(error.IntentRejected);
         Assert.Single(inner.Requests);
         Assert.Single(audit.Records);
     }
@@ -527,6 +530,7 @@ public sealed class VmPolicyAuditTests
         // Assert
         Assert.Equal("result full", error.Message);
         Assert.False(error.Dispatched);
+        Assert.False(error.IntentRejected);
         Assert.Single(inner.Requests);
         Assert.Single(audit.Records);
     }
