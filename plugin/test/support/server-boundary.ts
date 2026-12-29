@@ -85,6 +85,34 @@ export async function flush(turns = 4): Promise<void> {
 
 export type HookMode = "ok" | "missing" | "reject"
 
+export type SharedHarnessState = {
+    lifecycleState: {
+        candidate: string | null
+        placement: string | null
+        generation: number
+        pending: string | null
+        fenced: string[]
+        diagnostic: string | null
+    }
+    storageValues: Map<string, unknown>
+    createdSessions: Map<string, HostSessionInfo>
+}
+
+export function createSharedHarnessState(): SharedHarnessState {
+    return {
+        lifecycleState: {
+            candidate: null,
+            placement: null,
+            generation: 2,
+            pending: null,
+            fenced: [],
+            diagnostic: null,
+        },
+        storageValues: new Map<string, unknown>(),
+        createdSessions: new Map<string, HostSessionInfo>(),
+    }
+}
+
 export type HarnessOptions = {
     root?: string
     canonical?: string | null
@@ -110,6 +138,10 @@ export type HarnessOptions = {
     overridesByRoot?: Record<string, OverrideScan>
     /** Share one recording engine port across server instances. */
     engine?: FleetEnginePort
+    /** Injectable clock for deterministic pending-release and lease tests. */
+    clock?: { now(): number }
+    /** Share lifecycle, host storage, and created sessions across fresh server instances. */
+    shared?: SharedHarnessState
 }
 
 function defaultBoardRootResolution(location: BoardRootLocation): BoardRootResolution {
@@ -139,9 +171,10 @@ export function memoryMaintenanceLease(): MaintenanceLease {
 export function createHarness(options: HarnessOptions = {}) {
     const root = options.root ?? ROOT
     const canonical = options.canonical === undefined ? root : options.canonical
+    const shared = options.shared ?? createSharedHarnessState()
 
     const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] }
-    const storageValues = new Map<string, unknown>()
+    const storageValues = shared.storageValues
     const storageSets: Array<[string, string]> = []
     const storageRemoves: string[] = []
     const sessionCalls = {
@@ -194,6 +227,7 @@ export function createHarness(options: HarnessOptions = {}) {
             await flush(4)
         }
     }
+    const lifecycleState = shared.lifecycleState
     const engineHandlers = new Map<string, EngineHandler>([
         [
             "loop_ticker",
@@ -212,8 +246,42 @@ export function createHarness(options: HarnessOptions = {}) {
         ["loop_create_reserve", () => ({ action: "reserved", generation: 1 })],
         ["loop_create_resolve", () => ({ action: "resolved", generation: 2 })],
         ["loop_create_release", () => ({ action: "released", generation: 2 })],
-        ["loop_candidate_read", () => ({ candidate: null, placement: null, generation: 2, quota_stop: null })],
-        ["loop_candidate_clear", () => ({ action: "none", generation: 2 })],
+        [
+            "loop_candidate_read",
+            () => ({
+                candidate: lifecycleState.candidate,
+                placement: lifecycleState.placement,
+                generation: lifecycleState.generation,
+                quota_stop: null,
+                pending_create: lifecycleState.pending,
+                fenced: [...lifecycleState.fenced],
+                diagnostic: lifecycleState.diagnostic,
+            }),
+        ],
+        ["loop_candidate_clear", () => ({ action: "none", generation: lifecycleState.generation })],
+        [
+            "loop_place",
+            (params) => {
+                const session = typeof params.session === "string" ? params.session : ""
+                if (!session || lifecycleState.fenced.includes(session)) {
+                    return { action: "refused", generation: lifecycleState.generation }
+                }
+                lifecycleState.placement = session
+                return { action: "placed", generation: lifecycleState.generation }
+            },
+        ],
+        [
+            "loop_fence",
+            (params) => {
+                const session = typeof params.session === "string" ? params.session : ""
+                if (session && !lifecycleState.fenced.includes(session)) {
+                    lifecycleState.fenced.push(session)
+                }
+                if (lifecycleState.placement === session) lifecycleState.placement = null
+                if (lifecycleState.candidate === session) lifecycleState.candidate = null
+                return { action: "fenced", generation: lifecycleState.generation, requeued: [] }
+            },
+        ],
         ["loop_stall_outcome", () => ({})],
         ["loop_status", () => ({ paused: false, ticks: 1 })],
         ["loop_reset", () => ({})],
@@ -243,12 +311,25 @@ export function createHarness(options: HarnessOptions = {}) {
         ],
     ])
 
+    const createdSessions = shared.createdSessions
     const behavior = {
         ensureCompatible: options.ensureCompatible ?? (async (): Promise<void> => undefined),
-        get: async (sessionID: string): Promise<HostSessionInfo> => sessionInfo(sessionID),
+        get: async (sessionID: string): Promise<HostSessionInfo> =>
+            createdSessions.get(sessionID) ?? sessionInfo(sessionID),
         list: async (_input: ListInput): Promise<HostSessionListPage> => ({ data: [sessionInfo(PARENT)] }),
         switchAgent: async (_input: { sessionID: string; agent: string }): Promise<void> => undefined,
-        update: async (_input: { sessionID: string; title?: string; archived?: boolean }): Promise<void> => undefined,
+        update: async (input: { sessionID: string; title?: string; archived?: boolean }): Promise<void> => {
+            const existing = createdSessions.get(input.sessionID)
+            if (!existing) return
+            createdSessions.set(input.sessionID, {
+                ...existing,
+                ...(input.title === undefined ? {} : { title: input.title }),
+                time: {
+                    ...existing.time,
+                    ...(input.archived === undefined ? {} : { archived: input.archived ? 1 : undefined }),
+                },
+            })
+        },
         remove: async (_sessionID: string): Promise<void> => undefined,
         context: async (_sessionID: string): Promise<HostSessionMessage[]> => [],
         forms: async (_sessionID: string): Promise<HostSessionForm[]> => [],
@@ -259,8 +340,21 @@ export function createHarness(options: HarnessOptions = {}) {
             agent: string
             parentID: string
             model?: SessionModel
-        }): Promise<HostSessionInfo> =>
-            loopInfo("ses_created", { parentID: input.parentID, agent: input.agent, title: input.title }),
+        }): Promise<HostSessionInfo> => {
+            let index = 0
+            let id = "ses_created"
+            while (createdSessions.has(id)) {
+                index += 1
+                id = `ses_created_${index + 1}`
+            }
+            const created = loopInfo(id, {
+                parentID: input.parentID,
+                agent: input.agent,
+                title: input.title,
+            })
+            createdSessions.set(created.id, created)
+            return created
+        },
         interrupt: async (_sessionID: string): Promise<void> => undefined,
         prompt: async (_input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown> => undefined,
         storageGet: async (key: string): Promise<unknown> => storageValues.get(key),
@@ -481,7 +575,7 @@ export function createHarness(options: HarnessOptions = {}) {
         overrides: readOverrides,
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
         ids: { uuid: () => "ticker-owner" },
-        clock: { now: () => 1234 },
+        clock: options.clock ?? { now: () => 1234 },
         pid: 4242,
         setInterval: (callback, ms) => {
             setIntervalCalls.push(ms)

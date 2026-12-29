@@ -379,29 +379,99 @@ loop context has grown stale or confused.
 
 How it works:
 
-1. The plugin finds the live Fleet loop and asks the engine
-   (`loop_restart_plan`) to arbitrate with a compare-and-swap. The optional
-   `expected_session` input is the session ID the caller wants to replace.
-2. The engine answers `needs_session` (the live Fleet loop matches the expected
-   session ID, or none was named), `already_replaced` (the live Fleet loop
-   differs from the expected session ID, so another restart already happened
-   and nothing changes), or
-   `no_session` (nothing is tracked; the next tick starts one).
-3. On `needs_session` the plugin creates the new session first, tracks it, and
-   only then archives the old one. If creation or tracking fails, the old
-   session stays live and tracked.
+1. A read-only preflight runs before the restart joins any in-flight loop
+   operation and before it takes either the maintenance lease or the loop
+   lease. It reads configuration and discovers the Fleet loop through its
+   read-only discovery port. When discovery finds a Fleet loop, it asks the
+   engine (`loop_restart_plan`) to arbitrate with a compare-and-swap. The
+   optional `expected_session` input is the session ID the caller wants to
+   replace.
+2. When discovery found a Fleet loop, the engine answers `needs_session` (the
+   live Fleet loop matches the expected session ID, or none was named),
+   `already_replaced` (the live Fleet loop differs from the expected session ID,
+   so another restart already happened), or `no_session` (nothing is tracked;
+   the next tick starts one). `already_replaced`, a target-bound `no_session`,
+   configuration errors, discovery failures, and arbitration failures return
+   from this read-only preflight without taking either lease or writing host,
+   storage, or engine state. When discovery finds no target, the preflight does
+   not ask the engine; it continues to the leased cleanup in step 4 and returns
+   `no_session` only after that cleanup and a fresh arbitration under the
+   leases.
+3. On `needs_session`, and on the no-target continuation, the plugin joins the
+   per-project loop operation, acquires the maintenance lease, then the loop
+   lease, re-discovers the Fleet loop, and re-plans a discovered target before
+   issuing target-bound commands. If the target changed or disappeared, or a
+   Fleet loop surfaced when the preflight saw none, the restart stops and
+   reports a retry; it does not adopt, retire, or replace the changed or late
+   target and does not report `already_replaced`.
+4. Reconciliation is bound to the concrete target when one exists. With no
+   target, restart still takes the maintenance and loop leases and reconciles
+   with no target before asking the engine to arbitrate: reconciliation may
+   retire fenced sessions and archive or clear a pending replacement candidate
+   before returning `no_session`. It never adopts, retires, or replaces a Fleet
+   loop that surfaces during that cleanup. Fenced cleanup covers every fenced
+   session id, parentless retirement retires only a sole live Fleet loop with
+   no pending create, and a changed target stops before any adoption or
+   retirement. Candidate cleanup is bound to the candidate and lifecycle
+   generation observed by that reconciliation: a generation mismatch returns
+   `stale` before any host archive or clear call. An unresolved pending create
+   stays pending: empty listings are not proof that a delayed host create cannot
+   still commit, so reconciliation reports the pending create id and wait/archive
+   guidance without releasing it.
+5. Before retiring the old Fleet loop the plugin settles any retained
+   replacement candidate, resolves an eligible host parent for the replacement,
+   and rejects a duplicate Fleet loop. Replacement checks are strict: an
+   unretired target must still be the found live Fleet loop, and a retired
+   target requires an empty discovery. The plugin then fences and retires the
+   old loop first (fence, interrupt, archive), settles its quota stop, reserves
+   and creates the replacement, requires strict `loop_place` acknowledgement
+   before recording tracking, the applied-model marker, or clearing the
+   replacement candidate, and prepares it under the new parent. A refused or
+   lost placement reply fails the restart: the created session is archived and
+   the candidate record is kept for cleanup. Ensure and rotation keep the
+   candidate for adoption when placement fails. If retirement or creation
+   fails, no second Fleet loop is left live.
+6. Rotation targets only the exhausted Fleet loop id, refuses when that exact
+   id is no longer the live Fleet loop, retires only that id, and creates its
+   replacement under the same lease hold.
+7. A restart whose old Fleet loop was already retired reports `previous_session`
+   and never claims the retired loop was left unchanged. A retired id is never
+   reported as the current session. The result says no replacement is live only
+   when reconciliation observed none or a typed create refusal proved no session
+   was created; if another Fleet loop is live it names that loop; otherwise it
+   reports that the replacement state could not be confirmed. It says the live
+   Fleet loop was left unchanged only when nothing was retired. If no
+   replacement is live after retirement, the result is `no_session` (or
+   `failed` when cleanup or arbitration failed) and says the previous Fleet
+   loop was retired. The next tick starts a fresh loop when needed;
+   `fleet_model_recover` follows the same rule and distinguishes a retired
+   Fleet loop from a verified empty project.
 
 Guarantees:
 
 - Concurrent calls for one project share a single in-flight restart and the
   maintenance lease, so exactly one replacement is created. A call that finds
-  another loop operation holding the lease returns `busy`.
+  another loop operation holding the lease returns `busy`. A stale restart that
+  returns from the read-only preflight records no maintenance-lease acquisition,
+  write RPC, storage write, or host mutation.
 - Board state, checkpoints, leases, and in-flight worker sessions are never
   modified, except for tasks claimed by the retired Fleet loop itself (see
   "Fencing the retired Fleet loop" below); workers orphaned by the
   replacement are reconciled afterwards through the normal owner-liveness path.
 - The pause marker is read only and reported as `paused`; restarting never
   pauses or resumes the loop.
+- A pending create reservation is released only when the installed host returns
+  one of the explicit refusal allowlist errors (`InvalidRequestError`,
+  `SessionNotFoundError`, `UnauthorizedError`). Timeouts, transport failures,
+  unknown errors, and complete empty session listings keep the reservation
+  pending, because the host create is not idempotent and a delayed request can
+  still commit after an empty listing; no second Fleet loop is created. When
+  the delayed host session appears, discovery resolves the pending create to
+  that session and adopts it.
+- A successful model recovery, ensure, or rotation may leave the engine's
+  committed replacement-candidate record in place until a later restart,
+  rotation, or startup cleanup settles it; the record names the live Fleet
+  loop and does not create a duplicate.
 
 If the process stops after the old session is archived but before a new one is
 tracked, the next tick creates a session; `fleet_model_recover` also repairs
@@ -436,11 +506,13 @@ The graphical board has a **Restart Fleet loop…** action in its Fleet loop
 menu. The terminal board has a `[ restart loop ]` control in the action row of
 every layout (side panel, popup, and task detail), a `/fleet restart-loop` slash
 command (alias `/fleet restart`), and the palette entry
-**Fleet: Restart Fleet loop**. All of them call the same restart contract, and the terminal control is
-not shown when the workspace has no board yet (the slash command and palette
-entry remain available). The board passes the Fleet loop state it last read as
-the expected session, so a stale view cannot replace a newer Fleet loop. The
-result appears as a notification:
+**Fleet: Restart Fleet loop**. All of them call the same restart contract. The
+terminal control is available whenever the workspace board is available (the
+slash command and palette entry remain available even before a board exists).
+The board passes the Fleet loop state it last read as the expected session, so
+a stale view cannot replace a newer Fleet loop: its restart returns
+`already_replaced` from the read-only preflight before taking the lease or
+writing any host or engine state. The result appears as a notification:
 
 | Result | Notification |
 | --- | --- |
@@ -450,6 +522,10 @@ result appears as a notification:
 | `no_session` | `No Fleet loop is running. Run a tick first.` |
 | `failed` | `Fleet loop restart failed. Check Fleet loop status, then try again.` |
 | `config-error` | `Fleet loop restart failed. Check the Fleet loop model configuration.` |
+
+The `failed` notification is intentionally generic; the structured restart
+result and Fleet loop status carry the retry detail, including whether a
+previous Fleet loop was already retired.
 
 The control ignores repeated clicks while a restart runs, and the board
 refreshes afterwards.

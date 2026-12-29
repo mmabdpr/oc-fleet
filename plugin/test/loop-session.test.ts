@@ -38,11 +38,13 @@ import {
     sessionRef,
     scrubSessionIds,
 } from "../src/loop-session.ts"
+import * as loopSessionModule from "../src/loop-session.ts"
 import type {
     AgentModelRouting,
     AgentModelTarget,
     LoopModelRecoveryDeps,
     LoopModelStatusDeps,
+    LoopRestartPlan,
     LoopLeasePort,
     LoopCandidateClearReply,
     LoopCandidatePort,
@@ -54,6 +56,12 @@ import type {
     QuotaStopIntent,
     QuotaStopPort,
 } from "../src/loop-session.ts"
+import type {
+    LoopDiscoveryPort,
+    LoopDiscoveryResult,
+    LoopReattachPort,
+    LoopReconcileResult,
+} from "../src/loop-reattach.ts"
 import { createSessionClient } from "../src/ports.ts"
 import type { SessionModel } from "../src/ports.ts"
 import { sessionHostFixture } from "./contracts/session-client.ts"
@@ -669,50 +677,178 @@ function loopSessionFixture(
     const live = new Map<string, string>()
     const stored = new Map<string, string>()
     const lease = leaseFixture()
-    const deps: LoopSessionDeps = {
+    const deps = {
         lease: lease.port,
+        candidates: candidateStore().port,
         resolveParent: async () => "ses_parent",
-        liveSession: (projectRoot) => live.get(projectRoot),
-        forgetSession: (projectRoot) => {
+        liveSession: (projectRoot: string) => live.get(projectRoot),
+        forgetSession: (projectRoot: string) => {
             calls.push(`forget:${projectRoot}`)
             live.delete(projectRoot)
         },
-        sessionInfo: async (sessionID) => infos.get(sessionID),
-        targetSession: async (sessionID) => infos.get(sessionID),
-        readSessionKey: async (projectRoot) => stored.get(projectRoot),
-        rememberSession: async (_projectRoot, sessionID) => {
+        sessionInfo: async (sessionID: string) => infos.get(sessionID),
+        targetSession: async (sessionID: string) => infos.get(sessionID),
+        readSessionKey: async (projectRoot: string) => stored.get(projectRoot),
+        rememberSession: async (_projectRoot: string, sessionID: string) => {
             calls.push(`remember:${sessionID}`)
         },
-        prepareSession: async (_projectRoot, session, parentSessionID) => {
+        prepareSession: async (_projectRoot: string, session: LoopSessionInfo, parentSessionID?: string) => {
             calls.push(`prepare:${session.id}:${parentSessionID ?? ""}`)
         },
-        retireSession: async (_projectRoot, sessionID) => {
+        retireSession: async (_projectRoot: string, sessionID: string) => {
             calls.push(`retire:${sessionID}`)
             archived.push(sessionID)
         },
-        archiveSession: async (sessionID) => {
+        archiveSession: async (sessionID: string) => {
             calls.push(`archive:${sessionID}`)
             archived.push(sessionID)
         },
         resolveModel: () => LOOP_MODEL,
-        createSession: async (input, _projectRoot, owner) => {
+        createSession: async (input: LoopSessionCreateInput, _projectRoot: string, owner: string) => {
             calls.push(`create:${input.parentID}`)
             created.push(input)
             createOwners.push(owner)
             return createResult(input)
         },
-        rememberAppliedModel: async (_projectRoot, model) => {
+        rememberAppliedModel: async (_projectRoot: string, model: SessionModel) => {
             calls.push(`model:${serializeAppliedModel(model)}`)
         },
-        logError: (message) => {
+        logError: (message: string) => {
             calls.push(`error:${message}`)
         },
         ...overrides,
+    } as Omit<LoopSessionDeps, "reattach"> & { reattach?: LoopReattachPort }
+    const fixtureDeps = deps as LoopSessionDeps
+    if (!overrides.reattach) {
+        const parentless = (ids: readonly string[]): string =>
+            `The Fleet loop must be a subagent of a foreground fleet agent session (${ids.join(", ")}). ` +
+            "Open a foreground fleet agent session and run a tick."
+        const discover = async (projectRoot: string): Promise<LoopDiscoveryResult> => {
+            let storedID: string | undefined
+            try {
+                storedID = await fixtureDeps.readSessionKey(projectRoot)
+            } catch (error) {
+                return {
+                    state: "unknown",
+                    sessions: [],
+                    loopSessions: [],
+                    unparented: [],
+                    tracked: [],
+                    fenced: [],
+                    snapshot: { candidate: null, placement: null, generation: 0 },
+                    error:
+                        "The Fleet loop cannot read its session tracking before creating one: " +
+                        `${(error as Error).message}. No Fleet loop was created; retry once storage is reachable.`,
+                }
+            }
+            const candidates = [...new Set([fixtureDeps.liveSession(projectRoot), storedID])].filter(
+                (id): id is string => typeof id === "string" && id.length > 0,
+            )
+            for (const id of candidates) {
+                let info: LoopSessionInfo | undefined
+                try {
+                    info = await fixtureDeps.targetSession(id)
+                } catch (error) {
+                    return {
+                        state: "unknown",
+                        sessions: [],
+                        loopSessions: [],
+                        unparented: [],
+                        tracked: [],
+                        fenced: [],
+                        snapshot: { candidate: null, placement: null, generation: 0 },
+                        error:
+                            `The Fleet loop cannot verify an existing Fleet loop ${id} before creating another: ` +
+                            `${(error as Error).message}. No Fleet loop was created; retry once the host session lookup succeeds.`,
+                    }
+                }
+                if (!info || info.location?.directory !== projectRoot) continue
+                if (!info.parentID) {
+                    return {
+                        state: "parentless",
+                        session: id,
+                        info,
+                        sessions: [id],
+                        loopSessions: [id],
+                        unparented: [id],
+                        tracked: [],
+                        fenced: [],
+                        snapshot: { candidate: null, placement: null, generation: 0 },
+                        error: parentless([id]),
+                    }
+                }
+                return {
+                    state: "found",
+                    session: id,
+                    info,
+                    source: "tracked",
+                    sessions: [id],
+                    loopSessions: [id],
+                    unparented: [],
+                    tracked: [],
+                    fenced: [],
+                    snapshot: { candidate: null, placement: null, generation: 0 },
+                }
+            }
+            return {
+                state: "none",
+                sessions: [],
+                loopSessions: [],
+                unparented: [],
+                tracked: [],
+                fenced: [],
+                snapshot: { candidate: null, placement: null, generation: 0 },
+            }
+        }
+        deps.reattach = {
+            discover,
+            reconcile: async (
+                projectRoot: string,
+                input?: { readonly parentSessionID?: string },
+            ): Promise<LoopReconcileResult> => {
+                const discovery = await discover(projectRoot)
+                if (discovery.state === "found" && discovery.session && discovery.info) {
+                    if (fixtureDeps.liveSession(projectRoot) !== discovery.session) {
+                        await fixtureDeps.rememberSession(projectRoot, discovery.session)
+                    }
+                    return {
+                        state: "found",
+                        session: discovery.session,
+                        info: discovery.info,
+                        source: discovery.source,
+                        sessions: discovery.sessions,
+                        loopSessions: discovery.loopSessions,
+                    }
+                }
+                if (discovery.state === "parentless") {
+                    const parent = await fixtureDeps.resolveParent(projectRoot, input?.parentSessionID)
+                    if (!parent) {
+                        return {
+                            state: "parentless",
+                            sessions: discovery.sessions,
+                            loopSessions: discovery.loopSessions,
+                            ...(discovery.error ? { error: discovery.error } : {}),
+                        }
+                    }
+                    for (const id of discovery.unparented) {
+                        await fixtureDeps.retireSession(projectRoot, id)
+                    }
+                    return { state: "none", sessions: [], loopSessions: [] }
+                }
+                return {
+                    state: discovery.state,
+                    sessions: discovery.sessions,
+                    loopSessions: discovery.loopSessions,
+                    ...(discovery.error ? { error: discovery.error } : {}),
+                }
+            },
+            checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+        }
     }
     const track = (sessionID: string, info: Omit<LoopSessionInfo, "id"> = {}) => {
         infos.set(sessionID, { id: sessionID, ...info })
     }
-    return { deps, calls, created, createOwners, archived, infos, live, stored, track, lease: lease.state }
+    return { deps: fixtureDeps, calls, created, createOwners, archived, infos, live, stored, track, lease: lease.state }
 }
 
 test("reuses a tracked live loop session that already has a parent", async () => {
@@ -855,19 +991,21 @@ test("creates a loop session when tracked session keys are empty", async () => {
     ])
 })
 
-test("creates a loop session when tracked session lookups fail", async () => {
+test("keeps tracking and creates nothing when the tracked session lookup fails", async () => {
+    // Arrange
     const fixture = loopSessionFixture({
         readSessionKey: async () => {
             throw new Error("storage unavailable")
         },
     })
 
-    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+    // Act
+    const pending = ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
 
-    assert.equal(sessionID, "ses_created")
-    assert.deepEqual(fixture.created, [
-        { title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent", model: LOOP_MODEL },
-    ])
+    // Assert
+    await assert.rejects(pending, /storage unavailable/)
+    assert.deepEqual(fixture.created, [])
+    assert.deepEqual(fixture.archived, [])
 })
 
 test("passes the exact resolved loop model to session create", async () => {
@@ -982,7 +1120,480 @@ test("reports a non-error object message from a session create failure", async (
     assert.equal(error.cause, cause)
 })
 
-// State-based unit tests: model identity, comparison, and marker serialization
+const ensureParentCases: Array<{
+    name: string
+    arrange: () => ReturnType<typeof loopSessionFixture>
+}> = [
+    {
+        name: "the host parent is eligible",
+        arrange: () => {
+            const kept = loopSessionFixture({
+                resolveParent: async () => "ses_other",
+            })
+            kept.live.set(LOOP_ROOT, "ses_live")
+            kept.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+            kept.track("ses_parent", {
+                parentID: null,
+                agent: "fleet",
+                title: "Main fleet chat",
+                location: { directory: LOOP_ROOT },
+            })
+            return kept
+        },
+    },
+    {
+        name: "the host parent lookup fails",
+        arrange: () => {
+            const fallback = loopSessionFixture({
+                resolveParent: async () => "ses_other",
+                targetSession: async (sessionID) => {
+                    if (sessionID === "ses_parent") throw new Error("parent lookup offline")
+                    return fallback.infos.get(sessionID)
+                },
+            })
+            fallback.live.set(LOOP_ROOT, "ses_live")
+            fallback.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+            return fallback
+        },
+    },
+]
+
+for (const entry of ensureParentCases) {
+    test(`ensure reuses a working Fleet loop with its host parent when ${entry.name}`, async () => {
+        // Arrange
+        const fixture = entry.arrange()
+
+        // Act
+        const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+        // Assert
+        assert.equal(sessionID, "ses_live")
+        assert.deepEqual(fixture.calls, ["prepare:ses_live:ses_parent"])
+    })
+}
+
+test("ensure reuses a working Fleet loop with its host parent when no other parent resolves", async () => {
+    // Arrange
+    const fixture = loopSessionFixture({ resolveParent: async () => undefined })
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+
+    // Act
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(sessionID, "ses_live")
+    assert.deepEqual(fixture.calls, ["prepare:ses_live:ses_parent"])
+})
+
+test("rotate refuses a found Fleet loop when no eligible parent resolves", async () => {
+    // Arrange
+    const fixture = loopSessionFixture({ resolveParent: async () => undefined })
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+
+    // Act
+    const failure = await rotateLoopSession(LOOP_ROOT, undefined, "ses_live", fixture.deps).then(
+        () => undefined,
+        (error: unknown) => error,
+    )
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /The Fleet loop must be a subagent of a foreground fleet agent session/)
+    assert.deepEqual(fixture.archived, [])
+    assert.deepEqual(fixture.created, [])
+})
+
+const rotateRefusalCases: Array<{
+    name: string
+    error: RegExp
+    reattach: (fixture: ReturnType<typeof loopSessionFixture>) => LoopReattachPort
+}> = [
+    {
+        name: "a failed replacement check",
+        error: /another Fleet loop is already live/,
+        reattach: (fixture) => ({
+            ...fixture.deps.reattach,
+            reconcile: async () => ({
+                state: "found",
+                session: "ses_live",
+                info: { id: "ses_live", parentID: "ses_parent", location: { directory: LOOP_ROOT } },
+                sessions: ["ses_live"],
+                loopSessions: ["ses_live"],
+            }),
+            checkReplacement: async () => ({
+                ok: false,
+                state: "found",
+                session: "ses_live",
+                sessions: ["ses_extra", "ses_live"],
+            }),
+        }),
+    },
+    {
+        name: "an unknown reconciliation",
+        error: /could not be reconciled \(unknown\)/,
+        reattach: () => ({
+            discover: async () => ({
+                state: "none",
+                sessions: [],
+                loopSessions: [],
+                unparented: [],
+                tracked: [],
+                fenced: [],
+                snapshot: { candidate: null, placement: null, generation: 0 },
+            }),
+            reconcile: async () => ({ state: "unknown", sessions: [], loopSessions: [] }),
+            checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+        }),
+    },
+]
+
+for (const entry of rotateRefusalCases) {
+    test(`rotate refuses before retiring on ${entry.name}`, async () => {
+        // Arrange
+        const fixture = loopSessionFixture()
+        fixture.live.set(LOOP_ROOT, "ses_live")
+        fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+        const reattach = entry.reattach(fixture)
+
+        // Act
+        const failure = await rotateLoopSession(LOOP_ROOT, undefined, "ses_live", {
+            ...fixture.deps,
+            reattach,
+        }).then(
+            () => undefined,
+            (error: unknown) => error,
+        )
+
+        // Assert
+        assert.ok(failure instanceof Error)
+        assert.match(failure.message, entry.error)
+        assert.deepEqual(fixture.archived, [])
+        assert.deepEqual(fixture.created, [])
+    })
+}
+
+test("ensure refuses when reconciliation reports an unknown state without detail", async () => {
+    // Arrange
+    const fixture = loopSessionFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({ state: "unknown", sessions: [], loopSessions: [] }),
+    }
+
+    // Act
+    const pending = ensureLoopSession(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    await assert.rejects(pending, /could not be reconciled \(unknown\)/)
+    assert.deepEqual(fixture.created, [])
+})
+
+test("status reports a discovery failure as unknown with an actionable error", async () => {
+    // Arrange
+    const fixture = modelStatusFixture()
+    const reattach: LoopDiscoveryPort = {
+        ...fixture.deps.reattach,
+        discover: async () => ({
+            state: "unknown",
+            sessions: ["ses_a"],
+            loopSessions: ["ses_a"],
+            unparented: [],
+            tracked: [],
+            fenced: [],
+            snapshot: { candidate: null, placement: null, generation: 0 },
+            error: "lookup offline",
+        }),
+    }
+
+    // Act
+    const status = await describeLoopModel(LOOP_ROOT, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(status.ok, false)
+    assert.equal(status.state, "unknown")
+    assert.equal(status.error, "lookup offline")
+    assert.match(status.next_step, /Run fleet_tick to reconcile/)
+})
+
+const recoveryReconcileFailureCases: Array<{
+    name: string
+    reconcile: LoopReattachPort["reconcile"]
+    error: RegExp
+    session?: string
+}> = [
+    {
+        name: "reconciliation is ambiguous",
+        reconcile: async () => ({
+            state: "ambiguous",
+            session: "ses_a",
+            sessions: ["ses_a", "ses_b"],
+            loopSessions: ["ses_a", "ses_b"],
+            error: "several loops",
+        }),
+        error: /several loops/,
+        session: "ses_a",
+    },
+    {
+        name: "reconciliation fails without detail",
+        reconcile: async () => ({ state: "pending", sessions: [], loopSessions: [] }),
+        error: /could not be reconciled \(pending\)/,
+    },
+]
+
+for (const entry of recoveryReconcileFailureCases) {
+    test(`recovery fails closed when ${entry.name}`, async () => {
+        // Arrange
+        const fixture = modelRecoveryFixture()
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            reconcile: entry.reconcile,
+        }
+
+        // Act
+        const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+        // Assert
+        assert.equal(result.action, "failed")
+        assert.equal(result.session, entry.session)
+        assert.match(result.error ?? "", entry.error)
+        assert.deepEqual(fixture.created, [])
+        assert.ok(fixture.calls.every((call) => call.startsWith("agents:")))
+        assert.equal(fixture.calls.length, 1)
+    })
+}
+
+test("recovery reports a retired Fleet loop with no session detail as no replacement live", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", current: true }],
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "no-live-session")
+    assert.equal(result.previous_session, "ses_old")
+    assert.match(result.next_step, /The previous Fleet loop ses_old was retired and no replacement is live/)
+    assert.deepEqual(fixture.created, [])
+})
+
+const recoveryCheckFailureCases: Array<{
+    name: string
+    checkReplacement: LoopReattachPort["checkReplacement"]
+    error: RegExp
+}> = [
+    {
+        name: "with detail",
+        checkReplacement: async () => ({
+            ok: false,
+            error: "duplicate ses_extra",
+            state: "found",
+            session: "ses_loop",
+            sessions: ["ses_extra", "ses_loop"],
+        }),
+        error: /duplicate ses_extra/,
+    },
+    {
+        name: "without detail",
+        checkReplacement: async () => ({ ok: false, state: "unknown", sessions: [] }),
+        error: /another Fleet loop is already live/,
+    },
+]
+
+for (const entry of recoveryCheckFailureCases) {
+    test(`recovery keeps the live Fleet loop when replacement checking fails ${entry.name}`, async () => {
+        // Arrange
+        const fixture = modelRecoveryFixture()
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            checkReplacement: entry.checkReplacement,
+        }
+
+        // Act
+        const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+        // Assert
+        assert.equal(result.action, "failed")
+        assert.match(result.error ?? "", entry.error)
+        assert.ok(!fixture.calls.includes("retire:ses_loop"))
+        assert.ok(!fixture.calls.includes("create:ses_parent"))
+    })
+}
+
+const restartConfigErrorStates: Array<{ state: "found" | "parentless" | "none"; session?: string }> = [
+    { state: "found", session: "ses_live" },
+    { state: "parentless", session: "ses_live" },
+    { state: "none" },
+]
+
+for (const entry of restartConfigErrorStates) {
+    test(`restart reports a config error with a ${entry.state} preflight state`, async () => {
+        // Arrange
+        const fixture = modelRecoveryFixture({
+            resolveRouting: () => {
+                throw new Error("config missing")
+            },
+        })
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            discover: async () => ({
+                state: entry.state,
+                ...(entry.session ? { session: entry.session } : {}),
+                sessions: entry.session ? [entry.session] : [],
+                loopSessions: entry.session ? [entry.session] : [],
+                unparented: [],
+                tracked: [],
+                fenced: [],
+                snapshot: { candidate: null, placement: null, generation: 0 },
+            }),
+        }
+
+        // Act
+        const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+            ...fixture.deps,
+            reattach,
+            planRestart: async () => ({ action: "needs_session" }),
+            candidates: candidateStore().port,
+        })
+
+        // Assert
+        assert.equal(result.action, "config-error")
+        assert.equal(result.session, entry.session)
+        assert.deepEqual(fixture.created, [])
+    })
+}
+
+const restartReconcileFailureCases: Array<{
+    name: string
+    result: LoopReconcileResult
+    error: RegExp
+    session?: string
+}> = [
+    {
+        name: "a parentless result with a session",
+        result: { state: "parentless", session: "ses_live", sessions: ["ses_live"], loopSessions: ["ses_live"] },
+        error: /no parent/,
+        session: "ses_live",
+    },
+    {
+        name: "a parentless result without a session",
+        result: { state: "parentless", sessions: [], loopSessions: [] },
+        error: /no parent/,
+    },
+    {
+        name: "an unknown result with a session",
+        result: {
+            state: "unknown",
+            session: "ses_x",
+            sessions: ["ses_x"],
+            loopSessions: ["ses_x"],
+            error: "ambiguous loops",
+        },
+        error: /ambiguous loops/,
+        session: "ses_x",
+    },
+    {
+        name: "a detail-less pending result",
+        result: { state: "pending", sessions: [], loopSessions: [] },
+        error: /could not be reconciled \(pending\)/,
+    },
+]
+
+for (const entry of restartReconcileFailureCases) {
+    test(`restart fails closed on ${entry.name}`, async () => {
+        // Arrange
+        const fixture = modelRecoveryFixture()
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            reconcile: async () => entry.result,
+        }
+
+        // Act
+        const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+            ...fixture.deps,
+            reattach,
+            planRestart: async () => ({ action: "needs_session" }),
+            candidates: candidateStore().port,
+        })
+
+        // Assert
+        assert.equal(result.action, "failed")
+        assert.match(result.error ?? "", entry.error)
+        assert.equal(result.session, entry.session)
+        assert.deepEqual(fixture.created, [])
+        assert.ok(!fixture.calls.includes("retire:ses_loop"))
+    })
+}
+
+const restartSafetyFailureCases: Array<{
+    name: string
+    fixture: () => ReturnType<typeof modelRecoveryFixture>
+    reattach?: (fixture: ReturnType<typeof modelRecoveryFixture>) => LoopReattachPort
+    error: RegExp
+}> = [
+    {
+        name: "no parent resolves",
+        fixture: () => modelRecoveryFixture({ resolveParent: async () => undefined }),
+        error: /no parent/,
+    },
+    {
+        name: "replacement checking fails with detail",
+        fixture: () => modelRecoveryFixture(),
+        reattach: (fixture) => ({
+            ...fixture.deps.reattach,
+            checkReplacement: async () => ({
+                ok: false,
+                error: "duplicate ses_extra",
+                state: "found",
+                session: "ses_loop",
+                sessions: ["ses_extra", "ses_loop"],
+            }),
+        }),
+        error: /duplicate ses_extra/,
+    },
+    {
+        name: "replacement checking fails without detail",
+        fixture: () => modelRecoveryFixture(),
+        reattach: (fixture) => ({
+            ...fixture.deps.reattach,
+            checkReplacement: async () => ({ ok: false, state: "unknown", sessions: [] }),
+        }),
+        error: /another Fleet loop is already live/,
+    },
+]
+
+for (const entry of restartSafetyFailureCases) {
+    test(`restart keeps the live Fleet loop when ${entry.name}`, async () => {
+        // Arrange
+        const fixture = entry.fixture()
+        const reattach = entry.reattach?.(fixture)
+
+        // Act
+        const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+            ...fixture.deps,
+            ...(reattach ? { reattach } : {}),
+            planRestart: async () => ({ action: "needs_session" }),
+            candidates: candidateStore().port,
+        })
+
+        // Assert
+        assert.equal(result.action, "failed")
+        assert.match(result.error ?? "", entry.error)
+        assert.ok(!fixture.calls.includes("retire:ses_loop"))
+        assert.deepEqual(fixture.created, [])
+    })
+}
+
 // are pure functions with no ports or host state.
 const CONFIGURED_LOOP_MODEL: SessionModel = {
     providerID: "provider-x",
@@ -1271,11 +1882,11 @@ for (const role of AGENT_MODEL_ROLES) {
 // on the recorded port calls; no OpenCode host type is mocked.
 function modelStatusFixture(overrides: Partial<LoopModelStatusDeps> = {}) {
     const lookups: string[] = []
-    const deps: LoopModelStatusDeps = {
+    const base = {
         resolveRouting: () => resolveAgentModels(MODEL_CONFIG),
         liveSession: () => "ses_loop",
         readSessionKey: async () => undefined,
-        sessionInfo: async (sessionID) => {
+        sessionInfo: async (sessionID: string) => {
             lookups.push(sessionID)
             return {
                 id: sessionID,
@@ -1288,6 +1899,52 @@ function modelStatusFixture(overrides: Partial<LoopModelStatusDeps> = {}) {
         readRoutingFingerprint: async () => undefined,
         retargetSupported: () => false,
         ...overrides,
+    }
+    const oldLookup = () => findLoopSession(LOOP_ROOT, base)
+    const stub: LoopReattachPort = {
+        discover: async (): Promise<LoopDiscoveryResult> => {
+            const found = await oldLookup()
+            if (found) {
+                return {
+                    state: "found",
+                    session: found.id,
+                    info: found.info,
+                    source: "tracked",
+                    sessions: [found.id],
+                    loopSessions: [found.id],
+                    unparented: found.info.parentID ? [] : [found.id],
+                    tracked: [],
+                    fenced: [],
+                    snapshot: { candidate: null, placement: null, generation: 0 },
+                }
+            }
+            return {
+                state: "none",
+                sessions: [],
+                loopSessions: [],
+                unparented: [],
+                tracked: [],
+                fenced: [],
+                snapshot: { candidate: null, placement: null, generation: 0 },
+            }
+        },
+        reconcile: async (): Promise<LoopReconcileResult> => {
+            const found = await oldLookup()
+            if (!found) return { state: "none", sessions: [], loopSessions: [] }
+            return {
+                state: "found",
+                session: found.id,
+                info: found.info,
+                source: "tracked",
+                sessions: [found.id],
+                loopSessions: [found.id],
+            }
+        },
+        checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+    }
+    const deps: LoopModelStatusDeps = {
+        ...base,
+        reattach: overrides.reattach ?? stub,
     }
     return { deps, lookups }
 }
@@ -1718,14 +2375,15 @@ function modelRecoveryFixture(overrides: Partial<LoopModelRecoveryDeps> = {}) {
     const fingerprints: string[] = []
     const lease = leaseFixture()
     const status = modelStatusFixture()
-    const deps: LoopModelRecoveryDeps = {
+    const base = {
         ...status.deps,
         lease: lease.port,
-        retargetModel: async (sessionID, model) => {
+        candidates: candidateStore().port,
+        retargetModel: async (sessionID: string, model: SessionModel) => {
             calls.push(`retarget:${sessionID}:${serializeAppliedModel(model)}`)
             return true
         },
-        applyAgentModels: async (routing) => {
+        applyAgentModels: async (routing: AgentModelRouting) => {
             calls.push(
                 `agents:${AGENT_MODEL_ROLES.map(
                     (role) => `${AGENT_MODEL_IDS[role]}=${routing[role].providerID}/${routing[role].id}`,
@@ -1733,35 +2391,88 @@ function modelRecoveryFixture(overrides: Partial<LoopModelRecoveryDeps> = {}) {
             )
         },
         resolveParent: async () => "ses_parent",
-        rememberSession: async (_projectRoot, sessionID) => {
+        rememberSession: async (_projectRoot: string, sessionID: string) => {
             calls.push(`remember:${sessionID}`)
         },
-        prepareSession: async (_projectRoot, session, parentSessionID) => {
+        prepareSession: async (_projectRoot: string, session: LoopSessionInfo, parentSessionID?: string) => {
             calls.push(`prepare:${session.id}:${parentSessionID ?? ""}`)
         },
-        retireSession: async (_projectRoot, sessionID) => {
+        retireSession: async (_projectRoot: string, sessionID: string) => {
             calls.push(`retire:${sessionID}`)
         },
-        archiveSession: async (sessionID) => {
+        archiveSession: async (sessionID: string) => {
             calls.push(`archive:${sessionID}`)
         },
-        rememberAppliedModel: async (_projectRoot, model) => {
+        rememberAppliedModel: async (_projectRoot: string, model: SessionModel) => {
             markers.push(model)
             calls.push(`marker:${serializeAppliedModel(model)}`)
         },
-        rememberRoutingFingerprint: async (_projectRoot, fingerprint) => {
+        rememberRoutingFingerprint: async (_projectRoot: string, fingerprint: string) => {
             fingerprints.push(fingerprint)
         },
-        createSession: async (input, _projectRoot, owner) => {
+        createSession: async (input: LoopSessionCreateInput, _projectRoot: string, owner: string) => {
             created.push(input)
             createOwners.push(owner)
             calls.push(`create:${input.parentID}`)
             return { id: "ses_new", parentID: input.parentID, agent: input.agent, title: input.title }
         },
-        logError: (message) => {
+        logError: (message: string) => {
             calls.push(`error:${message}`)
         },
         ...overrides,
+    }
+    const oldLookup = () => findLoopSession(LOOP_ROOT, base)
+    const defaultReattach: LoopReattachPort = {
+        discover: async (): Promise<LoopDiscoveryResult> => {
+            const found = await oldLookup()
+            if (found) {
+                return {
+                    state: "found",
+                    session: found.id,
+                    info: found.info,
+                    source: "tracked",
+                    sessions: [found.id],
+                    loopSessions: [found.id],
+                    unparented: found.info.parentID ? [] : [found.id],
+                    tracked: [],
+                    fenced: [],
+                    snapshot: { candidate: null, placement: null, generation: 0 },
+                }
+            }
+            return {
+                state: "none",
+                sessions: [],
+                loopSessions: [],
+                unparented: [],
+                tracked: [],
+                fenced: [],
+                snapshot: { candidate: null, placement: null, generation: 0 },
+            }
+        },
+        reconcile: async (): Promise<LoopReconcileResult> => {
+            const found = await oldLookup()
+            if (!found) return { state: "none", sessions: [], loopSessions: [] }
+            return {
+                state: "found",
+                session: found.id,
+                info: found.info,
+                source: "tracked",
+                sessions: [found.id],
+                loopSessions: [found.id],
+            }
+        },
+        checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+    }
+    const targetSession =
+        overrides.targetSession ??
+        (async (sessionID: string) => {
+            const info = await base.sessionInfo(sessionID)
+            return info && !info.time?.archived ? info : undefined
+        })
+    const deps: LoopModelRecoveryDeps = {
+        ...base,
+        targetSession,
+        reattach: overrides.reattach ?? defaultReattach,
     }
     return { deps, calls, created, createOwners, markers, fingerprints, lease: lease.state }
 }
@@ -2273,6 +2984,102 @@ test("session model contract [host refusal]: propagates the model change failure
     await assert.rejects(attempt, /host denied the model change/)
 })
 
+// Contract test with the session host fixture and production session client:
+// listPage forwards the opaque continuation cursor until the host reports
+// exhaustion, matching the pagination behavior discovery collaboration tests cite.
+test("session pagination contract [listPage]: pages forward the continuation cursor and end at exhaustion", async () => {
+    // Arrange
+    const fixture = sessionHostFixture()
+    const client = createSessionClient(fixture.host)
+    const first = await client.listPage({ directory: "/repo", archived: false, limit: 2 })
+    if (first.continuation === undefined) throw new Error("fixture did not return a continuation")
+
+    // Act
+    const second = await client.listPage({
+        directory: "/repo",
+        archived: false,
+        limit: 2,
+        cursor: first.continuation,
+    })
+
+    // Assert
+    assert.deepEqual(first.records.map((record) => record.id).sort(), ["ses_child", "ses_root"])
+    assert.equal(typeof first.continuation, "string")
+    assert.deepEqual(
+        second.records.map((record) => record.id),
+        ["ses_loop"],
+    )
+    assert.equal(second.continuation, undefined)
+    assert.deepEqual(fixture.calls, [
+        { method: "list", input: { directory: "/repo", archived: false, limit: 2 } },
+        {
+            method: "list",
+            input: { directory: "/repo", archived: false, limit: 2, cursor: first.continuation },
+        },
+    ])
+})
+
+// Contract test with the engine candidate double: a stale generation clear is
+// retried once at the re-read generation.
+test("engine candidate contract [generation]: a stale clear retries at the new generation", async () => {
+    // Arrange
+    const retriedStore = candidateStore({ candidate: "ses_cand", generation: 3 })
+    let bumped = false
+    retriedStore.hooks.beforeClear = () => {
+        if (!bumped) {
+            bumped = true
+            retriedStore.state.generation += 1
+        }
+    }
+    const retried = settleDeps(retriedStore)
+
+    // Act
+    const cleared = await clearLoopCandidate(LOOP_ROOT, "ses_cand", retried.deps)
+
+    // Assert
+    assert.equal(cleared, "cleared")
+    assert.deepEqual(retriedStore.clears, [3, 4])
+})
+
+// Contract test with the engine candidate double: settling refuses to overwrite
+// the live record after a repeated stale clear.
+test("engine candidate contract [settle]: a repeated stale clear keeps the candidate", async () => {
+    // Arrange
+    const refusedStore = candidateStore({ candidate: "ses_cand", generation: 3 })
+    refusedStore.hooks.beforeClear = () => {
+        refusedStore.state.generation += 1
+    }
+    const refused = settleDeps(refusedStore)
+
+    // Act
+    const kept = await settleLoopCandidate(LOOP_ROOT, refused.deps)
+
+    // Assert
+    assert.deepEqual(kept, { action: "stale", candidate: "ses_cand" })
+    assert.equal(refusedStore.state.candidate, "ses_cand")
+    assert.equal(refusedStore.clears.length, 2)
+})
+
+// Contract test with the engine candidate double: a clear that receives a stale
+// reply refuses to overwrite a newer candidate recorded by the engine.
+test("engine candidate contract [refusal]: a stale clear leaves a newer candidate untouched", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand", generation: 3 })
+    store.hooks.beforeClear = () => {
+        store.state.candidate = "ses_newer"
+        store.state.generation += 1
+    }
+    const { deps } = settleDeps(store)
+
+    // Act
+    const result = await clearLoopCandidate(LOOP_ROOT, "ses_cand", deps)
+
+    // Assert
+    assert.equal(result, "none")
+    assert.equal(store.state.candidate, "ses_newer")
+    assert.deepEqual(store.clears, [3])
+})
+
 test("recovery logs the retarget failure with a session reference, not the raw id", async () => {
     // Arrange
     const fixture = modelRecoveryFixture({
@@ -2527,6 +3334,10 @@ function settleDeps(
                 sessions.has(id) || id === overrides.tracked
                     ? { id, parentID: "ses_parent", location: { directory: LOOP_ROOT } }
                     : undefined,
+            targetSession: async (id: string) =>
+                sessions.has(id) || id === overrides.tracked
+                    ? { id, parentID: "ses_parent", location: { directory: LOOP_ROOT } }
+                    : undefined,
             archiveSession:
                 overrides.archive ??
                 (async (id: string) => {
@@ -2601,9 +3412,11 @@ test("model recovery whose retirement fails creates nothing", async () => {
 test("a rotation retires the exhausted session under the lease before creating the next", async () => {
     // Arrange
     const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_old")
+    fixture.track("ses_old", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
 
     // Act
-    await rotateLoopSession(LOOP_ROOT, undefined, async () => void fixture.calls.push("retire:ses_old"), fixture.deps)
+    await rotateLoopSession(LOOP_ROOT, undefined, "ses_old", fixture.deps)
 
     // Assert
     assert.ok(fixture.calls.indexOf("retire:ses_old") < fixture.calls.indexOf("create:ses_parent"))
@@ -2616,12 +3429,9 @@ test("a rotation does not retire anything while another operation holds the leas
     const fixture = loopSessionFixture({ lease: { acquire: async () => undefined } })
 
     // Act
-    const error = await rotateLoopSession(
-        LOOP_ROOT,
-        undefined,
-        async () => void fixture.calls.push("retire:ses_old"),
-        fixture.deps,
-    ).catch((reason: unknown) => reason)
+    const error = await rotateLoopSession(LOOP_ROOT, undefined, "ses_old", fixture.deps).catch(
+        (reason: unknown) => reason,
+    )
 
     // Assert
     assert.ok(error instanceof LoopLeaseHeldError)
@@ -2659,7 +3469,9 @@ test("recovery reports no live loop when the replacement cannot be created after
     assert.equal(result.ok, false)
     assert.equal(result.action, "failed")
     assert.equal(result.error, "agent is unavailable")
-    assert.match(result.next_step, /no replacement is live/)
+    assert.match(result.next_step, /The previous Fleet loop ses_loop was retired/)
+    assert.match(result.next_step, /could not be confirmed/)
+    assert.doesNotMatch(result.next_step, /no replacement is live/)
 })
 
 test("recovery archives a parentless replacement after retiring the old loop", async () => {
@@ -2716,6 +3528,7 @@ test("recovery keeps a live replacement tracked when archiving it fails after a 
     assert.equal(result.tracking_failed, true)
     assert.equal(result.session, "ses_new")
     assert.match(result.error ?? "", /archive denied/)
+    assert.match(result.next_step, /The previous Fleet loop ses_loop was retired and Fleet loop ses_new is live/)
     assert.match(result.next_step, /Archive session ses_new manually/)
 })
 
@@ -3010,6 +3823,9 @@ test("a restart whose staging and rollback archive both fail keeps the candidate
     assert.equal(result.session, "ses_new")
     assert.equal(store.state.candidate, "ses_new")
     assert.deepEqual(store.clears, [])
+    assert.match(result.next_step, /ses_new is live but was not recorded as the Fleet loop/)
+    assert.match(result.next_step, /archive it manually/i)
+    assert.doesNotMatch(result.next_step, /The loop uses session/)
 })
 
 test("a restart that archives a parentless replacement clears the candidate", async () => {
@@ -3104,6 +3920,188 @@ test("a restart refuses to continue when the retained candidate record cannot be
     assert.equal(result.action, "failed")
     assert.match(result.error ?? "", /record from an earlier restart/)
     assert.deepEqual(fixture.created, [])
+})
+
+// Contract: candidateStore matches "engine candidate contract [generation]" and
+// "engine candidate contract [refusal]" cases in loop-session.test.ts.
+test("model recovery settles the stored candidate under the lease before checking or retiring", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        checkReplacement: async () => {
+            fixture.calls.push("checkReplacement")
+            return { ok: true, state: "none", sessions: [] }
+        },
+    }
+    const deps = { ...fixture.deps, reattach, candidates: store.port }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, deps)
+
+    // Assert
+    assert.equal(result.action, "recreated")
+    assert.ok(fixture.calls.indexOf("archive:ses_old_cand") >= 0)
+    assert.ok(fixture.calls.indexOf("archive:ses_old_cand") < fixture.calls.indexOf("checkReplacement"))
+    assert.ok(fixture.calls.indexOf("checkReplacement") < fixture.calls.indexOf("retire:ses_loop"))
+    assert.equal(store.state.candidate, null)
+})
+
+// Contract: candidateStore matches "engine candidate contract [generation]" and
+// "engine candidate contract [refusal]" cases in loop-session.test.ts.
+test("model recovery keeps the old Fleet loop while the candidate record cannot be read", async () => {
+    // Arrange
+    const store = candidateStore()
+    store.hooks.readFails = true
+    const fixture = modelRecoveryFixture()
+    const deps = { ...fixture.deps, candidates: store.port }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, deps)
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.session, "ses_loop")
+    assert.match(result.error ?? "", /replacement candidate record from an earlier operation is still pending cleanup/)
+    assert.ok(!fixture.calls.includes("retire:ses_loop"))
+    assert.deepEqual(fixture.created, [])
+})
+
+test("model recovery keeps the old Fleet loop while a retained candidate cannot be archived", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    const fixture = modelRecoveryFixture({
+        archiveSession: async () => {
+            throw new Error("archive denied")
+        },
+    })
+    const deps = { ...fixture.deps, candidates: store.port }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, deps)
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.session, "ses_loop")
+    assert.match(result.error ?? "", /still pending cleanup/)
+    assert.ok(!fixture.calls.includes("retire:ses_loop"))
+    assert.deepEqual(fixture.created, [])
+})
+
+test("model recovery keeps the old Fleet loop while a stale candidate clear cannot settle", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    store.port.clearCandidate = async () => ({ action: "stale", generation: store.state.generation })
+    const fixture = modelRecoveryFixture()
+    const deps = { ...fixture.deps, candidates: store.port }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, deps)
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.session, "ses_loop")
+    assert.match(result.error ?? "", /still pending cleanup/)
+    assert.ok(fixture.calls.includes("archive:ses_old_cand"))
+    assert.ok(!fixture.calls.includes("retire:ses_loop"))
+    assert.deepEqual(fixture.created, [])
+})
+
+// Contract: candidateStore matches "engine candidate contract [generation]" and
+// "engine candidate contract [refusal]" cases in loop-session.test.ts.
+test("a rotation settles the stored candidate under the lease before checking or retiring", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+    fixture.track("ses_old_cand", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        checkReplacement: async () => {
+            fixture.calls.push("checkReplacement")
+            return { ok: true, state: "none", sessions: [] }
+        },
+    }
+    const deps = { ...fixture.deps, reattach, candidates: store.port }
+
+    // Act
+    const sessionID = await rotateLoopSession(LOOP_ROOT, undefined, "ses_live", deps)
+
+    // Assert
+    assert.equal(sessionID, "ses_created")
+    assert.ok(fixture.calls.indexOf("archive:ses_old_cand") >= 0)
+    assert.ok(fixture.calls.indexOf("archive:ses_old_cand") < fixture.calls.indexOf("checkReplacement"))
+    assert.ok(fixture.calls.indexOf("checkReplacement") < fixture.calls.indexOf("retire:ses_live"))
+    assert.equal(store.state.candidate, null)
+})
+
+test("a rotation keeps the old Fleet loop while the candidate record cannot be read", async () => {
+    // Arrange
+    const store = candidateStore()
+    store.hooks.readFails = true
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+    const deps = { ...fixture.deps, candidates: store.port }
+
+    // Act
+    const error = await rotateLoopSession(LOOP_ROOT, undefined, "ses_live", deps).catch((reason: unknown) => reason)
+
+    // Assert
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /replacement candidate record from an earlier operation is still pending cleanup/)
+    assert.ok(!fixture.calls.includes("retire:ses_live"))
+    assert.deepEqual(fixture.created, [])
+    assert.equal(fixture.lease.holder, undefined)
+})
+
+test("a rotation keeps the old Fleet loop while a retained candidate cannot be archived", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+    fixture.track("ses_old_cand", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+    fixture.deps.archiveSession = async (sessionID) => {
+        fixture.calls.push(`archive:${sessionID}`)
+        throw new Error("archive denied")
+    }
+    const deps = { ...fixture.deps, candidates: store.port }
+
+    // Act
+    const error = await rotateLoopSession(LOOP_ROOT, undefined, "ses_live", deps).catch((reason: unknown) => reason)
+
+    // Assert
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /still pending cleanup/)
+    assert.ok(fixture.calls.includes("archive:ses_old_cand"))
+    assert.ok(!fixture.calls.includes("retire:ses_live"))
+    assert.deepEqual(fixture.created, [])
+    assert.equal(fixture.lease.holder, undefined)
+})
+
+test("a rotation keeps the old Fleet loop while a stale candidate clear cannot settle", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    store.port.clearCandidate = async () => ({ action: "stale", generation: store.state.generation })
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+    fixture.track("ses_old_cand", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+    const deps = { ...fixture.deps, candidates: store.port }
+
+    // Act
+    const error = await rotateLoopSession(LOOP_ROOT, undefined, "ses_live", deps).catch((reason: unknown) => reason)
+
+    // Assert
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /still pending cleanup/)
+    assert.ok(fixture.calls.includes("archive:ses_old_cand"))
+    assert.ok(!fixture.calls.includes("retire:ses_live"))
+    assert.deepEqual(fixture.created, [])
+    assert.equal(fixture.lease.holder, undefined)
 })
 
 // ---- quota stop journal -------------------------------------------------
@@ -3679,3 +4677,2451 @@ test("the quota stop port hands out the injected ids", () => {
     // Assert
     assert.equal(id, "stop_9")
 })
+
+function restartSessionInfo(id: string, overrides: Partial<LoopSessionInfo> = {}): LoopSessionInfo {
+    return { id, parentID: "ses_parent", location: { directory: LOOP_ROOT }, ...overrides }
+}
+
+function restartDiscovery(overrides: Partial<LoopDiscoveryResult> = {}): LoopDiscoveryResult {
+    return {
+        state: "none",
+        sessions: [],
+        loopSessions: [],
+        unparented: [],
+        tracked: [],
+        fenced: [],
+        snapshot: { candidate: null, placement: null, generation: 1 },
+        ...overrides,
+    }
+}
+
+function foundRestartDiscovery(
+    id: string,
+    info: LoopSessionInfo = restartSessionInfo(id),
+    source: LoopDiscoveryResult["source"] = "tracked",
+): LoopDiscoveryResult {
+    return restartDiscovery({
+        state: "found",
+        session: id,
+        info,
+        source,
+        sessions: [id],
+        loopSessions: [id],
+    })
+}
+
+function parentlessRestartDiscovery(id: string): LoopDiscoveryResult {
+    const info = restartSessionInfo(id, { parentID: null })
+    return restartDiscovery({
+        state: "parentless",
+        session: id,
+        info,
+        sessions: [id],
+        loopSessions: [id],
+        unparented: [id],
+        error: "parentless",
+    })
+}
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+const restartPreflightReplacedCases: Array<{
+    name: string
+    discovery: LoopDiscoveryResult
+}> = [
+    {
+        name: "untracked orphan",
+        discovery: foundRestartDiscovery("ses_orphan", restartSessionInfo("ses_orphan"), "orphan"),
+    },
+    {
+        name: "parentless loop",
+        discovery: parentlessRestartDiscovery("ses_parentless"),
+    },
+]
+
+for (const entry of restartPreflightReplacedCases) {
+    test(`restart preflight reports already_replaced without a lease for a ${entry.name}`, async () => {
+        // Arrange
+        const fixture = modelRecoveryFixture()
+        const store = candidateStore()
+        const planInputs: Array<{ current?: string; expected?: string }> = []
+        let reconciles = 0
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            discover: async () => entry.discovery,
+            reconcile: async () => {
+                reconciles += 1
+                return { state: "none", sessions: [], loopSessions: [] }
+            },
+        }
+
+        // Act
+        const result = await restartLoopSession(LOOP_ROOT, undefined, "ses_old", {
+            ...restartDeps(fixture, store.port),
+            reattach,
+            planRestart: async (input) => {
+                planInputs.push(input)
+                return { action: "already_replaced", session: entry.discovery.session, paused: false }
+            },
+        })
+
+        // Assert
+        assert.equal(result.ok, true)
+        assert.equal(result.action, "already_replaced")
+        assert.equal(result.session, entry.discovery.session)
+        assert.deepEqual(planInputs, [{ current: entry.discovery.session, expected: "ses_old" }])
+        assert.equal(reconciles, 0)
+        assert.equal(fixture.lease.acquired, 0)
+        assert.deepEqual(fixture.calls, [])
+        assert.deepEqual(fixture.created, [])
+        assert.deepEqual(store.clears, [])
+    })
+}
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart creates one replacement without re-retiring when reconciliation retired the parentless target", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const journal = quotaJournalFixture({ id: "stop_1", session: "ses_parentless" })
+    const parentlessInfo = restartSessionInfo("ses_parentless", { parentID: null })
+    const planInputs: Array<{ current?: string; expected?: string }> = []
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => parentlessRestartDiscovery("ses_parentless"),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_parentless", current: true, info: parentlessInfo }],
+        }),
+        checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+        quotaStop: journal.port,
+        createSession: recordingCreate(fixture, store),
+        planRestart: async (input) => {
+            planInputs.push(input)
+            return { action: "needs_session", session: input.current ?? null, paused: false }
+        },
+    })
+
+    // Assert
+    assert.equal(result.ok, true)
+    assert.equal(result.action, "restarted")
+    assert.equal(result.session, "ses_new")
+    assert.equal(result.previous_session, "ses_parentless")
+    assert.equal(planInputs.length, 2)
+    assert.equal(planInputs[0]?.current, "ses_parentless")
+    assert.equal(planInputs[0]?.expected, undefined)
+    assert.equal(planInputs[1]?.current, "ses_parentless")
+    assert.equal(planInputs[1]?.expected, undefined)
+    assert.equal(
+        fixture.calls.some((call) => call.startsWith("retire:")),
+        false,
+    )
+    assert.ok(fixture.calls.includes("create:ses_parent"))
+    assert.ok(fixture.calls.includes("remember:ses_new"))
+    assert.ok(fixture.calls.includes("prepare:ses_new:ses_parent"))
+    assert.equal(journal.state.intent, undefined)
+    assert.deepEqual(journal.state.calls, ["read", "ack:stop_1"])
+    assert.equal(store.state.candidate, null)
+    assert.equal(fixture.created.length, 1)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+const restartTargetChangedCases: Array<{ name: string; reconcile: LoopReconcileResult }> = [
+    {
+        name: "another loop replaced the target",
+        reconcile: {
+            state: "found",
+            session: "ses_other",
+            info: restartSessionInfo("ses_other"),
+            source: "orphan",
+            sessions: ["ses_other"],
+            loopSessions: ["ses_other"],
+        },
+    },
+    {
+        name: "the target disappeared without retirement",
+        reconcile: { state: "none", sessions: [], loopSessions: [] },
+    },
+]
+
+for (const entry of restartTargetChangedCases) {
+    test(`restart fails closed when ${entry.name} without retiring the target`, async () => {
+        // Arrange
+        const fixture = modelRecoveryFixture()
+        const store = candidateStore()
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            discover: async () => foundRestartDiscovery("ses_live"),
+            reconcile: async () => entry.reconcile,
+        }
+
+        // Act
+        const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+            ...restartDeps(fixture, store.port),
+            reattach,
+        })
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, "failed")
+        assert.match(String(result.error), /without retiring/)
+        assert.equal(result.previous_session, undefined)
+        assert.deepEqual(fixture.created, [])
+        assert.equal(
+            fixture.calls.some((call) => call.startsWith("retire:") || call.startsWith("create:")),
+            false,
+        )
+        assert.deepEqual(store.clears, [])
+    })
+}
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+const restartAfterRetirementCases: Array<{
+    name: string
+    overrides: Partial<LoopModelRecoveryDeps>
+    store?: () => ReturnType<typeof candidateStore>
+    expectError: RegExp
+    expectAction?: string
+}> = [
+    {
+        name: "create fails",
+        overrides: {
+            createSession: async () => {
+                throw new Error("create denied")
+            },
+        },
+        expectError: /create denied/,
+    },
+    {
+        name: "no parent resolves",
+        overrides: { resolveParent: async () => undefined },
+        expectError: /no parent/,
+    },
+    {
+        name: "a retained candidate cannot be archived",
+        overrides: {
+            archiveSession: async () => {
+                throw new Error("archive denied")
+            },
+        },
+        store: () => candidateStore({ candidate: "ses_old_cand" }),
+        expectError: /still pending cleanup/,
+    },
+    {
+        name: "tracking fails",
+        overrides: {
+            rememberSession: async () => {
+                throw new Error("storage unavailable")
+            },
+        },
+        expectError: /storage unavailable/,
+    },
+    {
+        name: "prepare fails",
+        overrides: {
+            prepareSession: async () => {
+                throw new Error("prepare denied")
+            },
+        },
+        expectError: /prepare denied/,
+        expectAction: "restarted",
+    },
+]
+
+for (const entry of restartAfterRetirementCases) {
+    test(`restart reports the retired Fleet loop when ${entry.name} after retirement`, async () => {
+        // Arrange
+        const retiredInfo = restartSessionInfo("ses_live", { parentID: null })
+        const fixture = modelRecoveryFixture(entry.overrides)
+        const store = entry.store?.() ?? candidateStore()
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            discover: async () => parentlessRestartDiscovery("ses_live"),
+            reconcile: async () => ({
+                state: "none",
+                sessions: [],
+                loopSessions: [],
+                retired: [{ id: "ses_live", current: true, info: retiredInfo }],
+            }),
+            checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+        }
+
+        // Act
+        const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+            ...restartDeps(fixture, store.port),
+            reattach,
+        })
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, entry.expectAction ?? "failed")
+        assert.equal(result.previous_session, "ses_live")
+        assert.match(String(result.error), entry.expectError)
+        assert.doesNotMatch(result.next_step, /left unchanged/i)
+        assert.doesNotMatch(String(result.error), /left unchanged/i)
+        assert.equal(
+            fixture.calls.some((call) => call.startsWith("retire:")),
+            false,
+        )
+    })
+}
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+const recoveryRetiredFailureCases: Array<{
+    name: string
+    overrides?: Partial<LoopModelRecoveryDeps>
+    store?: () => ReturnType<typeof candidateStore>
+    checkReplacement?: LoopReattachPort["checkReplacement"]
+    expectError: RegExp
+    expectNext: RegExp
+    forbidNext?: RegExp
+    expectSession?: string
+}> = [
+    {
+        name: "no parent resolves",
+        overrides: {
+            resolveParent: async () => undefined,
+        },
+        expectError: /no parent/,
+        expectNext: /The previous Fleet loop ses_old was retired and no replacement is live/,
+        forbidNext: /left unchanged|already retired/i,
+    },
+    {
+        name: "pending candidate retained",
+        overrides: {
+            archiveSession: async () => {
+                throw new Error("archive denied")
+            },
+        },
+        store: () => candidateStore({ candidate: "ses_old_cand" }),
+        expectError: /still pending cleanup/,
+        expectNext: /The previous Fleet loop ses_old was retired and no replacement is live/,
+        forbidNext: /left unchanged|already retired/i,
+    },
+    {
+        name: "duplicate check fails",
+        checkReplacement: async () => ({
+            ok: false,
+            error: "another Fleet loop is already live",
+            state: "found",
+            session: "ses_other",
+            sessions: ["ses_other"],
+        }),
+        expectError: /another Fleet loop/,
+        expectNext: /The previous Fleet loop ses_old was retired and Fleet loop ses_other is live/,
+        forbidNext: /left unchanged|already retired|no replacement is live/i,
+        expectSession: "ses_other",
+    },
+]
+
+for (const entry of recoveryRetiredFailureCases) {
+    test(`recovery reports the already-retired Fleet loop when ${entry.name}`, async () => {
+        // Arrange
+        const retiredInfo = restartSessionInfo("ses_old", { model: STALE_MODEL })
+        const fixture = modelRecoveryFixture(entry.overrides)
+        const store = entry.store?.() ?? candidateStore()
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            reconcile: async () => ({
+                state: "none",
+                sessions: [],
+                loopSessions: [],
+                retired: [{ id: "ses_old", current: true, info: retiredInfo }],
+            }),
+            checkReplacement: entry.checkReplacement ?? (async () => ({ ok: true, state: "none", sessions: [] })),
+        }
+
+        // Act
+        const result = await recoverLoopModel(LOOP_ROOT, undefined, {
+            ...fixture.deps,
+            reattach,
+            candidates: store.port,
+        })
+
+        // Assert
+        assert.equal(result.action, "failed")
+        assert.equal(result.session, entry.expectSession)
+        assert.equal(result.previous_session, "ses_old")
+        assert.match(String(result.error), entry.expectError)
+        assert.match(result.next_step, /previous Fleet loop ses_old/)
+        assert.match(result.next_step, entry.expectNext)
+        if (entry.forbidNext) assert.doesNotMatch(result.next_step, entry.forbidNext)
+        assert.equal(
+            fixture.calls.some((call) => call.startsWith("retire:")),
+            false,
+        )
+    })
+}
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery of an already-retired loop creates one replacement without retiring it again", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const retiredInfo = restartSessionInfo("ses_old", { model: STALE_MODEL })
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", current: true, info: retiredInfo }],
+        }),
+        checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, {
+        ...fixture.deps,
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.ok, true)
+    assert.equal(result.action, "recreated")
+    assert.equal(result.session, "ses_new")
+    assert.equal(fixture.created.length, 1)
+    assert.equal(
+        fixture.calls.some((call) => call.startsWith("retire:")),
+        false,
+    )
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+const restartRetiredReconcileFailureCases: Array<{
+    name: string
+    reconcile: LoopReconcileResult
+    expectError: RegExp
+}> = [
+    {
+        name: "parentless",
+        reconcile: {
+            state: "parentless",
+            session: "ses_live",
+            info: restartSessionInfo("ses_live", { parentID: null }),
+            sessions: ["ses_live"],
+            loopSessions: ["ses_live"],
+            retired: [{ id: "ses_old", current: true, info: restartSessionInfo("ses_old") }],
+        },
+        expectError: /no parent/,
+    },
+    {
+        name: "unknown",
+        reconcile: {
+            state: "unknown",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", current: true, info: restartSessionInfo("ses_old") }],
+            error: "reconcile offline",
+        },
+        expectError: /reconcile offline/,
+    },
+]
+
+for (const entry of restartRetiredReconcileFailureCases) {
+    test(`restart reports the retired Fleet loop when reconciliation is ${entry.name}`, async () => {
+        // Arrange
+        const fixture = modelRecoveryFixture()
+        const store = candidateStore()
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            discover: async () => foundRestartDiscovery("ses_live"),
+            reconcile: async () => entry.reconcile,
+        }
+
+        // Act
+        const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+            ...restartDeps(fixture, store.port),
+            reattach,
+        })
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, "failed")
+        assert.equal(result.previous_session, "ses_old")
+        assert.match(String(result.error), entry.expectError)
+        assert.match(result.next_step, /previous Fleet loop ses_old/)
+        assert.doesNotMatch(result.next_step, /left unchanged/i)
+    })
+}
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart reports an unknown discovery with its session and fallback error", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => ({
+            ...restartDiscovery({ state: "unknown" }),
+            session: "ses_live",
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.equal(result.session, "ses_live")
+    assert.match(String(result.error), /could not be discovered \(unknown\)/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart with no target reports a failed reconciliation without creating", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({ state: "failed", sessions: [], loopSessions: [], error: "reconcile offline" }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+        planRestart: async () => ({ action: "needs_session" }),
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.match(String(result.error), /reconcile offline/)
+    assert.deepEqual(fixture.created, [])
+})
+
+test("restart with no target refuses a Fleet loop surfaced by reconciliation without adopting it", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const planInputs: unknown[] = []
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({
+            state: "found",
+            session: "ses_other",
+            info: restartSessionInfo("ses_other"),
+            sessions: ["ses_other"],
+            loopSessions: ["ses_other"],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+        planRestart: async (input) => {
+            planInputs.push(input)
+            return { action: "needs_session", session: "ses_other", paused: false }
+        },
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.match(String(result.error), /Fleet loop ses_other surfaced before cleanup finished/)
+    assert.equal(result.previous_session, undefined)
+    assert.deepEqual(planInputs, [])
+    assert.deepEqual(fixture.created, [])
+    assert.deepEqual(
+        fixture.calls.filter((call) => call.startsWith("retire:") || call.startsWith("create:")),
+        [],
+    )
+    assert.deepEqual(store.clears, [])
+})
+
+test("restart with no target preserves the retired Fleet loop when engine arbitration fails", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", current: true, info: restartSessionInfo("ses_old") }],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+        planRestart: async () => {
+            throw new Error("engine offline")
+        },
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_old")
+    assert.match(String(result.error), /engine offline/)
+    assert.match(result.next_step, /previous Fleet loop ses_old was retired/)
+    assert.doesNotMatch(result.next_step, /left unchanged/i)
+})
+
+test("restart with no target reports no session after cleanup when arbitration asks to create", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const planInputs: Array<{ current?: string; expected?: string }> = []
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({ state: "none", sessions: [], loopSessions: [] }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+        planRestart: async (input) => {
+            planInputs.push(input)
+            return { action: "needs_session", paused: false }
+        },
+    })
+
+    // Assert
+    assert.equal(result.ok, true)
+    assert.equal(result.action, "no_session")
+    assert.equal(result.paused, false)
+    assert.equal(result.previous_session, undefined)
+    assert.deepEqual(planInputs, [{}])
+    assert.deepEqual(fixture.created, [])
+})
+
+test("restart with no target preserves the paused state returned by arbitration", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({ state: "none", sessions: [], loopSessions: [] }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+        planRestart: async () => ({ action: "no_session", paused: true }),
+    })
+
+    // Assert
+    assert.equal(result.ok, true)
+    assert.equal(result.action, "no_session")
+    assert.equal(result.paused, true)
+    assert.deepEqual(fixture.created, [])
+})
+
+test("restart fails closed when a found reconciliation result lacks session detail", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => foundRestartDiscovery("ses_live"),
+        reconcile: async () => ({ state: "found", sessions: ["ses_other"], loopSessions: ["ses_other"] }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.match(String(result.error), /ses_live changed without retiring it/)
+    assert.deepEqual(fixture.created, [])
+})
+
+test("restart fails closed when the target is retired and another Fleet loop is live", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => foundRestartDiscovery("ses_live"),
+        reconcile: async () => ({
+            state: "found",
+            session: "ses_other",
+            info: restartSessionInfo("ses_other"),
+            sessions: ["ses_other"],
+            loopSessions: ["ses_other"],
+            retired: [{ id: "ses_live", current: true, info: restartSessionInfo("ses_live") }],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_live")
+    assert.match(String(result.error), /ses_live changed after it was retired/)
+    assert.match(result.next_step, /previous Fleet loop ses_live was retired/)
+    assert.deepEqual(fixture.created, [])
+})
+
+test("restart fails closed when the target changed while another Fleet loop was retired", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => foundRestartDiscovery("ses_live"),
+        reconcile: async () => ({
+            state: "found",
+            session: "ses_other",
+            info: restartSessionInfo("ses_other"),
+            sessions: ["ses_other"],
+            loopSessions: ["ses_other"],
+            retired: [{ id: "ses_old", current: true, info: restartSessionInfo("ses_old") }],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_old")
+    assert.match(String(result.error), /ses_live changed without retiring it/)
+    assert.match(result.next_step, /previous Fleet loop ses_old was retired/)
+    assert.deepEqual(fixture.created, [])
+})
+
+// Test kind: collaboration (read-only discovery port guardrail).
+test("model status depends only on the read-only discovery port", async () => {
+    // Arrange
+    const fixture = modelStatusFixture()
+    const port: LoopDiscoveryPort = {
+        discover: () => fixture.deps.reattach.discover(LOOP_ROOT),
+    }
+    const deps: LoopModelStatusDeps = { ...fixture.deps, reattach: port }
+
+    // Act
+    const status = await describeLoopModel(LOOP_ROOT, deps)
+
+    // Assert
+    assert.equal(status.session, "ses_loop")
+    assert.equal(status.ok, true)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("ensure reuses the host parent of a working Fleet loop without a foreground parent lookup", async () => {
+    // Arrange
+    const parentLookups: string[] = []
+    let fallbackCalls = 0
+    const fixture = loopSessionFixture({
+        resolveParent: async () => {
+            fallbackCalls += 1
+            return "ses_other"
+        },
+        targetSession: async (sessionID) => {
+            if (sessionID === "ses_parent") {
+                parentLookups.push(sessionID)
+                throw new Error("parent lookup offline")
+            }
+            return fixture.infos.get(sessionID)
+        },
+    })
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+
+    // Act
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(sessionID, "ses_live")
+    assert.deepEqual(fixture.calls, ["prepare:ses_live:ses_parent"])
+    assert.deepEqual(parentLookups, [])
+    assert.equal(fallbackCalls, 0)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart returns already_replaced from read-only preflight without acquiring the lease", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    let reconciles = 0
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => {
+            reconciles += 1
+            return { state: "none", sessions: [], loopSessions: [] }
+        },
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, "ses_old", {
+        ...restartDeps(fixture, candidateStore().port),
+        reattach,
+        planRestart: async () => ({ action: "already_replaced", session: "ses_loop", paused: false }),
+    })
+
+    // Assert
+    assert.equal(result.ok, true)
+    assert.equal(result.action, "already_replaced")
+    assert.equal(result.session, "ses_loop")
+    assert.equal(fixture.lease.acquired, 0)
+    assert.equal(reconciles, 0)
+    assert.deepEqual(fixture.calls, [])
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart stops with a retry when revalidation under the lease sees a changed target before reconcile", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const discoveries = [foundRestartDiscovery("ses_live"), foundRestartDiscovery("ses_other")]
+    let reads = 0
+    let reconciles = 0
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => discoveries[Math.min(reads++, discoveries.length - 1)],
+        reconcile: async () => {
+            reconciles += 1
+            return { state: "none", sessions: [], loopSessions: [] }
+        },
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, candidateStore().port),
+        reattach,
+        planRestart: async () => ({ action: "needs_session", paused: true }),
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.equal(result.paused, true)
+    assert.match(String(result.error), /changed before/i)
+    assert.match(result.next_step, /retry fleet_loop_restart/i)
+    assert.equal(reconciles, 0)
+    assert.deepEqual(fixture.created, [])
+    assert.equal(
+        fixture.calls.some((call) => call.startsWith("retire:") || call.startsWith("create:")),
+        false,
+    )
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart with no preflight target stops when a Fleet loop surfaces under the lease", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const discoveries = [restartDiscovery(), foundRestartDiscovery("ses_live")]
+    let reads = 0
+    let reconciles = 0
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => discoveries[Math.min(reads++, discoveries.length - 1)],
+        reconcile: async () => {
+            reconciles += 1
+            return { state: "none", sessions: [], loopSessions: [] }
+        },
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, candidateStore().port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.match(String(result.error), /surfaced|changed before/i)
+    assert.equal(reconciles, 0)
+    assert.deepEqual(fixture.created, [])
+    assert.deepEqual(fixture.calls, [])
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart with no preflight target refuses to adopt or replace a loop surfaced by reconciliation", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({
+            state: "found",
+            session: "ses_other",
+            info: restartSessionInfo("ses_other"),
+            sessions: ["ses_other"],
+            loopSessions: ["ses_other"],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, candidateStore().port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.match(String(result.error), /surfaced|changed/i)
+    assert.notEqual(result.action, "already_replaced")
+    assert.deepEqual(fixture.created, [])
+    assert.deepEqual(fixture.calls, [])
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart with no target settles a retained candidate with a generation-fenced clear before reporting no session", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({ state: "none", sessions: [], loopSessions: [] }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+        planRestart: async () => ({ action: "no_session", paused: false }),
+    })
+
+    // Assert
+    assert.equal(result.action, "no_session")
+    assert.deepEqual(store.clears, [1])
+    assert.equal(store.state.candidate, null)
+    assert.deepEqual(fixture.created, [])
+    assert.deepEqual(fixture.calls, ["archive:ses_old_cand"])
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart with no target preserves a retired Fleet loop when reporting no live replacement", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", current: true, info: restartSessionInfo("ses_old") }],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, candidateStore().port),
+        reattach,
+        planRestart: async () => ({ action: "no_session", paused: false }),
+    })
+
+    // Assert
+    assert.equal(result.action, "no_session")
+    assert.equal(result.previous_session, "ses_old")
+    assert.match(result.next_step, /previous Fleet loop ses_old was retired/i)
+    assert.doesNotMatch(result.next_step, /left unchanged/i)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery reconciliation failure after retirement reports the previous Fleet loop", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "failed",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", current: true, info: restartSessionInfo("ses_old") }],
+            error: "reconcile offline",
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_old")
+    assert.match(result.next_step, /previous Fleet loop ses_old was retired/i)
+    assert.doesNotMatch(result.next_step, /left unchanged/i)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery reports a retired Fleet loop without session detail distinctly from a verified empty project", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", current: true }],
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "no-live-session")
+    assert.equal(result.previous_session, "ses_old")
+    assert.match(result.next_step, /previous Fleet loop ses_old was retired and no replacement is live/i)
+    assert.doesNotMatch(result.next_step, /left unchanged/i)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery reports a verified empty project distinctly from a retired Fleet loop", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, {
+        ...fixture.deps,
+        reattach: {
+            ...fixture.deps.reattach,
+            reconcile: async () => ({ state: "none", sessions: [], loopSessions: [] }),
+        },
+    })
+
+    // Assert
+    assert.equal(result.action, "no-live-session")
+    assert.equal(result.previous_session, undefined)
+    assert.match(result.next_step, /no live Fleet loop exists/i)
+    assert.match(result.next_step, /Run fleet_tick/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("rotation falls back to the resolved parent when the host parent lookup fails", async () => {
+    // Arrange
+    const fixture = loopSessionFixture({
+        resolveParent: async () => "ses_other",
+        targetSession: async (sessionID) => {
+            if (sessionID === "ses_parent") throw new Error("parent lookup offline")
+            return fixture.infos.get(sessionID)
+        },
+    })
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+
+    // Act
+    const sessionID = await rotateLoopSession(LOOP_ROOT, undefined, "ses_live", fixture.deps)
+
+    // Assert
+    assert.equal(sessionID, "ses_created")
+    assert.equal(fixture.created[0]?.parentID, "ses_other")
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("ensure rejects a found Fleet loop record without a parent", async () => {
+    // Arrange
+    const fixture = loopSessionFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "found",
+            session: "ses_live",
+            info: { id: "ses_live", location: { directory: LOOP_ROOT } },
+            sessions: ["ses_live"],
+            loopSessions: ["ses_live"],
+        }),
+    }
+
+    // Act
+    const failure = await ensureLoopSession(LOOP_ROOT, undefined, { ...fixture.deps, reattach }).then(
+        () => undefined,
+        (error: unknown) => error,
+    )
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /The Fleet loop must be a subagent of a foreground fleet agent session/)
+    assert.deepEqual(fixture.created, [])
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart treats a found discovery without session detail as no target", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    let reconciles = 0
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => ({
+            state: "found",
+            sessions: [],
+            loopSessions: [],
+            unparented: [],
+            tracked: [],
+            fenced: [],
+            snapshot: { candidate: null, placement: null, generation: 0 },
+        }),
+        reconcile: async () => {
+            reconciles += 1
+            return { state: "none", sessions: [], loopSessions: [] }
+        },
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, candidateStore().port),
+        reattach,
+        planRestart: async () => ({ action: "no_session", paused: false }),
+    })
+
+    // Assert
+    assert.equal(result.action, "no_session")
+    assert.equal(reconciles, 1)
+    assert.deepEqual(fixture.created, [])
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart with no target reports a surfaced Fleet loop with its retired predecessor", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({
+            state: "found",
+            session: "ses_other",
+            info: restartSessionInfo("ses_other"),
+            sessions: ["ses_other"],
+            loopSessions: ["ses_other"],
+            retired: [{ id: "ses_old", current: true, info: restartSessionInfo("ses_old") }],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, candidateStore().port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_old")
+    assert.match(String(result.error), /Fleet loop ses_other surfaced before cleanup finished/)
+    assert.match(result.next_step, /The previous Fleet loop ses_old was retired/)
+    assert.deepEqual(fixture.created, [])
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart with no target names the first surfaced session when no session field is set", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({
+            state: "found",
+            sessions: ["ses_other"],
+            loopSessions: ["ses_other"],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, candidateStore().port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.match(String(result.error), /Fleet loop ses_other surfaced before cleanup finished/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart with no target falls back to an unknown label when no surfaced session is named", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({
+            state: "found",
+            sessions: [],
+            loopSessions: [],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, candidateStore().port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.match(String(result.error), /Fleet loop unknown surfaced before cleanup finished/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart with no target fails when a pending candidate record cannot be read", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    store.hooks.readFails = true
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({ state: "none", sessions: [], loopSessions: [] }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, undefined)
+    assert.match(String(result.error), /replacement candidate record from an earlier restart is still pending cleanup/)
+    assert.match(result.next_step, /No Fleet loop was changed/)
+    assert.deepEqual(fixture.created, [])
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart with no target reports a retired Fleet loop when a stale pending candidate cannot be cleared", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    store.hooks.beforeClear = () => {
+        store.state.generation += 1
+    }
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", current: true, info: restartSessionInfo("ses_old") }],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_old")
+    assert.match(
+        String(result.error),
+        /replacement candidate ses_old_cand from an earlier restart is still pending cleanup/,
+    )
+    assert.match(result.next_step, /The previous Fleet loop ses_old was retired/)
+    assert.deepEqual(fixture.created, [])
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+const restartLeaseRediscoveryFailureCases: Array<{
+    name: string
+    discovery: LoopDiscoveryResult
+    expectedError: RegExp
+}> = [
+    {
+        name: "unknown",
+        discovery: {
+            ...restartDiscovery({ state: "unknown" }),
+            session: "ses_live",
+            error: "revalidation offline",
+        },
+        expectedError: /revalidation offline/,
+    },
+    {
+        name: "ambiguous",
+        discovery: {
+            ...restartDiscovery({
+                state: "ambiguous",
+                sessions: ["ses_live", "ses_other"],
+                loopSessions: ["ses_live", "ses_other"],
+            }),
+        },
+        expectedError: /could not be discovered \(ambiguous\)/,
+    },
+]
+
+for (const entry of restartLeaseRediscoveryFailureCases) {
+    test(`restart fails when rediscovery under the lease is ${entry.name}`, async () => {
+        // Arrange
+        const fixture = modelRecoveryFixture()
+        const discoveries = [foundRestartDiscovery("ses_live"), entry.discovery]
+        let reads = 0
+        let reconciles = 0
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            discover: async () => discoveries[Math.min(reads++, discoveries.length - 1)],
+            reconcile: async () => {
+                reconciles += 1
+                return { state: "none", sessions: [], loopSessions: [] }
+            },
+        }
+
+        // Act
+        const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+            ...restartDeps(fixture, candidateStore().port),
+            reattach,
+        })
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, "failed")
+        assert.match(String(result.error), entry.expectedError)
+        assert.equal(reconciles, 0)
+        assert.deepEqual(fixture.created, [])
+    })
+}
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart target change before reconciliation reports an unpaused failure when arbitration gives none", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const discoveries = [foundRestartDiscovery("ses_live"), foundRestartDiscovery("ses_other")]
+    let reads = 0
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => discoveries[Math.min(reads++, discoveries.length - 1)],
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, candidateStore().port),
+        reattach,
+        planRestart: async () => ({ action: "needs_session" }),
+    })
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.equal(result.paused, false)
+    assert.match(String(result.error), /changed before/i)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("rotation fails without retiring or creating when the exhausted target vanished", async () => {
+    // Arrange
+    const fixture = loopSessionFixture()
+
+    // Act
+    const error = await rotateLoopSession(LOOP_ROOT, undefined, "ses_live", fixture.deps).catch(
+        (reason: unknown) => reason,
+    )
+
+    // Assert
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /no longer live/)
+    assert.deepEqual(
+        fixture.calls.filter((call) => call.startsWith("retire:") || call.startsWith("create:")),
+        [],
+    )
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("no-target restart returns stale before host calls when the candidate generation changed", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore({ candidate: "ses_late", generation: 6 })
+    const archived: string[] = []
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery({}),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            candidate: "ses_old_candidate",
+            generation: 5,
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+        targetSession: async (id) =>
+            id === "ses_late" ? restartSessionInfo(id) : await fixture.deps.targetSession(id),
+        archiveSession: async (id) => {
+            archived.push(id)
+        },
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.deepEqual(archived, [])
+    assert.deepEqual(store.clears, [])
+    assert.equal(store.state.candidate, "ses_late")
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("model recovery never reports a retired Fleet loop as the current session", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const retired = restartSessionInfo("ses_old")
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery({}),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", info: retired, current: true }],
+        }),
+    }
+    const deps: LoopModelRecoveryDeps = {
+        ...fixture.deps,
+        reattach,
+        resolveParent: async () => undefined,
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, deps)
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.session, undefined)
+    assert.equal(result.previous_session, "ses_old")
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("model recovery keeps a retired Fleet loop as previous_session when replacement creation fails", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const retired = restartSessionInfo("ses_old")
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery({}),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", info: retired, current: true }],
+        }),
+    }
+    const deps: LoopModelRecoveryDeps = {
+        ...fixture.deps,
+        reattach,
+        createSession: async () => {
+            throw new Error("create offline")
+        },
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, deps)
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.session, undefined)
+    assert.equal(result.previous_session, "ses_old")
+    assert.match(result.next_step, /The previous Fleet loop ses_old was retired/)
+    assert.match(result.next_step, /could not be confirmed/)
+    assert.doesNotMatch(result.next_step, /no replacement is live/)
+})
+
+// Test kind: state-based unit (result wording from observed discovery state).
+test("model recovery does not treat a retired fenced leftover as a previous Fleet loop", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const leftover = restartSessionInfo("ses_leftover")
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery({}),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_leftover", info: leftover, current: false }],
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "no-live-session")
+    assert.equal(result.previous_session, undefined)
+    assert.match(result.next_step, /No live Fleet loop exists/)
+})
+
+// Test kind: state-based unit (result wording from observed discovery state).
+test("model recovery reports an unconfirmed state without claiming the live Fleet loop was unchanged", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery({}),
+        reconcile: async () => ({
+            state: "unknown",
+            sessions: [],
+            loopSessions: [],
+            error: "lookup offline",
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.match(result.next_step, /could not be confirmed/)
+    assert.doesNotMatch(result.next_step, /left unchanged/)
+})
+// Test kind: collaboration (fake host, storage, and engine ports).
+const restartReplanCases: Array<{
+    name: string
+    replan: () => Promise<LoopRestartPlan>
+    expectedAction: string
+    expectedError?: RegExp
+}> = [
+    {
+        name: "fails",
+        replan: async () => {
+            throw new Error("arbitration offline")
+        },
+        expectedAction: "failed",
+        expectedError: /arbitration offline/,
+    },
+    {
+        name: "reports already_replaced",
+        replan: async () => ({ action: "already_replaced", session: "ses_live", paused: false }),
+        expectedAction: "already_replaced",
+    },
+    {
+        name: "reports no_session",
+        replan: async () => ({ action: "no_session", paused: false }),
+        expectedAction: "no_session",
+    },
+]
+
+for (const entry of restartReplanCases) {
+    test(`restart re-plan under the lease ${entry.name}`, async () => {
+        // Arrange
+        const fixture = modelRecoveryFixture()
+        let plans = 0
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            discover: async () => foundRestartDiscovery("ses_live"),
+            reconcile: async () => ({
+                state: "found",
+                session: "ses_live",
+                info: restartSessionInfo("ses_live"),
+                sessions: ["ses_live"],
+                loopSessions: ["ses_live"],
+            }),
+        }
+
+        // Act
+        const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+            ...restartDeps(fixture, candidateStore().port),
+            reattach,
+            planRestart: async (input) => {
+                plans += 1
+                if (plans === 1) return { action: "needs_session", session: input.current ?? null, paused: false }
+                return await entry.replan()
+            },
+        })
+
+        // Assert
+        assert.equal(result.action, entry.expectedAction)
+        if (entry.expectedError) assert.match(String(result.error), entry.expectedError)
+        assert.deepEqual(fixture.created, [])
+        assert.equal(fixture.lease.acquired, 1)
+    })
+}
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("no-target restart returns stale without a candidate when the candidate cleared at a new generation", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore({ candidate: null, generation: 6 })
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery({}),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            candidate: null,
+            generation: 7,
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.match(String(result.error), /replacement candidate record from an earlier restart is still pending cleanup/)
+    assert.deepEqual(store.clears, [])
+    assert.deepEqual(fixture.created, [])
+})
+
+// Test kind: state-based unit (result wording from observed discovery state).
+test("model recovery names a live Fleet loop reported only in loopSessions of an ambiguous discovery", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery({}),
+        reconcile: async () => ({
+            state: "ambiguous",
+            sessions: [],
+            loopSessions: ["ses_live"],
+            error: "ambiguous discovery",
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.session, "ses_live")
+    assert.match(result.next_step, /The live Fleet loop ses_live was left unchanged/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart reports parentless pending-create detail and remedy from reconciliation", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const detail =
+        "A previous Fleet loop create is still pending (pending-1); archive that Fleet loop before restarting."
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => parentlessRestartDiscovery("ses_live"),
+        reconcile: async () => ({
+            state: "parentless",
+            session: "ses_live",
+            info: restartSessionInfo("ses_live", { parentID: null }),
+            sessions: ["ses_live"],
+            loopSessions: ["ses_live"],
+            pendingCreate: "pending-1",
+            error: detail,
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.error, detail)
+    assert.match(result.next_step, /A previous Fleet loop create is still pending \(pending-1\)/)
+    assert.match(result.next_step, /archive that Fleet loop/)
+    assert.doesNotMatch(result.next_step, /no parent foreground/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart without a target reports the observed empty state when arbitration fails", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({ state: "none", sessions: [], loopSessions: [] }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+        planRestart: async () => {
+            throw new Error("engine offline")
+        },
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.match(String(result.error), /engine offline/)
+    assert.match(result.next_step, /No Fleet loop was changed/)
+    assert.doesNotMatch(result.next_step, /left unchanged/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart keeps an already-retired Fleet loop unconfirmed when replacement checking cannot verify", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const retiredInfo = restartSessionInfo("ses_live")
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => foundRestartDiscovery("ses_live"),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_live", current: true, info: retiredInfo }],
+        }),
+        checkReplacement: async () => ({
+            ok: false,
+            error: "list offline",
+            state: "unknown",
+            sessions: [],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_live")
+    assert.match(String(result.error), /list offline/)
+    assert.match(result.next_step, /The previous Fleet loop ses_live was retired/)
+    assert.match(result.next_step, /could not be confirmed/)
+    assert.doesNotMatch(result.next_step, /no replacement is live/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart names a newly live Fleet loop when replacement checking fails after retirement", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const store = candidateStore()
+    const retiredInfo = restartSessionInfo("ses_live")
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => foundRestartDiscovery("ses_live"),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_live", current: true, info: retiredInfo }],
+        }),
+        checkReplacement: async () => ({
+            ok: false,
+            error: "another Fleet loop is already live (ses_other)",
+            state: "found",
+            session: "ses_other",
+            sessions: ["ses_other"],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_live")
+    assert.equal(result.session, "ses_other")
+    assert.match(result.next_step, /The previous Fleet loop ses_live was retired and Fleet loop ses_other is live/)
+    assert.doesNotMatch(result.next_step, /no replacement is live/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery keeps an already-retired Fleet loop unconfirmed when replacement checking cannot verify", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const retiredInfo = restartSessionInfo("ses_old", { model: STALE_MODEL })
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", current: true, info: retiredInfo }],
+        }),
+        checkReplacement: async () => ({
+            ok: false,
+            error: "list offline",
+            state: "unknown",
+            sessions: [],
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_old")
+    assert.match(String(result.error), /list offline/)
+    assert.match(result.next_step, /The previous Fleet loop ses_old was retired/)
+    assert.match(result.next_step, /could not be confirmed/)
+    assert.doesNotMatch(result.next_step, /no replacement is live/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery names a newly live Fleet loop when replacement checking fails after retirement", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const retiredInfo = restartSessionInfo("ses_old", { model: STALE_MODEL })
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_old", current: true, info: retiredInfo }],
+        }),
+        checkReplacement: async () => ({
+            ok: false,
+            error: "another Fleet loop is already live (ses_other)",
+            state: "found",
+            session: "ses_other",
+            sessions: ["ses_other"],
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_old")
+    assert.equal(result.session, "ses_other")
+    assert.match(result.next_step, /The previous Fleet loop ses_old was retired and Fleet loop ses_other is live/)
+    assert.doesNotMatch(result.next_step, /no replacement is live/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery reports no replacement live after retirement when creation is refused by the host", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        createSession: async () => {
+            throw Object.assign(new Error("host refused"), { _tag: "SessionNotFoundError" })
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_loop")
+    assert.match(result.next_step, /The previous Fleet loop ses_loop was retired and no replacement is live/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart reports an unconfirmed replacement when creation fails with a non-refusal error after retirement", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        createSession: async () => {
+            throw new Error("create offline")
+        },
+    })
+    const store = candidateStore()
+    const retiredInfo = restartSessionInfo("ses_live")
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => foundRestartDiscovery("ses_live"),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_live", current: true, info: retiredInfo }],
+        }),
+        checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_live")
+    assert.match(String(result.error), /create offline/)
+    assert.match(result.next_step, /The previous Fleet loop ses_live was retired/)
+    assert.match(result.next_step, /could not be confirmed/)
+    assert.doesNotMatch(result.next_step, /no replacement is live/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart reports no replacement live after retirement when creation is refused by the host", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        createSession: async () => {
+            throw Object.assign(new Error("host refused"), { _tag: "UnauthorizedError" })
+        },
+    })
+    const store = candidateStore()
+    const retiredInfo = restartSessionInfo("ses_live")
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => foundRestartDiscovery("ses_live"),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_live", current: true, info: retiredInfo }],
+        }),
+        checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.previous_session, "ses_live")
+    assert.match(result.next_step, /The previous Fleet loop ses_live was retired and no replacement is live/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("restart reports the live parentless replacement when its archive fails", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        createSession: async (input) => ({ id: "ses_new", agent: input.agent, title: input.title }),
+        archiveSession: async () => {
+            throw new Error("archive denied")
+        },
+    })
+    const store = candidateStore()
+    const retiredInfo = restartSessionInfo("ses_live")
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => foundRestartDiscovery("ses_live"),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_live", current: true, info: retiredInfo }],
+        }),
+        checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture, store.port),
+        reattach,
+    })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.session, "ses_new")
+    assert.match(String(result.error), /without a parent/)
+    assert.match(String(result.error), /archive denied/)
+    assert.match(result.next_step, /The previous Fleet loop ses_live was retired and Fleet loop ses_new is live/)
+    assert.doesNotMatch(result.next_step, /no replacement is live/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery reports the live parentless replacement when its archive fails", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        createSession: async (input) => ({ id: "ses_new", agent: input.agent, title: input.title }),
+        archiveSession: async () => {
+            throw new Error("archive denied")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.session, "ses_new")
+    assert.match(String(result.error), /without a parent/)
+    assert.match(String(result.error), /archive denied/)
+    assert.match(result.next_step, /The previous Fleet loop ses_loop was retired and Fleet loop ses_new is live/)
+    assert.doesNotMatch(result.next_step, /no replacement is live/)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery applies agent models before failing on a reconcile state that is not found or none", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "unknown",
+            sessions: [],
+            loopSessions: [],
+            error: "lifecycle unreadable",
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.agents_applied, true)
+    assert.equal(result.reload_required, false)
+    assert.ok(fixture.calls.some((call) => call.startsWith("agents:")))
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery keeps previous_session when a fenced current loop is retired and another loop is found", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        liveSession: () => "ses_new",
+        sessionInfo: async (sessionID: string) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+            model: STALE_MODEL,
+        }),
+    })
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "found",
+            session: "ses_new",
+            info: {
+                id: "ses_new",
+                parentID: "ses_parent",
+                location: { directory: LOOP_ROOT },
+                model: STALE_MODEL,
+            },
+            source: "tracked",
+            sessions: ["ses_new"],
+            loopSessions: ["ses_new"],
+            retired: [{ id: "ses_old", current: true }],
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "recreated")
+    assert.equal(result.session, "ses_new")
+    assert.equal(result.previous_session, "ses_old")
+})
+
+// Test kind: state-based unit (loop lease held by another operation).
+test("ensure with a held loop lease refuses a cached Fleet loop that discovery no longer finds", async () => {
+    // Arrange
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+    let discoveries = 0
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => {
+            discoveries += 1
+            return restartDiscovery({ state: "none" })
+        },
+    }
+
+    // Act
+    const pending = ensureLoopSession(LOOP_ROOT, undefined, {
+        ...fixture.deps,
+        lease: { acquire: async () => undefined },
+        reattach,
+    })
+
+    // Assert
+    await assert.rejects(pending, LoopLeaseHeldError)
+    assert.equal(discoveries, 1)
+    assert.deepEqual(fixture.created, [])
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("rotation reports an exhausted parentless Fleet loop retired during reconciliation", async () => {
+    // Arrange
+    const fixture = loopSessionFixture()
+    const retiredInfo = restartSessionInfo("ses_live", { parentID: null })
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_live", info: retiredInfo, current: true }],
+        }),
+    }
+
+    // Act
+    const failure = await rotateLoopSession(LOOP_ROOT, undefined, "ses_live", {
+        ...fixture.deps,
+        reattach,
+    }).then(
+        () => undefined,
+        (error: unknown) => error,
+    )
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /The exhausted Fleet loop ses_live was retired during reconciliation/)
+    assert.doesNotMatch(failure.message, /no Fleet loop was retired or created/)
+})
+
+// Test kind: state-based unit (loop lease held by another operation).
+test("ensure with a held loop lease reuses a discovery-confirmed live Fleet loop", async () => {
+    // Arrange
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    const liveInfo = {
+        id: "ses_live",
+        parentID: "ses_parent",
+        location: { directory: LOOP_ROOT },
+    }
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery({ state: "found", session: "ses_live", info: liveInfo }),
+    }
+
+    // Act
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, {
+        ...fixture.deps,
+        lease: { acquire: async () => undefined },
+        reattach,
+    })
+
+    // Assert
+    assert.equal(sessionID, "ses_live")
+    assert.deepEqual(fixture.created, [])
+})
+
+// Test kind: state-based unit (loop lease held by another operation).
+test("ensure with a held loop lease refuses a discovery-found Fleet loop without a parent", async () => {
+    // Arrange
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () =>
+            restartDiscovery({
+                state: "found",
+                session: "ses_live",
+                info: { id: "ses_live", location: { directory: LOOP_ROOT } },
+            }),
+    }
+
+    // Act
+    const pending = ensureLoopSession(LOOP_ROOT, undefined, {
+        ...fixture.deps,
+        lease: { acquire: async () => undefined },
+        reattach,
+    })
+
+    // Assert
+    await assert.rejects(pending, LoopLeaseHeldError)
+})
+
+// Test kind: state-based unit (reconciliation pending state without detail).
+test("ensure reports pending-create advice when reconciliation omits its error", async () => {
+    // Arrange
+    const fixture = loopSessionFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "pending",
+            sessions: [],
+            loopSessions: [],
+            pendingCreate: "pending-7",
+        }),
+    }
+
+    // Act
+    const pending = ensureLoopSession(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    await assert.rejects(pending, /pending-7.*wait.*archive/i)
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery keeps previous_session when a matching live Fleet loop follows a retired fenced loop", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        liveSession: () => "ses_new",
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+            model: CONFIGURED_LOOP_MODEL,
+        }),
+        readAppliedModel: async () => CONFIGURED_LOOP_MODEL,
+    })
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "found",
+            session: "ses_new",
+            info: {
+                id: "ses_new",
+                parentID: "ses_parent",
+                location: { directory: LOOP_ROOT },
+                model: CONFIGURED_LOOP_MODEL,
+            },
+            source: "tracked",
+            sessions: ["ses_new"],
+            loopSessions: ["ses_new"],
+            retired: [{ id: "ses_old", current: true }],
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "noop")
+    assert.equal(result.previous_session, "ses_old")
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("recovery keeps previous_session when a retargeted live Fleet loop follows a retired fenced loop", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        liveSession: () => "ses_new",
+        readAppliedModel: async () => STALE_MODEL,
+        retargetSupported: () => true,
+    })
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        reconcile: async () => ({
+            state: "found",
+            session: "ses_new",
+            info: {
+                id: "ses_new",
+                parentID: "ses_parent",
+                location: { directory: LOOP_ROOT },
+                model: STALE_MODEL,
+            },
+            source: "tracked",
+            sessions: ["ses_new"],
+            loopSessions: ["ses_new"],
+            retired: [{ id: "ses_old", current: true }],
+        }),
+    }
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
+
+    // Assert
+    assert.equal(result.action, "retargeted")
+    assert.equal(result.previous_session, "ses_old")
+})
+
+// Test kind: state-based unit (retirement failure wording).
+const retirementFailureCases: Array<{
+    name: string
+    create: () => Error
+    pattern: RegExp
+}> = [
+    {
+        name: "fence failed",
+        create: () =>
+            new loopSessionModule.LoopRetirementError("fence denied", {
+                fenced: false,
+                interrupted: false,
+                archiveUncertain: false,
+            }),
+        pattern: /could not be fully retired/,
+    },
+    {
+        name: "fenced but interrupt failed and archive uncertain",
+        create: () =>
+            new loopSessionModule.LoopRetirementError("archive denied", {
+                fenced: true,
+                interrupted: false,
+                archiveUncertain: true,
+            }),
+        pattern: /was fenced, but its archive could not be confirmed/,
+    },
+    {
+        name: "fenced and interrupted without archive uncertainty",
+        create: () =>
+            new loopSessionModule.LoopRetirementError("archive failed", {
+                fenced: true,
+                interrupted: true,
+                archiveUncertain: false,
+            }),
+        pattern: /was fenced and interrupted/,
+    },
+]
+
+for (const entry of retirementFailureCases) {
+    test(`restart reports retirement failure when ${entry.name}`, async () => {
+        // Arrange
+        const retirementError = entry.create()
+        const fixture = modelRecoveryFixture({
+            retireSession: async () => {
+                throw retirementError
+            },
+        })
+        const reattach: LoopReattachPort = {
+            ...fixture.deps.reattach,
+            discover: async () => foundRestartDiscovery("ses_live"),
+            reconcile: async () => ({
+                state: "found",
+                session: "ses_live",
+                info: restartSessionInfo("ses_live"),
+                source: "tracked",
+                sessions: ["ses_live"],
+                loopSessions: ["ses_live"],
+            }),
+        }
+
+        // Act
+        const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+            ...fixture.deps,
+            reattach,
+            candidates: candidateStore().port,
+            planRestart: async () => ({ action: "needs_session" }),
+        })
+
+        // Assert
+        assert.equal(result.retirement_failed, true)
+        assert.match(result.next_step, entry.pattern)
+        assert.doesNotMatch(result.next_step, /left unchanged/)
+    })
+}
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+test("startup candidate cleanup settles the candidate under the loop lease after reconciling", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand" })
+    const settled = settleDeps(store, { sessions: ["ses_cand"] })
+    const lease = leaseFixture()
+    const reconciles: string[] = []
+    const reattach: LoopReattachPort = {
+        discover: async () => restartDiscovery(),
+        reconcile: async () => {
+            reconciles.push("reconcile")
+            return { state: "none", sessions: [], loopSessions: [] }
+        },
+        checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+    }
+
+    // Act
+    const outcome = await loopSessionModule.settleLoopCandidateOnStartup(LOOP_ROOT, {
+        ...settled.deps,
+        lease: lease.port,
+        reattach,
+    })
+
+    // Assert
+    assert.deepEqual(outcome, { action: "archived", candidate: "ses_cand" })
+    assert.deepEqual(reconciles, ["reconcile"])
+    assert.deepEqual(settled.calls, ["archive:ses_cand"])
+    assert.equal(store.state.candidate, null)
+    assert.equal(lease.state.holder, undefined)
+})
+
+// Test kind: state-based unit (loop lease held by another operation).
+test("startup candidate cleanup reports busy without reconciling while the loop lease is held", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand" })
+    const settled = settleDeps(store, { sessions: ["ses_cand"] })
+    const reconciles: string[] = []
+    const reattach: LoopReattachPort = {
+        discover: async () => restartDiscovery(),
+        reconcile: async () => {
+            reconciles.push("reconcile")
+            return { state: "none", sessions: [], loopSessions: [] }
+        },
+        checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+    }
+
+    // Act
+    const outcome = await loopSessionModule.settleLoopCandidateOnStartup(LOOP_ROOT, {
+        ...settled.deps,
+        lease: { acquire: async () => undefined },
+        reattach,
+    })
+
+    // Assert
+    assert.deepEqual(outcome, { action: "busy" })
+    assert.deepEqual(reconciles, [])
+    assert.deepEqual(settled.calls, [])
+    assert.equal(store.state.candidate, "ses_cand")
+})
+
+// Test kind: collaboration (fake host, storage, and engine ports).
+const startupCleanupFailureCases: Array<{
+    name: string
+    reconcile: LoopReconcileResult
+    expectError: RegExp
+}> = [
+    {
+        name: "unknown with detail",
+        reconcile: { state: "unknown", sessions: [], loopSessions: [], error: "reconcile offline" },
+        expectError: /reconcile offline/,
+    },
+    {
+        name: "failed with detail",
+        reconcile: { state: "failed", sessions: [], loopSessions: [], error: "engine down" },
+        expectError: /engine down/,
+    },
+    {
+        name: "unknown without detail",
+        reconcile: { state: "unknown", sessions: [], loopSessions: [] },
+        expectError: /could not be reconciled \(unknown\)/,
+    },
+]
+
+for (const entry of startupCleanupFailureCases) {
+    test(`startup candidate cleanup fails closed when reconciliation is ${entry.name}`, async () => {
+        // Arrange
+        const store = candidateStore({ candidate: "ses_cand" })
+        const settled = settleDeps(store, { sessions: ["ses_cand"] })
+        const lease = leaseFixture()
+        const reattach: LoopReattachPort = {
+            discover: async () => restartDiscovery(),
+            reconcile: async () => entry.reconcile,
+            checkReplacement: async () => ({ ok: true, state: "none", sessions: [] }),
+        }
+
+        // Act
+        const failure = await loopSessionModule
+            .settleLoopCandidateOnStartup(LOOP_ROOT, {
+                ...settled.deps,
+                lease: lease.port,
+                reattach,
+            })
+            .then(
+                () => undefined,
+                (error: unknown) => error,
+            )
+
+        // Assert
+        assert.ok(failure instanceof Error)
+        assert.match(failure.message, entry.expectError)
+        assert.deepEqual(settled.calls, [])
+        assert.equal(store.state.candidate, "ses_cand")
+        assert.equal(lease.state.holder, undefined)
+    })
+}

@@ -199,13 +199,18 @@ test("tick accepts force/parent and only requires the started flag in the reply"
 })
 
 test("pause, resume, and loop are root-only requests with their required reply fields", () => {
-    for (const method of ["pause", "resume", "loop"] as const) {
+    for (const method of ["pause", "resume"] as const) {
         assert.deepEqual(input(method).required, undefined)
         assert.deepEqual(Object.keys(input(method).properties ?? {}), ["root"])
         assert.deepEqual(output(method).required, ["paused"])
         assert.equal(input(method).additionalProperties, false)
         assert.equal(output(method).additionalProperties, false)
     }
+    assert.deepEqual(input("loop").required, undefined)
+    assert.deepEqual(Object.keys(input("loop").properties ?? {}), ["root"])
+    assert.deepEqual(output("loop").required, ["paused", "state", "sessions"])
+    assert.equal(input("loop").additionalProperties, false)
+    assert.equal(output("loop").additionalProperties, false)
     assert.deepEqual(Object.keys(output("loop").properties ?? {}).sort(), [
         "last_tick_at",
         "next_tick_at",
@@ -215,6 +220,8 @@ test("pause, resume, and loop are root-only requests with their required reply f
         "phase",
         "running",
         "session",
+        "sessions",
+        "state",
         "ticks",
         "title",
         "waiting_for",

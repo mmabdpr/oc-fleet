@@ -146,6 +146,7 @@ const strictTsFiles = [
     "src/fleet-state.ts",
     "src/glossary-view.ts",
     "src/loop-policy.ts",
+    "src/loop-reattach.ts",
     "src/loop-restart.ts",
     "src/loop-session.ts",
     "src/loop-stall.ts",

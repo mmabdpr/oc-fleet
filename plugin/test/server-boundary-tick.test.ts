@@ -42,6 +42,7 @@ import {
     flush,
     harness,
     loopInfo,
+    memoryMaintenanceLease,
     sessionInfo,
 } from "./support/server-boundary.ts"
 
@@ -377,6 +378,9 @@ test("tick fails when the replacement session cannot be created after rotation",
     const h = await harness()
     try {
         let creates = 0
+        const created = loopInfo("ses_created", { parentID: PARENT })
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) => (sessionID === "ses_created" ? created : await get(sessionID))
         h.behavior.create = async (input) => {
             creates += 1
             if (creates > 1) throw new Error("create denied")
@@ -693,32 +697,40 @@ test("ticker claim and release failures are logged without breaking ticks", asyn
     }
 })
 
-test("tick forgets invalid live sessions and archives orphan live sessions", async () => {
+test("tick forgets invalid live sessions and creates a replacement", async () => {
+    // Arrange
     const gone = await harness()
     try {
-        gone.storage.values.set(loopSessionKey(ROOT), "ses_gone")
-        // Track a live session, then make it disappear.
         gone.storage.values.set(loopSessionKey(ROOT), "ses_live")
-        let reads = 0
         gone.behavior.get = async (sessionID) => {
-            reads += 1
-            if (reads === 1) throw new Error("not found")
+            if (sessionID === "ses_live") throw { _tag: "SessionNotFoundError", sessionID }
             return sessionInfo(sessionID)
         }
+
+        // Act
         const result = (await gone.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, true)
         assert.ok(gone.sessionCalls.create.length > 0)
     } finally {
         gone.runCleanup()
         await flush()
     }
+})
 
+test("tick archives an orphan live session and creates a replacement", async () => {
+    // Arrange
     const orphan = await harness()
     try {
         orphan.storage.values.set(loopSessionKey(ROOT), "ses_orphan")
         orphan.behavior.get = async (sessionID) =>
             sessionInfo(sessionID, { parentID: null, agent: "fleet", title: LOOP_TITLE })
+
+        // Act
         const result = (await orphan.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, true)
         assert.ok(orphan.sessionCalls.update.some((entry) => entry.sessionID === "ses_orphan" && entry.archived))
         assert.ok(orphan.sessionCalls.create.length > 0)
@@ -728,20 +740,114 @@ test("tick forgets invalid live sessions and archives orphan live sessions", asy
     }
 })
 
-test("tick forgets a live session that becomes unreadable", async () => {
+const adoptionPlacementFailures: Array<{
+    name: string
+    place: () => unknown
+    reason: RegExp
+}> = [
+    {
+        name: "refused",
+        place: () => ({ action: "refused", generation: 2 }),
+        reason: /ses_orphan could not be adopted/,
+    },
+    {
+        name: "throwing",
+        place: () => {
+            throw new Error("engine offline")
+        },
+        reason: /ses_orphan could not be adopted: .*engine offline/,
+    },
+    {
+        name: "missing reply",
+        place: () => undefined,
+        reason: /ses_orphan could not be adopted: .*no reply/,
+    },
+]
+
+for (const entry of adoptionPlacementFailures) {
+    test(`tick fails adoption before tracking when placement is ${entry.name}`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            const get = h.behavior.get
+            h.behavior.get = async (sessionID) =>
+                sessionID === "ses_orphan" ? loopInfo("ses_orphan") : await get(sessionID)
+            h.behavior.list = async () => ({ data: [sessionInfo(PARENT), loopInfo("ses_orphan")] })
+            h.setEngine("loop_place", entry.place)
+
+            // Act
+            const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+            // Assert
+            assert.equal(result.started, false)
+            assert.match(String(result.reason), entry.reason)
+            assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+            assert.deepEqual(h.storage.sets, [])
+            assert.deepEqual(h.sessionCalls.create, [])
+            assert.equal(h.engineCalls.filter((call) => call.method === "loop_place").length, 1)
+            assert.equal(
+                h.engineCalls.some((call) => call.method === "loop_create_reserve"),
+                false,
+            )
+        } finally {
+            h.runCleanup()
+            await flush()
+        }
+    })
+}
+
+test("tick retries adoption on the next tick after a refused placement without creating a duplicate", async () => {
+    // Arrange
     const h = await harness()
     try {
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_orphan" ? loopInfo("ses_orphan") : await get(sessionID)
+        h.behavior.list = async () => ({ data: [sessionInfo(PARENT), loopInfo("ses_orphan")] })
+        let placements = 0
+        h.setEngine("loop_place", () => {
+            placements += 1
+            return placements === 1 ? { action: "refused", generation: 2 } : { action: "placed", generation: 2 }
+        })
         const first = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
-        assert.equal(first.started, true)
+        if (first.started !== false) throw new Error("setup: first tick did not fail adoption")
+
+        // Act
+        const second = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(second.started, true)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_orphan")
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_place").length, 2)
+    } finally {
+        h.runCleanup()
         await flush()
+    }
+})
+
+test("tick keeps a live session that becomes transiently unreadable and creates nothing", async () => {
+    const h = await harness()
+    try {
+        const startLoop = async () => {
+            const first = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+            if (first.started !== true) throw new Error("setup: the loop did not start")
+            await flush()
+        }
+        await startLoop()
 
         h.behavior.get = async (sessionID) => {
             if (sessionID === "ses_created") throw new Error("session vanished")
             return sessionInfo(sessionID)
         }
+
+        // Act
         const second = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
-        assert.equal(second.started, true)
-        assert.equal(h.sessionCalls.create.length, 2)
+
+        // Assert
+        assert.equal(second.started, false)
+        assert.match(String(second.reason), /cannot verify an existing Fleet loop/)
+        assert.equal(h.sessionCalls.create.length, 1)
     } finally {
         h.runCleanup()
         await flush()
@@ -762,7 +868,13 @@ test("tick reuses a persisted scoped loop session without creating a replacement
         assert.equal(result.started, true)
         assert.deepEqual(h.sessionCalls.create, [])
         assert.ok(h.sessionCalls.wait.includes("ses_stored"))
-        assert.ok(h.storage.sets.some(([key, value]) => key === loopSessionKey(ROOT) && value === "ses_stored"))
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_stored")
+        assert.ok(
+            h.engineCalls.some(
+                (call) =>
+                    call.method === "loop_place" && (call.params as { session?: string }).session === "ses_stored",
+            ),
+        )
     } finally {
         h.runCleanup()
         await flush()
@@ -819,7 +931,7 @@ test("tick ignores a persisted scoped loop session from another project", async 
     }
 })
 
-test("tick refuses to create a Fleet loop while a live prior placement has no scoped tracking", async () => {
+test("tick adopts a live prior placement with no scoped tracking", async () => {
     // Arrange
     const h = await harness()
     try {
@@ -836,26 +948,27 @@ test("tick refuses to create a Fleet loop while a live prior placement has no sc
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
 
         // Assert
-        assert.equal(result.started, false)
-        assert.match(String(result.reason), /Fleet loop is already live for this project/)
+        assert.equal(result.started, true)
+        assert.equal(result.session, "ses_prior")
         assert.deepEqual(h.sessionCalls.create, [])
+        assert.ok(h.sessionCalls.wait.includes("ses_prior"))
         assert.deepEqual(
             h.sessionCalls.update.filter((entry) => entry.archived === true),
             [],
         )
-        assert.deepEqual(
-            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
-            [],
+        assert.ok(
+            h.engineCalls.some(
+                (call) => call.method === "loop_place" && (call.params as { session?: string }).session === "ses_prior",
+            ),
         )
-        assert.deepEqual(h.storage.sets, [])
-        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_prior")
     } finally {
         h.runCleanup()
         await flush()
     }
 })
 
-test("tick refuses to create a Fleet loop when an unarchived host-listed loop uses the loop agent", async () => {
+test("tick adopts an unarchived host-listed loop that uses the loop agent", async () => {
     // Arrange
     const h = await harness()
     try {
@@ -867,26 +980,27 @@ test("tick refuses to create a Fleet loop when an unarchived host-listed loop us
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
 
         // Assert
-        assert.equal(result.started, false)
-        assert.match(String(result.reason), /live Fleet loop already exists for this project/)
+        assert.equal(result.started, true)
+        assert.equal(result.session, "ses_prior")
         assert.deepEqual(h.sessionCalls.create, [])
+        assert.ok(h.sessionCalls.wait.includes("ses_prior"))
         assert.deepEqual(
             h.sessionCalls.update.filter((entry) => entry.archived === true),
             [],
         )
-        assert.deepEqual(
-            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
-            [],
+        assert.ok(
+            h.engineCalls.some(
+                (call) => call.method === "loop_place" && (call.params as { session?: string }).session === "ses_prior",
+            ),
         )
-        assert.deepEqual(h.storage.sets, [])
-        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_prior")
     } finally {
         h.runCleanup()
         await flush()
     }
 })
 
-test("tick refuses to create a Fleet loop when an unarchived host-listed loop uses the canonical title", async () => {
+test("tick adopts an unarchived host-listed loop that uses the canonical title", async () => {
     // Arrange
     const h = await harness()
     try {
@@ -901,25 +1015,28 @@ test("tick refuses to create a Fleet loop when an unarchived host-listed loop us
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
 
         // Assert
-        assert.equal(result.started, false)
-        assert.match(String(result.reason), /live Fleet loop already exists for this project/)
+        assert.equal(result.started, true)
+        assert.equal(result.session, "ses_titled")
         assert.deepEqual(h.sessionCalls.create, [])
+        assert.ok(h.sessionCalls.wait.includes("ses_titled"))
         assert.deepEqual(
             h.sessionCalls.update.filter((entry) => entry.archived === true),
             [],
         )
-        assert.deepEqual(
-            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
-            [],
+        assert.ok(
+            h.engineCalls.some(
+                (call) =>
+                    call.method === "loop_place" && (call.params as { session?: string }).session === "ses_titled",
+            ),
         )
-        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_titled")
     } finally {
         h.runCleanup()
         await flush()
     }
 })
 
-test("tick refuses to create a Fleet loop when a live Fleet loop is only on a later host session page", async () => {
+test("tick adopts a live loop found only on a later host session page", async () => {
     // Arrange
     const h = await harness()
     try {
@@ -937,24 +1054,25 @@ test("tick refuses to create a Fleet loop when a live Fleet loop is only on a la
         const result = (await h.handlers().tick({ root: ROOT, parent: PARENT })) as Record<string, unknown>
 
         // Assert
-        assert.equal(result.started, false)
-        assert.match(String(result.reason), /live Fleet loop already exists for this project/)
+        assert.equal(result.started, true)
+        assert.equal(result.session, "ses_page_two")
         assert.deepEqual(h.sessionCalls.list, [
             { directory: ROOT, archived: false },
             { directory: ROOT, archived: false, cursor: "page-2" },
         ])
         assert.deepEqual(h.sessionCalls.create, [])
+        assert.ok(h.sessionCalls.wait.includes("ses_page_two"))
         assert.deepEqual(
             h.sessionCalls.update.filter((entry) => entry.archived === true),
             [],
         )
-        assert.deepEqual(
-            engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
-            [],
+        assert.ok(
+            h.engineCalls.some(
+                (call) =>
+                    call.method === "loop_place" && (call.params as { session?: string }).session === "ses_page_two",
+            ),
         )
-        assert.deepEqual(h.storage.sets, [])
-        assert.deepEqual(h.storage.removes, [])
-        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_page_two")
     } finally {
         h.runCleanup()
         await flush()
@@ -1056,6 +1174,8 @@ test("tick creates exactly one Fleet loop after clean host session page exhausti
         assert.deepEqual(h.sessionCalls.list, [
             { directory: ROOT, archived: false },
             { directory: ROOT, archived: false, cursor: "page-2" },
+            { directory: ROOT, archived: false },
+            { directory: ROOT, archived: false, cursor: "page-2" },
         ])
         assert.equal(h.engineCalls.filter((call) => call.method === "loop_create_reserve").length, 1)
         assert.equal(h.sessionCalls.create.length, 1)
@@ -1088,6 +1208,9 @@ test("tick refuses to create when a new lease owner places a Fleet loop between 
             }
             return { action: "stale", generation: state.generation, pending: state.pending }
         })
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_successor" ? loopInfo("ses_successor") : await get(sessionID)
         h.behavior.list = async (input) => {
             if (input.cursor === undefined) {
                 return { data: [sessionInfo(PARENT)], cursor: { next: "page-2" } }
@@ -1109,20 +1232,21 @@ test("tick refuses to create when a new lease owner places a Fleet loop between 
 
         // Assert
         assert.equal(result.started, false)
-        assert.match(String(result.reason), /lease or lifecycle changed before the create reservation/)
+        assert.match(String(result.reason), /live Fleet loop already exists.*ses_successor/)
         assert.deepEqual(h.sessionCalls.list, [
             { directory: ROOT, archived: false },
             { directory: ROOT, archived: false, cursor: "page-2" },
+            { directory: ROOT, archived: false },
+            { directory: ROOT, archived: false, cursor: "page-2" },
         ])
-        const reserves = h.engineCalls.filter((call) => call.method === "loop_create_reserve")
         assert.deepEqual(
-            reserves.map((call) => call.params),
-            [{ id: "ticker-owner", owner: "ticker-owner", generation: 2 }],
+            h.engineCalls.filter((call) => call.method === "loop_create_reserve"),
+            [],
         )
         assert.deepEqual(h.sessionCalls.create, [])
         assert.deepEqual(
             engineMethods(h).filter((method) => /^loop_create_|^loop_place$|^loop_fence$/.test(method)),
-            ["loop_create_reserve"],
+            [],
         )
         assert.deepEqual(
             h.sessionCalls.update.filter((entry) => entry.archived === true),
@@ -1535,12 +1659,12 @@ test("tick retries the orchestrator list without a parent filter", async () => {
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
         assert.equal(result.started, true)
         assert.equal(h.sessionCalls.list.length, 3)
-        assert.deepEqual(h.sessionCalls.list[0], {
+        assert.deepEqual(h.sessionCalls.list[0], { directory: ROOT, archived: false })
+        assert.deepEqual(h.sessionCalls.list[1], {
             directory: ROOT,
             parentID: null,
             archived: false,
         })
-        assert.deepEqual(h.sessionCalls.list[1], { directory: ROOT, archived: false })
         assert.deepEqual(h.sessionCalls.list[2], { directory: ROOT, archived: false })
     } finally {
         h.runCleanup()
@@ -1548,7 +1672,7 @@ test("tick retries the orchestrator list without a parent filter", async () => {
     }
 })
 
-test("tick reports orchestrator lookup failures as no parent", async () => {
+test("tick reports session list failures as a blocked create without creating a loop", async () => {
     const h = await harness()
     try {
         h.behavior.list = async () => {
@@ -1556,8 +1680,8 @@ test("tick reports orchestrator lookup failures as no parent", async () => {
         }
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
         assert.equal(result.started, false)
-        assert.match(String(result.reason), /The Fleet loop must be a subagent of a foreground fleet agent session/)
-        assert.ok(h.logs.warn.some((line) => line.includes("cannot find a parent session")))
+        assert.match(String(result.reason), /list offline/)
+        assert.deepEqual(h.sessionCalls.create, [])
     } finally {
         h.runCleanup()
     }
@@ -3308,7 +3432,7 @@ test("tick rotation reads and writes only current scoped storage keys", async ()
         assert.deepEqual([...new Set(reads)], [loopSessionKey(ROOT)])
         assert.deepEqual(
             [...new Set(h.storage.sets.map(([key]) => key))],
-            [loopSessionKey(ROOT), loopParentKey(ROOT), loopModelMarkerKey(ROOT), loopRoutingMarkerKey(ROOT)],
+            [loopParentKey(ROOT), loopSessionKey(ROOT), loopModelMarkerKey(ROOT), loopRoutingMarkerKey(ROOT)],
         )
         assert.deepEqual(h.storage.removes, [loopSessionKey(ROOT)])
         assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
@@ -3318,7 +3442,7 @@ test("tick rotation reads and writes only current scoped storage keys", async ()
     }
 })
 
-test("tick rotation preserves scoped tracking that already names a replacement", async () => {
+test("tick rotation keeps a scoped replacement tracking key when the exhausted archive updates it", async () => {
     // Arrange
     const h = await harness()
     try {
@@ -3337,12 +3461,814 @@ test("tick rotation preserves scoped tracking that already names a replacement",
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
 
         // Assert
-        assert.equal(result.started, true)
-        assert.equal(result.session, "ses_replacement")
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /live Fleet loop already exists.*ses_replacement/)
         assert.deepEqual(h.storage.removes, [])
         assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_replacement")
         assert.deepEqual(h.sessionCalls.create, [])
-        assert.ok(h.sessionCalls.wait.includes("ses_replacement"))
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+const orphanAdoptionCases: Array<{
+    name: string
+    prepare?: (h: Awaited<ReturnType<typeof harness>>) => void
+    act: (h: Awaited<ReturnType<typeof harness>>) => Promise<Record<string, unknown>>
+    assert: (result: Record<string, unknown>, h: Awaited<ReturnType<typeof harness>>) => void
+}> = [
+    {
+        name: "tick RPC",
+        act: async (h) => (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>,
+        assert: (result, h) => {
+            assert.equal(result.started, true)
+            assert.equal(result.session, "ses_orphan")
+            assert.ok(h.sessionCalls.wait.includes("ses_orphan"))
+        },
+    },
+    {
+        name: "fleet_tick tool",
+        act: async (h) =>
+            JSON.parse((await h.tool("fleet_tick").execute({}, { sessionID: PARENT })).content) as Record<
+                string,
+                unknown
+            >,
+        assert: (result) => {
+            assert.equal(result.action, "proceed")
+            assert.equal(result.session, "ses_orphan")
+        },
+    },
+    {
+        name: "forced fleet_tick tool",
+        prepare: (h) => {
+            h.setEngine("loop_preflight", () => ({ paused: true, paused_reason: "maintenance" }))
+        },
+        act: async (h) =>
+            JSON.parse((await h.tool("fleet_tick").execute({ force: true }, { sessionID: PARENT })).content) as Record<
+                string,
+                unknown
+            >,
+        assert: (result) => {
+            assert.equal(result.action, "proceed")
+            assert.equal(result.forced, true)
+            assert.equal(result.session, "ses_orphan")
+        },
+    },
+]
+
+for (const entry of orphanAdoptionCases) {
+    test(`run tick and fleet_tick adopt an untracked parented loop without creating: ${entry.name}`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            const get = h.behavior.get
+            h.behavior.get = async (sessionID) =>
+                sessionID === "ses_orphan" ? loopInfo("ses_orphan") : await get(sessionID)
+            h.behavior.list = async () => ({ data: [sessionInfo(PARENT), loopInfo("ses_orphan")] })
+            entry.prepare?.(h)
+
+            // Act
+            const result = await entry.act(h)
+
+            // Assert
+            entry.assert(result, h)
+            assert.deepEqual(h.sessionCalls.create, [])
+            assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_orphan")
+        } finally {
+            h.runCleanup()
+            await flush()
+        }
+    })
+}
+
+test("paused fleet_tick writes nothing", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({ paused: true, paused_reason: "maintenance" }))
+        const engineBefore = h.engineCalls.length
+        const mutationsBefore = {
+            create: h.sessionCalls.create.length,
+            update: h.sessionCalls.update.length,
+            switchAgent: h.sessionCalls.switchAgent.length,
+            interrupt: h.sessionCalls.interrupt.length,
+            prompt: h.sessionCalls.prompt.length,
+            wait: h.sessionCalls.wait.length,
+        }
+
+        // Act
+        const result = JSON.parse((await h.tool("fleet_tick").execute({}, { sessionID: PARENT })).content) as Record<
+            string,
+            unknown
+        >
+
+        // Assert
+        assert.deepEqual(result, { action: "paused", paused: true, reason: "maintenance" })
+        assert.deepEqual(
+            h.engineCalls.slice(engineBefore).map((call) => call.method),
+            ["loop_preflight"],
+        )
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+        assert.deepEqual(
+            {
+                create: h.sessionCalls.create.length,
+                update: h.sessionCalls.update.length,
+                switchAgent: h.sessionCalls.switchAgent.length,
+                interrupt: h.sessionCalls.interrupt.length,
+                prompt: h.sessionCalls.prompt.length,
+                wait: h.sessionCalls.wait.length,
+            },
+            mutationsBefore,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+const orphanQueryCases: Array<{
+    name: string
+    observe: (h: Awaited<ReturnType<typeof harness>>) => Promise<unknown>
+    assert: (observed: unknown) => void
+}> = [
+    {
+        name: "loop RPC",
+        observe: async (h) => await h.handlers().loop({ root: ROOT }),
+        assert: (observed) => {
+            const result = observed as Record<string, unknown>
+            assert.equal(result.state, "found")
+            assert.equal(result.session, "ses_orphan")
+            assert.deepEqual(result.sessions, ["ses_orphan"])
+        },
+    },
+    {
+        name: "fleet_models tool",
+        observe: async (h) =>
+            JSON.parse((await h.tool("fleet_models").execute({}, { sessionID: PARENT })).content) as Record<
+                string,
+                unknown
+            >,
+        assert: (observed) => {
+            const models = observed as Record<string, unknown>
+            assert.equal(models.session, "ses_orphan")
+        },
+    },
+    {
+        name: "fleet_status tool",
+        observe: async (h) => {
+            h.setEngine("tool", () => ({ content: JSON.stringify({ ok: true }) }))
+            const result = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+            return JSON.parse(result.content) as { loop_discovery?: Record<string, unknown> }
+        },
+        assert: (observed) => {
+            const status = observed as { loop_discovery?: Record<string, unknown> }
+            assert.deepEqual(status.loop_discovery, {
+                state: "found",
+                session: "ses_orphan",
+                source: "orphan",
+                sessions: ["ses_orphan"],
+            })
+        },
+    },
+]
+
+for (const entry of orphanQueryCases) {
+    test(`queries report an orphan loop without writes: ${entry.name}`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            const get = h.behavior.get
+            h.behavior.get = async (sessionID) =>
+                sessionID === "ses_orphan" ? loopInfo("ses_orphan") : await get(sessionID)
+            h.behavior.list = async () => ({ data: [sessionInfo(PARENT), loopInfo("ses_orphan")] })
+
+            // Act
+            const observed = await entry.observe(h)
+
+            // Assert
+            entry.assert(observed)
+            assert.deepEqual(h.storage.sets, [])
+            assert.deepEqual(h.storage.removes, [])
+            assert.deepEqual(h.sessionCalls.create, [])
+            assert.deepEqual(h.sessionCalls.update, [])
+            assert.deepEqual(h.sessionCalls.switchAgent, [])
+            assert.deepEqual(h.sessionCalls.interrupt, [])
+            assert.equal(
+                h.engineCalls.some(
+                    (call) =>
+                        call.method === "loop_ticker" ||
+                        /^(loop_place|loop_fence|loop_create_|loop_lease_|loop_pause|loop_resume|loop_candidate_clear)/.test(
+                            call.method,
+                        ),
+                ),
+                false,
+            )
+        } finally {
+            h.runCleanup()
+            await flush()
+        }
+    })
+}
+
+test("pause runs only its existing commands", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_orphan" ? loopInfo("ses_orphan") : await get(sessionID)
+        h.behavior.list = async () => ({ data: [sessionInfo(PARENT), loopInfo("ses_orphan")] })
+
+        // Act
+        const paused = (await h.handlers().pause({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(paused, { paused: true, session: "ses_orphan" })
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_orphan"])
+        assert.deepEqual(h.storage.sets, [])
+        assert.deepEqual(h.storage.removes, [])
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.update, [])
+        assert.deepEqual(h.sessionCalls.switchAgent, [])
+        assert.equal(
+            h.engineCalls.some(
+                (call) =>
+                    call.method === "loop_ticker" ||
+                    /^(loop_place|loop_fence|loop_create_|loop_lease_|loop_candidate_clear)/.test(call.method),
+            ),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+const ambiguousCommandCases: Array<{
+    name: string
+    observe: (h: Awaited<ReturnType<typeof harness>>) => Promise<Record<string, unknown>>
+    assert: (result: Record<string, unknown>) => void
+}> = [
+    {
+        name: "tick handler",
+        observe: async (h) => (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>,
+        assert: (tick) => {
+            assert.equal(tick.started, false)
+            assert.match(String(tick.reason), /ses_a.*ses_b/)
+        },
+    },
+    {
+        name: "fleet_tick tool",
+        observe: async (h) =>
+            JSON.parse((await h.tool("fleet_tick").execute({}, { sessionID: PARENT })).content) as Record<
+                string,
+                unknown
+            >,
+        assert: (tool) => {
+            assert.equal(tool.action, "error")
+            assert.match(String(tool.reason), /ses_a.*ses_b/)
+        },
+    },
+]
+
+for (const entry of ambiguousCommandCases) {
+    test(`ambiguous loops report ids and create nothing: ${entry.name}`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            const get = h.behavior.get
+            h.behavior.get = async (sessionID) =>
+                sessionID === "ses_a" || sessionID === "ses_b" ? loopInfo(sessionID) : await get(sessionID)
+            h.behavior.list = async () => ({
+                data: [sessionInfo(PARENT), loopInfo("ses_a"), loopInfo("ses_b")],
+            })
+
+            // Act
+            const result = await entry.observe(h)
+
+            // Assert
+            entry.assert(result)
+            assert.deepEqual(h.sessionCalls.create, [])
+            assert.deepEqual(h.storage.sets, [])
+            assert.equal(
+                h.engineCalls.some((call) => /^(loop_place|loop_fence|loop_create_)/.test(call.method)),
+                false,
+            )
+        } finally {
+            h.runCleanup()
+            await flush()
+        }
+    })
+}
+
+test("tick admission with a held loop lease refuses a cached Fleet loop that discovery finds fenced", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) => (sessionID === "ses_live" ? loopInfo("ses_live") : sessionInfo(sessionID))
+        h.setEngine("loop_lease_acquire", () => ({ action: "held" }))
+        h.setEngine("loop_candidate_read", () => ({
+            candidate: null,
+            placement: null,
+            generation: 2,
+            quota_stop: null,
+            pending_create: null,
+            fenced: ["ses_live"],
+            diagnostic: null,
+        }))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /holds the loop lease/i)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.prompt, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick skips reconciliation while the loop lease is busy", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_orphan" ? loopInfo("ses_orphan") : await get(sessionID)
+        h.behavior.list = async () => ({ data: [sessionInfo(PARENT), loopInfo("ses_orphan")] })
+        h.setEngine("loop_lease_acquire", () => ({ action: "held" }))
+
+        // Act
+        const result = JSON.parse((await h.tool("fleet_tick").execute({}, { sessionID: PARENT })).content) as Record<
+            string,
+            unknown
+        >
+
+        // Assert
+        assert.equal(result.action, "proceed")
+        assert.equal(result.session, undefined)
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_candidate_read"),
+            false,
+        )
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.storage.sets, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick reports a pending create reconciliation error", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_candidate_read", () => ({
+            candidate: null,
+            placement: null,
+            generation: 4,
+            quota_stop: null,
+            pending_create: "pending-1",
+            fenced: [],
+            diagnostic: null,
+        }))
+
+        // Act
+        const result = JSON.parse((await h.tool("fleet_tick").execute({}, { sessionID: PARENT })).content) as Record<
+            string,
+            unknown
+        >
+
+        // Assert
+        assert.equal(result.action, "error")
+        assert.match(String(result.reason), /pending-1/)
+        assert.match(String(result.reason), /wait|archive/i)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.storage.sets, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick create guard blocks a pending create that appears after reconciliation", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        let reads = 0
+        h.setEngine("loop_candidate_read", () => {
+            reads += 1
+            return reads <= 2
+                ? {
+                      candidate: null,
+                      placement: null,
+                      generation: 2,
+                      quota_stop: null,
+                      pending_create: null,
+                      fenced: [],
+                      diagnostic: null,
+                  }
+                : {
+                      candidate: null,
+                      placement: null,
+                      generation: 5,
+                      quota_stop: null,
+                      pending_create: "pending-9",
+                      fenced: [],
+                      diagnostic: null,
+                  }
+        })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /still unresolved \(pending-9\)/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_create_reserve"),
+            false,
+        )
+        assert.deepEqual(h.storage.sets, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick keeps an unknown create failure pending and releases nothing", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.create = async () => {
+            throw Object.assign(new Error("create timeout"), { _tag: "UnknownError" })
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /create timeout/)
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_create_release"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick retries a stale create resolve once and tracks the created session", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        let candidateReads = 0
+        let resolves = 0
+        h.setEngine("loop_candidate_read", () => {
+            candidateReads += 1
+            if (candidateReads <= 3) {
+                return {
+                    candidate: null,
+                    placement: null,
+                    generation: 2,
+                    quota_stop: null,
+                    pending_create: null,
+                    fenced: [],
+                    diagnostic: null,
+                }
+            }
+            return {
+                candidate: null,
+                placement: null,
+                generation: 3,
+                quota_stop: null,
+                pending_create: "ticker-owner",
+                fenced: [],
+                diagnostic: null,
+            }
+        })
+        h.setEngine("loop_create_reserve", () => ({ action: "reserved", generation: 1 }))
+        h.setEngine("loop_create_resolve", () => {
+            resolves += 1
+            return resolves === 1 ? { action: "stale", generation: 3 } : { action: "resolved", generation: 4 }
+        })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(h.sessionCalls.create.length, 1)
+        const calls = h.engineCalls.filter((call) => call.method === "loop_create_resolve")
+        assert.deepEqual(
+            calls.map((call) => call.params),
+            [
+                { id: "ticker-owner", generation: 1, session: "ses_created" },
+                { id: "ticker-owner", generation: 3, session: "ses_created" },
+            ],
+        )
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick fails closed when a create resolve remains stale after one retry", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        let candidateReads = 0
+        h.setEngine("loop_candidate_read", () => {
+            candidateReads += 1
+            return candidateReads <= 3
+                ? {
+                      candidate: null,
+                      placement: null,
+                      generation: 2,
+                      quota_stop: null,
+                      pending_create: null,
+                      fenced: [],
+                      diagnostic: null,
+                  }
+                : {
+                      candidate: null,
+                      placement: null,
+                      generation: 3,
+                      quota_stop: null,
+                      pending_create: "ticker-owner",
+                      fenced: [],
+                      diagnostic: null,
+                  }
+        })
+        h.setEngine("loop_create_reserve", () => ({ action: "reserved", generation: 1 }))
+        h.setEngine("loop_create_resolve", () => ({ action: "stale", generation: 3 }))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /remained stale after a retry/)
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_create_resolve").length, 2)
+        assert.deepEqual(h.storage.sets, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick forgets in-memory tracking after a typed not-found and creates one replacement", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        const startLoop = async () => {
+            const first = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+            if (first.started !== true) throw new Error("setup: the loop did not start")
+            await flush()
+        }
+        await startLoop()
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_created") throw { _tag: "SessionNotFoundError", sessionID }
+            return sessionInfo(sessionID)
+        }
+
+        // Act
+        const second = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(second.started, true)
+        assert.equal(h.sessionCalls.create.length, 2)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick reports an orchestrator lookup failure as no parent and logs it", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        let calls = 0
+        h.behavior.list = async () => {
+            calls += 1
+            if (calls === 1) return { data: [] }
+            throw new Error("orchestrator list offline")
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /must be a subagent of a foreground fleet agent session/)
+        assert.ok(
+            h.logs.warn.some(
+                (line) => line.includes("cannot find a parent session") && line.includes("orchestrator list offline"),
+            ),
+        )
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick rotation keeps the old loop when a duplicate Fleet loop exists", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" || sessionID === "ses_extra" ? loopInfo(sessionID) : await get(sessionID)
+        h.behavior.list = async () => ({
+            data: [sessionInfo(PARENT), loopInfo("ses_live"), loopInfo("ses_extra")],
+        })
+        h.setEngine("loop_decision", decisionSequence([{ action: "rotate" }, { action: "tick" }]))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /other Fleet loops.*ses_extra/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((call) => call.archived === true),
+            [],
+        )
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_live")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick rotation keeps the old loop when discovery cannot list sessions", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.list = async () => {
+            throw new Error("list offline")
+        }
+        h.setEngine("loop_decision", decisionSequence([{ action: "rotate" }, { action: "tick" }]))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /list offline/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((call) => call.archived === true),
+            [],
+        )
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_live")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick create guard blocks a parentless placement that appears after reconciliation", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        let reads = 0
+        h.setEngine("loop_candidate_read", () => {
+            reads += 1
+            return reads <= 2
+                ? {
+                      candidate: null,
+                      placement: null,
+                      generation: 2,
+                      quota_stop: null,
+                      pending_create: null,
+                      fenced: [],
+                      diagnostic: null,
+                  }
+                : {
+                      candidate: null,
+                      placement: "ses_ghost",
+                      generation: 5,
+                      quota_stop: null,
+                      pending_create: null,
+                      fenced: [],
+                      diagnostic: null,
+                  }
+        })
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_ghost" ? loopInfo("ses_ghost", { parentID: null }) : await get(sessionID)
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /must be a subagent of a foreground fleet agent session \(ses_ghost\)/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_create_reserve"),
+            false,
+        )
+        assert.deepEqual(h.storage.sets, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick keeps an unresolved pending create blocked after two complete empty listings 120 seconds apart", async () => {
+    // Arrange
+    let now = 0
+    let pending: string | null = "pending-1"
+    const releases: Array<{ id?: string; generation?: number }> = []
+    const h = await harness({ clock: { now: () => now } })
+    try {
+        h.setEngine("loop_candidate_read", () => ({
+            candidate: null,
+            placement: null,
+            generation: 4,
+            quota_stop: null,
+            pending_create: pending,
+            fenced: [],
+            diagnostic: null,
+        }))
+        h.setEngine("loop_create_release", (params) => {
+            releases.push(params)
+            pending = null
+            return { action: "released", generation: 5 }
+        })
+
+        const first = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        if (first.started !== false || !/pending-1/.test(String(first.reason))) {
+            throw new Error(`setup: expected a pending tick refusal naming pending-1, got ${JSON.stringify(first)}`)
+        }
+        now = 119_000
+        const second = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        if (second.started !== false || releases.length !== 0) {
+            throw new Error(`setup: pending create released before 120 seconds: ${JSON.stringify(second)}`)
+        }
+        now = 120_000
+
+        // Act
+        const third = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(third.started, false)
+        assert.match(String(third.reason), /pending-1/)
+        assert.match(String(third.reason), /wait|archive/i)
+        assert.deepEqual(releases, [])
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick proceeds without reconciling while the maintenance lease is held", async () => {
+    // Arrange
+    const lease = memoryMaintenanceLease()
+    lease.tryAcquire(ROOT, "other-operation")
+    const h = await harness({ lease })
+    try {
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_orphan" ? loopInfo("ses_orphan") : await get(sessionID)
+        h.behavior.list = async () => ({ data: [sessionInfo(PARENT), loopInfo("ses_orphan")] })
+
+        // Act
+        const result = JSON.parse((await h.tool("fleet_tick").execute({}, { sessionID: PARENT })).content) as Record<
+            string,
+            unknown
+        >
+
+        // Assert
+        assert.equal(result.action, "proceed")
+        assert.equal(result.session, undefined)
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_lease_acquire" || call.method === "loop_candidate_read"),
+            false,
+        )
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.storage.sets, [])
     } finally {
         h.runCleanup()
         await flush()
