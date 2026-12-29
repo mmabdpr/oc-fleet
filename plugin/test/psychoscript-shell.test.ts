@@ -93,9 +93,13 @@ function bridgeRecorder(
     }
 }
 
+type ParentAwareShellController = Omit<ShellController, "runTick"> & {
+    runTick(parent?: string): Promise<ShellState>
+}
+
 async function readyController(
     recorder = bridgeRecorder(),
-): Promise<{ controller: ShellController; recorder: BridgeRecorder; snapshots: ShellState[] }> {
+): Promise<{ controller: ParentAwareShellController; recorder: BridgeRecorder; snapshots: ShellState[] }> {
     const snapshots: ShellState[] = []
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
@@ -190,7 +194,7 @@ test("the ready panel reports an uninitialized workspace and a running loop", ()
     const state = readyState({
         initialized: false,
         loop: { paused: false, ticks: 0 },
-        notice: "tick started",
+        notice: "Fleet tick started.",
     })
 
     // Act
@@ -204,7 +208,7 @@ test("the ready panel reports an uninitialized workspace and a running loop", ()
             color: "text-weak",
         },
         { key: "loop", text: "Loop: running, 0 ticks", color: "text-weak" },
-        { key: "notice", text: "tick started", color: "text-weak" },
+        { key: "notice", text: "Fleet tick started.", color: "text-weak" },
     ])
 })
 
@@ -468,33 +472,51 @@ test("refresh surfaces an actionable timeout when the engine does not answer", a
     assert.match(state.error, /Choose Retry/)
 })
 
-test("runTick calls only the command port and reports the started session", async () => {
+test("runTick parents the tick to the session and reports a canonical success notice", async () => {
     // Arrange
     const { controller, recorder } = await readyController()
 
     // Act
-    const state = await controller.runTick()
+    const state = await controller.runTick("ses_parent")
 
     // Assert
-    assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
-    assert.equal(state.notice, "tick started (ses_loop)")
+    assert.deepEqual(recorder.calls, [
+        { port: "command", method: "tick", args: ["/repo", { force: true, parent: "ses_parent" }] },
+    ])
+    assert.equal(state.notice, "Fleet tick started.")
+    assert.equal((state as { noticeVariant?: string }).noticeVariant, "success")
     assert.equal(state.busy, false)
     assert.equal(state.error, "")
 })
 
-test("runTick reports a started tick without a session", async () => {
+test("runTick omits the parent option when no parent session is given", async () => {
     // Arrange
-    const recorder = bridgeRecorder({ tick: async () => ({ started: true }) })
+    const recorder = bridgeRecorder({ tick: async () => ({ started: true, session: "ses_loop" }) })
     const { controller } = await readyController(recorder)
 
     // Act
     const state = await controller.runTick()
 
     // Assert
-    assert.equal(state.notice, "tick started")
+    assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
+    assert.equal(state.notice, "Fleet tick started.")
+    assert.equal((state as { noticeVariant?: string }).noticeVariant, "success")
 })
 
-test("runTick reports the server reason when the tick cannot start", async () => {
+test("runTick omits the parent option when the parent session is blank", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({ tick: async () => ({ started: true, session: "ses_loop" }) })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.runTick("   ")
+
+    // Assert
+    assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
+    assert.equal(state.notice, "Fleet tick started.")
+})
+
+test("runTick reports the server reason as a warning when the tick cannot start", async () => {
     // Arrange
     const recorder = bridgeRecorder({
         tick: async () => ({ started: false, reason: "a fleet tick is already running" }),
@@ -506,9 +528,10 @@ test("runTick reports the server reason when the tick cannot start", async () =>
 
     // Assert
     assert.equal(state.notice, "a fleet tick is already running")
+    assert.equal((state as { noticeVariant?: string }).noticeVariant, "warning")
 })
 
-test("runTick falls back to a generic notice when no reason is returned", async () => {
+test("runTick falls back to a generic warning notice when no reason is returned", async () => {
     // Arrange
     const recorder = bridgeRecorder({ tick: async () => ({ started: false }) })
     const { controller } = await readyController(recorder)
@@ -517,7 +540,8 @@ test("runTick falls back to a generic notice when no reason is returned", async 
     const state = await controller.runTick()
 
     // Assert
-    assert.equal(state.notice, "tick was not started")
+    assert.equal(state.notice, "Nothing to do.")
+    assert.equal((state as { noticeVariant?: string }).noticeVariant, "warning")
 })
 
 test("runTick surfaces a command Error and restores the ready state", async () => {
@@ -827,7 +851,7 @@ test("guardrail: the shell and bridge never route ensure through the query port"
     assert.deepEqual(violations, [])
 })
 
-test("resumeFleet reports the effective pause with its reason as a default notice", async () => {
+test("resumeFleet reports the effective pause with its reason as a warning notice", async () => {
     // Arrange
     const recorder = bridgeRecorder({
         resume: async () => ({ paused: true, paused_reason: " peak hours " }),
@@ -839,10 +863,10 @@ test("resumeFleet reports the effective pause with its reason as a default notic
 
     // Assert
     assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused: peak hours")
-    assert.equal((state as { noticeVariant?: string }).noticeVariant, "default")
+    assert.equal((state as { noticeVariant?: string }).noticeVariant, "warning")
 })
 
-test("resumeFleet reports the effective pause without a reason when none is given", async () => {
+test("resumeFleet reports the effective pause without a reason as a warning notice", async () => {
     // Arrange
     const recorder = bridgeRecorder({ resume: async () => ({ paused: true }) })
     const { controller } = await readyController(recorder)
@@ -852,6 +876,7 @@ test("resumeFleet reports the effective pause without a reason when none is give
 
     // Assert
     assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused.")
+    assert.equal((state as { noticeVariant?: string }).noticeVariant, "warning")
 })
 
 test("a resume that returns nothing is treated as resumed", async () => {
@@ -864,4 +889,5 @@ test("a resume that returns nothing is treated as resumed", async () => {
 
     // Assert
     assert.equal(state.notice, "fleet resumed")
+    assert.equal((state as { noticeVariant?: string }).noticeVariant, undefined)
 })
