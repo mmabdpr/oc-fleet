@@ -77,29 +77,34 @@ internal static class AgentScripts
     /// channel directory, its temporary directory, and its agent log. Before removing anything it
     /// reaps guest processes owned by that run: a process owns the run when its exact environment
     /// entry <c>OC_FLEET_UI_ISOLATION_RUN</c> equals the run id or its argv holds the run's
-    /// temporary or workspace directory path at a path boundary. Ownership is never inferred from
-    /// a process name, user, or age. The script excludes itself and its ancestors, rechecks
-    /// ownership before each signal, escalates from TERM to KILL after a bounded wait, and verifies
-    /// no owned process remains before deleting any path. It prints only reaped and remaining
-    /// counts and never environments. A listing failure, a failed ownership check, or a surviving
-    /// owned process exits nonzero before any removal, so the caller keeps the ownership record.
-    /// Every removal is idempotent, so repeating the command succeeds after a partial or complete
-    /// cleanup.
+    /// temporary or workspace directory path at a path boundary, including the /private-prefixed
+    /// form of a /tmp path when a macOS symlink is resolved. Ownership is never inferred from a
+    /// process name, user, or age. The script assembles the full paths from separate root and run
+    /// id pieces at run time so its own command line never carries them and cannot match itself.
+    /// It excludes itself and its ancestors, rechecks ownership before each signal, escalates from
+    /// TERM to KILL after a bounded wait, repeats the scan-and-signal round once more to catch
+    /// processes spawned while waiting, and verifies no owned process remains before deleting any
+    /// path. It prints only reaped and remaining counts and never environments. A listing failure,
+    /// a failed ownership check, or a surviving owned process exits nonzero before any removal, so
+    /// the caller keeps the ownership record. Every removal is idempotent, so repeating the
+    /// command succeeds after a partial or complete cleanup.
     /// </summary>
     public static string RemoveStaleRun(string guestRoot, string channelRoot, string logDirectory, string runId)
     {
-        var guestDirectory = ShellQuote.Quote($"{guestRoot}/{runId}");
-        var channelDirectory = ShellQuote.Quote($"{channelRoot}/{runId}");
-        var tempDirectory = ShellQuote.Quote($"{logDirectory}/oc-fleet-ui-tmp-{runId}");
-        var logPath = ShellQuote.Quote($"{logDirectory}/oc-fleet-ui-attest-{runId}.log");
+        var guestRootArgument = ShellQuote.Quote(guestRoot);
+        var channelRootArgument = ShellQuote.Quote(channelRoot);
+        var logRootArgument = ShellQuote.Quote(logDirectory);
         return $$"""
             set -eu
             unset OC_FLEET_UI_ISOLATION_RUN
             run_id={{ShellQuote.Quote(runId)}}
-            temp_path={{tempDirectory}}
-            guest_run={{guestDirectory}}
-            channel_dir={{channelDirectory}}
-            log_path={{logPath}}
+            guest_root={{guestRootArgument}}
+            channel_root={{channelRootArgument}}
+            log_root={{logRootArgument}}
+            temp_path="$log_root/oc-fleet-ui-tmp-$run_id"
+            guest_run="$guest_root/$run_id"
+            channel_dir="$channel_root/$run_id"
+            log_path="$log_root/oc-fleet-ui-attest-$run_id.log"
             marker="OC_FLEET_UI_ISOLATION_RUN=$run_id"
 
             fail() {
@@ -172,6 +177,10 @@ internal static class AgentScripts
             BEGIN {
               temp = ENVIRON["OC_REAP_TEMP"]
               guest = ENVIRON["OC_REAP_GUEST"]
+              temp_private = ""
+              if (substr(temp, 1, 5) == "/tmp/") temp_private = "/private" temp
+              guest_private = ""
+              if (substr(guest, 1, 5) == "/tmp/") guest_private = "/private" guest
               excluded = ENVIRON["OC_REAP_EXCLUDED"]
             }
             {
@@ -191,7 +200,7 @@ internal static class AgentScripts
               }
               if (index(excluded, " " pid " ") > 0) next
               owned = 0
-              if (has_path(line, temp) == 1 || has_path(line, guest) == 1) owned = 1
+              if (has_path(line, temp) == 1 || has_path(line, guest) == 1 || has_path(line, temp_private) == 1 || has_path(line, guest_private) == 1) owned = 1
               print pid " " owned
             }
             '
@@ -291,10 +300,14 @@ internal static class AgentScripts
             BEGIN {
               temp = ENVIRON["OC_REAP_TEMP"]
               guest = ENVIRON["OC_REAP_GUEST"]
+              temp_private = ""
+              if (substr(temp, 1, 5) == "/tmp/") temp_private = "/private" temp
+              guest_private = ""
+              if (substr(guest, 1, 5) == "/tmp/") guest_private = "/private" guest
               found = 0
             }
             {
-              if (has_path($0, temp) == 1 || has_path($0, guest) == 1) found = 1
+              if (has_path($0, temp) == 1 || has_path($0, guest) == 1 || has_path($0, temp_private) == 1 || has_path($0, guest_private) == 1) found = 1
             }
             END {
               if (found == 1) exit 0
@@ -405,51 +418,58 @@ internal static class AgentScripts
             EOF
             fi
 
-            signaled_list=""
-            if [ -n "$owned_list" ]; then
-              while IFS= read -r target_pid; do
-                if [ -z "$target_pid" ]; then continue; fi
-                if probe_pid "$target_pid"; then probe_state=0; else probe_state=$?; fi
-                if [ "$probe_state" -eq 2 ]; then fail "cannot verify process ownership"; fi
-                if [ "$probe_state" -eq 0 ]; then
-                  kill -TERM "$target_pid" 2>/dev/null || true
-                  signaled_list="$signaled_list$target_pid
+            round=0
+            round_list="$owned_list"
+            while [ "$round" -lt 2 ]; do
+              if [ "$round" -gt 0 ]; then
+                round_list="$(scan_owned)" || fail "cannot list processes"
+              fi
+              if [ -n "$round_list" ]; then
+                signaled_list=""
+                while IFS= read -r target_pid; do
+                  if [ -z "$target_pid" ]; then continue; fi
+                  if probe_pid "$target_pid"; then probe_state=0; else probe_state=$?; fi
+                  if [ "$probe_state" -eq 2 ]; then fail "cannot verify process ownership"; fi
+                  if [ "$probe_state" -eq 0 ]; then
+                    kill -TERM "$target_pid" 2>/dev/null || true
+                    signaled_list="$signaled_list$target_pid
             "
-                fi
-              done <<EOF
-            $owned_list
-            EOF
-            fi
-
-            if [ -n "$signaled_list" ]; then
-              waited=0
-              still_owned=1
-              while [ "$waited" -lt {{StopGraceSeconds}} ] && [ "$still_owned" -eq 1 ]; do
-                still_owned=0
-                while IFS= read -r wait_pid; do
-                  if [ -z "$wait_pid" ]; then continue; fi
-                  if probe_pid "$wait_pid"; then probe_state=0; else probe_state=$?; fi
-                  if [ "$probe_state" -eq 2 ]; then fail "cannot verify process exit"; fi
-                  if [ "$probe_state" -eq 0 ]; then still_owned=1; fi
+                  fi
                 done <<EOF
+            $round_list
+            EOF
+                if [ -n "$signaled_list" ]; then
+                  waited=0
+                  still_owned=1
+                  while [ "$waited" -lt {{StopGraceSeconds}} ] && [ "$still_owned" -eq 1 ]; do
+                    still_owned=0
+                    while IFS= read -r wait_pid; do
+                      if [ -z "$wait_pid" ]; then continue; fi
+                      if probe_pid "$wait_pid"; then probe_state=0; else probe_state=$?; fi
+                      if [ "$probe_state" -eq 2 ]; then fail "cannot verify process exit"; fi
+                      if [ "$probe_state" -eq 0 ]; then still_owned=1; fi
+                    done <<EOF
             $signaled_list
             EOF
-                if [ "$still_owned" -eq 1 ]; then sleep 1; waited=$((waited + 1)); fi
-              done
-              killed=0
-              while IFS= read -r target_pid; do
-                if [ -z "$target_pid" ]; then continue; fi
-                if probe_pid "$target_pid"; then probe_state=0; else probe_state=$?; fi
-                if [ "$probe_state" -eq 2 ]; then fail "cannot verify process ownership"; fi
-                if [ "$probe_state" -eq 0 ]; then
-                  kill -KILL "$target_pid" 2>/dev/null || true
-                  killed=1
+                    if [ "$still_owned" -eq 1 ]; then sleep 1; waited=$((waited + 1)); fi
+                  done
+                  killed=0
+                  while IFS= read -r target_pid; do
+                    if [ -z "$target_pid" ]; then continue; fi
+                    if probe_pid "$target_pid"; then probe_state=0; else probe_state=$?; fi
+                    if [ "$probe_state" -eq 2 ]; then fail "cannot verify process ownership"; fi
+                    if [ "$probe_state" -eq 0 ]; then
+                      kill -KILL "$target_pid" 2>/dev/null || true
+                      killed=1
+                    fi
+                  done <<EOF
+            $signaled_list
+            EOF
+                  if [ "$killed" -eq 1 ]; then sleep 1; fi
                 fi
-              done <<EOF
-            $signaled_list
-            EOF
-              if [ "$killed" -eq 1 ]; then sleep 1; fi
-            fi
+              fi
+              round=$((round + 1))
+            done
 
             final_list="$(scan_owned)" || fail "cannot list processes"
             remaining_count=0

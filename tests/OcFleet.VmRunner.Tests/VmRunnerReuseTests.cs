@@ -1178,7 +1178,7 @@ public sealed class VmRunnerReuseTests
         {
             if (command.AuditAction == RecoveryActions.RunCleanup
                 && command.Arguments.Count == 3
-                && command.Arguments[2].Contains("/run-old", StringComparison.Ordinal))
+                && command.Arguments[2].Contains("run_id=run-old", StringComparison.Ordinal))
             {
                 cleanupBeforeCopyIn = fixture.Driver.CopyIns.Count == 0;
             }
@@ -1204,11 +1204,15 @@ public sealed class VmRunnerReuseTests
         Assert.True(verify.AsRoot);
         ExecCommand cleanup = Assert.Single(fixture.Driver.Executes, command =>
             command.AuditAction == RecoveryActions.RunCleanup
-            && command.Arguments[2].Contains("/run-old", StringComparison.Ordinal));
+            && command.Arguments[2].Contains("run_id=run-old", StringComparison.Ordinal));
         Assert.True(cleanup.RetryTransient);
-        Assert.Contains("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("/var/run/oc-fleet-ui-isolation/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("/tmp/oc-fleet-ui-tmp-run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("guest_root=/tmp/oc-fleet-ui", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("channel_root=/var/run/oc-fleet-ui-isolation", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("log_root=/tmp", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("oc-fleet-ui-tmp-$run_id", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/var/run/oc-fleet-ui-isolation/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/tmp/oc-fleet-ui-tmp-run-old", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("*", cleanup.Arguments[2], StringComparison.Ordinal);
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
         Assert.Contains("stale_cleanup=cleared:run-old", log, StringComparison.Ordinal);
@@ -1228,7 +1232,7 @@ public sealed class VmRunnerReuseTests
         fixture.Driver.ExecuteHandler = command =>
             command.AuditAction == RecoveryActions.RunCleanup
             && command.Arguments.Count == 3
-            && command.Arguments[2].Contains("/run-old", StringComparison.Ordinal)
+            && command.Arguments[2].Contains("run_id=run-old", StringComparison.Ordinal)
                 ? new ProcessResult(5, [], [])
                 : inner(command);
         using var workspace = new TestWorkspace();
@@ -1282,13 +1286,13 @@ public sealed class VmRunnerReuseTests
         Assert.True(fixture.RunLock.HasRecord("run-locked"));
         Assert.DoesNotContain(fixture.Driver.Executes, command =>
             command.AuditAction == RecoveryActions.RunCleanup
-            && command.Arguments[2].Contains("/run-active", StringComparison.Ordinal));
+            && command.Arguments[2].Contains("run_id=run-active", StringComparison.Ordinal));
         Assert.DoesNotContain(fixture.Driver.Executes, command =>
             command.AuditAction == RecoveryActions.RunCleanup
-            && command.Arguments[2].Contains("/bad id", StringComparison.Ordinal));
+            && command.Arguments[2].Contains("run_id='bad id'", StringComparison.Ordinal));
         Assert.DoesNotContain(fixture.Driver.Executes, command =>
             command.AuditAction == RecoveryActions.RunCleanup
-            && command.Arguments[2].Contains("/run-locked", StringComparison.Ordinal));
+            && command.Arguments[2].Contains("run_id=run-locked", StringComparison.Ordinal));
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
         Assert.Contains("stale_cleanup=cleared:run-old", log, StringComparison.Ordinal);
     }

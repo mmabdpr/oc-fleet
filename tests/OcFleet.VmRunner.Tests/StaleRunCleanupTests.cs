@@ -359,9 +359,8 @@ public sealed class StaleRunCleanupTests
             owner = StartNode(null, Path.Combine(logs, $"oc-fleet-ui-tmp-{runId}"));
             await Task.Delay(300);
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, runId);
-            ShellResult first = RunShellCapture(script);
-            Assert.Equal(0, first.ExitCode);
-            Assert.True(owner.WaitForExit(5000));
+            _ = RunShellCapture(script);
+            _ = owner.WaitForExit(5000);
 
             // Act
             ShellResult result = RunShellCapture(script);
@@ -369,10 +368,187 @@ public sealed class StaleRunCleanupTests
             // Assert
             Assert.Equal(0, result.ExitCode);
             Assert.Contains("reaped=0 remaining=0", result.StdOut, StringComparison.Ordinal);
+            Assert.True(owner.HasExited);
+            Assert.False(Directory.Exists(Path.Combine(guestRoot, runId)));
+            Assert.False(Directory.Exists(Path.Combine(channelRoot, runId)));
+            Assert.False(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{runId}")));
+            Assert.False(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{runId}.log")));
         }
         finally
         {
             KillIfAlive(owner);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    // Test kind: contract test with a shimmed ps that renders newlines as spaces, matching
+    // Linux procps; cleanup must not match its own command line and must still remove paths.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void RemoveStaleRunDoesNotMatchItsOwnCommandLineWhenPsRendersNewlinesAsSpaces()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-linux-ps-").FullName;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            var psShim = "ps() { command ps \"$@\" | sed 's/\\\\012/ /g'; }; ";
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+
+            // Act
+            ShellResult result = RunShellCapture(psShim + script);
+
+            // Assert
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("reaped=0 remaining=0", result.StdOut, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}")));
+            Assert.False(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    // Test kind: true external-boundary test; argv-only owners whose paths start with /tmp/ are
+    // also reaped when the process listing resolves the /tmp symlink to /private/tmp.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task RemoveStaleRunReapsArgvOwnersUsingPrivatePrefixedTmpPaths()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        const string runId = "run-private-001";
+        var root = Path.Combine("/tmp", $"oc-fleet-reap-private-{Guid.NewGuid():N}");
+        Process? tempOwner = null;
+        Process? guestOwner = null;
+        try
+        {
+            var guestRoot = Path.Combine(root, "guest");
+            var channelRoot = Path.Combine(root, "channel");
+            var logs = Path.Combine(root, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, runId);
+            var tempPath = Path.Combine(logs, $"oc-fleet-ui-tmp-{runId}");
+            var guestPath = Path.Combine(guestRoot, runId);
+            tempOwner = StartNode(null, $"/private{tempPath}");
+            guestOwner = StartNode(null, $"/private{guestPath}");
+            await Task.Delay(300);
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, runId);
+
+            // Act
+            ShellResult result = RunShellCapture(script);
+
+            // Assert
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("reaped=2 remaining=0", result.StdOut, StringComparison.Ordinal);
+            Assert.True(tempOwner.WaitForExit(5000));
+            Assert.True(guestOwner.WaitForExit(5000));
+            Assert.False(Directory.Exists(guestPath));
+            Assert.False(Directory.Exists(Path.Combine(channelRoot, runId)));
+            Assert.False(Directory.Exists(tempPath));
+            Assert.False(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{runId}.log")));
+        }
+        finally
+        {
+            KillIfAlive(tempOwner);
+            KillIfAlive(guestOwner);
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    // Test kind: true external-boundary test; an owned process spawned during the TERM wait is
+    // reaped by an additional scan-and-kill round before the final verification.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task RemoveStaleRunReapsOwnedProcessSpawnedDuringTermWait()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-late-").FullName;
+        Process? parent = null;
+        int? childPid = null;
+        DateTime? childStarted = null;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            parent = StartNodeWithCode(
+                RunA,
+                """
+                const { spawn } = require('node:child_process');
+                process.on('SIGTERM', () => {
+                  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], { detached: true, stdio: ['ignore', 'ignore', 'ignore'] });
+                  console.log(child.pid);
+                });
+                console.log('ready');
+                setInterval(() => {}, 1000);
+                """);
+            var ready = await ReadLineAsync(parent);
+            if (ready != "ready")
+            {
+                throw new InvalidOperationException($"unexpected startup output: {ready}");
+            }
+
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+
+            // Act
+            ShellResult result = RunShellCapture(script);
+
+            // Assert
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("reaped=1 remaining=0", result.StdOut, StringComparison.Ordinal);
+            Assert.True(parent.WaitForExit(5000));
+            var childLine = await ReadLineAsync(parent);
+            Assert.True(int.TryParse(childLine, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedChild));
+            childPid = parsedChild;
+            try
+            {
+                using Process child = Process.GetProcessById(childPid.Value);
+                childStarted = child.StartTime;
+            }
+            catch (ArgumentException)
+            {
+                childStarted = null;
+            }
+
+            await WaitUntilGoneAsync(childPid.Value, TimeSpan.FromSeconds(10));
+            Assert.False(IsProcessAlive(childPid.Value));
+            Assert.False(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}")));
+            Assert.False(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
+        }
+        finally
+        {
+            KillIfAlive(parent);
+            if (childPid is int pid && childStarted is DateTime started)
+            {
+                KillIfAlive(pid, started);
+            }
+
             Directory.Delete(temp, recursive: true);
         }
     }

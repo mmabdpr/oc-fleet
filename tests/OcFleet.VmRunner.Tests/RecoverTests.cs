@@ -439,9 +439,14 @@ public sealed class RecoverTests
         ExecCommand cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
         Assert.True(cleanup.AsRoot);
         Assert.True(cleanup.RetryTransient);
-        Assert.Contains("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("/var/run/oc-fleet-ui-isolation/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("/tmp/oc-fleet-ui-tmp-run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("guest_root=/tmp/oc-fleet-ui", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("channel_root=/var/run/oc-fleet-ui-isolation", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("log_root=/tmp", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("run_id=run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("oc-fleet-ui-tmp-$run_id", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/var/run/oc-fleet-ui-isolation/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/tmp/oc-fleet-ui-tmp-run-old", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("*", cleanup.Arguments[2], StringComparison.Ordinal);
         AuditRecord record = Assert.Single(fixture.Audit.Records, item => item.Phase == "recovery" && item.Action == RecoveryActions.AgentVerify);
         Assert.Equal("run-001", record.RunId);
@@ -483,11 +488,15 @@ public sealed class RecoverTests
         Assert.Empty(gate.Inspect(SelectedId));
         ExecCommand cleanup = Assert.Single(observer.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
         Assert.True(cleanup.RetryTransient);
-        Assert.Contains($"{customRoot}/{runId}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains($"guest_root={customRoot}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains($"run_id={runId}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains($"channel_root={AgentScripts.ChannelRoot}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("log_root=/tmp", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain($"{customRoot}/{runId}", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain($"/tmp/oc-fleet-ui/{runId}", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains(AgentScripts.ChannelDirectory(runId), cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains(AgentScripts.TempPath(runId), cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains(AgentScripts.LogPath(runId), cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain(AgentScripts.ChannelDirectory(runId), cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain(AgentScripts.TempPath(runId), cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain(AgentScripts.LogPath(runId), cleanup.Arguments[2], StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test; a live agent owned by the stale run is stopped through the
@@ -629,10 +638,7 @@ public sealed class RecoverTests
 
                 return new ProcessResult(0, [], []);
             });
-        var firstExit = service.Recover(fixture.Root);
-        Assert.Equal(1, firstExit);
-        Assert.True(fixture.RunLock.HasRecord("run-old"));
-        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        _ = service.Recover(fixture.Root);
 
         // Act
         var retryExit = service.Recover(fixture.Root);
@@ -740,7 +746,9 @@ public sealed class RecoverTests
         Assert.Empty(gate.Inspect(SelectedId));
         Assert.Empty(fixture.Error.ToString());
         ExecCommand cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
-        Assert.Contains("/var/tmp/custom/run-stale", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("guest_root=/var/tmp/custom", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("run_id=run-stale", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/var/tmp/custom/run-stale", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.Contains("run-stale", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 

@@ -1248,10 +1248,16 @@ public sealed class VmRunnerServiceTests
         ExecCommand cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
         Assert.True(cleanup.AsRoot);
         Assert.True(cleanup.RetryTransient);
-        Assert.Contains("/tmp/guest/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("/var/run/oc-fleet-ui-isolation/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("/tmp/oc-fleet-ui-tmp-run-001", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("/tmp/oc-fleet-ui-attest-run-001.log", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("guest_root=/tmp/guest", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("channel_root=/var/run/oc-fleet-ui-isolation", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("log_root=/tmp", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("run_id=run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("oc-fleet-ui-tmp-$run_id", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("oc-fleet-ui-attest-$run_id.log", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/tmp/guest/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/var/run/oc-fleet-ui-isolation/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/tmp/oc-fleet-ui-tmp-run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/tmp/oc-fleet-ui-attest-run-001.log", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("*", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("for p in", cleanup.Arguments[2], StringComparison.Ordinal);
         var stopIndex = fixture.Driver.Executes.FindIndex(command => command.AuditAction == RecoveryActions.AgentStop);
@@ -1778,9 +1784,10 @@ public sealed class VmRunnerServiceTests
         ExecCommand cleanup = Assert.Single(
             next.Driver.Executes,
             command => command.AuditAction == RecoveryActions.RunCleanup
-                && command.Arguments[2].Contains(staleRunId, StringComparison.Ordinal));
+                && command.Arguments[2].Contains($"run_id={staleRunId}", StringComparison.Ordinal));
         Assert.True(cleanup.RetryTransient);
-        Assert.Contains($"{customRoot}/{staleRunId}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains($"guest_root={customRoot}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain($"{customRoot}/{staleRunId}", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain($"/tmp/oc-fleet-ui/{staleRunId}", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.Empty(gate.Inspect(selectedId));
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, nextRunId, "run.log"));
