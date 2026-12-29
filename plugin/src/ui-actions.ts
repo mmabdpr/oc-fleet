@@ -1439,7 +1439,8 @@ export function quotaLine(quota?: {
     if (quota.selected && quota.selected.length > 0) {
         return `quota ${quota.selected.map((item) => item.family).join("+")}${quota.degraded ? " degraded" : ""}`
     }
-    return `quota ${quota.degraded ? "degraded" : "healthy"}${quota.reason ? ` · ${quota.reason}` : ""}`
+    const reason = publicText(quota.reason, "")
+    return `quota ${quota.degraded ? "degraded" : "healthy"}${reason ? ` · ${reason}` : ""}`
 }
 
 export function reviewRateLine(rate: number): string {

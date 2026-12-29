@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
+import { loopRestartToast } from "../src/loop-restart.ts"
 import { publicText } from "../src/public-copy.ts"
 import { loadPsychoscript, psychoscriptPath, type BoardModelModule } from "./support/psychoscript.ts"
 
@@ -62,6 +63,9 @@ const cases: ReadonlyArray<readonly [string, unknown, string]> = [
     ["a server status phrase in a sentence", "sync failed: 503 Service Unavailable", FALLBACK],
     ["a stale loop session phrase", "the background loop session is missing", FALLBACK],
     ["safe copy that starts with At", "At capacity; try again later.", "At capacity; try again later."],
+    ["a safe slash command", "Run /fleet resume to continue.", "Run /fleet resume to continue."],
+    ["a quoted slash command", "Use `/fleet restart-loop` to replace it.", "Use `/fleet restart-loop` to replace it."],
+    ["a path below a fleet-named directory", "cannot read /fleet/config.json", FALLBACK],
     ["safe copy with a numeric timeout", "retry after 503 seconds", "retry after 503 seconds"],
     ["an unexpected number", 7, FALLBACK],
     ["an unexpected object", {}, FALLBACK],
@@ -108,22 +112,74 @@ test("publicText uses the caller fallback whenever raw text is hidden", () => {
     assert.equal(actual, "Nothing to show.")
 })
 
-test("loop pause and resume docs publish the restart copy and labels", () => {
+function restartTableRows(docs: string): Map<string, string> {
+    const section = docs.slice(docs.indexOf("### Restarting from the board"), docs.indexOf("## Test coverage"))
+    const rows = new Map<string, string>()
+    for (const line of section.split("\n")) {
+        if (!line.startsWith("| `")) continue
+        const cells = line
+            .split("|")
+            .slice(1, -1)
+            .map((cell) => cell.trim())
+        const results = cells[0].split(",").map((value) => value.replaceAll("`", "").trim())
+        for (const result of results) rows.set(result, cells[1])
+    }
+    return rows
+}
+
+function plainCell(cell: string | undefined): string {
+    return (cell ?? "").replaceAll("`", "")
+}
+
+function mockupCommands(mockup: string): Array<{ group: string; label: string }> {
+    const block = mockup.slice(mockup.indexOf("function commands()"), mockup.indexOf("function palette()"))
+    return [...block.matchAll(/c\('([^']*)',(?:S\.paused\?'([^']*)':'([^']*)'|'([^']*)')/g)].map((match) => ({
+        group: match[1],
+        label: match[2] ? `${match[2]} / ${match[3]}` : match[4],
+    }))
+}
+
+function mockupLoopMenuLabels(mockup: string): string[] {
+    const block = mockup.slice(mockup.indexOf("loop:()=>menu(a,[["), mockup.indexOf("capacity:()=>pop"))
+    return [...block.matchAll(/\['([^']+)'/g)].map(([, label]) => label)
+}
+
+function mockupRestartHandler(mockup: string): string {
+    return mockup.slice(mockup.indexOf("function restart()"), mockup.indexOf("function modal("))
+}
+
+test("loop pause and resume docs restart table matches the product restart toast contract", () => {
     // Arrange
     const docs = readFileSync(new URL("../../docs/loop-pause-resume.md", import.meta.url), "utf8")
 
     // Act
-    const expected = [
-        "**Fleet: Restart Fleet loop**",
-        "`restarted` | `Fleet loop restarted.`",
-        "`already_replaced` | `Fleet loop already replaced. Nothing was changed.`",
-        "`busy` | `Another Fleet loop operation is running. Try again.`",
-        "`no_session` | `No Fleet loop is running. Run a tick first.`",
-        "`failed`, `config-error` | `Fleet loop restart failed. Check Fleet loop status, then try again.`",
-    ]
+    const rows = restartTableRows(docs)
 
     // Assert
-    for (const text of expected) assert.ok(docs.includes(text), `docs should mention ${text}`)
+    assert.equal(plainCell(rows.get("failed")), loopRestartToast({ action: "failed" }).text)
+    assert.equal(plainCell(rows.get("config-error")), loopRestartToast({ action: "config-error" }).text)
+    assert.equal(plainCell(rows.get("already_replaced")), loopRestartToast({ action: "already_replaced" }).text)
+    assert.equal(plainCell(rows.get("busy")), loopRestartToast({ action: "busy" }).text)
+    assert.equal(plainCell(rows.get("no_session")), loopRestartToast({ action: "no_session" }).text)
+    const restarted = rows.get("restarted") ?? ""
+    const restartedText = loopRestartToast({ action: "restarted" }).text
+    const retiredText = loopRestartToast({ action: "restarted", retirement_failed: true }).text
+    assert.ok(restarted.includes(restartedText))
+    assert.ok(retiredText.startsWith(restartedText))
+    assert.ok(restarted.includes(retiredText.slice(restartedText.length).trim()))
+})
+
+test("loop pause and resume docs publish the restart control labels", () => {
+    // Arrange
+    const docs = readFileSync(new URL("../../docs/loop-pause-resume.md", import.meta.url), "utf8")
+
+    // Act
+    const section = docs.slice(docs.indexOf("### Restarting from the board"), docs.indexOf("## Test coverage"))
+
+    // Assert
+    assert.ok(section.includes("**Restart Fleet loop…**"))
+    assert.ok(section.includes("`[ restart loop ]`"))
+    assert.ok(section.includes("**Fleet: Restart Fleet loop**"))
 })
 
 test("loop pause and resume docs describe the stale-view safeguard without the loop session alias", () => {
@@ -174,11 +230,20 @@ test("panel mockup uses the reviewed Fleet loop restart copy", () => {
     const mockup = readFileSync(new URL("../../docs/design/fleet-panel-mockup.html", import.meta.url), "utf8")
 
     // Act
-    const stale = ["background loop session", "loop session", "Open Fleet loop", "Restart loop…", "Restart loop<"]
+    const commands = mockupCommands(mockup)
+    const loopMenu = mockupLoopMenuLabels(mockup)
+    const restart = mockupRestartHandler(mockup)
 
     // Assert
-    assert.ok(mockup.includes("Restart Fleet loop"))
-    assert.ok(mockup.includes("Opens the Fleet loop"))
-    assert.equal(mockup.includes("S.paused=false"), false, "restart must preserve the paused state")
-    for (const text of stale) assert.equal(mockup.includes(text), false, `mockup should not mention ${text}`)
+    assert.ok(loopMenu.includes("Restart Fleet loop…"))
+    assert.ok(loopMenu.includes("Open Fleet loop"))
+    assert.equal(loopMenu.includes("Open loop"), false)
+    const loopCommands = commands.filter((command) => command.group === "Loop").map((command) => command.label)
+    assert.deepEqual(loopCommands, ["Run tick", "Resume loop / Pause loop", "Restart Fleet loop", "Open Fleet loop"])
+    assert.ok(restart.includes("Restart the Fleet loop?"))
+    assert.ok(restart.includes("Restart Fleet loop"))
+    assert.ok(restart.includes("Fleet loop restarted."))
+    assert.equal(restart.includes("S.paused"), false, "restart must preserve the paused state")
+    assert.equal(mockup.includes("background loop session"), false)
+    assert.equal(mockup.includes("loop session"), false)
 })

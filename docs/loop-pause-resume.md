@@ -448,7 +448,8 @@ result appears as a notification:
 | `already_replaced` | `Fleet loop already replaced. Nothing was changed.` |
 | `busy` | `Another Fleet loop operation is running. Try again.` |
 | `no_session` | `No Fleet loop is running. Run a tick first.` |
-| `failed`, `config-error` | `Fleet loop restart failed. Check Fleet loop status, then try again.` |
+| `failed` | `Fleet loop restart failed. Check Fleet loop status, then try again.` |
+| `config-error` | `Fleet loop restart failed. Check the Fleet loop model configuration.` |
 
 The control ignores repeated clicks while a restart runs, and the board
 refreshes afterwards.

@@ -2131,6 +2131,28 @@ test("syncMenu reports Error and non-Error failures", async () => {
     assert.deepEqual(stringError.toasts, [{ message: "Sync action failed: offline", variant: "error" }])
 })
 
+test("quotaLine hides raw quota reasons that expose internals", () => {
+    // Arrange
+    const quota = { degraded: true, selected: [], reason: "session ses_abc123 failed" }
+
+    // Act
+    const actual = quotaLine(quota)
+
+    // Assert
+    assert.equal(actual, "quota degraded")
+})
+
+test("quotaLine keeps a safe quota reason", () => {
+    // Arrange
+    const quota = { degraded: false, selected: [], reason: "peak window" }
+
+    // Act
+    const actual = quotaLine(quota)
+
+    // Assert
+    assert.equal(actual, "quota healthy · peak window")
+})
+
 test("syncStatusLine, quotaLine, and reviewRateLine render every state", () => {
     assert.equal(syncStatusLine(), "sync —")
     assert.equal(syncStatusLine({ ...syncStatus(), config_exists: false }), "sync not configured")
