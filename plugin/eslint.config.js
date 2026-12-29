@@ -140,6 +140,19 @@ export const pureCoreBoundaryRules = {
 
 const jsFiles = ["**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"]
 const strictTsFiles = [
+    "src/config-acceptance.ts",
+    "src/fleet-guard.ts",
+    "src/fleet-state.ts",
+    "src/glossary-view.ts",
+    "src/loop-policy.ts",
+    "src/loop-restart.ts",
+    "src/loop-session.ts",
+    "src/loop-stall.ts",
+    "src/opencode-overrides.ts",
+    "src/plugin-log.ts",
+    "src/resume-notice.ts",
+    "src/session-liveness.ts",
+    "src/version-label.ts",
     "test/coverage-merge.test.ts",
     "test/e2e/harness.test.tsx",
     "test/e2e/harness/plugin-host-server.ts",

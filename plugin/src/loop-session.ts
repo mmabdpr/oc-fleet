@@ -32,13 +32,13 @@ export const loopParentKey = (projectRoot: string) => `fleet-loop-parent:${proje
 export const loopModelMarkerKey = (projectRoot: string) => `${LOOP_MODEL_MARKER_KEY}:${projectRoot}`
 export const loopRoutingMarkerKey = (projectRoot: string) => `${LOOP_ROUTING_MARKER_KEY}:${projectRoot}`
 
-export type LoopSessionIdentity = {
+export interface LoopSessionIdentity {
     readonly id: string
     readonly agent?: string | null
     readonly title?: string | null
 }
 
-export type LoopParentCandidate = {
+export interface LoopParentCandidate {
     readonly id: string
     readonly parentID?: string | null
     readonly agent?: string | null
@@ -52,11 +52,11 @@ export type LoopParentCandidate = {
     }
 }
 
-export type LoopParentScope = {
+export interface LoopParentScope {
     /** Only accept a parent session created in this project root. */
     readonly projectRoot?: string
     /** Loop session ids already known to the caller; never valid as parents. */
-    readonly loopIDs?: ReadonlyArray<string>
+    readonly loopIDs?: readonly string[]
 }
 
 /**
@@ -95,8 +95,8 @@ export function isLoopParentEligible(session: LoopParentCandidate, scope: LoopPa
  * attaching the loop to an unrelated session or creating a top-level loop.
  */
 export function selectLoopParent(
-    sessions: ReadonlyArray<LoopParentCandidate>,
-    loopIDs: ReadonlyArray<string> = [],
+    sessions: readonly LoopParentCandidate[],
+    loopIDs: readonly string[] = [],
 ): string | undefined {
     const candidates = sessions.filter((session) => isLoopParentEligible(session, { loopIDs }))
     let selected: LoopParentCandidate | undefined
@@ -121,10 +121,13 @@ export function pickLoopParent(
     if (explicitParent) {
         return explicitParent
     }
-    return orchestrator || undefined
+    if (orchestrator) {
+        return orchestrator
+    }
+    return undefined
 }
 
-export type LoopArchiveOps = {
+export interface LoopArchiveOps {
     archive(input: { sessionID: string }): Promise<void>
 }
 
@@ -179,7 +182,7 @@ function configError(detail: string): Error {
  */
 export function parseAgentModel(role: AgentModelRole, value: unknown): SessionModel {
     const field = `agent_models["${role}"]`
-    if (typeof value !== "string" || value.length === 0 || [...value].every((ch) => NET_WHITESPACE.test(ch))) {
+    if (typeof value !== "string" || value.length === 0 || allNetWhitespace(value)) {
         throw configError(`is missing ${field}; set it to a provider/model reference.`)
     }
     const raw = value
@@ -189,7 +192,7 @@ export function parseAgentModel(role: AgentModelRole, value: unknown): SessionMo
     const hash = raw.indexOf("#")
     const spec = hash === -1 ? raw : raw.slice(0, hash)
     const variant = hash === -1 ? undefined : raw.slice(hash + 1)
-    if (variant !== undefined && variant.length === 0) {
+    if (variant?.length === 0) {
         throw configError(`${field} has an empty variant; use provider/model#variant.`)
     }
     const slash = spec.indexOf("/")
@@ -198,6 +201,13 @@ export function parseAgentModel(role: AgentModelRole, value: unknown): SessionMo
     }
     const model = { providerID: spec.slice(0, slash), id: spec.slice(slash + 1) }
     return variant === undefined ? model : { ...model, variant }
+}
+
+function allNetWhitespace(value: string): boolean {
+    for (const ch of value) {
+        if (!NET_WHITESPACE.test(ch)) return false
+    }
+    return true
 }
 
 /**
@@ -237,11 +247,11 @@ export function routingFromBinding(binding: AgentModelBinding | undefined): Agen
 }
 
 /** The narrow agent editor the server uses to apply configured models. */
-export type AgentModelTarget = {
+export interface AgentModelTarget {
     model?: SessionModel | null
 }
 
-export type AgentModelEditor = {
+export interface AgentModelEditor {
     update(id: string, update: (agent: AgentModelTarget) => void): void
 }
 
@@ -299,7 +309,7 @@ export function loopSessionArchiveFailure(sessionID: string, error: unknown): Er
     })
 }
 
-export type LoopSessionInfo = {
+export interface LoopSessionInfo {
     readonly id: string
     readonly parentID?: string | null
     readonly agent?: string | null
@@ -310,7 +320,7 @@ export type LoopSessionInfo = {
     } | null
 }
 
-export type LoopSessionCreateInput = {
+export interface LoopSessionCreateInput {
     readonly title: string
     readonly agent: string
     readonly parentID: string
@@ -320,7 +330,7 @@ export type LoopSessionCreateInput = {
 export type LoopSessionCreated = LoopSessionInfo
 
 /** A held single-owner loop lease; releasing it lets the next caller create or replace the loop. */
-export type LoopLeaseHandle = {
+export interface LoopLeaseHandle {
     /** Opaque acquisition token of the live lease holder, passed to fenced engine commands. */
     readonly owner: string
     /**
@@ -335,7 +345,7 @@ export type LoopLeaseHandle = {
  * or replace the loop session, so concurrent tick admission, restart, model
  * recovery, and watchdog or refresh replacement cannot each start one.
  */
-export type LoopLeasePort = {
+export interface LoopLeasePort {
     /** The lease handle, or undefined when another live owner holds the lease. */
     acquire(projectRoot: string): Promise<LoopLeaseHandle | undefined>
 }
@@ -372,13 +382,13 @@ export async function withLoopLease<T>(
 }
 
 /** A journaled request to retire one stale loop session; replays and the acknowledgement carry the same id. */
-export type QuotaStopIntent = {
+export interface QuotaStopIntent {
     readonly id: string
     readonly session: string
 }
 
 /** The engine's persisted view of the quota stop journal at one generation. */
-export type QuotaStopView = {
+export interface QuotaStopView {
     readonly generation: number
     readonly intent?: QuotaStopIntent | null
 }
@@ -388,7 +398,7 @@ export type QuotaStopView = {
  * before any host effect and treats a repeated acknowledgement as idempotent.
  * The plugin keeps no authoritative copy.
  */
-export type QuotaStopPort = {
+export interface QuotaStopPort {
     newId(): string
     read(projectRoot: string): Promise<QuotaStopView>
     record(projectRoot: string, input: { generation: number; id: string; session: string }): Promise<{ action: string }>
@@ -417,7 +427,7 @@ export function createQuotaStopPort(
 export type QuotaStopAction =
     "none" | "retired" | "dropped" | "busy" | "journal_unavailable" | "lookup_failed" | "retire_failed" | "ack_pending"
 
-export type QuotaStopResult = {
+export interface QuotaStopResult {
     readonly action: QuotaStopAction
     readonly id?: string
     readonly session?: string
@@ -561,7 +571,7 @@ async function settleQuotaStop(
 }
 
 /** Narrow ports the server wires to the OpenCode session host. */
-export type LoopSessionDeps = {
+export interface LoopSessionDeps {
     /** Optional quota stop journal replayed at every loop start or tick. */
     readonly quotaStop?: QuotaStopPort
     /** Strict lookup for the session a quota stop names; see QuotaStopDeps.targetSession. */
@@ -756,7 +766,7 @@ export function sameModel(first?: SessionModel | null, second?: SessionModel | n
 export type LoopModelState = "matches" | "mismatch" | "config-changed" | "unknown"
 export type LoopModelSource = "session" | "marker" | "routing" | "none"
 
-export type LoopModelComparison = {
+export interface LoopModelComparison {
     readonly state: LoopModelState
     readonly source: LoopModelSource
     readonly current?: SessionModel
@@ -826,13 +836,13 @@ export function serializeAppliedModel(model: SessionModel): string {
 }
 
 /** Read-only ports needed to locate the loop session owned by a project root. */
-export type LoopSessionLookupDeps = {
+export interface LoopSessionLookupDeps {
     liveSession(projectRoot: string): string | undefined
     readSessionKey(projectRoot: string): Promise<string | undefined>
     sessionInfo(sessionID: string): Promise<LoopSessionInfo | undefined>
 }
 
-export type FoundLoopSession = {
+export interface FoundLoopSession {
     readonly id: string
     readonly info: LoopSessionInfo
 }
@@ -860,7 +870,7 @@ export async function findLoopSession(
     return undefined
 }
 
-export type LoopModelStatus = {
+export interface LoopModelStatus {
     readonly ok: boolean
     readonly state: LoopModelState
     readonly source: LoopModelSource
@@ -1003,7 +1013,7 @@ export async function describeLoopModel(projectRoot: string, deps: LoopModelStat
 export type LoopModelRecoveryAction =
     "noop" | "retargeted" | "recreated" | "no-live-session" | "config-error" | "busy" | "failed"
 
-export type LoopModelRecoveryResult = {
+export interface LoopModelRecoveryResult {
     readonly ok: boolean
     readonly action: LoopModelRecoveryAction
     readonly state: LoopModelState
@@ -1093,20 +1103,7 @@ async function recoverLoopModelLeased(
     }
     const configured = routing["fleet-loop"]
 
-    let agentsApplied = true
-    let appliedRouting: string | undefined
-    try {
-        await deps.applyAgentModels(routing)
-        appliedRouting = routingFingerprint(routing)
-        try {
-            await deps.rememberRoutingFingerprint(projectRoot, appliedRouting)
-        } catch (error) {
-            deps.logError(`[oc-fleet] could not record the agent routing fingerprint: ${describeError(error)}`)
-        }
-    } catch (error) {
-        agentsApplied = false
-        deps.logError(`[oc-fleet] could not apply agent models: ${describeError(error)}`)
-    }
+    const { agentsApplied, appliedRouting } = await applyRecoveryAgentModels(projectRoot, routing, deps)
     const withReload = (nextStep: string): string =>
         agentsApplied ? nextStep : `${nextStep} Reload the host to apply the remaining agent models.`
 
@@ -1132,7 +1129,7 @@ async function recoverLoopModelLeased(
         configuredModel: configured,
     })
     const previous = sessionModel ?? appliedModel
-    const base = {
+    const base: RecoveryBase = {
         state: comparison.state,
         configured_model: configured,
         agents_applied: agentsApplied,
@@ -1141,71 +1138,196 @@ async function recoverLoopModelLeased(
     }
 
     if (comparison.state === "matches") {
-        let markerFailed = false
-        if (!appliedModel || !sameModel(appliedModel, configured)) {
-            try {
-                await deps.rememberAppliedModel(projectRoot, configured, appliedRouting)
-            } catch (error) {
-                markerFailed = true
-                deps.logError(
-                    `[oc-fleet] loop session ${sessionRef(found.id)} already used the configured model but the applied model could not be recorded: ${logText(error, found.id)}`,
-                )
-            }
-        }
-        return {
-            ...base,
-            ok: agentsApplied,
-            action: "noop",
-            matches: true,
-            session: found.id,
-            current_model: sessionModel ?? configured,
-            ...(markerFailed
-                ? {
-                      marker_failed: true,
-                      error: "The live loop session already used the configured model, but recording the applied model failed.",
-                  }
-                : {}),
-            next_step: withReload("The loop session already uses the configured model; no recovery is needed."),
-        }
+        return recoverMatchingLoop(
+            projectRoot,
+            deps,
+            found,
+            configured,
+            appliedModel,
+            sessionModel,
+            appliedRouting,
+            agentsApplied,
+            base,
+            withReload,
+        )
     }
 
     if (deps.retargetSupported()) {
-        let retargeted = false
-        try {
-            retargeted = await deps.retargetModel(found.id, configured)
-        } catch (error) {
-            deps.logError(
-                `[oc-fleet] could not retarget loop session ${sessionRef(found.id)}: ${logText(error, found.id)}; replacing it instead.`,
-            )
-        }
-        if (retargeted) {
-            let markerFailed = false
-            try {
-                await deps.rememberAppliedModel(projectRoot, configured, appliedRouting)
-            } catch (error) {
-                markerFailed = true
-                deps.logError(
-                    `[oc-fleet] loop session ${sessionRef(found.id)} was retargeted but the applied model could not be recorded: ${logText(error, found.id)}`,
-                )
-            }
-            return {
-                ...base,
-                ok: agentsApplied,
-                action: "retargeted",
-                matches: true,
-                session: found.id,
-                current_model: configured,
-                ...(markerFailed
-                    ? {
-                          marker_failed: true,
-                          error: "The live loop session was retargeted, but recording the applied model failed.",
-                      }
-                    : {}),
-                next_step: withReload("The live loop session now uses the configured model."),
-            }
-        }
+        const retargeted = await retargetRecoveryLoop(
+            projectRoot,
+            deps,
+            found,
+            configured,
+            appliedRouting,
+            agentsApplied,
+            base,
+            withReload,
+        )
+        if (retargeted !== undefined) return retargeted
     }
 
+    return replaceRecoveryLoop(
+        projectRoot,
+        parentSessionID,
+        deps,
+        owner,
+        found,
+        configured,
+        appliedRouting,
+        agentsApplied,
+        base,
+        withReload,
+    )
+}
+
+interface RecoveryBase {
+    readonly state: LoopModelState
+    readonly configured_model: SessionModel
+    readonly agents_applied: boolean
+    readonly reload_required: boolean
+    readonly previous_model?: SessionModel
+}
+
+interface AppliedRecoveryRouting {
+    readonly agentsApplied: boolean
+    readonly appliedRouting: string | undefined
+}
+
+async function applyRecoveryAgentModels(
+    projectRoot: string,
+    routing: AgentModelRouting,
+    deps: LoopModelRecoveryDeps,
+): Promise<AppliedRecoveryRouting> {
+    let agentsApplied = true
+    let appliedRouting: string | undefined
+    try {
+        await deps.applyAgentModels(routing)
+        appliedRouting = routingFingerprint(routing)
+        try {
+            await deps.rememberRoutingFingerprint(projectRoot, appliedRouting)
+        } catch (error) {
+            deps.logError(`[oc-fleet] could not record the agent routing fingerprint: ${describeError(error)}`)
+        }
+    } catch (error) {
+        agentsApplied = false
+        deps.logError(`[oc-fleet] could not apply agent models: ${describeError(error)}`)
+    }
+    return { agentsApplied, appliedRouting }
+}
+
+async function rememberRecoveryModel(
+    projectRoot: string,
+    deps: LoopModelRecoveryDeps,
+    configured: SessionModel,
+    appliedRouting: string | undefined,
+    sessionID: string,
+    failureDetail: string,
+): Promise<boolean> {
+    try {
+        await deps.rememberAppliedModel(projectRoot, configured, appliedRouting)
+        return false
+    } catch (error) {
+        deps.logError(`[oc-fleet] loop session ${sessionRef(sessionID)} ${failureDetail}: ${logText(error, sessionID)}`)
+        return true
+    }
+}
+
+async function recoverMatchingLoop(
+    projectRoot: string,
+    deps: LoopModelRecoveryDeps,
+    found: FoundLoopSession,
+    configured: SessionModel,
+    appliedModel: SessionModel | undefined,
+    sessionModel: SessionModel | undefined,
+    appliedRouting: string | undefined,
+    agentsApplied: boolean,
+    base: RecoveryBase,
+    withReload: (nextStep: string) => string,
+): Promise<LoopModelRecoveryResult> {
+    let markerFailed = false
+    if (!appliedModel || !sameModel(appliedModel, configured)) {
+        markerFailed = await rememberRecoveryModel(
+            projectRoot,
+            deps,
+            configured,
+            appliedRouting,
+            found.id,
+            "already used the configured model but the applied model could not be recorded",
+        )
+    }
+    return {
+        ...base,
+        ok: agentsApplied,
+        action: "noop",
+        matches: true,
+        session: found.id,
+        current_model: sessionModel ?? configured,
+        ...(markerFailed
+            ? {
+                  marker_failed: true,
+                  error: "The live loop session already used the configured model, but recording the applied model failed.",
+              }
+            : {}),
+        next_step: withReload("The loop session already uses the configured model; no recovery is needed."),
+    }
+}
+
+async function retargetRecoveryLoop(
+    projectRoot: string,
+    deps: LoopModelRecoveryDeps,
+    found: FoundLoopSession,
+    configured: SessionModel,
+    appliedRouting: string | undefined,
+    agentsApplied: boolean,
+    base: RecoveryBase,
+    withReload: (nextStep: string) => string,
+): Promise<LoopModelRecoveryResult | undefined> {
+    let retargeted = false
+    try {
+        retargeted = await deps.retargetModel(found.id, configured)
+    } catch (error) {
+        deps.logError(
+            `[oc-fleet] could not retarget loop session ${sessionRef(found.id)}: ${logText(error, found.id)}; replacing it instead.`,
+        )
+    }
+    if (!retargeted) return undefined
+    const markerFailed = await rememberRecoveryModel(
+        projectRoot,
+        deps,
+        configured,
+        appliedRouting,
+        found.id,
+        "was retargeted but the applied model could not be recorded",
+    )
+    return {
+        ...base,
+        ok: agentsApplied,
+        action: "retargeted",
+        matches: true,
+        session: found.id,
+        current_model: configured,
+        ...(markerFailed
+            ? {
+                  marker_failed: true,
+                  error: "The live loop session was retargeted, but recording the applied model failed.",
+              }
+            : {}),
+        next_step: withReload("The live loop session now uses the configured model."),
+    }
+}
+
+async function replaceRecoveryLoop(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    deps: LoopModelRecoveryDeps,
+    owner: string,
+    found: FoundLoopSession,
+    configured: SessionModel,
+    appliedRouting: string | undefined,
+    agentsApplied: boolean,
+    base: RecoveryBase,
+    withReload: (nextStep: string) => string,
+): Promise<LoopModelRecoveryResult> {
     const parent = found.info.parentID ?? (await deps.resolveParent(projectRoot, parentSessionID))
     if (!parent) {
         return {
@@ -1346,25 +1468,25 @@ async function recoverLoopModelLeased(
 }
 
 /** The persisted replacement-candidate record the engine lifecycle holds. */
-export type LoopCandidateSnapshot = {
+export interface LoopCandidateSnapshot {
     readonly candidate?: string | null
     readonly placement?: string | null
     readonly generation: number
 }
 
 /** Reply of the generation-fenced candidate clear. */
-export type LoopCandidateClearReply = {
+export interface LoopCandidateClearReply {
     readonly action: "cleared" | "stale" | "none"
     readonly generation: number
 }
 
 /** Query port: reads the persisted candidate without writing anything. */
-export type LoopCandidateReader = {
+export interface LoopCandidateReader {
     readCandidate(projectRoot: string): Promise<LoopCandidateSnapshot>
 }
 
 /** Command port: clears the candidate only at the expected generation. */
-export type LoopCandidateWriter = {
+export interface LoopCandidateWriter {
     clearCandidate(projectRoot: string, generation: number): Promise<LoopCandidateClearReply>
 }
 
@@ -1396,7 +1518,7 @@ export async function clearLoopCandidate(
     return "stale"
 }
 
-export type LoopCandidateOutcome = {
+export interface LoopCandidateOutcome {
     readonly action: "none" | "committed" | "archived" | "retained" | "stale" | "busy"
     readonly candidate?: string
     readonly error?: string
@@ -1451,13 +1573,13 @@ export function settleLoopCandidateLeased(
 export type LoopRestartAction = "restarted" | "already_replaced" | "no_session" | "config-error" | "busy" | "failed"
 
 /** The engine's compare-and-swap verdict for one restart request. */
-export type LoopRestartPlan = {
+export interface LoopRestartPlan {
     readonly action: "needs_session" | "already_replaced" | "no_session"
     readonly session?: string | null
     readonly paused?: boolean
 }
 
-export type LoopRestartResult = {
+export interface LoopRestartResult {
     readonly ok: boolean
     readonly action: LoopRestartAction
     /** The live loop session after the call (the fresh one when restarted). */
@@ -1576,6 +1698,22 @@ async function restartLoopSessionLeased(
             next_step: configNextStep(),
         }
     }
+    return restartPlannedLoop(projectRoot, parentSessionID, deps, owner, found, configured, paused)
+}
+
+type RestartCreation =
+    | { readonly kind: "created"; readonly created: LoopSessionCreated }
+    | { readonly kind: "failed"; readonly failure: LoopRestartResult }
+
+async function restartPlannedLoop(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    deps: LoopRestartDeps,
+    owner: string,
+    found: FoundLoopSession,
+    configured: SessionModel,
+    paused: boolean,
+): Promise<LoopRestartResult> {
     const unchanged = (error: string, next: string): LoopRestartResult => ({
         ok: false,
         action: "failed",
@@ -1636,9 +1774,49 @@ async function restartLoopSessionLeased(
         }
     }
 
-    let created: LoopSessionCreated
+    const creation = await createRestartSession(projectRoot, parent, deps, owner, configured, noLiveLoop)
+    if (creation.kind === "failed") return creation.failure
+    const created = creation.created
+    const parentless = await handleParentlessRestart(created, deps, dropCandidate, noLiveLoop)
+    if (parentless !== undefined) return parentless
+    const trackingFailure = await trackRestartSession(
+        projectRoot,
+        deps,
+        created,
+        configured,
+        found,
+        paused,
+        dropCandidate,
+        noLiveLoop,
+    )
+    if (trackingFailure !== undefined) return trackingFailure
+    // Committed: the candidate is now the tracked loop session.
+    await dropCandidate(created.id)
+
+    const prepareError = await prepareRestartSession(projectRoot, deps, created, parent)
+    return {
+        ok: prepareError === undefined,
+        action: "restarted",
+        session: created.id,
+        previous_session: found.id,
+        paused,
+        ...(prepareError ? { error: `Preparing session ${created.id} failed: ${describeError(prepareError)}.` } : {}),
+        next_step: prepareError
+            ? `The loop now uses session ${created.id}; resolve the problem above and run fleet_models to confirm.`
+            : `The loop now runs in fresh session ${created.id}.`,
+    }
+}
+
+async function createRestartSession(
+    projectRoot: string,
+    parent: string,
+    deps: LoopRestartDeps,
+    owner: string,
+    configured: SessionModel,
+    noLiveLoop: (error: string) => LoopRestartResult,
+): Promise<RestartCreation> {
     try {
-        created = await deps.createSession(
+        const created = await deps.createSession(
             {
                 title: LOOP_TITLE,
                 agent: LOOP_AGENT,
@@ -1648,25 +1826,45 @@ async function restartLoopSessionLeased(
             projectRoot,
             owner,
         )
+        return { kind: "created", created }
     } catch (error) {
-        return noLiveLoop(describeError(error))
+        return { kind: "failed", failure: noLiveLoop(describeError(error)) }
     }
-    if (!created.parentID) {
-        let archived = false
-        const refusal = await refuseParentlessLoopSession(created.id, {
-            archive: async ({ sessionID }) => {
-                await deps.archiveSession(sessionID)
-                archived = true
-            },
-        })
-        deps.logError(`[oc-fleet] ${redactSessionIds(refusal.message, created.id)}`)
-        if (archived) await dropCandidate(created.id)
-        return noLiveLoop(refusal.message)
-    }
+}
 
+async function handleParentlessRestart(
+    created: LoopSessionCreated,
+    deps: LoopRestartDeps,
+    dropCandidate: (sessionID: string) => Promise<void>,
+    noLiveLoop: (error: string) => LoopRestartResult,
+): Promise<LoopRestartResult | undefined> {
+    if (created.parentID) return undefined
+    const archive = { succeeded: false }
+    const refusal = await refuseParentlessLoopSession(created.id, {
+        archive: async ({ sessionID }) => {
+            await deps.archiveSession(sessionID)
+            archive.succeeded = true
+        },
+    })
+    deps.logError(`[oc-fleet] ${redactSessionIds(refusal.message, created.id)}`)
+    if (archive.succeeded) await dropCandidate(created.id)
+    return noLiveLoop(refusal.message)
+}
+
+async function trackRestartSession(
+    projectRoot: string,
+    deps: LoopRestartDeps,
+    created: LoopSessionCreated,
+    configured: SessionModel,
+    found: FoundLoopSession,
+    paused: boolean,
+    dropCandidate: (sessionID: string) => Promise<void>,
+    noLiveLoop: (error: string) => LoopRestartResult,
+): Promise<LoopRestartResult | undefined> {
     try {
         await deps.rememberSession(projectRoot, created.id)
         await deps.rememberAppliedModel(projectRoot, configured)
+        return undefined
     } catch (error) {
         const trackingError = describeError(error)
         try {
@@ -1686,37 +1884,31 @@ async function restartLoopSessionLeased(
         await dropCandidate(created.id)
         return noLiveLoop(`Tracking the replacement session ${created.id} failed: ${trackingError}.`)
     }
-    // Committed: the candidate is now the tracked loop session.
-    await dropCandidate(created.id)
+}
 
-    let prepareError: unknown
+async function prepareRestartSession(
+    projectRoot: string,
+    deps: LoopRestartDeps,
+    created: LoopSessionCreated,
+    parent: string,
+): Promise<unknown> {
     try {
         await deps.prepareSession(projectRoot, created, parent)
+        return undefined
     } catch (error) {
-        prepareError = error
         deps.logError(
             `[oc-fleet] could not prepare replacement session ${sessionRef(created.id)}: ${logText(error, created.id)}`,
         )
-    }
-    return {
-        ok: prepareError === undefined,
-        action: "restarted",
-        session: created.id,
-        previous_session: found.id,
-        paused,
-        ...(prepareError ? { error: `Preparing session ${created.id} failed: ${describeError(prepareError)}.` } : {}),
-        next_step: prepareError
-            ? `The loop now uses session ${created.id}; resolve the problem above and run fleet_models to confirm.`
-            : `The loop now runs in fresh session ${created.id}.`,
+        return error
     }
 }
 
-export type LoopIdentityOps = {
+export interface LoopIdentityOps {
     switchAgent(input: { sessionID: string; agent: string }): Promise<void>
     update(input: { sessionID: string; title: string }): Promise<void>
 }
 
-export type LoopIdentityResult = {
+export interface LoopIdentityResult {
     skipped: boolean
     changedAgent: boolean
     changedTitle: boolean

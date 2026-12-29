@@ -35,7 +35,7 @@ export const MANUAL_SESSION_BAN =
     "Manual session creation and the opencode CLI are forbidden for Fleet sessions. " +
     "Use Fleet tools and the `subagent` tool. Top-level sessions bypass Fleet parentage."
 
-export type ToolGuardEvent = {
+export interface ToolGuardEvent {
     agent: string
     tool: string
     input: unknown
@@ -88,10 +88,7 @@ function segmentInvokes(input: string[], depth: number): boolean {
         }
 
         if (PACKAGE_RUNNERS.has(base)) {
-            index += 1
-            while (index < tokens.length && tokens[index].startsWith("-")) index += 1
-            if (index < tokens.length && ["exec", "dlx", "x"].includes(tokens[index])) index += 1
-            while (index < tokens.length && tokens[index] === "--") index += 1
+            index = skipPackageRunner(tokens, index)
             continue
         }
 
@@ -99,29 +96,46 @@ function segmentInvokes(input: string[], depth: number): boolean {
             if (base === "eval" || base === "xargs") {
                 return invokesOpencode(tokens.slice(index + 1).join(" "), depth + 1)
             }
-            index += 1
-            if (base === "timeout" && index < tokens.length) {
-                index += 1
-            }
-            while (index < tokens.length && tokens[index].startsWith("-")) {
-                const option = tokens[index]
-                index += OPTIONS_WITH_VALUE.has(option) ? 2 : 1
-            }
-            while (index < tokens.length && assignment(tokens[index])) index += 1
+            index = skipWrapper(tokens, index, base)
             continue
         }
 
         if (SHELLS.has(base)) {
-            const commandIndex = shellCommandIndex(tokens, index + 1)
-            if (commandIndex >= 0 && commandIndex + 1 < tokens.length) {
-                return invokesOpencode(tokens[commandIndex + 1], depth + 1)
-            }
-            return false
+            return shellInvokes(tokens, index, depth)
         }
 
         return isOpencode(base)
     }
 
+    return false
+}
+
+function skipPackageRunner(tokens: string[], start: number): number {
+    let index = start + 1
+    while (index < tokens.length && tokens[index].startsWith("-")) index += 1
+    if (index < tokens.length && ["exec", "dlx", "x"].includes(tokens[index])) index += 1
+    while (index < tokens.length && tokens[index] === "--") index += 1
+    return index
+}
+
+function skipWrapper(tokens: string[], start: number, base: string): number {
+    let index = start + 1
+    if (base === "timeout" && index < tokens.length) {
+        index += 1
+    }
+    while (index < tokens.length && tokens[index].startsWith("-")) {
+        const option = tokens[index]
+        index += OPTIONS_WITH_VALUE.has(option) ? 2 : 1
+    }
+    while (index < tokens.length && assignment(tokens[index])) index += 1
+    return index
+}
+
+function shellInvokes(tokens: string[], index: number, depth: number): boolean {
+    const commandIndex = shellCommandIndex(tokens, index + 1)
+    if (commandIndex >= 0 && commandIndex + 1 < tokens.length) {
+        return invokesOpencode(tokens[commandIndex + 1], depth + 1)
+    }
     return false
 }
 
@@ -209,14 +223,12 @@ function assignment(token: string): boolean {
 }
 
 function baseWord(token: string): string {
-    return token
+    const parts = token
         .trim()
         .replace(/^[(&]+|[);]+$/g, "")
         .replace(/\\/g, "/")
         .split("/")
-        .pop()!
-        .toLowerCase()
-        .replace(/\.(exe|cmd|bat|ps1)$/, "")
+    return parts[parts.length - 1].toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, "")
 }
 
 function isOpencode(token: string): boolean {

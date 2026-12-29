@@ -24,7 +24,7 @@ type JsonNode =
 export const AGENT_ROLE_KEYS = ["fleet", "fleet-loop", "worker", "reviewer", "verifier", "scout"] as const
 
 /** Effective agent model strings after binding; null when the role is unset. */
-export type AgentModelBinding = { [role in (typeof AGENT_ROLE_KEYS)[number]]: string | null }
+export type AgentModelBinding = Record<(typeof AGENT_ROLE_KEYS)[number], string | null>
 
 export type ConfigDecision = { accepted: false } | { accepted: true; agentModels: AgentModelBinding | undefined }
 
@@ -40,7 +40,7 @@ const UNPAIRED_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbf
 /** Characters .NET `char.IsWhiteSpace` accepts (differs from JavaScript: U+0085 yes, U+FEFF no). */
 export const NET_WHITESPACE = /[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/
 
-const SHAPE: { [key: string]: Shape } = {
+const SHAPE: Record<string, Shape> = {
     schema: "int",
     base_branch: "string",
     base_ref: "string",
@@ -123,29 +123,36 @@ class Reader {
             const ch = this.text[this.index]
             if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
                 this.index++
-            } else if (plain) {
-                return
-            } else if (ch === "/" && this.text[this.index + 1] === "/") {
-                let end = this.index + 2
-                while (end < this.text.length && this.text[end] !== "\n" && this.text[end] !== "\r") {
-                    if (this.text[end] === "\u2028" || this.text[end] === "\u2029") {
-                        throw new SyntaxFailure("line separator in comment")
-                    }
-                    end++
-                }
-                this.index = end
-            } else if (ch === "/" && this.text[this.index + 1] === "*") {
-                const end = this.text.indexOf("*/", this.index + 2)
-                if (end < 0) {
-                    throw new SyntaxFailure("unterminated comment")
-                }
-                this.index = end + 2
-            } else if (ch === "/") {
-                throw new SyntaxFailure("stray slash")
-            } else {
+            } else if (plain || !this.skipComment(ch)) {
                 return
             }
         }
+    }
+
+    private skipComment(ch: string | undefined): boolean {
+        if (ch === "/" && this.text[this.index + 1] === "/") {
+            let end = this.index + 2
+            while (end < this.text.length && this.text[end] !== "\n" && this.text[end] !== "\r") {
+                if (this.text[end] === "\u2028" || this.text[end] === "\u2029") {
+                    throw new SyntaxFailure("line separator in comment")
+                }
+                end++
+            }
+            this.index = end
+            return true
+        }
+        if (ch === "/" && this.text[this.index + 1] === "*") {
+            const end = this.text.indexOf("*/", this.index + 2)
+            if (end < 0) {
+                throw new SyntaxFailure("unterminated comment")
+            }
+            this.index = end + 2
+            return true
+        }
+        if (ch === "/") {
+            throw new SyntaxFailure("stray slash")
+        }
+        return false
     }
 
     private value(depth: number): JsonNode {
@@ -240,8 +247,8 @@ class Reader {
         let out = ""
         this.index++
         for (;;) {
-            const ch = this.text[this.index]
-            if (ch === undefined || ch < " ") {
+            const ch = this.text.charAt(this.index)
+            if (ch < " ") {
                 throw new SyntaxFailure("bad string")
             }
             this.index++
@@ -277,7 +284,10 @@ function fold(name: string): string {
         .join("")
 }
 
-type Member = { name: string; value: JsonNode }
+interface Member {
+    name: string
+    value: JsonNode
+}
 
 function occurrences(members: Member[], name: string): JsonNode[] {
     const key = fold(name)
@@ -321,7 +331,7 @@ function fits(node: JsonNode, shape: Shape): boolean {
  * Member names and bound strings are transcoded by the engine, which rejects an
  * unpaired surrogate; values the binder skips are never transcoded and stay accepted.
  */
-function sectionFits(members: Member[], shapes: { [key: string]: Shape }): boolean {
+function sectionFits(members: Member[], shapes: Record<string, Shape>): boolean {
     return (
         members.every((member) => !UNPAIRED_SURROGATE.test(member.name)) &&
         Object.keys(shapes).every((name) => occurrences(members, name).every((node) => fits(node, shapes[name])))
@@ -404,12 +414,13 @@ export function evaluateConfig(configText: string): ConfigDecision {
     const section = effective(root.members, "agent_models")
     let agentModels: AgentModelBinding | undefined
     if (section?.type === "object") {
-        agentModels = Object.fromEntries(
+        const binding = Object.fromEntries(
             AGENT_ROLE_KEYS.map((role) => [role, text(effective(section.members, role))]),
         ) as AgentModelBinding
-        if (!AGENT_ROLE_KEYS.every((role) => modelReferenceFits(agentModels![role]))) {
+        if (!AGENT_ROLE_KEYS.every((role) => modelReferenceFits(binding[role]))) {
             return { accepted: false }
         }
+        agentModels = binding
     }
     return effortFits(root.members) ? { accepted: true, agentModels } : { accepted: false }
 }
@@ -417,12 +428,25 @@ export function evaluateConfig(configText: string): ConfigDecision {
 /** Decode config bytes like the engine's file read: strip a BOM and honor UTF-16/UTF-32 marks. */
 export function decodeConfigBytes(bytes: Uint8Array): string {
     const at = (index: number): number => bytes[index] ?? -1
+    const utf32 = decodeUtf32Bom(bytes, at)
+    if (utf32 !== undefined) return utf32
+    const utf16 = decodeUtf16Bom(bytes, at)
+    if (utf16 !== undefined) return utf16
+    const start = at(0) === 0xef && at(1) === 0xbb && at(2) === 0xbf ? 3 : 0
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(start))
+}
+
+function decodeUtf32Bom(bytes: Uint8Array, at: (index: number) => number): string | undefined {
     if (at(0) === 0xff && at(1) === 0xfe && at(2) === 0 && at(3) === 0) {
         return decodeUtf32(bytes, 4, true)
     }
     if (at(0) === 0 && at(1) === 0 && at(2) === 0xfe && at(3) === 0xff) {
         return decodeUtf32(bytes, 4, false)
     }
+    return undefined
+}
+
+function decodeUtf16Bom(bytes: Uint8Array, at: (index: number) => number): string | undefined {
     if (at(0) === 0xff && at(1) === 0xfe) {
         return new TextDecoder("utf-16le", { ignoreBOM: true }).decode(bytes.subarray(2))
     }
@@ -435,8 +459,7 @@ export function decodeConfigBytes(bytes: Uint8Array): string {
         }
         return new TextDecoder("utf-16le", { ignoreBOM: true }).decode(body)
     }
-    const start = at(0) === 0xef && at(1) === 0xbb && at(2) === 0xbf ? 3 : 0
-    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(start))
+    return undefined
 }
 
 function decodeUtf32(bytes: Uint8Array, start: number, littleEndian: boolean): string {

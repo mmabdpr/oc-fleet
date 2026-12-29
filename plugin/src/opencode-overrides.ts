@@ -2,45 +2,45 @@ import { AGENT_MODEL_IDS, AGENT_MODEL_ROLES, type AgentModelRole, type AgentMode
 import type { PluginFilesystem, SessionModel } from "./ports.ts"
 
 /** One agent model pin found in an OpenCode configuration file. */
-export type AgentModelOverride = {
+export interface AgentModelOverride {
     readonly role: AgentModelRole
     readonly model: string
     readonly sourcePath: string
 }
 
 /** A configuration file that could not be read or parsed, so it cannot be trusted. */
-export type UnreadableOverrideFile = {
+export interface UnreadableOverrideFile {
     readonly sourcePath: string
     readonly error: string
 }
 
-export type OverrideScan = {
-    readonly overrides: ReadonlyArray<AgentModelOverride>
-    readonly unreadable: ReadonlyArray<UnreadableOverrideFile>
+export interface OverrideScan {
+    readonly overrides: readonly AgentModelOverride[]
+    readonly unreadable: readonly UnreadableOverrideFile[]
 }
 
 /** Process facts the scan needs, injected at the composition root. */
-export type OverrideEnvironment = {
+export interface OverrideEnvironment {
     readonly env: Readonly<Record<string, string | undefined>>
     readonly home: string
 }
 
-export type ConflictingOverride = {
+export interface ConflictingOverride {
     readonly source_path: string
     readonly model?: string
     readonly error?: string
 }
 
-export type RoleModelStatus = {
+export interface RoleModelStatus {
     readonly role: AgentModelRole
     readonly agent: string
     readonly effective: string
-    readonly conflicts: ReadonlyArray<ConflictingOverride>
+    readonly conflicts: readonly ConflictingOverride[]
 }
 
-export type OverrideReport = {
-    readonly roles: ReadonlyArray<RoleModelStatus>
-    readonly conflicts: ReadonlyArray<ConflictingOverride & { readonly role?: AgentModelRole }>
+export interface OverrideReport {
+    readonly roles: readonly RoleModelStatus[]
+    readonly conflicts: readonly (ConflictingOverride & { readonly role?: AgentModelRole })[]
     readonly clean: boolean
 }
 
@@ -52,7 +52,7 @@ export function stripJsonc(text: string): string {
     let inString = false
     for (let index = 0; index < text.length; index += 1) {
         const char = text[index]
-        const next = text[index + 1]
+        const next = index + 1 < text.length ? text[index + 1] : undefined
         if (inString) {
             out += char
             if (char === "\\") {
@@ -80,7 +80,8 @@ export function stripJsonc(text: string): string {
 /** Directories OpenCode reads user-level configuration from, highest precedence last. */
 export function globalConfigDirs(environment: OverrideEnvironment, filesystem: PluginFilesystem): string[] {
     const xdg = environment.env.XDG_CONFIG_HOME?.trim()
-    const base = xdg ? xdg : filesystem.join(environment.home, ".config")
+    let base = filesystem.join(environment.home, ".config")
+    if (xdg) base = xdg
     const dirs = [filesystem.join(base, "opencode")]
     const custom = environment.env.OPENCODE_CONFIG_DIR?.trim()
     if (custom) dirs.push(custom)

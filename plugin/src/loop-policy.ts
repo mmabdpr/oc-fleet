@@ -1,5 +1,5 @@
 /** One engine decision evaluated while admitting a tick. */
-export type LoopDecision = {
+export interface LoopDecision {
     action: "tick" | "wait" | "compact" | "rotate"
     reason: string
     phase?: string
@@ -11,7 +11,7 @@ export type LoopDecision = {
 export const MAX_TICK_DECISION_ATTEMPTS = 4
 
 /** State the admission loop carries between engine decisions. */
-export type TickDecisionState = {
+export interface TickDecisionState {
     readonly attempts: number
     readonly compactionFailed: boolean
 }
@@ -64,7 +64,11 @@ export function classifyTickDecision(state: TickDecisionState, decision: LoopDec
     if (decision.action === "tick") {
         return { kind: "tick" }
     }
-    return { kind: "fail", reason: decision.reason ?? "loop decision failed" }
+    return { kind: "fail", reason: decisionFailReason(decision.reason) }
+}
+
+function decisionFailReason(reason: string | undefined): string {
+    return reason ?? "loop decision failed"
 }
 
 /** Record whether the compaction attempt succeeded for the next engine decision. */
