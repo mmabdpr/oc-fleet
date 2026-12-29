@@ -178,7 +178,6 @@ internal sealed class TartDriver(
     Action<TimeSpan>? delay = null,
     string? tartHome = null) : IVmDriver
 {
-    internal const string BaseVm = "ui-test-base";
     private const int MaxProbeAttempts = 3;
     private const string ReceiptPending = "pending";
     private const string ReceiptStarted = "started";
@@ -229,6 +228,25 @@ internal sealed class TartDriver(
     public void VerifyIsolation()
     {
         _verified = false;
+        var policyProblems = new List<string>();
+        if (!string.Equals(policy.SelectedId, VmPolicyParser.MacBaseVm, StringComparison.Ordinal)
+            && !string.Equals(policy.SelectedId, VmPolicyParser.UbuntuBaseVm, StringComparison.Ordinal))
+        {
+            policyProblems.Add($"the selectedId '{policy.SelectedId}' is not a reserved base VM");
+        }
+
+        if (VmPolicyParser.IsReservedBase(policy.Selected))
+        {
+            policyProblems.Add($"the selected clone '{policy.Selected}' is a reserved base VM");
+        }
+
+        if (policyProblems.Count > 0)
+        {
+            throw new DriverUnavailableException(
+                "refusing to boot the selected clone because isolation is unverified: "
+                + string.Join("; ", policyProblems));
+        }
+
         ProcessResult status = RunChecked("isolation", ["status"], ProcessTimeouts.ProbeMilliseconds);
         if (!TartState.TryReadLocalRows(status.StdOut, out IReadOnlyList<TartVmRow> rows, out string? problem))
         {
@@ -239,8 +257,7 @@ internal sealed class TartDriver(
         var problems = new List<string>();
         BaseProblems(rows, problems);
         SelectedProblems(rows, status.StdOut, problems);
-        if (!policy.Allowed.Contains(policy.Selected, StringComparer.Ordinal)
-            || string.Equals(policy.Selected, policy.SelectedId, StringComparison.Ordinal))
+        if (!policy.Allowed.Contains(policy.Selected, StringComparer.Ordinal))
         {
             problems.Add("the selected clone is not an allowlisted non-base clone");
         }
@@ -460,7 +477,7 @@ internal sealed class TartDriver(
 
     public void Delete()
     {
-        if (string.Equals(policy.Selected, BaseVm, StringComparison.Ordinal))
+        if (VmPolicyParser.IsReservedBase(policy.Selected))
         {
             throw new DriverUnavailableException("refusing to delete the reserved base VM");
         }
@@ -495,10 +512,10 @@ internal sealed class TartDriver(
         RequireVerified();
         var tar = new WorkspaceTar(excludes).Create(hostDirectory);
         var payload = Convert.ToBase64String(tar) + "\n";
-        var script = $"set -o pipefail; mkdir -p {ShellQuote.Quote(guestDirectory)} && base64 -D | tar -C {ShellQuote.Quote(guestDirectory)} -x -f -";
+        var script = $"set -o pipefail; mkdir -p {ShellQuote.Quote(guestDirectory)} && base64 -d | tar -C {ShellQuote.Quote(guestDirectory)} -x -f -";
         ProcessResult result = RunGuest(
             "copy-in",
-            ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]),
+            ShellQuote.Join(["bash", "-c", script, "oc-fleet-copy"]),
             Encoding.UTF8.GetBytes(payload));
         if (!result.Succeeded)
         {
@@ -512,7 +529,7 @@ internal sealed class TartDriver(
         var script = $"set -o pipefail; tar -C {ShellQuote.Quote(guestDirectory)} -c -f - . | base64";
         ProcessResult result = RunGuest(
             "copy-out",
-            ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]),
+            ShellQuote.Join(["bash", "-c", script, "oc-fleet-copy"]),
             standardInput: null);
         if (!result.Succeeded)
         {

@@ -6,17 +6,24 @@ namespace OcFleet.VmRunner.Tests;
 public sealed class ProcessTartTests
 {
     private const string Selected = "selected-clone";
+    private const string UbuntuBase = "ui-test-base-ubuntu-26.04";
 
     private static readonly VmPolicy Policy =
         new("tart", Selected, "ui-test-base", [Selected, "clone-a", "clone-b"]);
 
-    private static string Status(params (string Name, string State)[] rows)
+    private static readonly VmPolicy UbuntuPolicy =
+        new("tart", Selected, UbuntuBase, [Selected, "clone-a", "clone-b"]);
+
+    private static string StatusForBase(
+        string baseName,
+        string baseState = "stopped",
+        params (string Name, string State)[] rows)
     {
         var text = new StringBuilder("Source Name Disk Size Accessed State\n");
-        text.Append("local  ui-test-base 100 GB 32 GB 25 minutes ago stopped\n");
+        text.Append("local  ").Append(baseName).Append(" 100 GB 32 GB 25 minutes ago ").Append(baseState).Append('\n');
         foreach ((string name, string state) in rows)
         {
-            if (name != "ui-test-base")
+            if (name != baseName)
             {
                 text.Append("local  ").Append(name).Append(" 100 GB 32 GB 1 minute ago ").Append(state).Append('\n');
             }
@@ -24,6 +31,9 @@ public sealed class ProcessTartTests
 
         return text.ToString();
     }
+
+    private static string Status(params (string Name, string State)[] rows) =>
+        StatusForBase("ui-test-base", rows: rows);
 
     private static ProcessResult StatusResult(params (string Name, string State)[] rows) =>
         new(0, Encoding.UTF8.GetBytes(Status(rows)), []);
@@ -133,7 +143,7 @@ public sealed class ProcessTartTests
         WriteCloneIdentity(tartHome, actualPolicy.Selected, "test-identity");
         var process = new FakeProcessPort
         {
-            RunHandler = handler ?? (_ => new ProcessResult(0, Encoding.UTF8.GetBytes(Status()), [])),
+            RunHandler = handler ?? (_ => new ProcessResult(0, Encoding.UTF8.GetBytes(StatusForBase(actualPolicy.SelectedId)), [])),
         };
         var driver = CreateDriver(process, workspace.PathFor("receipts"), actualPolicy, delay, skipModes: skipModes, tartHome: tartHome);
         driver.VerifyIsolation();
@@ -635,6 +645,95 @@ public sealed class ProcessTartTests
         Assert.Contains("malformed", error.Message, StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Theory]
+    [InlineData("missing", "missing")]
+    [InlineData("only-mac", "missing")]
+    [InlineData("duplicate", "ambiguous")]
+    [InlineData("running", "must remain stopped")]
+    public void TartDriverVerifyIsolationRequiresConfiguredUbuntuBaseStoppedOnce(string scenario, string expected)
+    {
+        // Arrange
+        string status = scenario switch
+        {
+            "missing" =>
+                "Source Name Disk Size Accessed State\n"
+                + "local selected-clone 1 GB 1 GB now stopped\n",
+            "only-mac" => Status((Selected, "stopped")),
+            "duplicate" =>
+                "Source Name Disk Size Accessed State\n"
+                + "local ui-test-base-ubuntu-26.04 1 GB 1 GB now stopped\n"
+                + "local ui-test-base-ubuntu-26.04 1 GB 1 GB now stopped\n"
+                + "local selected-clone 1 GB 1 GB now stopped\n",
+            "running" => StatusForBase(UbuntuBase, "running", (Selected, "stopped")),
+            _ => throw new InvalidOperationException(scenario),
+        };
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes(status), []),
+        };
+        using var workspace = new TestWorkspace();
+        var driver = CreateDriver(process, workspace.Root, UbuntuPolicy);
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.VerifyIsolation());
+
+        // Assert
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Fact]
+    public void TartDriverVerifyIsolationAcceptsStoppedConfiguredUbuntuBase()
+    {
+        // Arrange
+        string status = "Source Name Disk Size Accessed State\n"
+            + "local ui-test-base 1 GB 1 GB now running\n"
+            + "local ui-test-base-ubuntu-26.04 1 GB 1 GB now stopped\n"
+            + "local selected-clone 1 GB 1 GB now stopped\n";
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes(status), []),
+        };
+        using var workspace = new TestWorkspace();
+        var driver = CreateDriver(process, workspace.Root, UbuntuPolicy);
+
+        // Act
+        driver.VerifyIsolation();
+
+        // Assert
+        ProcessRequest request = Assert.Single(process.Requests);
+        Assert.Equal("isolation", request.AuditAction);
+        Assert.Equal(["status"], request.Arguments);
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Theory]
+    [InlineData("selected-clone", "other-base", "selectedId")]
+    [InlineData("ui-test-base-ubuntu-26.04", "ui-test-base-ubuntu-26.04", "reserved base")]
+    [InlineData("UI-TEST-BASE", "ui-test-base", "reserved base")]
+    public void TartDriverVerifyIsolationRejectsHandBuiltUnknownOrReservedPolicyWithoutDispatch(
+        string selected,
+        string selectedId,
+        string expected)
+    {
+        // Arrange
+        var policy = new VmPolicy("tart", selected, selectedId, [selected, "a", "b"]);
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => StatusResult((Selected, "stopped")),
+        };
+        using var workspace = new TestWorkspace();
+        var driver = CreateDriver(process, workspace.Root, policy);
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.VerifyIsolation());
+
+        // Assert
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+        Assert.Empty(process.Requests);
+    }
+
     // Test kind: contract test between the Tart adapter and its process port; tart-ui stop can
     // exit zero while the clone is still running, so stop re-reads the power state and refuses to
     // mark the receipt stopped.
@@ -982,6 +1081,28 @@ public sealed class ProcessTartTests
         Assert.Equal("start", process.Requests[^1].AuditAction);
         Assert.Equal("ui-test-base", process.Requests[^1].Environment!["TART_UI_BASE"]);
         Assert.All(process.Requests, request => Assert.Equal(workspace.PathFor("tart"), request.Environment?["TART_HOME"]));
+        Assert.True(driver.HasOwnedClone());
+    }
+
+    // Test kind: collaboration test between Tart adapter and fake process port.
+    [Fact]
+    public void TartDriverStartClonesUbuntuBaseAndSendsBaseName()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified(
+            policy: UbuntuPolicy,
+            handler: request => request.AuditAction == "start"
+                ? new ProcessResult(0, [], [])
+                : new ProcessResult(0, Encoding.UTF8.GetBytes(StatusForBase(UbuntuBase)), []));
+        using var _ = workspace;
+
+        // Act
+        driver.Start();
+
+        // Assert
+        Assert.Equal(["new", Selected], process.Requests[^1].Arguments);
+        Assert.Equal("start", process.Requests[^1].AuditAction);
+        Assert.Equal(UbuntuBase, process.Requests[^1].Environment!["TART_UI_BASE"]);
         Assert.True(driver.HasOwnedClone());
     }
 
@@ -2312,12 +2433,15 @@ public sealed class ProcessTartTests
         Assert.False(File.Exists(workspace.PathFor($"receipts/clone-{Selected}.receipt")));
     }
 
-    // Test kind: state-based unit test for reserved base refusal.
-    [Fact]
-    public void TartDriverDeleteRefusesReservedBase()
+    // Test kind: collaboration test between Tart adapter and fake process port for reserved base refusal.
+    [Theory]
+    [InlineData("ui-test-base", "ui-test-base")]
+    [InlineData("ui-test-base-ubuntu-26.04", "ui-test-base-ubuntu-26.04")]
+    [InlineData("UI-TEST-BASE-UBUNTU-26.04", "ui-test-base-ubuntu-26.04")]
+    public void TartDriverDeleteRefusesReservedBase(string selected, string selectedId)
     {
         // Arrange
-        var policy = new VmPolicy("tart", "ui-test-base", "ui-test-base", ["ui-test-base", "a", "b"]);
+        var policy = new VmPolicy("tart", selected, selectedId, [selected, "a", "b"]);
         var process = new FakeProcessPort();
         using var workspace = new TestWorkspace();
         var driver = CreateDriver(process, workspace.Root, policy);
@@ -2327,6 +2451,7 @@ public sealed class ProcessTartTests
 
         // Assert
         Assert.Contains("reserved base", error.Message, StringComparison.Ordinal);
+        Assert.Empty(process.Requests);
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.
@@ -2584,7 +2709,9 @@ public sealed class ProcessTartTests
         Assert.Equal(["exec", "-i", Selected, "zsh", "-lc"], request.Arguments.Take(5));
         Assert.Equal(6, request.Arguments.Count);
         Assert.DoesNotContain("--", request.Arguments);
-        Assert.Contains("base64 -D", request.Arguments[5], StringComparison.Ordinal);
+        Assert.StartsWith("bash -c ", request.Arguments[5], StringComparison.Ordinal);
+        Assert.Contains("base64 -d", request.Arguments[5], StringComparison.Ordinal);
+        Assert.DoesNotContain("base64 -D", request.Arguments[5], StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.
@@ -2642,7 +2769,9 @@ public sealed class ProcessTartTests
         Assert.DoesNotContain("--", request.Arguments);
         Assert.Equal("zsh", TartGuestProgram(request));
         Assert.NotNull(request.StandardInput);
-        Assert.Contains("base64 -D", request.Arguments[5], StringComparison.Ordinal);
+        Assert.StartsWith("bash -c ", request.Arguments[5], StringComparison.Ordinal);
+        Assert.Contains("base64 -d", request.Arguments[5], StringComparison.Ordinal);
+        Assert.DoesNotContain("base64 -D", request.Arguments[5], StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.
@@ -2668,9 +2797,45 @@ public sealed class ProcessTartTests
 
         // Assert
         Assert.Equal("content", File.ReadAllText(Path.Combine(destination, "file.txt")));
+        Assert.StartsWith("bash -c ", process.Requests[^1].Arguments[4], StringComparison.Ordinal);
         Assert.Contains("| base64", process.Requests[^1].Arguments[4], StringComparison.Ordinal);
         Assert.DoesNotContain("--", process.Requests[^1].Arguments);
         Assert.Equal("copy-out", process.Requests[^1].AuditAction);
+    }
+
+    // Test kind: contract test between Tart adapter and a tart-ui/Tart argument-parsing double.
+    [Fact]
+    public void TartDriverCopyOutArgvReachesZshUnderTartUiAndTartParsing()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tar = CreateTar("file.txt", "content");
+        var payload = Convert.ToBase64String(tar);
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction switch
+            {
+                "isolation" => new ProcessResult(0, Encoding.UTF8.GetBytes(Status()), []),
+                _ when TartGuestProgram(request) == "zsh" => new ProcessResult(0, Encoding.UTF8.GetBytes(payload), []),
+                _ => new ProcessResult(127, [], Encoding.UTF8.GetBytes("tart: cannot run program")),
+            },
+        };
+        var driver = CreateDriver(process, workspace.Root);
+        driver.VerifyIsolation();
+        var destination = workspace.PathFor("out");
+
+        // Act
+        driver.CopyOut("/guest", destination, workspace.Root);
+
+        // Assert
+        ProcessRequest request = process.Requests[^1];
+        Assert.Equal(["exec", Selected, "zsh", "-lc"], request.Arguments.Take(4));
+        Assert.Equal(5, request.Arguments.Count);
+        Assert.DoesNotContain("--", request.Arguments);
+        Assert.Equal("zsh", TartGuestProgram(request));
+        Assert.StartsWith("bash -c ", request.Arguments[4], StringComparison.Ordinal);
+        Assert.Contains("| base64", request.Arguments[4], StringComparison.Ordinal);
+        Assert.Equal("content", File.ReadAllText(Path.Combine(destination, "file.txt")));
     }
 
     // Test kind: collaboration test between Tart adapter and fake process port.

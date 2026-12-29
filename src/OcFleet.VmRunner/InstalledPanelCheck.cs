@@ -462,6 +462,8 @@ internal sealed class InstalledPanelCheck(
         "node",
         "npm",
         "dotnet",
+        "zsh",
+        "setsid",
     ];
 
     private static readonly Regex ServerEndpointPattern = new(

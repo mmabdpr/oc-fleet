@@ -87,7 +87,7 @@ public sealed class InstalledPanelCheckTests
 
         public ProcessResult Cli { get; set; } = Success();
 
-        public ProcessResult Tools { get; set; } = Success();
+        public string? MissingTool { get; set; }
 
         public ProcessResult Chmod { get; set; } = Success();
 
@@ -516,7 +516,7 @@ public sealed class InstalledPanelCheckTests
 
             if (script.Contains("for tool", StringComparison.Ordinal))
             {
-                return Tools;
+                return HandleToolProbe(request);
             }
 
             if (script.Contains("kill -", StringComparison.Ordinal))
@@ -525,6 +525,18 @@ public sealed class InstalledPanelCheckTests
             }
 
             return Success();
+        }
+
+        private ProcessResult HandleToolProbe(ProcessRequest request)
+        {
+            if (MissingTool is null)
+            {
+                return Success();
+            }
+
+            return request.Arguments.Skip(3).Contains(MissingTool, StringComparer.Ordinal)
+                ? Exit(1, MissingTool, string.Empty)
+                : Success();
         }
 
         private ProcessResult HandleProcessListing(ProcessRequest request)
@@ -1500,7 +1512,13 @@ public sealed class InstalledPanelCheckTests
                 fixture => fixture.Cli = Exit(1)),
             ["tools-missing"] = new(
                 "missing desktop or build tool: dotnet",
-                fixture => fixture.Tools = Exit(1, "dotnet", string.Empty)),
+                fixture => fixture.MissingTool = "dotnet"),
+            ["zsh-missing"] = new(
+                "missing desktop or build tool: zsh",
+                fixture => fixture.MissingTool = "zsh"),
+            ["setsid-missing"] = new(
+                "missing desktop or build tool: setsid",
+                fixture => fixture.MissingTool = "setsid"),
             ["timeout-empty"] = new(
                 "read guest operating system failed with exit 124 (timed out)",
                 fixture => fixture.OsRelease = new ProcessResult(124, [], [], TimedOut: true)),
@@ -1530,6 +1548,25 @@ public sealed class InstalledPanelCheckTests
         Assert.Empty(fixture.Handles);
         Assert.Equal(0, fixture.Drive.HandshakeCount);
         Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName is "bash" or "dotnet");
+    }
+
+    // Test kind: contract test for the probe tool-check argv at the process port.
+    [Fact]
+    public void ProbeRequestsRequiredDesktopToolsIncludingZshAndSetsid()
+    {
+        using var fixture = new PanelFixture();
+
+        var exit = fixture.CreateCheck().Probe();
+
+        Assert.Equal(0, exit);
+        ProcessRequest probe = Assert.Single(
+            fixture.Process.Requests,
+            request => request.FileName == "/bin/sh"
+                && request.Arguments.Count > 1
+                && request.Arguments[1].Contains("for tool", StringComparison.Ordinal));
+        Assert.Equal(
+            ["dbus-run-session", "git", "node", "npm", "dotnet", "zsh", "setsid"],
+            probe.Arguments.Skip(3));
     }
 
     [Theory]
