@@ -206,24 +206,25 @@ public sealed class StaleRunCleanupTests
             childStarted = child.StartTime;
             var observedChildPid = childPid.Value;
             var tempPath = Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}");
-            Task<bool> childAliveWhenTempRemoved = Task.Run(async () =>
-            {
-                while (Directory.Exists(tempPath))
-                {
-                    await Task.Delay(2);
-                }
-
-                return IsProcessAlive(observedChildPid);
-            });
+            var removalObservation = Path.Combine(temp, "child-at-removal");
+            var expectedTempPathFile = Path.Combine(temp, "expected-temp-path");
+            await File.WriteAllTextAsync(expectedTempPathFile, tempPath);
+            var rmShim = "rm() { _rm_target=\"$(cat "
+                + ShellQuote.Quote(expectedTempPathFile)
+                + " 2>/dev/null)\"; "
+                + "if [ \"$1\" = \"-rf\" ] && [ \"$2\" = \"$_rm_target\" ]; then "
+                + $"if kill -0 '{observedChildPid}' 2>/dev/null; then printf 'alive\\n' > {ShellQuote.Quote(removalObservation)}; else printf 'dead\\n' > {ShellQuote.Quote(removalObservation)}; fi; "
+                + "fi; command rm \"$@\"; }; ";
             var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
 
             // Act
-            ShellResult result = RunShellCapture(script);
+            ShellResult result = RunShellCapture(rmShim + script);
 
             // Assert
-            Assert.Equal(0, result.ExitCode);
+            Assert.True(result.ExitCode == 0, $"exit={result.ExitCode} stdout={result.StdOut} stderr={result.StdErr}");
             Assert.Contains("reaped=2 remaining=0", result.StdOut, StringComparison.Ordinal);
-            Assert.False(await childAliveWhenTempRemoved.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(File.Exists(removalObservation));
+            Assert.Equal("dead", (await File.ReadAllTextAsync(removalObservation)).Trim());
             Assert.True(parent.WaitForExit(5000));
             await WaitUntilGoneAsync(childPid.Value, TimeSpan.FromSeconds(10));
             Assert.False(IsProcessAlive(childPid.Value));
@@ -637,6 +638,10 @@ public sealed class StaleRunCleanupTests
             var logs = Path.Combine(temp, "logs");
             CreateRunPaths(guestRoot, channelRoot, logs, RunA);
             var tempPath = Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}");
+            var fakeProc = CreateFakeProcRoot(temp);
+            var fakeProcEntry = Path.Combine(fakeProc, fakePid);
+            Directory.CreateDirectory(fakeProcEntry);
+            File.WriteAllBytes(Path.Combine(fakeProcEntry, "environ"), Encoding.UTF8.GetBytes($"OC_FLEET_UI_ISOLATION_RUN={RunA}\0"));
             var killLog = Path.Combine(temp, "kill.log");
             var psShim = "ps() { "
                 + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
@@ -646,7 +651,7 @@ public sealed class StaleRunCleanupTests
                 + $"if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-p\" ] && [ \"$3\" = {ShellQuote.Quote(fakePid)} ]; then printf '%s\\n' {ShellQuote.Quote($"{fakePid} node {tempPath}")}; return 0; fi; "
                 + "echo \"unexpected ps $*\" >&2; return 99; }; ";
             var killShim = $"kill() {{ printf '%s\\n' \"$*\" >> {ShellQuote.Quote(killLog)}; return 0; }}; sleep() {{ return 0; }}; ";
-            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA, fakeProc);
 
             // Act
             ShellResult result = RunShellCapture(psShim + killShim + script);
@@ -761,6 +766,55 @@ public sealed class StaleRunCleanupTests
         finally
         {
             KillIfAlive(decoy);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    // Test kind: true external-boundary test; marker-like text inside an unrelated environment
+    // value with spaces, or a marker entry whose value is not exactly the run id, is not ownership.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task RemoveStaleRunPreservesProcessWhoseEnvironmentValueContainsMarkerLikeText()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-envspace-").FullName;
+        Process? valueDecoy = null;
+        Process? suffixDecoy = null;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            valueDecoy = StartNodeWithEnvironment(
+                new Dictionary<string, string> { ["NOTE"] = $"prefix OC_FLEET_UI_ISOLATION_RUN={RunA} suffix" });
+            suffixDecoy = StartNodeWithEnvironment(
+                new Dictionary<string, string> { ["OC_FLEET_UI_ISOLATION_RUN"] = $"{RunA} suffix" });
+            await Task.Delay(300);
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+
+            // Act
+            ShellResult result = RunShellCapture(script);
+
+            // Assert
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("reaped=0 remaining=0", result.StdOut, StringComparison.Ordinal);
+            Assert.True(IsProcessAlive(valueDecoy.Id));
+            Assert.True(IsProcessAlive(suffixDecoy.Id));
+            Assert.False(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}")));
+            Assert.False(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
+        }
+        finally
+        {
+            KillIfAlive(valueDecoy);
+            KillIfAlive(suffixDecoy);
             Directory.Delete(temp, recursive: true);
         }
     }
@@ -950,6 +1004,32 @@ public sealed class StaleRunCleanupTests
 
     private static Process StartNode(string? marker, params string[] arguments) =>
         StartNodeWithCode(marker, "setInterval(() => {}, 1000);", arguments);
+
+    private static Process StartNodeWithEnvironment(
+        IReadOnlyDictionary<string, string> environment,
+        params string[] arguments)
+    {
+        var info = new ProcessStartInfo("node")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        info.ArgumentList.Add("-e");
+        info.ArgumentList.Add("setInterval(() => {}, 1000);");
+        foreach (var argument in arguments)
+        {
+            info.ArgumentList.Add(argument);
+        }
+
+        info.Environment.Remove("OC_FLEET_UI_ISOLATION_RUN");
+        foreach (KeyValuePair<string, string> pair in environment)
+        {
+            info.Environment[pair.Key] = pair.Value;
+        }
+
+        return Process.Start(info) ?? throw new InvalidOperationException("the node process did not start");
+    }
 
     private static Process StartNodeWithCode(string? marker, string code, params string[] arguments)
     {

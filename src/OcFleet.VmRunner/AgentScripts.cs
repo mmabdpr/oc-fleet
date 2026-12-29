@@ -37,6 +37,68 @@ internal static class AgentScripts
         return true;
     }
 
+    // Reads the environment records of a macOS process through the kernel process-arguments
+    // buffer (KERN_PROCARGS2), which preserves the NUL boundary of each argument and environment
+    // entry. It prints own, foreign, none, or gone and never prints any environment value.
+    private const string MacEnvProbePerl = """
+        use strict;
+        use warnings;
+        use Errno qw(ESRCH);
+        my $pid = $ARGV[0];
+        if (!defined $pid || $pid !~ /\A[0-9]+\z/) { exit 2; }
+        my $marker = $ENV{"OC_REAP_MARKER"};
+        if (!defined $marker || $marker eq "") { exit 2; }
+        my $mib = pack("i!3", 1, 49, $pid);
+        my $size = pack("L!", 0);
+        my $rc = syscall(202, $mib, 3, 0, $size, 0, 0);
+        if ($rc != 0) {
+          if ($! == ESRCH) { print "gone\n"; exit 0; }
+          exit 2;
+        }
+        my $len = unpack("L!", $size);
+        if ($len < 4) { exit 2; }
+        my $buf = "\0" x $len;
+        $size = pack("L!", $len);
+        $rc = syscall(202, $mib, 3, $buf, $size, 0, 0);
+        if ($rc != 0) {
+          if ($! == ESRCH) { print "gone\n"; exit 0; }
+          exit 2;
+        }
+        $len = unpack("L!", $size);
+        if ($len < 4) { exit 2; }
+        $buf = substr($buf, 0, $len);
+        my $argc = unpack("i", substr($buf, 0, 4));
+        if ($argc < 0) { exit 2; }
+        my $off = 4;
+        my $nul = index($buf, "\0", $off);
+        if ($nul < 0) { exit 2; }
+        $off = $nul + 1;
+        while ($off < $len && substr($buf, $off, 1) eq "\0") { $off++; }
+        my $i = 0;
+        while ($i < $argc) {
+          $nul = index($buf, "\0", $off);
+          if ($nul < 0) { exit 2; }
+          $off = $nul + 1;
+          $i++;
+        }
+        my $prefix = "OC_FLEET_UI_ISOLATION_RUN=";
+        my $plen = length($prefix);
+        my $own = 0;
+        my $foreign = 0;
+        while ($off < $len) {
+          $nul = index($buf, "\0", $off);
+          if ($nul < 0) { last; }
+          my $entry = substr($buf, $off, $nul - $off);
+          $off = $nul + 1;
+          next if $entry eq "";
+          if ($entry eq $marker) { $own = 1; }
+          elsif (substr($entry, 0, $plen) eq $prefix) { $foreign = 1; }
+        }
+        if ($foreign) { print "foreign\n"; }
+        elsif ($own) { print "own\n"; }
+        else { print "none\n"; }
+        """;
+
     // Fails unless the full process listing succeeds and shows no agent for the run. The match
     // string is assembled at run time so the script's own command line never matches itself.
     private const string NoMarkedProcess =
@@ -79,7 +141,10 @@ internal static class AgentScripts
     /// entry <c>OC_FLEET_UI_ISOLATION_RUN</c> equals the run id or its argv holds the run's
     /// temporary or workspace directory path at a path boundary, including the /private-prefixed
     /// form of a /tmp path when a macOS symlink is resolved. Ownership is never inferred from a
-    /// process name, user, or age. The script assembles the full paths from separate root and run
+    /// process name, user, or age. Environments are read as NUL-delimited entries from
+    /// /proc/PID/environ on Linux or from the kernel process arguments buffer on macOS, never by
+    /// splitting space-rendered ps output; a conflicting run marker vetoes the argv path fallback.
+    /// The script assembles the full paths from separate root and run
     /// id pieces at run time so its own command line never carries them and cannot match itself.
     /// It excludes itself and its ancestors, rechecks ownership before each signal, escalates from
     /// TERM to KILL after a bounded wait, repeats the scan-and-signal round once more to catch
@@ -108,6 +173,7 @@ internal static class AgentScripts
             channel_dir="$channel_root/$run_id"
             log_path="$log_root/oc-fleet-ui-attest-$run_id.log"
             marker="OC_FLEET_UI_ISOLATION_RUN=$run_id"
+            mac_env_perl={{ShellQuote.Quote(MacEnvProbePerl)}}
 
             fail() {
               echo "$1" >&2
@@ -328,94 +394,16 @@ internal static class AgentScripts
             }
             '
 
-            mac_env_awk='
-            function is_ws(c) { return c == " " || c == "\t" || c == "\r" }
-            function ltrim(s,   i, n, c) {
-              n = length(s)
-              i = 1
-              while (i <= n) {
-                c = substr(s, i, 1)
-                if (is_ws(c) == 0) break
-                i = i + 1
-              }
-              return substr(s, i)
+            mac_env_state() {
+              _mac_pid="$1"
+              if ! command -v perl >/dev/null 2>&1; then return 2; fi
+              _mac_out="$(OC_REAP_MARKER="$marker" perl -e "$mac_env_perl" "$_mac_pid" 2>/dev/null)" || return 2
+              if [ "$_mac_out" = "own" ] || [ "$_mac_out" = "foreign" ] || [ "$_mac_out" = "none" ] || [ "$_mac_out" = "gone" ]; then
+                printf '%s\n' "$_mac_out"
+                return 0
+              fi
+              return 2
             }
-            function is_number(s,   i, n, c) {
-              n = length(s)
-              if (n == 0) return 0
-              i = 1
-              while (i <= n) {
-                c = substr(s, i, 1)
-                if (index("0123456789", c) == 0) return 0
-                i = i + 1
-              }
-              return 1
-            }
-            BEGIN {
-              marker = ENVIRON["OC_REAP_MARKER"]
-              prefix = "OC_FLEET_UI_ISOLATION_RUN="
-              plen = length(prefix)
-              argv = ltrim(ENVIRON["OC_REAP_ARGV"])
-              printed = 0
-              failed = 0
-            }
-            {
-              line = ltrim($0)
-              if (length(line) == 0) next
-              n = length(line)
-              i = 1
-              while (i <= n) {
-                c = substr(line, i, 1)
-                if (is_ws(c) == 1) break
-                i = i + 1
-              }
-              pid = substr(line, 1, i - 1)
-              if (is_number(pid) == 0) {
-                print "cannot parse process environment" > "/dev/stderr"
-                failed = 1
-                next
-              }
-              rest = ltrim(substr(line, i))
-              if (length(argv) == 0) {
-                print "cannot separate process arguments" > "/dev/stderr"
-                failed = 1
-                next
-              }
-              if (rest == argv) {
-                env_text = ""
-              } else if (substr(rest, 1, length(argv) + 1) == argv " ") {
-                env_text = substr(rest, length(argv) + 2)
-              } else {
-                print "cannot separate process environment" > "/dev/stderr"
-                failed = 1
-                next
-              }
-              own = 0
-              foreign = 0
-              m = length(env_text)
-              j = 1
-              while (j <= m) {
-                while (j <= m && is_ws(substr(env_text, j, 1)) == 1) j = j + 1
-                if (j > m) break
-                start = j
-                while (j <= m && is_ws(substr(env_text, j, 1)) == 0) j = j + 1
-                token = substr(env_text, start, j - start)
-                if (token == marker) {
-                  own = 1
-                } else if (substr(token, 1, plen) == prefix) {
-                  foreign = 1
-                }
-              }
-              if (foreign == 1) print "foreign"
-              else if (own == 1) print "own"
-              else print "none"
-              printed = 1
-            }
-            END {
-              if (failed == 1) exit 2
-              if (printed == 0) exit 2
-            }
-            '
 
             proc_env_state() {
               _env_pid="$1"
@@ -471,19 +459,7 @@ internal static class AgentScripts
                 return 2
               fi
               if [ -z "$_state_argv" ]; then printf 'gone\n'; return 0; fi
-              _state_rc=0
-              _state_combined="$(ps -Eww -p "$_state_pid" -o pid=,args= 2>/dev/null)" || _state_rc=$?
-              if [ "$_state_rc" -ne 0 ]; then
-                if [ "$_state_rc" -eq 1 ] && [ -z "$_state_combined" ]; then printf 'gone\n'; return 0; fi
-                return 2
-              fi
-              if [ -z "$_state_combined" ]; then printf 'gone\n'; return 0; fi
-              _state_out="$(printf '%s\n' "$_state_combined" | OC_REAP_ARGV="$_state_argv" OC_REAP_MARKER="$marker" awk "$mac_env_awk")" || return 2
-              if [ "$_state_out" = "own" ] || [ "$_state_out" = "foreign" ] || [ "$_state_out" = "none" ] || [ "$_state_out" = "gone" ]; then
-                printf '%s\n' "$_state_out"
-              else
-                return 2
-              fi
+              mac_env_state "$_state_pid"
             }
 
             scan_owned() {
