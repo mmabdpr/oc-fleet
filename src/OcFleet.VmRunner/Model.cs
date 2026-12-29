@@ -96,10 +96,12 @@ internal sealed class RunLockUnavailableException(string message)
 internal sealed class DriverUnavailableException(string message)
     : VmRunnerException("driver_unavailable", message);
 
-internal sealed class AuditFailedException(string message, bool dispatched = false)
+internal sealed class AuditFailedException(string message, bool dispatched = false, ProcessResult? result = null)
     : VmRunnerException("audit_failed", message)
 {
     public bool Dispatched { get; } = dispatched;
+
+    public ProcessResult? Result { get; } = result;
 }
 
 internal sealed class ProcessUnavailableException(string message)
@@ -132,7 +134,7 @@ internal sealed record VmExecRequest(
     IReadOnlyList<string> Arguments,
     bool AsRoot);
 
-internal sealed record VmProvisionRequest(string Root, bool Apply);
+internal sealed record VmProvisionRequest(string Root);
 
 internal sealed class EvidenceException(string message)
     : VmRunnerException("evidence_reused", message);

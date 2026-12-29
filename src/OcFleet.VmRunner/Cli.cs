@@ -30,7 +30,16 @@ internal sealed class CliApplication(
         "--host-ui",
         "--ssh",
         "--vm-user",
+        "--from",
+        "--graphics",
     ];
+
+    private const string UsageText =
+        "usage: oc-fleet-vm <command> [options]\n"
+        + "commands: check, run, recover, exec, provision, guard, coverage, trx-count, board, installed-panel\n"
+        + "run: [--workspace DIR] [--suite NAME] [--artifacts DIR] [--guest-root DIR] [--review-note TEXT] [--keep] [--update-baselines] [--skip-setup] [--dry-run]\n"
+        + "provision: [--plan|--dry-run] (read-only probes against the running selected clone)\n"
+        + "help: --help, -h, help";
 
     public int Run(
         string[] args,
@@ -39,6 +48,12 @@ internal sealed class CliApplication(
     {
         try
         {
+            if (args.Length == 1 && args[0] is "--help" or "-h" or "help")
+            {
+                output.WriteLine(UsageText);
+                return 0;
+            }
+
             RejectForbiddenOptions(args);
             if (args.Length == 0)
             {
@@ -61,11 +76,11 @@ internal sealed class CliApplication(
     {
         return args[0] switch
         {
-            "check" => RunCheck(args.Skip(1).ToArray(), currentDirectory),
-            "run" => RunVm(args.Skip(1).ToArray(), currentDirectory),
-            "recover" => RunRecover(args.Skip(1).ToArray(), currentDirectory),
-            "exec" => RunExec(args.Skip(1).ToArray(), currentDirectory),
-            "provision" => RunProvision(args.Skip(1).ToArray(), currentDirectory),
+            "check" => RunCheck(args.Skip(1).ToArray(), environment, currentDirectory),
+            "run" => RunVm(args.Skip(1).ToArray(), environment, currentDirectory),
+            "recover" => RunRecover(args.Skip(1).ToArray(), environment, currentDirectory),
+            "exec" => RunExec(args.Skip(1).ToArray(), environment, currentDirectory),
+            "provision" => RunProvision(args.Skip(1).ToArray(), environment, currentDirectory),
             "guard" => RunGuard(args.Skip(1).ToArray(), environment, currentDirectory),
             "coverage" => RunCoverage(args.Skip(1).ToArray()),
             "trx-count" => RunTrxCount(args.Skip(1).ToArray()),
@@ -75,27 +90,27 @@ internal sealed class CliApplication(
         };
     }
 
-    private int RunCheck(string[] args, string currentDirectory)
+    private int RunCheck(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
         if (args.Length > 0)
         {
             throw new UsageException($"unknown check option '{args[0]}'");
         }
 
-        return VmService().Check(ResolveRoot(currentDirectory));
+        return VmService(environment, currentDirectory).Check(ResolveRoot(currentDirectory));
     }
 
-    private int RunRecover(string[] args, string currentDirectory)
+    private int RunRecover(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
         if (args.Length > 0)
         {
             throw new UsageException($"unknown recover option '{args[0]}'");
         }
 
-        return VmService().Recover(ResolveRoot(currentDirectory));
+        return VmService(environment, currentDirectory).Recover(ResolveRoot(currentDirectory));
     }
 
-    private int RunVm(string[] args, string currentDirectory)
+    private int RunVm(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
         RunVmOptions options = ParseRunVmOptions(args, currentDirectory);
         ValidateBaselineUpdate(options);
@@ -103,7 +118,7 @@ internal sealed class CliApplication(
         if (options.DryRun)
         {
             VmPolicy policy = new PolicyGuard(policyStore).Require(root);
-            output.WriteLine($"policy ok: selected VM '{policy.Selected}' bound by UUID; dry run, nothing booted");
+            output.WriteLine($"policy ok: selected clone '{policy.Selected}' clones reserved base '{policy.SelectedId}'; dry run, nothing booted");
             return 0;
         }
 
@@ -119,7 +134,7 @@ internal sealed class CliApplication(
             options.UpdateBaselines,
             options.ReviewNote,
             options.SkipSetup);
-        return VmService(buildStamp).Run(request);
+        return VmService(environment, currentDirectory, buildStamp).Run(request);
     }
 
     private string ResolveBuildStamp(string root)
@@ -265,7 +280,7 @@ internal sealed class CliApplication(
         public string ReviewNote { get; set; } = string.Empty;
     }
 
-    private int RunExec(string[] args, string currentDirectory)
+    private int RunExec(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
         var workingDirectory = string.Empty;
         var asRoot = false;
@@ -303,7 +318,7 @@ internal sealed class CliApplication(
             throw new UsageException("exec requires -- <command>");
         }
 
-        return VmService().Exec(new VmExecRequest(
+        return VmService(environment, currentDirectory).Exec(new VmExecRequest(
             ResolveRoot(currentDirectory),
             currentDirectory,
             workingDirectory,
@@ -311,31 +326,15 @@ internal sealed class CliApplication(
             asRoot));
     }
 
-    private int RunProvision(string[] args, string currentDirectory)
+    private int RunProvision(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
     {
-        var apply = false;
-        var plan = false;
-        foreach (var flag in args)
+        var unknown = Array.Find(args, flag => flag is not ("--plan" or "--dry-run"));
+        if (unknown is not null)
         {
-            switch (flag)
-            {
-                case "--apply":
-                    apply = true;
-                    break;
-                case "--plan" or "--dry-run":
-                    plan = true;
-                    break;
-                default:
-                    throw new UsageException($"unknown provision option '{flag}'");
-            }
+            throw new UsageException($"unknown provision option '{unknown}'");
         }
 
-        if (apply && plan)
-        {
-            throw new UsageException("provision accepts either --apply or --plan/--dry-run, not both");
-        }
-
-        return VmService().Provision(new VmProvisionRequest(ResolveRoot(currentDirectory), apply));
+        return VmService(environment, currentDirectory).Provision(new VmProvisionRequest(ResolveRoot(currentDirectory)));
     }
 
     private int RunGuard(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
@@ -609,14 +608,20 @@ internal sealed class CliApplication(
             .Run(new PackageOptions(version, rids, outputDirectory, sourceDateEpoch, verify, smoke));
     }
 
-    private VmRunnerService VmService(string installedPanelBuildStamp = "") =>
+    private VmRunnerService VmService(
+        IReadOnlyDictionary<string, string?> environment,
+        string currentDirectory,
+        string installedPanelBuildStamp = "") =>
         new(
             new PolicyGuard(policyStore),
             driverFactory is null
-                ? (policy, runId, audit) => new ParallelsDriver(
+                ? (policy, root, runId, audit) => new TartDriver(
                     policy,
-                    new AuditingProcessPort(process, audit, clock, runId, policy.Selected))
-                : (policy, _, _) => driverFactory(policy),
+                    new AuditingProcessPort(process, audit, clock, runId, policy.Selected),
+                    Path.Combine(root, ".fleet", "vm-receipts"),
+                    workingDirectory: currentDirectory,
+                    tartHome: environment.GetValueOrDefault("TART_HOME"))
+                : (policy, _, _, _) => driverFactory(policy),
             path => new JsonlAuditLog(path),
             runLock,
             runIds,
@@ -639,7 +644,7 @@ internal sealed class CliApplication(
                     || argument.StartsWith(forbidden + "-", StringComparison.Ordinal))
                 {
                     throw new PolicyDeniedException(
-                        $"option '{forbidden}' is refused: target overrides, discovery, cloning, provisioning, QEMU, and host UI are not allowed");
+                        $"option '{forbidden}' is refused: target overrides, discovery, cloning, provisioning, and host UI are not allowed");
                 }
             }
         }

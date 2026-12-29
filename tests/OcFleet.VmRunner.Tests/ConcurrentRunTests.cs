@@ -2,7 +2,7 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class ConcurrentRunTests
 {
-    private const string SelectedId = "11111111-2222-3333-4444-555555555555";
+    private const string SelectedId = "selected-vm";
     private const string RunA = "20261225T120000Z-aaaaaaaaaaaa";
     private const string RunB = "20261225T120001Z-bbbbbbbbbbbb";
 
@@ -271,6 +271,72 @@ public sealed class ConcurrentRunTests
         Assert.Equal(["first-stop", "second-query-state", "second-start"], events);
         Assert.Contains("stop", first.Driver.Operations);
         Assert.Contains("start", second.Driver.Operations);
+    }
+
+    // Test kind: collaboration guardrail; with a stopped owned clone already present, two
+    // concurrent runs both complete: the first replaces the stopped clone while holding the power
+    // gate, and the peer waiting on that gate reuses the freshly started running clone.
+    [Fact]
+    public async Task ConcurrentRunsReplaceAStoppedOwnedCloneOnceAndBothComplete()
+    {
+        // Arrange
+        using var locks = new TestWorkspace();
+        using var workspaceA = new TestWorkspace();
+        using var workspaceB = new TestWorkspace();
+        using var peerWaitingAtGate = new ManualResetEventSlim(false);
+        var gate = new FileRunLock(
+            locks.Root,
+            gateAttempts: 500,
+            gateDelay: TimeSpan.FromMilliseconds(5),
+            gateWait: _ =>
+            {
+                peerWaitingAtGate.Set();
+                Task.Delay(TimeSpan.FromMilliseconds(5)).GetAwaiter().GetResult();
+            });
+        var first = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-a", Lock = gate };
+        var second = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
+        first.RunIds.Value = RunA;
+        second.RunIds.Value = RunB;
+        first.Driver.State = VmPowerState.Stopped;
+        second.Driver.State = VmPowerState.Stopped;
+        first.Driver.CloneExistsValue = true;
+        first.Driver.StartCallback = () =>
+        {
+            first.Driver.State = VmPowerState.Running;
+            second.Driver.State = VmPowerState.Running;
+        };
+        first.Driver.DeleteCallback = () => first.Driver.CloneExistsValue = false;
+        VmRunRequest requestA = first.Request(skipSetup: true) with { Workspace = workspaceA.Root };
+        VmRunRequest requestB = second.Request(skipSetup: true) with { Workspace = workspaceB.Root };
+        VmRunnerService firstService = first.Build();
+        VmRunnerService secondService = second.Build();
+        var peerRun = new TaskCompletionSource<Task<int>>();
+        first.Driver.QueryStateCallback = () =>
+        {
+            if (peerRun.TrySetResult(Task.Run(() => secondService.Run(requestB))))
+            {
+                WaitOrThrow(peerWaitingAtGate, "the peer run to wait on the power gate");
+            }
+        };
+
+        // Act
+        var firstExit = firstService.Run(requestA);
+        if (!peerRun.Task.IsCompletedSuccessfully)
+        {
+            throw new InvalidOperationException("the peer run was not started");
+        }
+
+        Task<int> peerTask = await peerRun.Task;
+        var secondExit = await peerTask;
+
+        // Assert
+        Assert.Equal(0, firstExit);
+        Assert.Equal(0, secondExit);
+        string[] operations = [.. first.Driver.Operations, .. second.Driver.Operations];
+        Assert.Equal(1, operations.Count(operation => operation == "delete"));
+        Assert.Equal(1, operations.Count(operation => operation == "start"));
+        Assert.DoesNotContain("delete", second.Driver.Operations);
+        Assert.DoesNotContain("start", second.Driver.Operations);
     }
 
     private static void WaitOrThrow(ManualResetEventSlim signal, string description, TimeSpan? timeout = null)

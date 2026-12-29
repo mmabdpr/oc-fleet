@@ -45,11 +45,183 @@ public sealed class VmRunnerReuseTests
         Assert.Contains("stop", fixture.Driver.Operations);
     }
 
-    // Test kind: collaboration test that suspended and paused VMs are resumed.
+    // Test kind: collaboration test that a running clone without an ownership receipt is refused.
+    [Fact]
+    public void RunRefusesToReuseARunningCloneWithoutOwnershipReceipt()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = true;
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("no local ownership receipt", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("copy-in", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test that an existing stopped clone without a receipt is refused.
+    [Fact]
+    public void RunRefusesToReplaceAnExistingCloneWithoutOwnershipReceipt()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.CloneExistsValue = true;
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = false;
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("no local ownership receipt", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("delete", fixture.Driver.Operations);
+        Assert.DoesNotContain("start", fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test that a stopped clone with a stopped ownership receipt is
+    // replaced (deleted) before a fresh isolated start without being treated as reusable.
+    [Fact]
+    public void RunDeletesAnOwnedIdleCloneBeforeStartingAFreshClone()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.CloneExistsValue = true;
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = true;
+        fixture.Driver.StartCallback = () => fixture.Driver.HasOwnedCloneValue = true;
+        fixture.Driver.DeleteCallback = () => fixture.Driver.CloneExistsValue = false;
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(["check", "verify-isolation", "query-state", "delete", "start"], fixture.Driver.Operations.Take(5));
+        Assert.Equal("stop", fixture.Driver.Operations[^1]);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("cleanup=delete_stale_clone", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail that an owned stopped clone is replaced while another
+    // run is active, because the power gate serializes the delete and start, and teardown skips
+    // stopping the clone while the peer run remains active.
+    [Fact]
+    public void RunReplacesStoppedOwnedCloneWhileAnotherRunIsActiveAndSkipsStop()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.CloneExistsValue = true;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Active: true));
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(["check", "verify-isolation", "query-state", "delete", "start"], fixture.Driver.Operations.Take(5));
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("cleanup=delete_stale_clone", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop_skipped_other_active_run", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail that an owned clone is not deleted while stale records are pending.
+    [Fact]
+    public void RunRefusesToDeleteOwnedCloneWhilePendingRecordsExist()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.CloneExistsValue = true;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-pending", Active: false));
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("pending cleanup", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("active or pending cleanup", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("run recover first", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("delete", fixture.Driver.Operations);
+        Assert.DoesNotContain("start", fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration guardrail that an active peer does not override the refusal to
+    // replace an owned clone while another inactive record is pending cleanup.
+    [Fact]
+    public void RunRefusesToDeleteOwnedCloneWhileActiveAndPendingRecordsExist()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.CloneExistsValue = true;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-active", Active: true));
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-pending", Active: false));
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("pending cleanup", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("run recover first", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("delete", fixture.Driver.Operations);
+        Assert.DoesNotContain("start", fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test that teardown skips stopping a clone without a receipt.
+    [Fact]
+    public void RunSkipsStopWhenOwnershipReceiptIsMissingAtTeardown()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = false;
+        fixture.Driver.StartCallback = () => fixture.Driver.HasOwnedCloneValue = true;
+        fixture.Driver.HasCloneReceiptHandler = () => !fixture.Driver.Operations.Contains("copy-in");
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("start", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("cleanup=stop_skipped_unowned_clone", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that suspended and paused VMs are refused without resuming.
     [Theory]
     [InlineData("Suspended")]
     [InlineData("Paused")]
-    public void RunResumesSuspendedOrPausedVmAndStopsItAfterwards(string stateName)
+    public void RunRefusesSuspendedOrPausedVmWithoutResuming(string stateName)
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -61,10 +233,11 @@ public sealed class VmRunnerReuseTests
         var exit = fixture.Build().Run(request);
 
         // Assert
-        Assert.Equal(0, exit);
-        Assert.Contains("resume", fixture.Driver.Operations);
+        Assert.Equal(1, exit);
+        Assert.Contains("unsupported power state", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("resume", fixture.Driver.Operations);
         Assert.DoesNotContain("start", fixture.Driver.Operations);
-        Assert.Contains("stop", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
     }
 
     // Test kind: collaboration test that an unrecognized state fails closed.
@@ -87,14 +260,18 @@ public sealed class VmRunnerReuseTests
         Assert.DoesNotContain("stop", fixture.Driver.Operations);
     }
 
-    // Test kind: collaboration test that a failed resume does not stop the VM.
+    // Test kind: collaboration guardrail that a failed start never reuses a clone the runner did
+    // not prove it started; the pending creation receipt only permits cleanup teardown.
     [Fact]
-    public void RunReportsResumeFailureWithoutStopping()
+    public void RunRefusesToReuseTheVmWhenAFailedStartFindsItRunning()
     {
         // Arrange
         var fixture = new ServiceFixture();
-        fixture.Driver.State = VmPowerState.Suspended;
-        fixture.Driver.ResumeError = new DriverUnavailableException("resume failed");
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = true;
+        fixture.Driver.StartCallback = () => fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.StartError = new DriverUnavailableException("not stopped");
         using var workspace = new TestWorkspace();
         VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
@@ -103,43 +280,22 @@ public sealed class VmRunnerReuseTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.Contains("resume failed", fixture.Error.ToString(), StringComparison.Ordinal);
-        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("not stopped", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Single(fixture.Driver.Operations, operation => operation == "start");
+        Assert.Contains("stop", fixture.Driver.Operations);
+        Assert.DoesNotContain("copy-in", fixture.Driver.Operations);
     }
 
-    // Test kind: collaboration test that a VM found running after a failed start is reused and never stopped.
-    [Theory]
-    [InlineData("Stopped", "start")]
-    [InlineData("Suspended", "resume")]
-    public void RunReusesTheVmWhenAFailedPowerCommandFindsItRunning(string initialState, string power)
-    {
-        // Arrange
-        var fixture = new ServiceFixture();
-        fixture.Driver.State = Enum.Parse<VmPowerState>(initialState);
-        fixture.Driver.StartCallback = () => fixture.Driver.State = VmPowerState.Running;
-        fixture.Driver.StartError = new DriverUnavailableException("not stopped");
-        fixture.Driver.ResumeError = new DriverUnavailableException("not stopped");
-        fixture.Driver.ResumeCallback = () => fixture.Driver.State = VmPowerState.Running;
-        using var workspace = new TestWorkspace();
-        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-
-        // Act
-        var exit = fixture.Build().Run(request);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.Single(fixture.Driver.Operations, operation => operation == power);
-        Assert.DoesNotContain("stop", fixture.Driver.Operations);
-        Assert.Contains("copy-in", fixture.Driver.Operations);
-    }
-
-    // Test kind: collaboration test that the recovery is visible in the run log.
+    // Test kind: collaboration guardrail that a failed start records dispatch and never the old
+    // reuse marker, even when the clone is observed running.
     [Fact]
-    public void RunLogsTheReuseMarkerWhenAFailedStartFindsTheVmRunning()
+    public void RunLogsDispatchedStartAndDoesNotReuseWhenAFailedStartFindsTheVmRunning()
     {
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = true;
         fixture.Driver.StartCallback = () => fixture.Driver.State = VmPowerState.Running;
         fixture.Driver.StartError = new DriverUnavailableException("not stopped");
         using var workspace = new TestWorkspace();
@@ -150,11 +306,13 @@ public sealed class VmRunnerReuseTests
 
         // Assert
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
-        Assert.Contains("start_recovered=reused_running_vm", log, StringComparison.Ordinal);
-        Assert.DoesNotContain("start_dispatched=true", log, StringComparison.Ordinal);
+        Assert.Contains("start_dispatched=true", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("start_recovered=reused_running_vm", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop", log, StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test that a failed start surfaces unchanged unless the VM is running now.
+    // Test kind: collaboration test that a failed start surfaces unchanged and stops the
+    // pending clone for cleanup.
     [Theory]
     [InlineData("Stopped")]
     [InlineData("Unknown")]
@@ -165,6 +323,8 @@ public sealed class VmRunnerReuseTests
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = true;
         fixture.Driver.StartCallback = () => fixture.Driver.State = Enum.Parse<VmPowerState>(afterState);
         fixture.Driver.StartError = new DriverUnavailableException("start failed");
         using var workspace = new TestWorkspace();
@@ -178,16 +338,20 @@ public sealed class VmRunnerReuseTests
         Assert.Contains("start failed", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Single(fixture.Driver.Operations, operation => operation == "start");
         Assert.DoesNotContain("resume", fixture.Driver.Operations);
-        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("stop", fixture.Driver.Operations);
+        Assert.Single(fixture.Driver.Operations, operation => operation == "query-state");
     }
 
-    // Test kind: collaboration test that a failing re-query keeps the original start failure.
+    // Test kind: collaboration test that a failed start is not re-queried and still surfaces its
+    // original failure while stopping the pending clone.
     [Fact]
     public void RunSurfacesTheOriginalStartFailureWhenTheRequeryFails()
     {
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = true;
         fixture.Driver.StartCallback = () => fixture.Driver.QueryStateError = new DriverUnavailableException("state unreadable");
         fixture.Driver.StartError = new DriverUnavailableException("start failed");
         using var workspace = new TestWorkspace();
@@ -200,15 +364,20 @@ public sealed class VmRunnerReuseTests
         Assert.Equal(1, exit);
         Assert.Contains("start failed", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("state unreadable", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Single(fixture.Driver.Operations, operation => operation == "query-state");
+        Assert.Contains("stop", fixture.Driver.Operations);
     }
 
-    // Test kind: collaboration test that a dispatched-then-failed start is never re-queried or reused.
+    // Test kind: collaboration test that a dispatched-then-failed start is never re-queried or
+    // reused, and its pending receipt still permits teardown cleanup.
     [Fact]
     public void RunDoesNotRecoverWhenTheStartWasDispatchedBeforeTheAuditFailed()
     {
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.HasOwnedCloneValue = false;
+        fixture.Driver.HasCloneReceiptValue = true;
         fixture.Driver.StartCallback = () => fixture.Driver.State = VmPowerState.Running;
         fixture.Driver.StartError = new AuditFailedException("audit sink down", dispatched: true);
         using var workspace = new TestWorkspace();
@@ -274,7 +443,7 @@ public sealed class VmRunnerReuseTests
         fixture.Build().Run(request);
 
         // Assert
-        Assert.Equal(["11111111-2222-3333-4444-555555555555"], fixture.RunLock.VmIds);
+        Assert.Equal(["selected-vm"], fixture.RunLock.VmIds);
         Assert.Equal(["run-001"], fixture.RunLock.AcquiredRunIds);
     }
 
@@ -904,23 +1073,21 @@ public sealed class VmRunnerReuseTests
         Assert.Equal(2, fixture.RunLock.PowerGateVmIds.Count);
     }
 
-    // Test kind: collaboration guardrail; a resumed VM decision and its later stop happen under the
+    // Test kind: collaboration guardrail; a start decision and its later stop happen under the
     // power gate.
-    [Theory]
-    [InlineData("Suspended")]
-    [InlineData("Paused")]
-    public void RunResumesUnderThePowerGate(string stateName)
+    [Fact]
+    public void RunStartsUnderThePowerGate()
     {
         // Arrange
         var fixture = new ServiceFixture();
-        fixture.Driver.State = Enum.Parse<VmPowerState>(stateName);
+        fixture.Driver.State = VmPowerState.Stopped;
         var gateAtQuery = false;
-        var gateAtResume = false;
+        var gateAtStart = false;
         var gateAtStop = false;
         fixture.Driver.QueryStateCallback = () => gateAtQuery = fixture.RunLock.PowerGateHeld;
-        fixture.Driver.ResumeCallback = () =>
+        fixture.Driver.StartCallback = () =>
         {
-            gateAtResume = fixture.RunLock.PowerGateHeld;
+            gateAtStart = fixture.RunLock.PowerGateHeld;
             fixture.Driver.State = VmPowerState.Running;
         };
         fixture.Driver.StopCallback = () => gateAtStop = fixture.RunLock.PowerGateHeld;
@@ -933,7 +1100,7 @@ public sealed class VmRunnerReuseTests
         // Assert
         Assert.Equal(0, exit);
         Assert.True(gateAtQuery);
-        Assert.True(gateAtResume);
+        Assert.True(gateAtStart);
         Assert.True(gateAtStop);
         Assert.Equal(2, fixture.RunLock.PowerGateAcquired);
         Assert.Equal(2, fixture.RunLock.PowerGateReleased);

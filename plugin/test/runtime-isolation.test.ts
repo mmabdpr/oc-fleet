@@ -444,7 +444,7 @@ test("detectVirtualization reports no signal on an unsupported platform", () => 
 test("detectVirtualization recognizes a Linux hypervisor vendor", () => {
     // Arrange
     const facts: Record<string, string> = {
-        "/sys/class/dmi/id/product_name": "Parallels Virtual Platform\n",
+        "/sys/class/dmi/id/product_name": "QEMU Standard PC\n",
     }
 
     // Act
@@ -455,7 +455,7 @@ test("detectVirtualization recognizes a Linux hypervisor vendor", () => {
     )
 
     // Assert
-    assert.equal(result, "dmi:parallels")
+    assert.equal(result, "dmi:qemu")
 })
 
 test("detectVirtualization recognizes a Linux hypervisor type", () => {

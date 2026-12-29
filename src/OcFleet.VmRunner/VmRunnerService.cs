@@ -38,7 +38,7 @@ internal sealed class MainRootLocator(IProcessPort process)
 
 internal sealed partial class VmRunnerService(
     PolicyGuard policyGuard,
-    Func<VmPolicy, string, IAuditLog, IVmDriver> driverFactory,
+    Func<VmPolicy, string, string, IAuditLog, IVmDriver> driverFactory,
     Func<string, IAuditLog> auditFactory,
     IRunLock runLock,
     IRunIdSource runIds,
@@ -64,11 +64,6 @@ internal sealed partial class VmRunnerService(
     private const int CleanupHoldStagingExitCode = 76;
     private const int CleanupHoldChannelExitCode = 77;
 
-    private static readonly string[] TransientLaunchMessages =
-    [
-        "PrlJob_GetResult: Invalid argument",
-        "PrlJob_GetRetCode: Invalid argument",
-    ];
     private const string AgentRelativePath = "plugin/test/e2e/harness/isolation-agent.ts";
     private const string BaselinesRelativePath = "plugin/test/e2e/visual/baselines";
 
@@ -115,7 +110,7 @@ internal sealed partial class VmRunnerService(
         IVmDriver driver = Prepare(root, policy);
         driver.Check();
         driver.VerifyIsolation();
-        foreach (RunCandidate candidate in runLock.Inspect(policy.SelectedId))
+        foreach (RunCandidate candidate in runLock.Inspect(policy.Selected))
         {
             if (candidate.Active)
             {
@@ -137,6 +132,7 @@ internal sealed partial class VmRunnerService(
                 continue;
             }
 
+            RequireOwnedClone(driver, policy, "check");
             GuestPaths paths = PathsFor(candidate);
             ProcessResult result = driver.Execute(new ExecCommand(
                 ["sh", "-c", VerifyStaleRunScript(paths.PidPath, candidate.RunId, AgentScripts.ChannelDirectory(candidate.RunId))],
@@ -166,6 +162,7 @@ internal sealed partial class VmRunnerService(
         IVmDriver driver = Prepare(request.Root, policy);
         driver.Check();
         driver.VerifyIsolation();
+        RequireOwnedClone(driver, policy, "execute commands in");
         // Arbitrary exec is not proven idempotent and stays fail-closed with no transient retry.
         ProcessResult result = driver.Execute(new ExecCommand(
             request.Arguments,
@@ -188,7 +185,7 @@ internal sealed partial class VmRunnerService(
     public int Recover(string root)
     {
         VmPolicy policy = policyGuard.Require(root);
-        IReadOnlyList<RunCandidate> candidates = runLock.Inspect(policy.SelectedId);
+        IReadOnlyList<RunCandidate> candidates = runLock.Inspect(policy.Selected);
         if (candidates.Count == 0)
         {
             output.WriteLine("ui-vm: no run ownership records exist for the selected VM; nothing to recover");
@@ -197,7 +194,7 @@ internal sealed partial class VmRunnerService(
 
         var auditRunId = runIds.Next();
         IAuditLog audit = auditFactory(Path.Combine(root, ".fleet", "vm-audit", auditRunId + ".jsonl"));
-        IVmDriver driver = driverFactory(policy, auditRunId, audit);
+        IVmDriver driver = driverFactory(policy, root, auditRunId, audit);
         driver.Check();
         driver.VerifyIsolation();
         var failed = false;
@@ -217,7 +214,8 @@ internal sealed partial class VmRunnerService(
                 continue;
             }
 
-            using IRunLease? lease = runLock.AcquireStale(policy.SelectedId, candidate);
+            using IPowerGateLease gate = runLock.AcquirePowerGate(policy.Selected);
+            using IRunLease? lease = runLock.AcquireStale(policy.Selected, candidate);
             if (lease is null)
             {
                 SkipActiveRun(candidate.RunId, policy, audit, auditRunId, output);
@@ -279,6 +277,7 @@ internal sealed partial class VmRunnerService(
                 clearRecord = false;
                 break;
             case VmPowerState.Running:
+                RequireOwnedClone(driver, policy, "recover");
                 StaleRecoveryOutcome? early = VerifyRunningStaleRun(
                     driver,
                     paths,
@@ -407,7 +406,8 @@ internal sealed partial class VmRunnerService(
         TextWriter output,
         TextWriter error)
     {
-        foreach (RunCandidate candidate in runLock.Inspect(policy.SelectedId))
+        RequireOwnedClone(driver, policy, "clean stale runs");
+        foreach (RunCandidate candidate in runLock.Inspect(policy.Selected))
         {
             if (candidate.Active
                 || string.Equals(candidate.RunId, ownRunId, StringComparison.Ordinal)
@@ -416,7 +416,7 @@ internal sealed partial class VmRunnerService(
                 continue;
             }
 
-            using IRunLease? staleLease = runLock.AcquireStale(policy.SelectedId, candidate);
+            using IRunLease? staleLease = runLock.AcquireStale(policy.Selected, candidate);
             if (staleLease is null)
             {
                 continue;
@@ -609,10 +609,17 @@ internal sealed partial class VmRunnerService(
         VmPolicy policy = policyGuard.Require(request.Root);
         var runId = runIds.Next();
         IAuditLog audit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
-        IVmDriver driver = driverFactory(policy, runId, audit);
+        IVmDriver driver = driverFactory(policy, request.Root, runId, audit);
         driver.Check();
         driver.VerifyIsolation();
-        return new GuestProvisioner(driver, audit, policy.Selected, runId, output, error).Run(request.Apply);
+        if (driver.QueryState() != VmPowerState.Running)
+        {
+            throw new DriverUnavailableException(
+                "provision requires the selected clone to be running; start it with 'run --keep' first so teardown leaves it running");
+        }
+
+        RequireOwnedClone(driver, policy, "provision");
+        return new GuestProvisioner(driver, audit, policy.Selected, runId, output, error).Run();
     }
 
     public int Run(VmRunRequest request)
@@ -626,11 +633,11 @@ internal sealed partial class VmRunnerService(
             throw new EvidenceException($"evidence directory already exists: {runDirectory}");
         }
 
-        using IRunLease lease = runLock.Acquire(policy.SelectedId, runId, guestRoot);
+        using IRunLease lease = runLock.Acquire(policy.Selected, runId, guestRoot);
         IAuditLog primaryAudit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
         IAuditLog recoveryAudit = auditFactory(Path.Combine(runDirectory, "recovery-audit.jsonl"));
         var runAudit = new RecoveryAuditLog(primaryAudit, recoveryAudit);
-        IVmDriver driver = driverFactory(policy, runId, runAudit);
+        IVmDriver driver = driverFactory(policy, request.Root, runId, runAudit);
 
         var workspace = Path.GetFullPath(request.Workspace);
         var repo = $"{guestRoot}/{runId}/repo";
@@ -678,29 +685,15 @@ internal sealed partial class VmRunnerService(
                 policy.Selected,
                 "recovery",
                 "reserve",
-                ParallelsDriver.StopCommand(policy.SelectedId),
+                TartDriver.StopCommand(policy.Selected),
                 null,
                 null,
                 null,
                 null));
             logLines.Add("recovery=reserved");
-            using (runLock.AcquirePowerGate(policy.SelectedId))
+            using (runLock.AcquirePowerGate(policy.Selected))
             {
-                VmPowerState state = driver.QueryState();
-                logLines.Add($"vm_state={state}");
-                switch (state)
-                {
-                    case VmPowerState.Running:
-                        break;
-                    case VmPowerState.Stopped:
-                        Dispatch(driver, driver.Start, logLines, ref startDispatched);
-                        break;
-                    case VmPowerState.Suspended or VmPowerState.Paused:
-                        Dispatch(driver, driver.Resume, logLines, ref startDispatched);
-                        break;
-                    default:
-                        throw new DriverUnavailableException($"the selected VM is in an unsupported power state: {state}");
-                }
+                PrepareClonePower(driver, policy, runLock, runId, logLines, ref startDispatched);
             }
 
             started = true;
@@ -1044,14 +1037,18 @@ internal sealed partial class VmRunnerService(
 
         try
         {
-            using IPowerGateLease gate = runLock.AcquirePowerGate(policy.SelectedId);
-            if (runLock.HasOtherActiveRuns(policy.SelectedId, runId))
+            using IPowerGateLease gate = runLock.AcquirePowerGate(policy.Selected);
+            if (runLock.HasOtherActiveRuns(policy.Selected, runId))
             {
                 logLines.Add("cleanup=stop_skipped_other_active_run");
             }
-            else if (HasUnresolvedRunRecords(runLock, policy.SelectedId, runId))
+            else if (HasUnresolvedRunRecords(runLock, policy.Selected, runId))
             {
                 logLines.Add("cleanup=stop_skipped_pending_cleanup");
+            }
+            else if (!driver.HasCloneReceipt())
+            {
+                logLines.Add("cleanup=stop_skipped_unowned_clone");
             }
             else
             {
@@ -1069,54 +1066,107 @@ internal sealed partial class VmRunnerService(
         }
     }
 
+    private static void PrepareClonePower(
+        IVmDriver driver,
+        VmPolicy policy,
+        IRunLock runLock,
+        string runId,
+        List<string> logLines,
+        ref bool startDispatched)
+    {
+        VmPowerState state = driver.QueryState();
+        logLines.Add($"vm_state={state}");
+        switch (state)
+        {
+            case VmPowerState.Running:
+                RequireOwnedClone(driver, policy, "reuse");
+                return;
+            case VmPowerState.Stopped:
+                ReplaceStoppedClone(driver, policy, runLock, runId, logLines);
+                Dispatch(driver.Start, logLines, ref startDispatched);
+                return;
+            default:
+                throw new DriverUnavailableException($"the selected clone is in an unsupported power state: {state}");
+        }
+    }
+
+    private static void ReplaceStoppedClone(
+        IVmDriver driver,
+        VmPolicy policy,
+        IRunLock runLock,
+        string runId,
+        List<string> logLines)
+    {
+        if (!driver.CloneExists())
+        {
+            return;
+        }
+
+        RequireCloneReceipt(driver, policy, "replace the existing");
+        if (HasUnresolvedRunRecords(runLock, policy.Selected, runId))
+        {
+            throw new DriverUnavailableException(
+                "refusing to replace the selected clone while run ownership records are pending cleanup; inspect the guest and remove stale records manually before retrying");
+        }
+
+        logLines.Add("cleanup=delete_stale_clone");
+        driver.Delete();
+    }
+
+    private static void RequireOwnedClone(IVmDriver driver, VmPolicy policy, string verb)
+    {
+        if (!driver.HasOwnedClone())
+        {
+            throw new DriverUnavailableException(
+                $"refusing to {verb} the selected clone '{policy.Selected}' because this runner has no local ownership receipt");
+        }
+    }
+
+    private static void RequireCloneReceipt(IVmDriver driver, VmPolicy policy, string verb)
+    {
+        if (!driver.HasCloneReceipt())
+        {
+            throw new DriverUnavailableException(
+                $"refusing to {verb} the selected clone '{policy.Selected}' because this runner has no local ownership receipt");
+        }
+    }
+
     private static bool HasUnresolvedRunRecords(IRunLock runLock, string vmId, string runId) =>
-        runLock.Inspect(vmId).Any(candidate => !string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
+        runLock.Inspect(vmId).Any(candidate =>
+            !candidate.Active
+            && !string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
 
     /// <summary>
-    /// Runs one power command. When it fails before being dispatched, the state is re-read once: a VM
-    /// that is now running (for example started by another actor between the first read and the
-    /// command) is reused as is. The runner did not start it, so it never stops it afterwards.
-    /// Any other state keeps the original failure; no second power command is ever issued.
+    /// Runs one power command. A start failure after dispatch keeps the dispatched marker so teardown
+    /// can stop the pending clone; a pre-dispatch audit failure stays undispatched. No recovery
+    /// re-query or reuse is attempted.
     /// </summary>
-    private static void Dispatch(IVmDriver driver, Action power, List<string> logLines, ref bool dispatched)
+    private static void Dispatch(Action power, List<string> logLines, ref bool dispatched)
     {
         try
         {
             power();
         }
-        catch (AuditFailedException exception) when (exception.Dispatched)
+        catch (AuditFailedException exception) when (!exception.Dispatched)
+        {
+            throw;
+        }
+        catch (VmRunnerException)
         {
             dispatched = true;
             logLines.Add("start_dispatched=true");
             throw;
-        }
-        catch (VmRunnerException exception) when (exception is not AuditFailedException && IsRunningNow(driver))
-        {
-            logLines.Add("start_recovered=reused_running_vm");
-            return;
         }
 
         dispatched = true;
         logLines.Add("start_dispatched=true");
     }
 
-    private static bool IsRunningNow(IVmDriver driver)
-    {
-        try
-        {
-            return driver.QueryState() == VmPowerState.Running;
-        }
-        catch (VmRunnerException)
-        {
-            return false;
-        }
-    }
-
     private IVmDriver Prepare(string root, VmPolicy policy, string? runId = null)
     {
         var actualRunId = runId ?? runIds.Next();
         var auditPath = Path.Combine(root, ".fleet", "vm-audit", actualRunId + ".jsonl");
-        return driverFactory(policy, actualRunId, auditFactory(auditPath));
+        return driverFactory(policy, root, actualRunId, auditFactory(auditPath));
     }
 
     private void WaitForReady(IVmDriver driver)
@@ -1185,14 +1235,11 @@ internal sealed partial class VmRunnerService(
     }
 
     /// <summary>
-    /// The launch is retried only for the observed transient guest-exec job-result failure (exit 255,
-    /// not timed out) and only after a read-only check proves that this run has no agent and no
+    /// The launch is retried only for the observed transient Tart control-socket connection failure
+    /// (not timed out) and only after a read-only check proves that this run has no agent and no
     /// pid record, so a retry can never start a second agent.
     /// </summary>
-    private static bool IsTransientLaunchFailure(ProcessResult launch) =>
-        launch.ExitCode == 255
-        && !launch.TimedOut
-        && Array.Exists(TransientLaunchMessages, message => launch.StdErr.Contains(message, StringComparison.Ordinal));
+    private static bool IsTransientLaunchFailure(ProcessResult launch) => TartDriver.IsTransientFailure(launch);
 
     private bool NoAgentAlive(IVmDriver driver, string runId)
     {
@@ -1481,8 +1528,9 @@ internal sealed partial class VmRunnerService(
     }
 
     /// <summary>
-    /// Probes root access, retrying only a transport failure (exit 255 or a timeout) so a transient
-    /// guest-exec error is never reported as lost privilege. A definite result is returned at once.
+    /// Probes root access, retrying a timeout or a transient Tart guest-exec failure so a
+    /// transient guest-exec error is never reported as lost privilege. A definite result is
+    /// returned at once.
     /// </summary>
     private ProcessResult ProbeRoot(IVmDriver driver, string repo, out int attempts)
     {
@@ -1495,7 +1543,9 @@ internal sealed partial class VmRunnerService(
                 AsRoot: true,
                 TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
                 ReadOnlyProbe: true));
-            if (result.Succeeded || !(result.TimedOut || result.ExitCode == 255) || attempt == MaxRootProbeAttempts)
+            if (result.Succeeded
+                || !(result.TimedOut || result.ExitCode == 255 || TartDriver.IsTransientFailure(result))
+                || attempt == MaxRootProbeAttempts)
             {
                 attempts = attempt;
                 return result;

@@ -34,7 +34,7 @@ internal enum LockPlatform
 internal sealed class FileRunLock(
     string directory,
     LockPlatform? platform = null,
-    int gateAttempts = 200,
+    int gateAttempts = 26400,
     TimeSpan? gateDelay = null,
     Action<TimeSpan>? gateWait = null,
     Action<string>? deleteRecord = null,

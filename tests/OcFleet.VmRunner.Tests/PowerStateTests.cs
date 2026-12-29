@@ -2,192 +2,7 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class PowerStateTests
 {
-    private const string SelectedId = "11111111-2222-3333-4444-555555555555";
-
-    // Test kind: state-based unit test for the pure status parser.
-    [Theory]
-    [InlineData("""[{"Status":"running"}]""", "Running")]
-    [InlineData("""[{"Status":"stopped"}]""", "Stopped")]
-    [InlineData("""[{"Status":"suspended"}]""", "Suspended")]
-    [InlineData("""[{"Status":"paused"}]""", "Paused")]
-    [InlineData("""[{"Status":"resuming"}]""", "Unknown")]
-    [InlineData("""[{"Status":3}]""", "Unknown")]
-    [InlineData("""[{"Other":"running"}]""", "Unknown")]
-    [InlineData("""["running"]""", "Unknown")]
-    [InlineData("""[{"Status":"running"},{"Status":"running"}]""", "Unknown")]
-    [InlineData("""{"Status":"running"}""", "Unknown")]
-    [InlineData("not json", "Unknown")]
-    public void ParseMapsStatusAndFailsClosedOnAnythingElse(string json, string expectedName)
-    {
-        // Arrange
-        // Act
-        VmPowerState state = ParallelsState.Parse(json);
-
-        // Assert
-        Assert.Equal(Enum.Parse<VmPowerState>(expectedName), state);
-    }
-
-    // Test kind: state-based unit test for the field Parallels Desktop actually emits.
-    [Theory]
-    [InlineData("""[{"State":"running"}]""", "Running")]
-    [InlineData("""[{"State":"stopped"}]""", "Stopped")]
-    [InlineData("""[{"State":"suspended"}]""", "Suspended")]
-    [InlineData("""[{"State":"paused"}]""", "Paused")]
-    [InlineData("""[{"State":"resuming"}]""", "Unknown")]
-    [InlineData("""[{"State":3}]""", "Unknown")]
-    [InlineData("""[{"State":3,"Status":"running"}]""", "Unknown")]
-    [InlineData("""[{"State":"stopped","Status":"running"}]""", "Stopped")]
-    [InlineData("""[{"Status":3}]""", "Unknown")]
-    public void ParsePrefersTheStateFieldAndNeverFallsBackPastAMalformedOne(string json, string expectedName)
-    {
-        // Arrange
-        VmPowerState expected = Enum.Parse<VmPowerState>(expectedName);
-
-        // Act
-        VmPowerState state = ParallelsState.Parse(json);
-
-        // Assert
-        Assert.Equal(expected, state);
-    }
-
-    // Test kind: contract test that a trimmed real listing (nested lowercase "state" keys included) reads as running.
-    [Fact]
-    public void ParseReadsTheTopLevelStateOfARealListing()
-    {
-        // Arrange
-        const string json = """
-            [
-              {
-                "ID": "00000000-0000-0000-0000-000000000000",
-                "Name": "example",
-                "Type": "VM",
-                "State": "running",
-                "OS": "ubuntu",
-                "Uptime": "231261",
-                "Home path": "\/path\/config.pvs",
-                "GuestTools": { "state": "installed", "version": "27.1.0-58756" },
-                "Network": { "Card0": { "state": "disconnected" } }
-              }
-            ]
-            """;
-
-        // Act
-        VmPowerState state = ParallelsState.Parse(json);
-
-        // Assert
-        Assert.Equal(VmPowerState.Running, state);
-    }
-
-    // Test kind: collaboration test that QueryState accepts the real listing shape with the argv unchanged.
-    [Fact]
-    public void QueryStateReadsTheStateFieldOfARealListing()
-    {
-        // Arrange
-        (ParallelsDriver? driver, FakeProcessPort? process) = Verified();
-        process.RunHandler = _ => new ProcessResult(0, System.Text.Encoding.UTF8.GetBytes("""[{"ID":"x","Type":"VM","State":"running","GuestTools":{"state":"installed"}}]"""), []);
-
-        // Act
-        VmPowerState state = driver.QueryState();
-
-        // Assert
-        Assert.Equal(VmPowerState.Running, state);
-        Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[^1].Arguments);
-    }
-
-    // Test kind: contract test for the query argv against the process port.
-    [Fact]
-    public void QueryStateListsOnlyThePinnedIdentityAndReturnsStatus()
-    {
-        // Arrange
-        (ParallelsDriver? driver, FakeProcessPort? process) = Verified();
-        process.RunHandler = _ => new ProcessResult(0, System.Text.Encoding.UTF8.GetBytes("""[{"Status":"running"}]"""), []);
-
-        // Act
-        VmPowerState state = driver.QueryState();
-
-        // Assert
-        Assert.Equal(VmPowerState.Running, state);
-        Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[^1].Arguments);
-        Assert.Equal("state", process.Requests[^1].AuditAction);
-    }
-
-    // Test kind: contract test that an unsupported status is reported with its sanitized text.
-    [Fact]
-    public void QueryStateNamesTheSanitizedUnsupportedStatus()
-    {
-        // Arrange
-        (ParallelsDriver? driver, FakeProcessPort? process) = Verified();
-        const string body = """[{"Status":"resuming\u001b[31m-now"}]""";
-        process.RunHandler = _ => new ProcessResult(0, System.Text.Encoding.UTF8.GetBytes(body), []);
-
-        // Act
-        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.QueryState());
-
-        // Assert
-        Assert.Contains("unsupported status 'resuming??31m-now'", error.Message, StringComparison.Ordinal);
-    }
-
-    // Test kind: contract test that an overlong unsupported status is truncated.
-    [Fact]
-    public void QueryStateTruncatesOverlongUnsupportedStatus()
-    {
-        // Arrange
-        (ParallelsDriver? driver, FakeProcessPort? process) = Verified();
-        var body = $$"""[{"Status":"{{new string('x', 100)}}"}]""";
-        process.RunHandler = _ => new ProcessResult(0, System.Text.Encoding.UTF8.GetBytes(body), []);
-
-        // Act
-        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.QueryState());
-
-        // Assert
-        Assert.Contains($"unsupported status '{new string('x', 40)}'", error.Message, StringComparison.Ordinal);
-    }
-
-    // Test kind: contract test that malformed output is distinguished from an unsupported status.
-    [Fact]
-    public void QueryStateReportsMalformedOutputDistinctly()
-    {
-        // Arrange
-        (ParallelsDriver? driver, FakeProcessPort? process) = Verified();
-        process.RunHandler = _ => new ProcessResult(0, System.Text.Encoding.UTF8.GetBytes("not json"), []);
-
-        // Act
-        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.QueryState());
-
-        // Assert
-        Assert.Contains("output is malformed", error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("unsupported status", error.Message, StringComparison.Ordinal);
-    }
-
-    // Test kind: contract test for the resume argv.
-    [Fact]
-    public void ResumeTargetsPinnedIdentity()
-    {
-        // Arrange
-        (ParallelsDriver? driver, FakeProcessPort? process) = Verified();
-
-        // Act
-        driver.Resume();
-
-        // Assert
-        Assert.Equal(["resume", SelectedId], process.Requests[^1].Arguments);
-        Assert.Equal("resume", process.Requests[^1].AuditAction);
-    }
-
-    // Test kind: contract test that unverified drivers refuse power queries.
-    [Fact]
-    public void QueryStateRefusesBeforeIsolationIsVerified()
-    {
-        // Arrange
-        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm"]);
-        var driver = new ParallelsDriver(policy, new FakeProcessPort());
-
-        // Act
-        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.QueryState());
-
-        // Assert
-        Assert.Contains("not been verified", error.Message, StringComparison.Ordinal);
-    }
+    private const string SelectedId = "selected-vm";
 
     // Test kind: true external-boundary test for the file ownership registry: distinct runs on the
     // same VM coexist and each record is reported active while its handle is held.
@@ -874,6 +689,36 @@ public sealed class PowerStateTests
         Assert.Contains("no power command was issued", error.Message, StringComparison.Ordinal);
     }
 
+    // Test kind: true external-boundary test that the default power gate budget covers a
+    // delete-plus-new hold; a holder released after 24000 waits is still acquired.
+    [Fact]
+    public void FileRunLockDefaultPowerGateBudgetAcquiresAfterTwentyFourThousandWaits()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var waits = 0;
+        IPowerGateLease? first = null;
+        var gate = new FileRunLock(
+            state.Root,
+            gateDelay: TimeSpan.Zero,
+            gateWait: _ =>
+            {
+                waits++;
+                if (waits == 24000)
+                {
+                    first!.Dispose();
+                }
+            });
+        first = gate.AcquirePowerGate(SelectedId);
+
+        // Act
+        using IPowerGateLease second = gate.AcquirePowerGate(SelectedId);
+
+        // Assert
+        Assert.Equal(24000, waits);
+        Assert.Equal(SelectedId, second.VmId);
+    }
+
     // Test kind: true external-boundary test that the power gate is held independently per VM.
     [Fact]
     public void FileRunLockPowerGateIsPerVm()
@@ -1336,7 +1181,4 @@ public sealed class PowerStateTests
         // Assert
         Assert.Equal(Path.Combine(expectedBase, "oc-fleet", "vm-locks"), directory);
     }
-
-    private static (ParallelsDriver Driver, FakeProcessPort Process) Verified() =>
-        ProcessParallelsTests.CreateVerifiedDriver();
 }

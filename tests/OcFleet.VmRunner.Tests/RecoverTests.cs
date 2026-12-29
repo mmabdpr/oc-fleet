@@ -6,9 +6,9 @@ namespace OcFleet.VmRunner.Tests;
 public sealed class RecoverTests
 {
     private readonly string Marker = $"run-{Guid.NewGuid():N}"[..16];
-    private const string SelectedId = "11111111-2222-3333-4444-555555555555";
-    private const string Transient = "PrlJob_GetResult: Invalid argument";
-    private const string TransientRetCode = "PrlJob_GetRetCode: Invalid argument";
+    private const string SelectedId = "selected-vm";
+    private const string Transient = "Error: Failed to connect to the VM using its control socket: Connection refused, is the Tart Guest Agent running?";
+    private const string TransientRetCode = "Failed to connect to the VM using its control socket: connect failed, is the Tart Guest Agent running?";
 
     // ---- Verify script: true external-boundary tests through a real shell (read-only contract).
 
@@ -272,6 +272,45 @@ public sealed class RecoverTests
         Assert.Contains("active run run-active", record.Output, StringComparison.Ordinal);
         Assert.Contains("left untouched", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.Contains("run-active", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, fixture.RunLock.PowerGateAcquired);
+    }
+
+    // Test kind: collaboration guardrail; stale record recovery runs while holding the per-VM
+    // power gate around stale acquisition and recovery.
+    [Fact]
+    public void RecoverHoldsThePowerGateDuringStaleRecovery()
+    {
+        // Arrange
+        var fixture = new VmRunnerServiceTests.ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Active: false));
+        fixture.RunLock.GuestRoots["run-old"] = AgentScripts.DefaultGuestRoot;
+        var gateAtQuery = false;
+        var gateAtVerify = false;
+        fixture.Driver.QueryStateCallback = () => gateAtQuery = fixture.RunLock.PowerGateHeld;
+        Func<ExecCommand, ProcessResult> defaults = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.AuditAction == RecoveryActions.AgentVerify)
+            {
+                gateAtVerify = fixture.RunLock.PowerGateHeld;
+            }
+
+            return defaults(command);
+        };
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(gateAtQuery);
+        Assert.True(gateAtVerify);
+        Assert.Equal(1, fixture.RunLock.PowerGateAcquired);
+        Assert.Equal(1, fixture.RunLock.PowerGateReleased);
+        Assert.False(fixture.RunLock.PowerGateHeld);
+        Assert.Equal(["run-old"], fixture.RunLock.ClearedRunIds);
     }
 
     // Test kind: true external-boundary contract test; an obsolete unsafe marker and old global
@@ -734,6 +773,26 @@ public sealed class RecoverTests
         Assert.Contains("run-stale", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration guardrail that recovery refuses guest commands without an
+    // ownership receipt and keeps the stale record.
+    [Fact]
+    public void RecoverRefusesGuestRecoveryWithoutOwnershipReceipt()
+    {
+        // Arrange
+        (VmRunnerServiceTests.ServiceFixture? fixture, VmRunnerService? service) = Recovering(VmPowerState.Running);
+        fixture.Driver.HasOwnedCloneValue = false;
+
+        // Act
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => service.Recover(fixture.Root));
+
+        // Assert
+        Assert.Contains("no local ownership receipt", error.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Executes);
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.Equal("run-old", Assert.Single(fixture.RunLock.StaleAcquired).RunId);
+        Assert.Equal(1, fixture.RunLock.Released);
+    }
+
     // Test kind: collaboration guardrail with a crash double; a driver failure mid-probe keeps the record.
     [Fact]
     public void RecoverKeepsTheRecordWhenTheDriverCrashesMidProbe()
@@ -959,6 +1018,8 @@ public sealed class RecoverTests
     public void IdempotentGuestRunStateCommandsRetryTransientHypervisorFailures(string action)
     {
         // Arrange
+        using var workspace = new TestWorkspace();
+        var receiptDirectory = workspace.PathFor("receipts");
         var results = new Queue<ProcessResult>([
             new(255, [], Encoding.UTF8.GetBytes(Transient)),
             new(0, [], []),
@@ -966,12 +1027,12 @@ public sealed class RecoverTests
         var process = new FakeProcessPort
         {
             RunHandler = request => request.AuditAction == "isolation"
-                ? new ProcessResult(0, Encoding.UTF8.GetBytes(ProcessParallelsTests.ValidIsolationJson("selected-vm")), [])
+                ? new ProcessResult(0, Encoding.UTF8.GetBytes(StatusListing()), [])
                 : results.Dequeue(),
         };
         var delays = new List<TimeSpan>();
-        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
-        var driver = new ParallelsDriver(policy, process, "prlctl", null, "/repo", false, delays.Add);
+        var policy = new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]);
+        var driver = new TartDriver(policy, process, receiptDirectory, "tart-ui", "/repo", false, delays.Add);
         driver.VerifyIsolation();
         process.Requests.Clear();
 
@@ -997,15 +1058,17 @@ public sealed class RecoverTests
     public void IdempotentGuestRunStateCommandsStopRetryingAfterThreeAttempts(string action)
     {
         // Arrange
+        using var workspace = new TestWorkspace();
+        var receiptDirectory = workspace.PathFor("receipts");
         var process = new FakeProcessPort
         {
             RunHandler = request => request.AuditAction == "isolation"
-                ? new ProcessResult(0, Encoding.UTF8.GetBytes(ProcessParallelsTests.ValidIsolationJson("selected-vm")), [])
+                ? new ProcessResult(0, Encoding.UTF8.GetBytes(StatusListing()), [])
                 : new ProcessResult(255, [], Encoding.UTF8.GetBytes(Transient)),
         };
         var delays = new List<TimeSpan>();
-        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
-        var driver = new ParallelsDriver(policy, process, "prlctl", null, "/repo", false, delays.Add);
+        var policy = new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]);
+        var driver = new TartDriver(policy, process, receiptDirectory, "tart-ui", "/repo", false, delays.Add);
         driver.VerifyIsolation();
         process.Requests.Clear();
 
@@ -1027,6 +1090,11 @@ public sealed class RecoverTests
 
     private static bool IsLaunch(ExecCommand command) =>
         command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal);
+
+    private static string StatusListing() =>
+        "Source Name Disk Size Accessed State\n"
+        + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
+        + "local selected-vm 100 GB 32 GB 1 minute ago stopped\n";
 
     private static ProcessResult Transient255(string message = Transient) =>
         new(255, [], Encoding.UTF8.GetBytes(message));
@@ -1151,8 +1219,8 @@ public sealed class RecoverTests
 
     // Test kind: collaboration guardrail; only the observed transient failure is retried.
     [Theory]
-    [InlineData(255, false, "some other prlctl failure")]
-    [InlineData(1, false, Transient)]
+    [InlineData(255, false, "some other tart failure")]
+    [InlineData(2, false, Transient)]
     [InlineData(255, true, Transient)]
     public void RunDoesNotRetryAFailureThatIsNotTheTransientOne(int exitCode, bool timedOut, string message)
     {
@@ -1332,7 +1400,7 @@ public sealed class RecoverTests
                 process,
                 new FakeClock(),
                 new FakeRunIdSource(),
-                new FakePolicyStore(PolicyResult.Success(new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm"]))),
+                new FakePolicyStore(PolicyResult.Success(new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]))),
                 new FakeWaiter(),
                 RunLock,
                 new GuestGuard(new FakeChannelFacts(), new FakeChannelClient(), new FakeGuestHostProbe(), new FakeNonceSource(), new FakePathResolver()),

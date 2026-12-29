@@ -5,9 +5,44 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class VmPolicyAuditTests
 {
-    private const string SelectedId = "11111111-2222-3333-4444-555555555555";
+    private const string SelectedId = "ui-test-base";
     private const string ValidPolicy =
-        "{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"other-vm-a\",\"other-vm-b\"]}";
+        "{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"other-clone-a\",\"other-clone-b\"]}";
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void PolicyParserAcceptsTartDriverWithReservedBase()
+    {
+        // Arrange
+        const string json = "{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"clone-a\",\"clone-b\"]}";
+
+        // Act
+        PolicyResult result = VmPolicyParser.Parse(json);
+
+        // Assert
+        Assert.True(result.Ok);
+        Assert.Equal("tart", result.Policy!.Driver);
+        Assert.Equal("selected-clone", result.Policy.Selected);
+        Assert.Equal("ui-test-base", result.Policy.SelectedId);
+        Assert.Equal(["selected-clone", "clone-a", "clone-b"], result.Policy.Allowed);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"ui-test-base\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"ui-test-base\",\"a\",\"b\"]}", "reserved")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"ui-test-base\",\"b\"]}", "reserved")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"other-base\",\"allowed\":[\"selected-clone\",\"a\",\"b\"]}", "selectedId")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"../escape\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"../escape\",\"a\",\"b\"]}", "safe")]
+    public void PolicyParserRejectsTartPolicyViolatingReservedBaseOrSafeCloneNames(string json, string message)
+    {
+        // Arrange
+        // Act
+        PolicyResult result = VmPolicyParser.Parse(json);
+
+        // Assert
+        Assert.False(result.Ok);
+        Assert.Contains(message, result.Problem, StringComparison.Ordinal);
+    }
 
     // Test kind: state-based unit test.
     [Fact]
@@ -20,33 +55,34 @@ public sealed class VmPolicyAuditTests
 
         // Assert
         Assert.True(result.Ok);
-        Assert.Equal("parallels", result.Policy!.Driver);
-        Assert.Equal("selected-vm", result.Policy.Selected);
+        Assert.Equal("tart", result.Policy!.Driver);
+        Assert.Equal("selected-clone", result.Policy.Selected);
         Assert.Equal(SelectedId, result.Policy.SelectedId);
-        Assert.Equal(["selected-vm", "other-vm-a", "other-vm-b"], result.Policy.Allowed);
+        Assert.Equal(["selected-clone", "other-clone-a", "other-clone-b"], result.Policy.Allowed);
     }
 
     // Test kind: state-based unit test.
     [Theory]
     [InlineData("not json", "not valid JSON")]
     [InlineData("[]", "must be a JSON object")]
-    [InlineData("{}", "driver must be parallels")]
-    [InlineData("{\"driver\":1,\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"a\",\"b\"]}", "driver must be parallels")]
-    [InlineData("{\"driver\":\"qemu\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"a\",\"b\"]}", "driver must be parallels")]
-    [InlineData("{\"driver\":\"parallels\"}", "selected VM")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":3}", "selected VM")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"  \"}", "selected VM")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\"}", "selectedId")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":3}", "selectedId")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"  \"}", "selectedId")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"not-a-uuid\"}", "must be a UUID")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\"}", "exactly 3 VM names")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"a\"]}", "exactly 3 VM names")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"a\",\"b\",\"c\"]}", "exactly 3 VM names")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",1,\"b\"]}", "non-empty names")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"\",\"b\"]}", "non-empty names")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"a\",\"a\"]}", "repeats")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"outside\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"a\",\"b\"]}", "not in the three-name allowlist")]
+    [InlineData("{}", "driver must be tart")]
+    [InlineData("{\"driver\":1,\"selected\":\"selected-clone\",\"allowed\":[\"selected-clone\",\"a\",\"b\"]}", "driver must be tart")]
+    [InlineData("{\"driver\":\"qemu\",\"selected\":\"selected-clone\",\"allowed\":[\"selected-clone\",\"a\",\"b\"]}", "driver must be tart")]
+    [InlineData("{\"driver\":\"tart\"}", "selected clone")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":3}", "selected clone")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"  \"}", "selected clone")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\"}", "selectedId")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":3}", "selectedId")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"  \"}", "selectedId")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"not-a-uuid\"}", "selectedId")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\"}", "exactly 3 clone names")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"a\"]}", "exactly 3 clone names")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"a\",\"b\",\"c\"]}", "exactly 3 clone names")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",1,\"b\"]}", "non-empty clone names")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"\",\"b\"]}", "non-empty clone names")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"bad name\",\"b\"]}", "safe clone names")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"selected-clone\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"a\",\"a\"]}", "repeats")]
+    [InlineData("{\"driver\":\"tart\",\"selected\":\"outside\",\"selectedId\":\"ui-test-base\",\"allowed\":[\"selected-clone\",\"a\",\"b\"]}", "not in the three-name allowlist")]
     public void PolicyParserDeniesInvalidPolicy(string json, string message)
     {
         // Arrange
@@ -74,7 +110,7 @@ public sealed class VmPolicyAuditTests
 
         // Assert
         Assert.True(result.Ok);
-        Assert.Equal("selected-vm", result.Policy!.Selected);
+        Assert.Equal("selected-clone", result.Policy!.Selected);
     }
 
     // Test kind: contract test at the missing policy boundary.
@@ -115,7 +151,7 @@ public sealed class VmPolicyAuditTests
     public void PolicyGuardReturnsAllowedPolicy()
     {
         // Arrange
-        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("tart", "selected-clone", "ui-test-base", ["selected-clone", "a", "b"]);
         var guard = new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy)));
 
         // Act
@@ -205,7 +241,7 @@ public sealed class VmPolicyAuditTests
         using var workspace = new TestWorkspace();
         var path = workspace.PathFor(".fleet/vm-audit/run.jsonl");
         var log = new JsonlAuditLog(path);
-        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "exec", "npm test", null, null, null, null);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "intent", "exec", "npm test", null, null, null, null);
 
         // Act
         log.Append(record);
@@ -226,7 +262,7 @@ public sealed class VmPolicyAuditTests
         using var workspace = new TestWorkspace();
         var path = workspace.PathFor(".fleet/vm-audit/run.jsonl");
         var log = new JsonlAuditLog(path);
-        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "result", "exec", "npm test", 0, 12, "ok", null);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "result", "exec", "npm test", 0, 12, "ok", null);
 
         // Act
         log.Append(record);
@@ -248,7 +284,7 @@ public sealed class VmPolicyAuditTests
         var blocker = workspace.PathFor("blocker");
         File.WriteAllText(blocker, "x");
         var log = new JsonlAuditLog(Path.Combine(blocker, "audit.jsonl"));
-        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "exec", "x", null, null, null, null);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "intent", "exec", "x", null, null, null, null);
 
         // Act
         AuditFailedException error = Assert.Throws<AuditFailedException>(() => log.Append(record));
@@ -266,7 +302,7 @@ public sealed class VmPolicyAuditTests
         var directoryPath = workspace.PathFor("audit-dir");
         Directory.CreateDirectory(directoryPath);
         var log = new JsonlAuditLog(directoryPath);
-        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "exec", "x", null, null, null, null);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "intent", "exec", "x", null, null, null, null);
 
         // Act
         AuditFailedException error = Assert.Throws<AuditFailedException>(() => log.Append(record));
@@ -286,9 +322,9 @@ public sealed class VmPolicyAuditTests
         };
         var audit = new FakeAuditLog();
         var clock = new FakeClock();
-        var port = new AuditingProcessPort(inner, audit, clock, "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, clock, "run-1", "selected-clone");
         var request = new ProcessRequest(
-            "prlctl",
+            "tart-ui",
             ["exec", "vm-id", "--current-user", "echo hi"],
             "/repo",
             AuditAction: "exec");
@@ -303,8 +339,8 @@ public sealed class VmPolicyAuditTests
         Assert.Equal("intent", audit.Records[0].Phase);
         Assert.Equal("result", audit.Records[1].Phase);
         Assert.Equal("run-1", audit.Records[0].RunId);
-        Assert.Equal("selected-vm", audit.Records[0].Vm);
-        Assert.Equal("prlctl exec vm-id --current-user 'echo hi'", audit.Records[0].Command);
+        Assert.Equal("selected-clone", audit.Records[0].Vm);
+        Assert.Equal("tart-ui exec vm-id --current-user 'echo hi'", audit.Records[0].Command);
         Assert.Equal(0, audit.Records[1].ExitCode);
         Assert.Contains("out", audit.Records[1].Output, StringComparison.Ordinal);
         Assert.Contains("err", audit.Records[1].Output, StringComparison.Ordinal);
@@ -318,8 +354,8 @@ public sealed class VmPolicyAuditTests
         // Arrange
         var inner = new FakeProcessPort();
         var audit = new FakeAuditLog { AppendError = new AuditFailedException("disk full") };
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
-        var request = new ProcessRequest("prlctl", ["start", "vm-id"], "/repo", AuditAction: "start");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
+        var request = new ProcessRequest("tart-ui", ["start", "vm-id"], "/repo", AuditAction: "start");
 
         // Act
         AuditFailedException error = Assert.Throws<AuditFailedException>(() => port.Run(request));
@@ -343,9 +379,9 @@ public sealed class VmPolicyAuditTests
                 []),
         };
         var audit = new FakeAuditLog();
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
         var request = new ProcessRequest(
-            "prlctl",
+            "tart-ui",
             ["exec", "vm-id", "Authorization: Bearer abc def"],
             "/repo",
             AuditAction: "exec");
@@ -372,9 +408,9 @@ public sealed class VmPolicyAuditTests
             RunHandler = _ => throw new ProcessUnavailableException("Authorization: Bearer abc def\naccess denied"),
         };
         var audit = new FakeAuditLog();
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
         var request = new ProcessRequest(
-            "prlctl",
+            "tart-ui",
             ["exec", "vm-id", "Authorization: Bearer abc def"],
             "/repo",
             AuditAction: "exec");
@@ -396,8 +432,8 @@ public sealed class VmPolicyAuditTests
         // Arrange
         var inner = new FakeProcessPort();
         var audit = new FakeAuditLog { AppendError = new AuditFailedException("full"), FailAfter = 1 };
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
-        var request = new ProcessRequest("prlctl", ["start", "vm-id"], "/repo", AuditAction: "start");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
+        var request = new ProcessRequest("tart-ui", ["start", "vm-id"], "/repo", AuditAction: "start");
 
         // Act
         AuditFailedException error = Assert.Throws<AuditFailedException>(() => port.Run(request));
@@ -416,7 +452,7 @@ public sealed class VmPolicyAuditTests
         // Arrange
         var inner = new FakeProcessPort();
         var audit = new FakeAuditLog { AppendError = new AuditFailedException("full"), FailAfter = 1 };
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
         var request = new ProcessRequest("service", ["start"], "/repo");
 
         // Act
@@ -439,8 +475,8 @@ public sealed class VmPolicyAuditTests
             RunHandler = _ => throw new ProcessUnavailableException("cannot run"),
         };
         var audit = new FakeAuditLog { AppendError = new AuditFailedException("result full"), FailAfter = 1 };
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
-        var request = new ProcessRequest("prlctl", ["exec", "vm-id", "true"], "/repo", AuditAction: "exec");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
+        var request = new ProcessRequest("tart-ui", ["exec", "vm-id", "true"], "/repo", AuditAction: "exec");
 
         // Act
         AuditFailedException error = Assert.Throws<AuditFailedException>(() => port.Run(request));
@@ -460,7 +496,7 @@ public sealed class VmPolicyAuditTests
         var primary = new FakeAuditLog();
         var recovery = new FakeAuditLog();
         var log = new RecoveryAuditLog(primary, recovery);
-        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "stop", "prlctl stop id", null, null, null, null);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "intent", "stop", "tart-ui stop id", null, null, null, null);
 
         // Act
         log.Append(record);
@@ -478,7 +514,7 @@ public sealed class VmPolicyAuditTests
         var primary = new FakeAuditLog { AppendError = new AuditFailedException("primary down") };
         var recovery = new FakeAuditLog();
         var log = new RecoveryAuditLog(primary, recovery);
-        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "result", "stop", "prlctl stop id", 0, null, null, null);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "result", "stop", "tart-ui stop id", 0, null, null, null);
 
         // Act
         log.Append(record);
@@ -496,7 +532,24 @@ public sealed class VmPolicyAuditTests
         var primary = new FakeAuditLog { AppendError = new AuditFailedException("primary down") };
         var recovery = new FakeAuditLog();
         var log = new RecoveryAuditLog(primary, recovery);
-        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "agent-stop", "sh -c stop", null, null, null, null);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "intent", "agent-stop", "sh -c stop", null, null, null, null);
+
+        // Act
+        log.Append(record);
+
+        // Assert
+        Assert.Equal([record], recovery.Records);
+    }
+
+    // Test kind: state-based unit test for recovery audit fallback of the delete teardown action.
+    [Fact]
+    public void RecoveryAuditLogWritesDeleteRecordsToRecoveryWhenPrimaryFails()
+    {
+        // Arrange
+        var primary = new FakeAuditLog { AppendError = new AuditFailedException("primary down") };
+        var recovery = new FakeAuditLog();
+        var log = new RecoveryAuditLog(primary, recovery);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "result", RecoveryActions.Delete, "tart-ui delete id", 0, null, null, null);
 
         // Act
         log.Append(record);
@@ -513,7 +566,7 @@ public sealed class VmPolicyAuditTests
         var primary = new FakeAuditLog { AppendError = new AuditFailedException("primary down") };
         var recovery = new FakeAuditLog();
         var log = new RecoveryAuditLog(primary, recovery);
-        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "result", "start", "prlctl start id", 0, null, null, null);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "result", "start", "tart-ui start id", 0, null, null, null);
 
         // Act
         AuditFailedException error = Assert.Throws<AuditFailedException>(() => log.Append(record));
@@ -531,7 +584,7 @@ public sealed class VmPolicyAuditTests
         var primary = new FakeAuditLog { AppendError = new AuditFailedException("primary down") };
         var recovery = new FakeAuditLog { AppendError = new AuditFailedException("recovery down") };
         var log = new RecoveryAuditLog(primary, recovery);
-        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "stop", "prlctl stop id", null, null, null, null);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "intent", "stop", "tart-ui stop id", null, null, null, null);
 
         // Act
         AuditFailedException error = Assert.Throws<AuditFailedException>(() => log.Append(record));
@@ -550,8 +603,8 @@ public sealed class VmPolicyAuditTests
             RunHandler = _ => new ProcessResult(2, Encoding.UTF8.GetBytes("out"), Encoding.UTF8.GetBytes("err")),
         };
         var audit = new FakeAuditLog();
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
-        var request = new ProcessRequest("prlctl", ["exec", "vm-id", "false"], "/repo", AuditAction: "exec");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
+        var request = new ProcessRequest("tart-ui", ["exec", "vm-id", "false"], "/repo", AuditAction: "exec");
 
         // Act
         _ = port.Run(request);
@@ -573,8 +626,8 @@ public sealed class VmPolicyAuditTests
             RunHandler = _ => new ProcessResult(124, [], [], TimedOut: true),
         };
         var audit = new FakeAuditLog();
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
-        var request = new ProcessRequest("prlctl", ["exec", "vm-id", "slow"], "/repo", AuditAction: "exec");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
+        var request = new ProcessRequest("tart-ui", ["exec", "vm-id", "slow"], "/repo", AuditAction: "exec");
 
         // Act
         _ = port.Run(request);
@@ -603,9 +656,9 @@ public sealed class VmPolicyAuditTests
             RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes(stdout), Encoding.UTF8.GetBytes(stderr)),
         };
         var audit = new FakeAuditLog();
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
         var request = new ProcessRequest(
-            "prlctl",
+            "tart-ui",
             ["exec", "vm-id", "token=secret"],
             "/repo",
             AuditAction: "exec");
@@ -616,8 +669,8 @@ public sealed class VmPolicyAuditTests
         // Assert
         Assert.Equal(expectedOutput, audit.Records[1].Output);
         Assert.Null(audit.Records[1].Failure);
-        Assert.Equal("prlctl exec vm-id token=[REDACTED]", audit.Records[0].Command);
-        Assert.Equal("prlctl exec vm-id token=[REDACTED]", audit.Records[1].Command);
+        Assert.Equal("tart-ui exec vm-id token=[REDACTED]", audit.Records[0].Command);
+        Assert.Equal("tart-ui exec vm-id token=[REDACTED]", audit.Records[1].Command);
     }
 
     // Test kind: collaboration test for binary output sanitization.
@@ -632,8 +685,8 @@ public sealed class VmPolicyAuditTests
             RunHandler = _ => new ProcessResult(0, bytes, []),
         };
         var audit = new FakeAuditLog();
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
-        var request = new ProcessRequest("prlctl", ["exec", "vm-id", "tar"], "/repo", AuditAction: "copy-out");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
+        var request = new ProcessRequest("tart-ui", ["exec", "vm-id", "tar"], "/repo", AuditAction: "exec");
 
         // Act
         _ = port.Run(request);
@@ -652,9 +705,9 @@ public sealed class VmPolicyAuditTests
             RunHandler = _ => throw new ProcessUnavailableException("password=secret unavailable"),
         };
         var audit = new FakeAuditLog();
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
         var request = new ProcessRequest(
-            "prlctl",
+            "tart-ui",
             ["exec", "vm-id", "password=secret"],
             "/repo",
             AuditAction: "exec");
@@ -668,7 +721,7 @@ public sealed class VmPolicyAuditTests
         Assert.Null(audit.Records[1].ExitCode);
         Assert.Null(audit.Records[1].Output);
         Assert.Equal("password=[REDACTED] unavailable", audit.Records[1].Failure);
-        Assert.Equal("prlctl exec vm-id password=[REDACTED]", audit.Records[0].Command);
+        Assert.Equal("tart-ui exec vm-id password=[REDACTED]", audit.Records[0].Command);
     }
 
     // Test kind: collaboration test for start auditing.
@@ -678,7 +731,7 @@ public sealed class VmPolicyAuditTests
         // Arrange
         var inner = new FakeProcessPort();
         var audit = new FakeAuditLog();
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
         var request = new ProcessRequest("service", ["start"], "/repo");
 
         // Act
@@ -702,7 +755,7 @@ public sealed class VmPolicyAuditTests
             StartHandler = _ => throw new ProcessUnavailableException("cannot start"),
         };
         var audit = new FakeAuditLog();
-        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
         var request = new ProcessRequest("service", [], "/repo");
 
         // Act
@@ -714,12 +767,50 @@ public sealed class VmPolicyAuditTests
         Assert.Equal("cannot start", audit.Records[1].Failure);
     }
 
+    // Test kind: collaboration test between the auditing process adapter and its audit port. One archive request per case uses the current argv forms.
+    [Theory]
+    [InlineData("copy-in", 1, "archive failed", "archive failed", "exit 1")]
+    [InlineData("copy-out", 0, "", null, null)]
+    public void AuditingProcessPortNeverLogsArchivePayloads(
+        string action,
+        int exitCode,
+        string stderr,
+        string? expectedOutput,
+        string? expectedFailure)
+    {
+        // Arrange
+        const string payload = "ARCHIVE-PAYLOAD-MUST-NOT-BE-LOGGED";
+        var audit = new FakeAuditLog();
+        var inner = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(exitCode, Encoding.UTF8.GetBytes(payload), Encoding.UTF8.GetBytes(stderr)),
+        };
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
+        string[] arguments = action == "copy-in"
+            ? ["exec", "-i", "selected-clone", "zsh", "-lc", "base64 -D | tar -x -f -"]
+            : ["exec", "selected-clone", "zsh", "-lc", "tar -c -f - . | base64"];
+        var request = new ProcessRequest("tart-ui", arguments, "/repo", AuditAction: action);
+
+        // Act
+        _ = port.Run(request);
+
+        // Assert
+        Assert.Equal(2, audit.Records.Count);
+        Assert.Equal(["intent", "result"], audit.Records.Select(record => record.Phase));
+        Assert.All(audit.Records, record => Assert.Equal(action, record.Action));
+        Assert.DoesNotContain(audit.Records, record => (record.Output ?? string.Empty).Contains(payload, StringComparison.Ordinal));
+        Assert.DoesNotContain(audit.Records, record => record.Command.Contains(payload, StringComparison.Ordinal));
+        Assert.Equal(expectedOutput, audit.Records[1].Output);
+        Assert.Equal(exitCode, audit.Records[1].ExitCode);
+        Assert.Equal(expectedFailure, audit.Records[1].Failure);
+    }
+
     // Test kind: state-based unit test for policy result helpers.
     [Fact]
     public void PolicyResultSuccessExposesPolicy()
     {
         // Arrange
-        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("tart", "selected-clone", "ui-test-base", ["selected-clone", "a", "b"]);
 
         // Act
         var success = PolicyResult.Success(policy);

@@ -23,7 +23,6 @@ internal sealed partial class GuestGuard(
 
     private static readonly string[] VirtualizationVendors =
     [
-        "parallels",
         "qemu",
         "vmware",
         "virtualbox",
