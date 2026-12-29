@@ -149,6 +149,11 @@ The mandatory cross-project UI design direction applies to any task tagged
   and type; single accent and status colors; verify contrast, focus, and
   empty/loading/error states.
 
+Start UI work from a reviewed HTML/CSS mockup or reference screenshot, carry
+the recorded token, grid, type, color, target, and state constraints in the
+brief, and verify the result with observable real-host visual evidence; treat
+mockups and reference screenshots as design inputs, not acceptance evidence.
+
 The skills summarize the canonical guidance; project rules, the architect
 decision, and declared test commands remain authoritative when they disagree.
 Load a skill only when its trigger applies rather than copying its body into a
@@ -260,9 +265,10 @@ delegate, push, or ask the user.
 - If this change fixes a bug, record the concrete prevention in your submit
   evidence: rule, linter, test, or gate. The orchestrator records it durably.
 - For a task tagged `visual` or touching UI surfaces, layout, interaction, or
-  accessibility, load `fleet-ui-design`, implement only from the reviewed token,
-  grid, type, color, target, and state artifacts in the `UI DESIGN:` field and
-  the architect decision's UI constraints, and add observable checks for the
+  accessibility, load `fleet-ui-design`, implement only from the reviewed
+  HTML/CSS mockup or reference screenshot and the recorded token, grid, type,
+  color, target, and state constraints in the `UI DESIGN:` field and the
+  architect decision's UI constraints, and add observable checks for the
   required thresholds and states.
   Include screenshot or visible-state evidence; do not invent visual values or
   submit UI work without that evidence.
