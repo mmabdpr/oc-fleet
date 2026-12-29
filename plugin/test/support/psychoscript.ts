@@ -10,6 +10,9 @@ import vm from "node:vm"
 
 const pluginRoot = fileURLToPath(new URL("../../", import.meta.url))
 
+// The installed Desktop ToastService accepts only these four variants.
+const SUPPORTED_TOAST_VARIANTS = new Set(["default", "success", "error", "loading"])
+
 export function psychoscriptPath(name: string): string {
     return join(pluginRoot, "gui", name)
 }
@@ -598,16 +601,18 @@ export type BoardModelModule = {
     applyBoardSort(state: BoardSortState, choice: string, direction?: string): BoardSortState
     flipBoardSort(state: BoardSortState): BoardSortState
     loadLine(status: BoardStatus): string
-    loopRestartToast(reply: {
-        ok?: boolean
-        action?: string
-        session?: string
-        previous_session?: string
-        paused?: boolean
-        retirement_failed?: boolean
-        error?: string
-        next_step?: string
-    }): { text: string; variant: "default" | "success" | "error" }
+    loopRestartToast(
+        reply: {
+            ok?: boolean
+            action?: string
+            session?: string
+            previous_session?: string
+            paused?: boolean
+            retirement_failed?: boolean
+            error?: string
+            next_step?: string
+        } | null,
+    ): { text: string; variant: "default" | "success" | "error" }
     message(error: unknown): string
     otherDirection(direction: string): string
     preferredView(
@@ -1248,6 +1253,12 @@ export function createPsychoscriptHostFixture(options: HostFixtureOptions = {}):
         },
         Toast: {
             Show(spec: Record<string, unknown>) {
+                const variant = spec.variant
+                if (variant !== undefined && !(typeof variant === "string" && SUPPORTED_TOAST_VARIANTS.has(variant))) {
+                    throw new Error(
+                        `unsupported Desktop toast variant: ${typeof variant === "string" ? variant : typeof variant}`,
+                    )
+                }
                 toastCalls.push(spec)
                 return { Dismiss() {} }
             },

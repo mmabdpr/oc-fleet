@@ -18,6 +18,7 @@ import {
     PsychoscriptHostUnavailableError,
     type BoardModel,
     type BoardModelModule,
+    type BoardNotifyVariant,
     type BoardTask,
     type BoardViewHandlers,
     type FakeHostResponse,
@@ -942,7 +943,8 @@ test("the panel Run tick button toasts a warning when the tick does not start", 
     assert.deepEqual(fixture.rpcCalls[0]?.input, { root: "/repo", force: true, parent: "ses_main" })
     assert.deepEqual(fixture.toastCalls.at(-1), {
         title: "a fleet tick is already running",
-        variant: "warning",
+        variant: "default",
+        icon: "warning",
     })
 })
 
@@ -970,7 +972,11 @@ test("the panel Run tick button toasts a generic warning when no reason is retur
     await activateButton(panel, task, "fleet-run")
 
     // Assert
-    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Nothing to do.", variant: "warning" })
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "Nothing to do.",
+        variant: "default",
+        icon: "warning",
+    })
 })
 
 test("the Fleet loop menu offers canonical Fleet loop actions", async () => {
@@ -1072,7 +1078,8 @@ test("the panel Resume button toasts a warning while a scheduled pause still hol
     )
     assert.deepEqual(fixture.toastCalls.at(-1), {
         title: "Manual pause cleared. Auto ticks remain paused: peak hours 01:00-04:00 UTC",
-        variant: "warning",
+        variant: "default",
+        icon: "warning",
     })
 })
 
@@ -2492,29 +2499,31 @@ test("the host adapter dialog alert forwards its fields to the dialog service", 
     assert.deepEqual(fixture.dialogCalls, [{ kind: "alert", options: { title: "Alert", body: "Body" } }])
 })
 
-test("the host adapter notify shows a toast through the toast service", () => {
-    // Arrange
-    const { fixture, host } = createHost()
+const hostNotifyCases: ReadonlyArray<{
+    name: string
+    variant: BoardNotifyVariant | undefined
+    expected: Record<string, unknown>
+}> = [
+    { name: "success", variant: "success", expected: { title: "Saved", variant: "success" } },
+    { name: "error", variant: "error", expected: { title: "Saved", variant: "error" } },
+    { name: "warning", variant: "warning", expected: { title: "Saved", variant: "default", icon: "warning" } },
+    { name: "default", variant: "default", expected: { title: "Saved", variant: "default" } },
+    { name: "omitted", variant: undefined, expected: { title: "Saved", variant: "default" } },
+    { name: "unknown", variant: "mystery" as BoardNotifyVariant, expected: { title: "Saved", variant: "default" } },
+]
 
-    // Act
-    host.notify("Saved", "success")
+for (const entry of hostNotifyCases) {
+    test(`the host adapter notify maps the ${entry.name} notice variant to a supported Desktop toast`, () => {
+        // Arrange
+        const { fixture, host } = createHost()
 
-    // Assert
-    assert.deepEqual(fixture.toastCalls, [{ title: "Saved", variant: "success" }])
-})
+        // Act
+        host.notify("Saved", entry.variant)
 
-test("the host adapter notify forwards the warning variant with the pause reason as the toast title", () => {
-    // Arrange
-    const { fixture, host } = createHost()
-
-    // Act
-    host.notify("Manual pause cleared. Auto ticks remain paused: peak hours", "warning")
-
-    // Assert
-    assert.deepEqual(fixture.toastCalls, [
-        { title: "Manual pause cleared. Auto ticks remain paused: peak hours", variant: "warning" },
-    ])
-})
+        // Assert
+        assert.deepEqual(fixture.toastCalls, [entry.expected])
+    })
+}
 
 test("the host adapter openSide opens the panel through the layout service", () => {
     // Arrange

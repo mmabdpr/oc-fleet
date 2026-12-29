@@ -56,7 +56,7 @@
  * @typedef {{ title?: string; body?: string; resolve: () => void }} AlertState
  * @typedef {{ label: string; value: unknown }} SelectOption
  * @typedef {{ title?: string; options: SelectOption[]; value?: unknown; resolve: (value: unknown) => void }} SelectState
- * @typedef {{ title?: string; body?: string; variant?: string }} ToastState
+ * @typedef {{ title?: string; body?: string; variant?: string; icon?: string }} ToastState
  * @typedef {{ id: string; data: Record<string, unknown> }} DialogState
  * @typedef {{ seconds: number; active: boolean }} DelayRecord
  * @typedef {{
@@ -161,6 +161,15 @@
 /** @typedef {{ entry: string; contract: string }} FixtureManifest */
 
 const supportedFixtureModes = new Set(["side", "popup", "no-session", "no-shell-tab", "error"])
+const supportedToastVariants = new Set(["default", "success", "error", "loading"])
+
+/**
+ * @param {unknown} variant
+ * @returns {boolean}
+ */
+function isSupportedToastVariant(variant) {
+    return variant === undefined || (typeof variant === "string" && supportedToastVariants.has(variant))
+}
 
 /** @type {typeof globalThis & { __fleetHost?: FleetHostHandle; __fleetMissingReady?: boolean; bootFixtureHost?: (factoryTable: Record<string, FixtureModuleFactory>, manifest: unknown) => void }} */
 const globalScope =
@@ -1097,6 +1106,7 @@ function bootFixtureHost(factoryTable, manifest) {
             toast.dataset.key = "host-toast"
             toast.dataset.role = "status"
             toast.dataset.variant = current.variant || ""
+            toast.dataset.icon = current.icon || ""
             const title = current.title || ""
             const body = current.body || ""
             toast.textContent = body ? `${title} ${body}` : title
@@ -1530,11 +1540,18 @@ function bootFixtureHost(factoryTable, manifest) {
             },
             Toast: {
                 Show(options) {
+                    const variant = isRecord(options) ? options.variant : undefined
+                    if (!isSupportedToastVariant(variant)) {
+                        throw new Error(
+                            `unsupported Desktop toast variant: ${typeof variant === "string" ? variant : typeof variant}`,
+                        )
+                    }
                     state.toast = isRecord(options)
                         ? {
                               title: optionString(options, "title"),
                               body: optionString(options, "body"),
                               variant: optionString(options, "variant"),
+                              icon: optionString(options, "icon"),
                           }
                         : null
                     render()

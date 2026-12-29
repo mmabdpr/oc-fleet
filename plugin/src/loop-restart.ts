@@ -19,7 +19,6 @@ export interface LoopRestartReply {
 }
 
 /** Pure mapping from a restart reply to the toast the board shows. */
-export function loopRestartToast(reply: LoopRestartReply): { text: string; variant: RestartToastVariant }
 export function loopRestartToast(reply: LoopRestartReply | null): { text: string; variant: RestartToastVariant } {
     const source = reply ?? {}
     switch (source.action) {

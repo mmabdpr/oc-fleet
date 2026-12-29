@@ -524,6 +524,131 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
     )
 
     it(
+        "shows a default warning toast for an idle sidebar tick and reloads the board",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "idle-tick-sidebar")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({
+                boardPort: {
+                    ...boardPort,
+                    tick: () => ({ started: false, reason: "a fleet tick is already running" }),
+                },
+            })
+            let failed = true
+            try {
+                await openBoard(host, server)
+                server.clearRpcCalls()
+
+                // Act
+                await host.clickKey("fleet-run")
+
+                // Assert
+                await host.waitForKey("host-toast")
+                expect(
+                    await waitUntil(
+                        () => host.text("host-toast"),
+                        (value) => value === "a fleet tick is already running",
+                    ),
+                ).toBe("a fleet tick is already running")
+                expect(await host.attribute("host-toast", "data-variant")).toBe("default")
+                expect(await host.attribute("host-toast", "data-icon")).toBe("warning")
+                expect(
+                    server.rpcCalls().some((call) => call.method === "tick" && call.directory === "/workspace"),
+                ).toBe(true)
+                expect(
+                    await waitUntil(
+                        async () =>
+                            server
+                                .rpcCalls()
+                                .some(
+                                    (call) =>
+                                        call.method === "call" &&
+                                        call.inner === "board_tasks" &&
+                                        call.directory === "/workspace",
+                                ),
+                        Boolean,
+                    ),
+                ).toBe(true)
+                await captureStage(host, artifacts, "idle-tick-sidebar", "Idle tick warned in the sidebar")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "shows a default warning toast for an idle popup tick and reloads the board",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "idle-tick-popup")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({
+                boardPort: {
+                    ...boardPort,
+                    tick: () => ({ started: false, reason: "a fleet tick is already running" }),
+                },
+            })
+            let failed = true
+            try {
+                await host.navigate(`${server.url}/?mode=popup`)
+                await host.waitForKey("host-command-open")
+                await host.clickKey("host-command-open")
+                await host.waitForKey("host-dialog-board")
+                await host.waitForKey("fleet-card-T-0101")
+                await host.waitForKey("fleet-run")
+                server.clearRpcCalls()
+
+                // Act
+                await host.clickKey("fleet-run")
+
+                // Assert
+                await host.waitForKey("host-toast")
+                expect(
+                    await waitUntil(
+                        () => host.text("host-toast"),
+                        (value) => value === "a fleet tick is already running",
+                    ),
+                ).toBe("a fleet tick is already running")
+                expect(await host.attribute("host-toast", "data-variant")).toBe("default")
+                expect(await host.attribute("host-toast", "data-icon")).toBe("warning")
+                expect(
+                    server.rpcCalls().some((call) => call.method === "tick" && call.directory === "/workspace"),
+                ).toBe(true)
+                expect(
+                    await waitUntil(
+                        async () =>
+                            server
+                                .rpcCalls()
+                                .some(
+                                    (call) =>
+                                        call.method === "call" &&
+                                        call.inner === "board_tasks" &&
+                                        call.directory === "/workspace",
+                                ),
+                        Boolean,
+                    ),
+                ).toBe(true)
+                await captureStage(host, artifacts, "idle-tick-popup", "Idle tick warned in the popup")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
         "pauses the fleet from the toolbar and reflects the paused state in the UI and fixture state",
         async () => {
             // Arrange

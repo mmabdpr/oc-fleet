@@ -3412,7 +3412,7 @@ for (const entry of restartToastCases) {
 
 test("loopRestartToast treats a missing reply as an unknown restart failure", () => {
     // Arrange
-    const reply = null as unknown as LoopRestartReply
+    const reply = null
 
     // Act
     const actual = model.loopRestartToast(reply)

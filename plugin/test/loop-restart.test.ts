@@ -73,7 +73,7 @@ for (const [name, reply, variant, text] of cases) {
 
 test("shared restart mapper treats a null reply as a restart failure", () => {
     // Arrange
-    const input = null as unknown as LoopRestartReply
+    const input = null
 
     // Act
     const toast = loopRestartToast(input)
@@ -84,7 +84,7 @@ test("shared restart mapper treats a null reply as a restart failure", () => {
 
 test("active GUI restart mapper treats a null reply as a restart failure", () => {
     // Arrange
-    const input = null as unknown as LoopRestartReply
+    const input = null
 
     // Act
     const toast = guiBoardModel.loopRestartToast(input)
