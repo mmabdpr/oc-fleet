@@ -89,11 +89,12 @@ internal static class AgentScripts
     /// the caller keeps the ownership record. Every removal is idempotent, so repeating the
     /// command succeeds after a partial or complete cleanup.
     /// </summary>
-    public static string RemoveStaleRun(string guestRoot, string channelRoot, string logDirectory, string runId)
+    public static string RemoveStaleRun(string guestRoot, string channelRoot, string logDirectory, string runId, string procRoot = "/proc")
     {
         var guestRootArgument = ShellQuote.Quote(guestRoot);
         var channelRootArgument = ShellQuote.Quote(channelRoot);
         var logRootArgument = ShellQuote.Quote(logDirectory);
+        var procRootArgument = ShellQuote.Quote(procRoot);
         return $$"""
             set -eu
             unset OC_FLEET_UI_ISOLATION_RUN
@@ -101,6 +102,7 @@ internal static class AgentScripts
             guest_root={{guestRootArgument}}
             channel_root={{channelRootArgument}}
             log_root={{logRootArgument}}
+            proc_root={{procRootArgument}}
             temp_path="$log_root/oc-fleet-ui-tmp-$run_id"
             guest_run="$guest_root/$run_id"
             channel_dir="$channel_root/$run_id"
@@ -343,12 +345,12 @@ internal static class AgentScripts
             $plain_scan
             EOF
               env_out=""
-              if [ -r /proc/self/environ ]; then
+              if [ -r "$proc_root/self/environ" ]; then
                 env_out="$(
                   while IFS= read -r proc_pid; do
                     if [ -z "$proc_pid" ]; then continue; fi
-                    if [ -r "/proc/$proc_pid/environ" ]; then
-                      if tr '\0' '\n' < "/proc/$proc_pid/environ" 2>/dev/null | grep -F -x -q -- "$marker"; then
+                    if [ -r "$proc_root/$proc_pid/environ" ]; then
+                      if tr '\0' '\n' < "$proc_root/$proc_pid/environ" 2>/dev/null | grep -F -x -q -- "$marker"; then
                         printf '%s\n' "$proc_pid"
                       else
                         grc=$?
@@ -382,9 +384,9 @@ internal static class AgentScripts
                 _probe_rc=$?
               fi
               if [ "$_probe_rc" -ne 1 ]; then return 2; fi
-              if [ -r /proc/self/environ ]; then
-                if [ -r "/proc/$_probe_pid/environ" ]; then
-                  if tr '\0' '\n' < "/proc/$_probe_pid/environ" 2>/dev/null | grep -F -x -q -- "$marker"; then
+              if [ -r "$proc_root/self/environ" ]; then
+                if [ -r "$proc_root/$_probe_pid/environ" ]; then
+                  if tr '\0' '\n' < "$proc_root/$_probe_pid/environ" 2>/dev/null | grep -F -x -q -- "$marker"; then
                     return 0
                   else
                     _probe_rc=$?
