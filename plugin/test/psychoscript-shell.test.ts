@@ -93,13 +93,9 @@ function bridgeRecorder(
     }
 }
 
-type ParentAwareShellController = Omit<ShellController, "runTick"> & {
-    runTick(parent?: string): Promise<ShellState>
-}
-
 async function readyController(
     recorder = bridgeRecorder(),
-): Promise<{ controller: ParentAwareShellController; recorder: BridgeRecorder; snapshots: ShellState[] }> {
+): Promise<{ controller: ShellController; recorder: BridgeRecorder; snapshots: ShellState[] }> {
     const snapshots: ShellState[] = []
     const controller = shellModule.createShellController({
         bridge: recorder.bridge,
@@ -484,7 +480,7 @@ test("runTick parents the tick to the session and reports a canonical success no
         { port: "command", method: "tick", args: ["/repo", { force: true, parent: "ses_parent" }] },
     ])
     assert.equal(state.notice, "Fleet tick started.")
-    assert.equal((state as { noticeVariant?: string }).noticeVariant, "success")
+    assert.equal(state.noticeVariant, "success")
     assert.equal(state.busy, false)
     assert.equal(state.error, "")
 })
@@ -500,7 +496,7 @@ test("runTick omits the parent option when no parent session is given", async ()
     // Assert
     assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
     assert.equal(state.notice, "Fleet tick started.")
-    assert.equal((state as { noticeVariant?: string }).noticeVariant, "success")
+    assert.equal(state.noticeVariant, "success")
 })
 
 test("runTick omits the parent option when the parent session is blank", async () => {
@@ -528,7 +524,7 @@ test("runTick reports the server reason as a warning when the tick cannot start"
 
     // Assert
     assert.equal(state.notice, "a fleet tick is already running")
-    assert.equal((state as { noticeVariant?: string }).noticeVariant, "warning")
+    assert.equal(state.noticeVariant, "warning")
 })
 
 test("runTick falls back to a generic warning notice when no reason is returned", async () => {
@@ -541,7 +537,7 @@ test("runTick falls back to a generic warning notice when no reason is returned"
 
     // Assert
     assert.equal(state.notice, "Nothing to do.")
-    assert.equal((state as { noticeVariant?: string }).noticeVariant, "warning")
+    assert.equal(state.noticeVariant, "warning")
 })
 
 test("runTick surfaces a command Error and restores the ready state", async () => {
@@ -863,7 +859,7 @@ test("resumeFleet reports the effective pause with its reason as a warning notic
 
     // Assert
     assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused: peak hours")
-    assert.equal((state as { noticeVariant?: string }).noticeVariant, "warning")
+    assert.equal(state.noticeVariant, "warning")
 })
 
 test("resumeFleet reports the effective pause without a reason as a warning notice", async () => {
@@ -876,7 +872,7 @@ test("resumeFleet reports the effective pause without a reason as a warning noti
 
     // Assert
     assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused.")
-    assert.equal((state as { noticeVariant?: string }).noticeVariant, "warning")
+    assert.equal(state.noticeVariant, "warning")
 })
 
 test("a resume that returns nothing is treated as resumed", async () => {
@@ -889,5 +885,5 @@ test("a resume that returns nothing is treated as resumed", async () => {
 
     // Assert
     assert.equal(state.notice, "fleet resumed")
-    assert.equal((state as { noticeVariant?: string }).noticeVariant, undefined)
+    assert.equal(state.noticeVariant, undefined)
 })

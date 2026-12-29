@@ -869,6 +869,29 @@ test("runTick without a menu session parents the tick to the focused session", a
     assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true, parent: "ses_focus" } }])
 })
 
+test("runTick prefers an explicit menu session over the focused board session", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialStateOverrides: { sessionId: "ses_focus" } })
+
+    // Act
+    await harness.controller.runTick({ id: "ses_menu", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true, parent: "ses_menu" } }])
+})
+
+test("runTick omits a blank menu session parent and sends only the forced tick", async () => {
+    // Arrange
+    const harness = await readyHarness()
+
+    // Act
+    await harness.controller.runTick({ id: "   ", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(harness.calls.tick, [{ root: "/repo", options: { force: true } }])
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Fleet tick started.", variant: "success" })
+})
+
 test("runTick reports a tick failure and does not reload the board", async () => {
     // Arrange
     const harness = await readyHarness({ tickError: new Error("tick denied") })
@@ -915,9 +938,9 @@ test("pauseFleet requires a ready workspace", async () => {
     assert.equal(harness.calls.pause.length, 0)
 })
 
-test("pauseFleet pauses ticks and reloads board state", async () => {
+test("pauseFleet sends only the root command even with a focused session and reloads board state", async () => {
     // Arrange
-    const harness = await readyHarness()
+    const harness = await readyHarness({ initialStateOverrides: { sessionId: "ses_focus" } })
 
     // Act
     const state = await harness.controller.pauseFleet()
@@ -940,9 +963,9 @@ test("pauseFleet reports a shell failure", async () => {
     assert.deepEqual(harness.calls.notify.at(-1), { text: "pause denied", variant: "error" })
 })
 
-test("resumeFleet resumes ticks through the command port", async () => {
+test("resumeFleet sends only the root command even with a focused session and resumes ticks", async () => {
     // Arrange
-    const harness = await readyHarness()
+    const harness = await readyHarness({ initialStateOverrides: { sessionId: "ses_focus" } })
 
     // Act
     await harness.controller.resumeFleet()
@@ -991,7 +1014,7 @@ const restartReplyCases: Array<{
     {
         name: "restarted",
         reply: { ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" },
-        text: "Loop restarted. New session ses_new.",
+        text: "Fleet loop restarted.",
         variant: "success",
         loopSession: "ses_new",
     },
@@ -1005,49 +1028,49 @@ const restartReplyCases: Array<{
             retirement_failed: true,
             next_step: "Retire it manually.",
         },
-        text: "Loop restarted. New session ses_new. The old session could not be retired. Retire it manually.",
+        text: "Fleet loop restarted. The previous Fleet loop could not be retired. Retire it manually.",
         variant: "default",
         loopSession: "ses_new",
     },
     {
         name: "already_replaced",
         reply: { ok: true, action: "already_replaced", session: "ses_live" },
-        text: "Loop already replaced. Live session ses_live.",
+        text: "The Fleet loop has already been replaced.",
         variant: "default",
         loopSession: "ses_loop",
     },
     {
         name: "busy",
         reply: { ok: false, action: "busy", next_step: "Wait for the tick." },
-        text: "Another loop operation is running. Wait for the tick.",
+        text: "Another Fleet loop operation is running. Try again shortly.",
         variant: "default",
         loopSession: "ses_loop",
     },
     {
         name: "no_session",
         reply: { ok: false, action: "no_session", next_step: "Run a tick first." },
-        text: "No live loop session. Run a tick first.",
+        text: "No live Fleet loop. Run a tick to start one.",
         variant: "default",
         loopSession: "ses_loop",
     },
     {
         name: "failed",
         reply: { ok: false, action: "failed", error: "engine refused" },
-        text: "Loop restart failed: engine refused.",
+        text: "Fleet loop restart failed.",
         variant: "error",
         loopSession: "ses_loop",
     },
     {
         name: "config-error",
         reply: { ok: false, action: "config-error", error: "invalid loop model" },
-        text: "Loop restart failed: invalid loop model.",
+        text: "Fleet loop restart failed. Check the Fleet loop model configuration.",
         variant: "error",
         loopSession: "ses_loop",
     },
     {
         name: "unknown action",
         reply: { ok: false, action: "mystery" },
-        text: "Loop restart failed: mystery.",
+        text: "Fleet loop restart failed.",
         variant: "error",
         loopSession: "ses_loop",
     },
@@ -1087,7 +1110,7 @@ test("restartLoop without a loop session omits expected_session and passes no pa
     // Assert
     assert.deepEqual(harness.calls.restartLoop, [{ root: "/repo", options: {} }])
     assert.deepEqual(harness.calls.notify.at(-1), {
-        text: "No live loop session. Run a tick first.",
+        text: "No live Fleet loop. Run a tick to start one.",
         variant: "default",
     })
     assert.equal(state.loop, null)
@@ -1217,7 +1240,7 @@ test("restartLoop reload ignores a stale board response after the workspace swit
         assert.deepEqual(harness.controller.state().tasks, [])
         assert.equal(repoTaskCalls, repoLoads)
         assert.deepEqual(harness.calls.notify.at(-1), {
-            text: "Loop restarted. New session ses_restart.",
+            text: "Fleet loop restarted.",
             variant: "success",
         })
     } finally {
@@ -1263,7 +1286,7 @@ test("restartLoop completion clears loading and reports the fresh session", asyn
     // Assert
     assert.equal(final.restarting, false)
     assert.deepEqual(harness.calls.notify.at(-1), {
-        text: "Loop restarted. New session ses_restart.",
+        text: "Fleet loop restarted.",
         variant: "success",
     })
 })

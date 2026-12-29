@@ -1948,7 +1948,7 @@ test("keeps the loop and orchestrator actions out of the toolbar when the Fleet 
     assert.equal(findUiNode(node, "fleet-open-orchestrator"), undefined)
 })
 
-test("the packaged GUI sidebar Restart loop button restarts the loop, names the new session, and refreshes loop state", async () => {
+test("the packaged GUI sidebar Restart loop button restarts the loop, reports public copy, and refreshes loop state", async () => {
     // Arrange
     let loopSession = "ses_loop"
     const fixture = createPsychoscriptHostFixture({
@@ -1987,12 +1987,12 @@ test("the packaged GUI sidebar Restart loop button restarts the loop, names the 
     )
     assert.equal(fixture.rpcCalls.filter((call) => call.method === "loop").length, 1)
     assert.deepEqual(fixture.toastCalls.at(-1), {
-        title: "Loop restarted. New session ses_new.",
+        title: "Fleet loop restarted.",
         variant: "success",
     })
 })
 
-test("the packaged GUI popup Restart loop button sends restart_loop and toasts the fresh session", async () => {
+test("the packaged GUI popup Restart loop button sends restart_loop and toasts public copy", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         routed,
@@ -2019,7 +2019,7 @@ test("the packaged GUI popup Restart loop button sends restart_loop and toasts t
         [{ root: "/repo", expected_session: "ses_loop", parent: "ses_main" }],
     )
     assert.deepEqual(fixture.toastCalls.at(-1), {
-        title: "Loop restarted. New session ses_new.",
+        title: "Fleet loop restarted.",
         variant: "success",
     })
 })
@@ -2506,12 +2506,9 @@ test("the host adapter notify shows a toast through the toast service", () => {
 test("the host adapter notify forwards the warning variant with the pause reason as the toast title", () => {
     // Arrange
     const { fixture, host } = createHost()
-    // The shared fixture contract only enumerates the pre-existing toast variants;
-    // the host adapter forwards any string variant to the Desktop toast service.
-    const notify = host.notify as (text: string, variant?: string) => void
 
     // Act
-    notify("Manual pause cleared. Auto ticks remain paused: peak hours", "warning")
+    host.notify("Manual pause cleared. Auto ticks remain paused: peak hours", "warning")
 
     // Assert
     assert.deepEqual(fixture.toastCalls, [

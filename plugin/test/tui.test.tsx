@@ -4303,7 +4303,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
     ]
 
     for (const { name, options, home, detail } of layouts) {
-        it(`shows the restart control and reports the new session in the ${name} layout`, async () => {
+        it(`shows the restart control and reports the restart result in the ${name} layout`, async () => {
             // Arrange
             const harness = createHarness(options)
             wireFullBoard(harness)
@@ -4323,7 +4323,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
                 // Assert
                 const call = harness.engine.calls.find((item) => item.method === "restart_loop")
                 expect(call?.params).toMatchObject({ expected_session: "s-loop" })
-                expect(harness.toasts.map((toast) => toast.message)).toContain("Loop restarted. New session s-new.")
+                expect(harness.toasts.map((toast) => toast.message)).toContain("Fleet loop restarted.")
             } finally {
                 mounted.dispose()
             }
@@ -4342,9 +4342,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
             await settle()
 
             // Assert
-            expect(harness.toasts.map((toast) => toast.message)).toContain(
-                "Loop already replaced. Live session s-live.",
-            )
+            expect(harness.toasts.map((toast) => toast.message)).toContain("The Fleet loop has already been replaced.")
         } finally {
             mounted.dispose()
         }
@@ -4403,7 +4401,7 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
             await settle()
 
             // Assert
-            expect(harness.toasts.map((toast) => toast.message)).toContain("Loop restart failed: boom.")
+            expect(harness.toasts.map((toast) => toast.message)).toContain("Fleet loop restart failed.")
         } finally {
             mounted.dispose()
         }

@@ -103,8 +103,9 @@ export type ShellState = {
     phase: "idle" | "loading" | "ready" | "error"
     directory: string
     initialized: boolean
-    loop: { paused: boolean; ticks: number } | null
+    loop: { paused: boolean; ticks: number; parent?: string } | null
     notice: string
+    noticeVariant?: BoardNotifyVariant
     error: string
     busy: boolean
     version: number
@@ -136,7 +137,7 @@ export type ShellCommandPort = {
 export type ShellController = {
     state(): ShellState
     refresh(directory: unknown): Promise<ShellState>
-    runTick(): Promise<ShellState>
+    runTick(parent?: string): Promise<ShellState>
     pauseFleet(): Promise<ShellState>
     resumeFleet(): Promise<ShellState>
 }
@@ -655,7 +656,7 @@ export type BoardDialogsPort = {
     alert(options: BoardDialogAlert): Promise<void> | void
 }
 
-export type BoardNotifyVariant = "default" | "success" | "error"
+export type BoardNotifyVariant = "default" | "success" | "warning" | "error"
 
 export type BoardSession = { id: string; directory: string }
 
@@ -697,7 +698,7 @@ export type BoardController = {
     state(): BoardState
     refresh(directory: unknown): Promise<BoardState>
     focus(session: BoardSession | null): Promise<BoardState>
-    runTick(): Promise<BoardState>
+    runTick(session?: BoardSession | null): Promise<BoardState>
     togglePause(): Promise<BoardState>
     pauseFleet(): Promise<BoardState>
     resumeFleet(): Promise<BoardState>
