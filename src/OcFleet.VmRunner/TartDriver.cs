@@ -181,6 +181,7 @@ internal sealed partial class TartDriver(
     string? tartHome = null) : IVmDriver
 {
     private const int MaxProbeAttempts = 3;
+    private const int CopyInChunkBytes = 4_194_304;
     private const string ReceiptPending = "pending";
     private const string ReceiptStarted = "started";
     private const string ReceiptStopped = "stopped";
@@ -513,15 +514,89 @@ internal sealed partial class TartDriver(
     {
         RequireVerified();
         var tar = new WorkspaceTar(excludes).Create(hostDirectory);
-        var payload = Convert.ToBase64String(tar) + "\n";
-        var script = $"set -o pipefail; mkdir -p {ShellQuote.Quote(guestDirectory)} && base64 -d | tar -C {ShellQuote.Quote(guestDirectory)} -x -f -";
+        var payload = Encoding.UTF8.GetBytes(Convert.ToBase64String(tar) + "\n");
+        var stagingDirectory = $"/tmp/oc-fleet-copy-{Guid.NewGuid():N}";
+        var cleanupRequired = true;
+        try
+        {
+            try
+            {
+                RunCopyInStep(
+                    $"umask 077; mkdir {ShellQuote.Quote(stagingDirectory)}",
+                    standardInput: null);
+            }
+            catch (AuditFailedException exception) when (exception.IntentRejected)
+            {
+                cleanupRequired = false;
+                throw;
+            }
+
+            UploadCopyInParts(stagingDirectory, payload);
+            RunCopyInStep(
+                BuildCopyInExtractScript(stagingDirectory, guestDirectory, payload.Length),
+                standardInput: null);
+            cleanupRequired = false;
+        }
+        finally
+        {
+            if (cleanupRequired)
+            {
+                TryRemoveCopyInStaging(stagingDirectory);
+            }
+        }
+    }
+
+    private void UploadCopyInParts(string stagingDirectory, byte[] payload)
+    {
+        var partIndex = 0;
+        for (var offset = 0; offset < payload.Length; offset += CopyInChunkBytes)
+        {
+            var length = Math.Min(CopyInChunkBytes, payload.Length - offset);
+            var partPath = $"{stagingDirectory}/part-{partIndex.ToString("D5", CultureInfo.InvariantCulture)}";
+            RunCopyInStep(
+                $"umask 077; cat > {ShellQuote.Quote(partPath)}",
+                payload.AsSpan(offset, length).ToArray());
+            partIndex++;
+        }
+    }
+
+    private static string BuildCopyInExtractScript(string stagingDirectory, string guestDirectory, int payloadLength)
+    {
+        var quotedStaging = ShellQuote.Quote(stagingDirectory);
+        return $"set -o pipefail; trap {ShellQuote.Quote($"rm -rf {quotedStaging}")} EXIT; "
+            + $"test \"$(cat {quotedStaging}/part-* | wc -c)\" -eq {payloadLength.ToString(CultureInfo.InvariantCulture)}"
+            + $" && mkdir -p {ShellQuote.Quote(guestDirectory)}"
+            + $" && cat {quotedStaging}/part-* | base64 -d | tar -C {ShellQuote.Quote(guestDirectory)} -x -f -";
+    }
+
+    private void RunCopyInStep(string script, byte[]? standardInput)
+    {
         ProcessResult result = RunGuest(
             "copy-in",
             ShellQuote.Join(["bash", "-c", script, "oc-fleet-copy"]),
-            Encoding.UTF8.GetBytes(payload));
+            standardInput);
         if (!result.Succeeded)
         {
             throw new CommandPolicyException($"copy into the selected VM failed with exit {result.ExitCode}");
+        }
+    }
+
+    private void TryRemoveCopyInStaging(string stagingDirectory)
+    {
+        try
+        {
+            _ = RunGuest(
+                "copy-in",
+                ShellQuote.Join(["bash", "-c", $"rm -rf {ShellQuote.Quote(stagingDirectory)}", "oc-fleet-copy"]),
+                standardInput: null);
+        }
+        catch (VmRunnerException)
+        {
+            // Cleanup is best effort; the primary transfer failure must survive.
+        }
+        catch (IOException)
+        {
+            // Cleanup is best effort; the primary transfer failure must survive.
         }
     }
 

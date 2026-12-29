@@ -406,6 +406,31 @@ public sealed class VmPolicyAuditTests
         // Assert
         Assert.Equal("disk full", error.Message);
         Assert.False(error.Dispatched);
+        Assert.False(error.IntentRejected);
+        Assert.Empty(inner.Requests);
+    }
+
+    // Test kind: collaboration test for copy-in intent audit failure classification.
+    [Fact]
+    public void AuditingProcessPortMarksCopyInIntentAuditFailureAsIntentRejected()
+    {
+        // Arrange
+        var inner = new FakeProcessPort();
+        var audit = new FakeAuditLog { AppendError = new AuditFailedException("disk full") };
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
+        var request = new ProcessRequest(
+            "tart-ui",
+            ["exec", "vm-id", "bash -c true"],
+            "/repo",
+            AuditAction: "copy-in");
+
+        // Act
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => port.Run(request));
+
+        // Assert
+        Assert.Equal("disk full", error.Message);
+        Assert.False(error.Dispatched);
+        Assert.True(error.IntentRejected);
         Assert.Empty(inner.Requests);
     }
 
@@ -484,6 +509,7 @@ public sealed class VmPolicyAuditTests
         // Assert
         Assert.Equal("full", error.Message);
         Assert.True(error.Dispatched);
+        Assert.False(error.IntentRejected);
         Assert.Single(inner.Requests);
         Assert.Single(audit.Records);
     }
@@ -504,6 +530,7 @@ public sealed class VmPolicyAuditTests
         // Assert
         Assert.Equal("full", error.Message);
         Assert.True(error.Dispatched);
+        Assert.False(error.IntentRejected);
         Assert.Single(inner.Requests);
         Assert.Single(audit.Records);
     }
@@ -527,6 +554,7 @@ public sealed class VmPolicyAuditTests
         // Assert
         Assert.Equal("result full", error.Message);
         Assert.False(error.Dispatched);
+        Assert.False(error.IntentRejected);
         Assert.Single(inner.Requests);
         Assert.Single(audit.Records);
     }
