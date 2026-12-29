@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace OcFleet.Core.Engine;
 
@@ -41,7 +42,15 @@ public sealed record LoopLifecycleCheckpoint(
     long Generation = 0,
     string? PendingCreate = null,
     IReadOnlyList<string>? Fenced = null,
-    QuotaStopIntent? PendingQuotaStop = null);
+    QuotaStopIntent? PendingQuotaStop = null)
+{
+    /// <summary>
+    /// The fixed repair instruction when the stored record could not be read,
+    /// or null when it was usable. Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public string? Diagnostic { get; init; }
+}
 
 /// <summary>Query port for the loop lifecycle checkpoint.</summary>
 public interface ILoopLifecycleReader
@@ -61,30 +70,34 @@ public interface ILoopLifecycleWriter
 public interface ILoopLifecycleStore : ILoopLifecycleReader, ILoopLifecycleWriter;
 
 /// <summary>
-/// File-backed lifecycle store. A missing, unreadable-as-JSON, or legacy file
-/// that lacks the candidate reads back with the absent fields set to null, so
-/// a legacy record never selects a replacement.
+/// File-backed lifecycle store. A missing or legacy file reads back with the
+/// absent fields set to null, so a legacy record never selects a replacement.
+/// A corrupt record reads as empty with a fixed repair diagnostic and is left
+/// unchanged on disk.
 /// </summary>
 public sealed class FileLoopLifecycleStore(string root, IFleetFileSystem files) : ILoopLifecycleStore
 {
+    private const string CorruptDiagnostic =
+        "loop/lifecycle.json is corrupt; repair it and restart the engine";
+
     private readonly string _path = Path.Combine(FleetRoot.LoopDir(root), "lifecycle.json");
 
     /// <inheritdoc />
     public LoopLifecycleCheckpoint Read()
     {
-        if (!files.FileExists(_path))
+        if (OptionalReads.ReadAllText(files, _path) is not { } text)
         {
             return new LoopLifecycleCheckpoint();
         }
 
         try
         {
-            return JsonSerializer.Deserialize<LoopLifecycleCheckpoint>(files.ReadAllText(_path), FleetJson.Options)
-                ?? new LoopLifecycleCheckpoint();
+            return JsonSerializer.Deserialize<LoopLifecycleCheckpoint>(text, FleetJson.Options)
+                ?? new LoopLifecycleCheckpoint { Diagnostic = CorruptDiagnostic };
         }
         catch (JsonException)
         {
-            return new LoopLifecycleCheckpoint();
+            return new LoopLifecycleCheckpoint { Diagnostic = CorruptDiagnostic };
         }
     }
 
@@ -121,14 +134,23 @@ public sealed class LoopLifecycle
 {
     private readonly ILoopLifecycleWriter _writer;
     private readonly object _gate = new();
+    private readonly string? _diagnostic;
     private LoopLifecycleCheckpoint _current;
 
     /// <summary>Restores the lifecycle from <paramref name="reader"/>; later changes go through <paramref name="writer"/>.</summary>
     public LoopLifecycle(ILoopLifecycleReader reader, ILoopLifecycleWriter writer)
     {
         _writer = writer;
-        _current = Normalize(reader.Read());
+        LoopLifecycleCheckpoint stored = reader.Read();
+        _diagnostic = stored.Diagnostic;
+        _current = Normalize(stored);
     }
+
+    /// <summary>
+    /// The fixed repair instruction when the stored record was corrupt, or null
+    /// when it was readable. A corrupt lifecycle refuses every change.
+    /// </summary>
+    public string? Diagnostic => _diagnostic;
 
     /// <summary>The number of stored transitions; pass it as the expectation of the next one.</summary>
     public long Generation => Snapshot().Generation;
@@ -285,6 +307,11 @@ public sealed class LoopLifecycle
     {
         lock (_gate)
         {
+            if (_diagnostic is not null)
+            {
+                throw new FleetException(_diagnostic, "loop_lifecycle_corrupt");
+            }
+
             if (_current.Generation != expectedGeneration)
             {
                 return null;

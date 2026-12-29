@@ -1022,6 +1022,7 @@ internal sealed class FleetEngine(
             ? found
             : throw new FleetException($"unknown method {method}", "unknown_method");
         RejectFencedCaller(method, parameters);
+        RejectCorruptLifecycle(method);
         PrepareRequest(route.Lifecycle, method, parameters);
         return route.Handle(parameters);
     }
@@ -1696,6 +1697,9 @@ internal sealed class FleetEngine(
             placement = _lifecycle.Placement,
             generation,
             quota_stop = _lifecycle.PendingQuotaStop,
+            pending_create = _lifecycle.PendingCreate,
+            fenced = _lifecycle.Fenced,
+            diagnostic = _lifecycle.Diagnostic,
         };
     }
 
@@ -1784,6 +1788,19 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
     ];
 
     /// <summary>
+    /// Methods that write the loop lifecycle or claim from it; refused while the
+    /// stored lifecycle is corrupt so a silent empty read cannot overwrite it.
+    /// </summary>
+    private static readonly HashSet<string> CorruptGuarded =
+    [
+        with(StringComparer.Ordinal),
+        "claim", "claim_next",
+        "loop_create_reserve", "loop_create_resolve", "loop_create_release",
+        "loop_candidate_clear", "loop_fence", "loop_place",
+        "loop_quota_stop_record", "loop_quota_stop_ack",
+    ];
+
+    /// <summary>
     /// Refuses a claim, tool call, or tick report from a retired loop session
     /// before any counter, board, or loop state is touched.
     /// </summary>
@@ -1794,6 +1811,18 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
             throw new FleetException(
                 "this loop session was retired by a restart; it may not claim tasks or report ticks",
                 "loop_fenced");
+        }
+    }
+
+    /// <summary>
+    /// Refuses a lifecycle write or task claim while the stored lifecycle is
+    /// corrupt, before the request prepares the board or touches state.
+    /// </summary>
+    private void RejectCorruptLifecycle(string method)
+    {
+        if (CorruptGuarded.Contains(method) && _lifecycle.Diagnostic is { } diagnostic)
+        {
+            throw new FleetException(diagnostic, "loop_lifecycle_corrupt");
         }
     }
 

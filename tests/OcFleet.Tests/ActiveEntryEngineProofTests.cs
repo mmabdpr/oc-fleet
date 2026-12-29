@@ -79,6 +79,98 @@ public sealed class ActiveEntryEngineProofTests
         }
     }
 
+    // Test kind: true external-boundary integration test through the shipped
+    // Engine process boundary and a real filesystem lifecycle record.
+    [Fact]
+    public async Task EngineReportsCorruptLifecycleDiagnosticWithoutChangingTheFile()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        WriteCorruptLifecycle(repo.Root);
+        byte[] before = await File.ReadAllBytesAsync(CorruptLifecyclePath(repo.Root));
+        (Process process, Task<string> stderr) = StartEngine(repo.Root);
+        try
+        {
+            // Act
+            JsonElement result = await Send(process, "loop_candidate_read", new { root = repo.Root });
+
+            // Assert
+            Assert.Equal(
+                "loop/lifecycle.json is corrupt; repair it and restart the engine",
+                result.GetProperty("diagnostic").GetString());
+            Assert.Equal(JsonValueKind.Null, result.GetProperty("pending_create").ValueKind);
+            Assert.Equal(JsonValueKind.Array, result.GetProperty("fenced").ValueKind);
+            Assert.Equal(0, result.GetProperty("fenced").GetArrayLength());
+            Assert.Equal(JsonValueKind.Null, result.GetProperty("candidate").ValueKind);
+            Assert.Equal(JsonValueKind.Null, result.GetProperty("placement").ValueKind);
+            Assert.Equal(0, result.GetProperty("generation").GetInt64());
+            byte[] after = await File.ReadAllBytesAsync(CorruptLifecyclePath(repo.Root));
+            Assert.True(before.SequenceEqual(after));
+        }
+        finally
+        {
+            await Stop(process, stderr);
+        }
+    }
+
+    // Test kind: true external-boundary integration test through the shipped
+    // Engine process boundary, real board store, and filesystem lifecycle record.
+    [Fact]
+    public async Task EngineRefusesClaimOnCorruptLifecycleAndPreservesTheFile()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        WriteCorruptLifecycle(repo.Root);
+        byte[] before = await File.ReadAllBytesAsync(CorruptLifecyclePath(repo.Root));
+        (Process process, Task<string> stderr) = StartEngine(repo.Root);
+        try
+        {
+            JsonElement added = await Send(
+                process,
+                "add",
+                new
+                {
+                    root = repo.Root,
+                    title = "ready task",
+                    acceptance = "not claimed",
+                    ready = true,
+                });
+            string taskId = added.GetProperty("id").GetString()!;
+
+            // Act
+            JsonElement response = await SendRaw(
+                process,
+                "claim",
+                new { root = repo.Root, id = taskId, owner = "worker", session = "ses_a" });
+
+            // Assert
+            Assert.True(
+                response.TryGetProperty("error", out JsonElement error),
+                $"expected rejection but Engine returned {response.GetRawText()}");
+            Assert.Equal("loop_lifecycle_corrupt", error.GetProperty("code").GetString());
+            Assert.Equal(
+                "loop/lifecycle.json is corrupt; repair it and restart the engine",
+                error.GetProperty("message").GetString());
+            byte[] after = await File.ReadAllBytesAsync(CorruptLifecyclePath(repo.Root));
+            Assert.True(before.SequenceEqual(after));
+            JsonElement shown = await Send(process, "show", new { root = repo.Root, id = taskId });
+            Assert.Equal("ready", shown.GetProperty("status").GetString());
+        }
+        finally
+        {
+            await Stop(process, stderr);
+        }
+    }
+
+    private static string CorruptLifecyclePath(string root) =>
+        Path.Combine(FleetRoot.LoopDir(root), "lifecycle.json");
+
+    private static void WriteCorruptLifecycle(string root)
+    {
+        Directory.CreateDirectory(FleetRoot.LoopDir(root));
+        File.WriteAllText(CorruptLifecyclePath(root), "not json");
+    }
+
     private static (Process Process, Task<string> Stderr) StartEngine(string root)
     {
         var home = Path.Combine(root, "engine-home");
