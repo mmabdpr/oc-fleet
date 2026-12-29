@@ -851,6 +851,44 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(4, attempts);
     }
 
+    // Test kind: collaboration test between runner artifact collection and the real Tart adapter. A Tart exit-1 control-socket diagnostic triggers bounded retry instead of a false guest miss.
+    [Fact]
+    public void RunRetriesTransientExitOnePathProbeFromRealTartDriverDuringCollection()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var tartHome = workspace.PathFor("tart");
+        var process = new FakeProcessPort();
+        var pathAttempts = 0;
+        process.RunHandler = request => request.AuditAction switch
+        {
+            "isolation" => new ProcessResult(0, Encoding.UTF8.GetBytes(
+                "Source Name Disk Size Accessed State\n"
+                + "local ui-test-base 100 GB 32 GB 25 minutes ago stopped\n"
+                + "local selected-vm 100 GB 32 GB 1 minute ago stopped\n"), []),
+            "path-exists" => ++pathAttempts == 1
+                ? new ProcessResult(1, [], Encoding.UTF8.GetBytes(
+                    "Error: Failed to connect to the VM using its control socket: connect failed, is the Tart Guest Agent running?"))
+                : new ProcessResult(0, [], []),
+            _ => new ProcessResult(0, [], []),
+        };
+        var policy = new VmPolicy("tart", "selected-vm", "ui-test-base", ["selected-vm", "a", "b"]);
+        var driver = new TartDriver(policy, process, workspace.PathFor("receipts"), tartHome: tartHome);
+        driver.VerifyIsolation();
+        fixture.Driver.PathExistsHandler = () => driver.PathExists("/guest/plugin/coverage");
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(4, pathAttempts);
+        Assert.Equal(3, fixture.Driver.CopyOuts.Count);
+    }
+
     // Test kind: collaboration test for captured timeout output.
     [Fact]
     public void RunReportsCollectAndTeardownErrorsAfterSuccessOrFailure()

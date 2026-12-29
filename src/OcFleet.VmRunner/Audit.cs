@@ -139,7 +139,8 @@ internal sealed class AuditingProcessPort(
             action,
             command,
             new AuditResult(result.ExitCode, ElapsedSince(startedAt), FormatOutput(result, action), failureText),
-            dispatchedOperation: true);
+            dispatchedOperation: true,
+            processResult: result);
         return result;
     }
 
@@ -243,7 +244,8 @@ internal sealed class AuditingProcessPort(
         string action,
         string command,
         AuditResult result,
-        bool dispatchedOperation = false)
+        bool dispatchedOperation = false,
+        ProcessResult? processResult = null)
     {
         try
         {
@@ -261,7 +263,7 @@ internal sealed class AuditingProcessPort(
         }
         catch (AuditFailedException error) when (dispatchedOperation)
         {
-            throw new AuditFailedException(error.Message, dispatched: true);
+            throw new AuditFailedException(error.Message, dispatched: true, processResult);
         }
     }
 

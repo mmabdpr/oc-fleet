@@ -639,10 +639,10 @@ public sealed class CliTests
         fixture.PolicyStore = new FakePolicyStore(PolicyResult.Success(policy));
         var receiptDirectory = Path.Combine(fixture.Workspace.Root, ".fleet", "vm-receipts");
         Directory.CreateDirectory(receiptDirectory);
+        var tartHome = fixture.Workspace.PathFor("tart-home");
         File.WriteAllText(
             Path.Combine(receiptDirectory, $"clone-{selected}.receipt"),
-            $"clone={selected}\nbase=ui-test-base\nstate=started\nidentity=cli-identity\n");
-        var tartHome = fixture.Workspace.PathFor("tart-home");
+            $"clone={selected}\nbase=ui-test-base\nhome={Path.GetFullPath(tartHome)}\nstate=started\nidentity=cli-identity\n");
         var cloneDirectory = Path.Combine(tartHome, "vms", selected);
         Directory.CreateDirectory(cloneDirectory);
         File.WriteAllText(Path.Combine(cloneDirectory, "config.json"), "{\"macAddress\":\"cli-identity\"}");
@@ -683,11 +683,11 @@ public sealed class CliTests
         fixture.PolicyStore = new FakePolicyStore(PolicyResult.Success(policy));
         var receiptDirectory = Path.Combine(fixture.Workspace.Root, ".fleet", "vm-receipts");
         Directory.CreateDirectory(receiptDirectory);
-        File.WriteAllText(
-            Path.Combine(receiptDirectory, $"clone-{selected}.receipt"),
-            $"clone={selected}\nbase=ui-test-base\nstate=started\nidentity=cli-identity\n");
         var relativeHome = "relative-tart-home";
         var expectedHome = Path.GetFullPath(Path.Combine(fixture.Workspace.Root, relativeHome));
+        File.WriteAllText(
+            Path.Combine(receiptDirectory, $"clone-{selected}.receipt"),
+            $"clone={selected}\nbase=ui-test-base\nhome={expectedHome}\nstate=started\nidentity=cli-identity\n");
         var cloneDirectory = Path.Combine(fixture.Workspace.Root, relativeHome, "vms", selected);
         Directory.CreateDirectory(cloneDirectory);
         File.WriteAllText(Path.Combine(cloneDirectory, "config.json"), "{\"macAddress\":\"cli-identity\"}");
@@ -728,9 +728,11 @@ public sealed class CliTests
         fixture.PolicyStore = new FakePolicyStore(PolicyResult.Success(policy));
         var receiptDirectory = Path.Combine(fixture.Workspace.Root, ".fleet", "vm-receipts");
         Directory.CreateDirectory(receiptDirectory);
+        var expectedHome = Path.GetFullPath(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tart"));
         File.WriteAllText(
             Path.Combine(receiptDirectory, $"clone-{selected}.receipt"),
-            $"clone={selected}\nbase=ui-test-base\nstate=started\nidentity=cli-identity\n");
+            $"clone={selected}\nbase=ui-test-base\nhome={expectedHome}\nstate=started\nidentity=cli-identity\n");
         fixture.Environment["TART_HOME"] = "   ";
         fixture.Process.RunHandler = request => HandleDefaultExecProcess(fixture, selected, request);
         var application = new CliApplication(
@@ -752,8 +754,6 @@ public sealed class CliTests
         Assert.Equal(1, exit);
         Assert.Contains("no local ownership receipt", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(fixture.Process.Requests, request => request.Arguments.Count > 0 && request.Arguments[0] == "exec");
-        var expectedHome = Path.GetFullPath(
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tart"));
         var tartRequests = fixture.Process.Requests.Where(IsTartUiRequest).ToArray();
         Assert.NotEmpty(tartRequests);
         Assert.All(tartRequests, request => Assert.Equal(expectedHome, request.Environment?["TART_HOME"]));

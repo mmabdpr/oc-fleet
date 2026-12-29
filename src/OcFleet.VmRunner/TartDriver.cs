@@ -381,6 +381,12 @@ internal sealed class TartDriver(
             DeleteReceipt();
             throw;
         }
+        catch (AuditFailedException exception) when (exception.Result is { TimedOut: false, Succeeded: false } failedResult
+            && IsNameExistsRefusal(failedResult))
+        {
+            DeleteReceipt();
+            throw;
+        }
 
         if (!result.Succeeded)
         {
@@ -529,12 +535,15 @@ internal sealed class TartDriver(
             return true;
         }
 
-        if (result.ExitCode == 1)
+        if (result.ExitCode == 1 && !result.TimedOut && result.StdErr.Trim().Length == 0)
         {
             return false;
         }
 
-        throw new CommandPolicyException($"guest path probe failed with exit {result.ExitCode}");
+        var detail = result.StdErr.Trim();
+        throw new CommandPolicyException(detail.Length == 0
+            ? $"guest path probe failed with exit {result.ExitCode}"
+            : $"guest path probe failed with exit {result.ExitCode}: {detail}");
     }
 
     private string ReceiptPath()
@@ -568,32 +577,55 @@ internal sealed class TartDriver(
             throw new DriverUnavailableException($"cannot read the local clone ownership receipt: {error.Message}");
         }
 
-        string[] lines = content.Split('\n');
-        if (lines.Length != 5
-            || lines[4].Length != 0
-            || !string.Equals(lines[0], $"clone={policy.Selected}", StringComparison.Ordinal)
-            || !string.Equals(lines[1], $"base={policy.SelectedId}", StringComparison.Ordinal)
-            || !lines[2].StartsWith("state=", StringComparison.Ordinal)
-            || !lines[3].StartsWith("identity=", StringComparison.Ordinal))
-        {
-            throw new DriverUnavailableException("the local clone ownership receipt is malformed");
-        }
+        return ParseReceipt(content);
+    }
 
-        var state = lines[2]["state=".Length..];
-        var identity = lines[3]["identity=".Length..];
+    private Receipt? ParseReceipt(string content)
+    {
+        string[] lines = content.Split('\n');
+        RequireReceiptHeader(lines);
+        var home = ReceiptValue(lines[2], "home=");
+        var state = ReceiptValue(lines[3], "state=");
+        var identity = ReceiptValue(lines[4], "identity=");
         var valid = state switch
         {
             ReceiptPending => identity.Length == 0,
             ReceiptStarted or ReceiptStopped => identity.Length > 0,
             _ => false,
         };
-        if (!valid)
+        if (!valid || home.Length == 0)
         {
-            throw new DriverUnavailableException("the local clone ownership receipt is malformed");
+            throw MalformedReceipt();
         }
 
-        return new Receipt(state, identity);
+        return string.Equals(home, _tartHome, StringComparison.Ordinal)
+            ? new Receipt(state, identity)
+            : null;
     }
+
+    private void RequireReceiptHeader(string[] lines)
+    {
+        if (lines.Length != 6
+            || lines[5].Length != 0
+            || !string.Equals(lines[0], $"clone={policy.Selected}", StringComparison.Ordinal)
+            || !string.Equals(lines[1], $"base={policy.SelectedId}", StringComparison.Ordinal))
+        {
+            throw MalformedReceipt();
+        }
+    }
+
+    private static string ReceiptValue(string line, string prefix)
+    {
+        if (!line.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            throw MalformedReceipt();
+        }
+
+        return line[prefix.Length..];
+    }
+
+    private static DriverUnavailableException MalformedReceipt() =>
+        new("the local clone ownership receipt is malformed");
 
     private bool IsCleanupOwned(Receipt receipt) =>
         string.Equals(receipt.State, ReceiptPending, StringComparison.Ordinal)
@@ -669,7 +701,7 @@ internal sealed class TartDriver(
             Directory.CreateDirectory(receiptDirectory);
             using var stream = File.Open(path, FileMode.Create, FileAccess.Write, FileShare.Read);
             using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-            writer.Write($"clone={policy.Selected}\nbase={policy.SelectedId}\nstate={state}\nidentity={identity}\n");
+            writer.Write($"clone={policy.Selected}\nbase={policy.SelectedId}\nhome={_tartHome}\nstate={state}\nidentity={identity}\n");
             writer.Flush();
             stream.Flush(flushToDisk: true);
         }

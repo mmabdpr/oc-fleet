@@ -767,30 +767,42 @@ public sealed class VmPolicyAuditTests
         Assert.Equal("cannot start", audit.Records[1].Failure);
     }
 
-    // Test kind: collaboration test between the auditing process adapter and its audit port.
-    [Fact]
-    public void AuditingProcessPortNeverLogsArchivePayloads()
+    // Test kind: collaboration test between the auditing process adapter and its audit port. One archive request per case uses the current argv forms.
+    [Theory]
+    [InlineData("copy-in", 1, "archive failed", "archive failed", "exit 1")]
+    [InlineData("copy-out", 0, "", null, null)]
+    public void AuditingProcessPortNeverLogsArchivePayloads(
+        string action,
+        int exitCode,
+        string stderr,
+        string? expectedOutput,
+        string? expectedFailure)
     {
         // Arrange
         const string payload = "ARCHIVE-PAYLOAD-MUST-NOT-BE-LOGGED";
         var audit = new FakeAuditLog();
         var inner = new FakeProcessPort
         {
-            RunHandler = request => request.AuditAction == "copy-in"
-                ? new ProcessResult(1, Encoding.UTF8.GetBytes(payload), Encoding.UTF8.GetBytes("archive failed"))
-                : new ProcessResult(0, Encoding.UTF8.GetBytes(payload), []),
+            RunHandler = _ => new ProcessResult(exitCode, Encoding.UTF8.GetBytes(payload), Encoding.UTF8.GetBytes(stderr)),
         };
         var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-clone");
-        var copyOut = new ProcessRequest("tart-ui", ["exec", "selected-clone", "--", "zsh", "-lc", "base64"], "/repo", AuditAction: "copy-out");
-        var copyIn = new ProcessRequest("tart-ui", ["exec", "selected-clone", "--", "zsh", "-lc", "base64 -D"], "/repo", AuditAction: "copy-in");
+        string[] arguments = action == "copy-in"
+            ? ["exec", "-i", "selected-clone", "zsh", "-lc", "base64 -D | tar -x -f -"]
+            : ["exec", "selected-clone", "zsh", "-lc", "tar -c -f - . | base64"];
+        var request = new ProcessRequest("tart-ui", arguments, "/repo", AuditAction: action);
 
         // Act
-        _ = port.Run(copyOut);
-        _ = port.Run(copyIn);
+        _ = port.Run(request);
 
         // Assert
+        Assert.Equal(2, audit.Records.Count);
+        Assert.Equal(["intent", "result"], audit.Records.Select(record => record.Phase));
+        Assert.All(audit.Records, record => Assert.Equal(action, record.Action));
         Assert.DoesNotContain(audit.Records, record => (record.Output ?? string.Empty).Contains(payload, StringComparison.Ordinal));
-        Assert.Equal("archive failed", audit.Records[^1].Output);
+        Assert.DoesNotContain(audit.Records, record => record.Command.Contains(payload, StringComparison.Ordinal));
+        Assert.Equal(expectedOutput, audit.Records[1].Output);
+        Assert.Equal(exitCode, audit.Records[1].ExitCode);
+        Assert.Equal(expectedFailure, audit.Records[1].Failure);
     }
 
     // Test kind: state-based unit test for policy result helpers.
