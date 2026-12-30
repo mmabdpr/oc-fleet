@@ -12,9 +12,18 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
 import { FleetRpc } from "../src/rpc.ts"
-import { loopSessionKey } from "../src/loop-session.ts"
+import { LOOP_AGENT, LOOP_TITLE, loopSessionKey } from "../src/loop-session.ts"
 import { DEPRECATED_TOOL_ALIASES, PERMANENT_TOOL_ALIASES } from "../src/server.ts"
-import { ROOT, createSharedHarnessState, flush, harness } from "./support/server-boundary.ts"
+import {
+    AGENT_MODEL_CONFIG,
+    PARENT,
+    ROOT,
+    createSharedHarnessState,
+    flush,
+    harness,
+    loopInfo,
+    sessionInfo,
+} from "./support/server-boundary.ts"
 
 type Harness = Awaited<ReturnType<typeof harness>>
 
@@ -971,6 +980,137 @@ test("tick RPC drives the engine tick command path and prompts the loop", async 
         assert.equal(h.sessionCalls.prompt[0]?.delivery, "queue")
         assert.equal(h.sessionCalls.create.length, 1)
         assertNoToolCall(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Out-of-band compression sessions carry the fleet or loop agent and title of
+// the session they compress, but they are never Fleet loops or loop parents.
+function compressionSession(id: string, overrides: Parameters<typeof sessionInfo>[1] = {}) {
+    return sessionInfo(id, { metadata: { dcpOob: true, dcpOobTarget: "ses_compressed" }, ...overrides })
+}
+
+const COMPRESSION_LOOPS = [
+    compressionSession("ses_compression_agent", { agent: LOOP_AGENT }),
+    compressionSession("ses_compression_title", { title: LOOP_TITLE }),
+]
+
+function commandTargets(h: Harness): string[] {
+    const { update, interrupt, switchAgent, prompt, remove } = h.sessionCalls
+    const targets = [...update, ...switchAgent, ...prompt].map((call) => call.sessionID)
+    return [...targets, ...interrupt, ...remove].filter((id) => id.startsWith("ses_compression"))
+}
+
+test("tick creates exactly one loop beside parentless compression sessions", async () => {
+    // Arrange
+    const h = await harness()
+    h.behavior.list = async () => ({ data: [sessionInfo(PARENT), ...COMPRESSION_LOOPS] })
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await flush()
+
+        // Assert
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.deepEqual(commandTargets(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("restart replaces the live loop beside parentless compression sessions", async () => {
+    // Arrange
+    const h = await harness({ config: AGENT_MODEL_CONFIG })
+    h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+    h.behavior.get = async (id) => (id === "ses_live" ? loopInfo(id) : sessionInfo(id))
+    h.behavior.list = async () => ({ data: [sessionInfo(PARENT), ...COMPRESSION_LOOPS] })
+    h.setEngine("loop_restart_plan", () => ({ action: "needs_session", session: "ses_live", paused: false }))
+    try {
+        // Act
+        const result = await h.tool("fleet_loop_restart").execute({}, { sessionID: PARENT })
+        await flush()
+
+        // Assert
+        assert.equal((JSON.parse(result.content) as { action: string }).action, "restarted")
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.deepEqual(commandTargets(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick never picks a newer compression session as the automatic loop parent", async () => {
+    // Arrange
+    const h = await harness()
+    h.behavior.list = async () => ({
+        data: [
+            sessionInfo(PARENT, { time: { updated: 10 } }),
+            compressionSession("ses_compression", { time: { updated: 20 } }),
+        ],
+    })
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await flush()
+
+        // Assert
+        assert.equal(h.sessionCalls.create[0]?.parentID, PARENT)
+        assert.deepEqual(commandTargets(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick rejects a compression session named as the explicit loop parent", async () => {
+    // Arrange
+    const h = await harness()
+    h.behavior.get = async (id) => (id === "ses_compression" ? compressionSession(id) : sessionInfo(id))
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT, parent: "ses_compression" })
+        await flush()
+
+        // Assert
+        assert.equal(h.sessionCalls.create[0]?.parentID, PARENT)
+        assert.deepEqual(commandTargets(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick still adopts an untracked loop listed beside compression sessions", async () => {
+    // Arrange
+    const h = await harness()
+    h.behavior.list = async () => ({ data: [sessionInfo(PARENT), loopInfo("ses_orphan"), ...COMPRESSION_LOOPS] })
+    h.behavior.get = async (id) => (id === "ses_orphan" ? loopInfo(id) : sessionInfo(id))
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(commandTargets(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick still reuses a tracked loop listed beside compression sessions", async () => {
+    // Arrange
+    const h = await harness()
+    h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+    h.behavior.list = async () => ({ data: [sessionInfo(PARENT), ...COMPRESSION_LOOPS] })
+    h.behavior.get = async (id) => (id === "ses_live" ? loopInfo(id) : sessionInfo(id))
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(commandTargets(h), [])
     } finally {
         h.runCleanup()
     }

@@ -2653,3 +2653,100 @@ test("a release followed by an unverifiable listing reports that the release hap
     assert.equal(result.state, "failed")
     assert.match(result.error ?? "", /was released, but the Fleet loop state is now unknown; resolve it/)
 })
+
+// State-based unit tests: out-of-band compression sessions are recognized by
+// structural host metadata, never by agent or title.
+const COMPRESSION_METADATA = { dcpOob: true, dcpOobTarget: "ses_compressed" }
+
+function compression(id: string): LoopSessionInfo {
+    return info(id, { parentID: null, metadata: COMPRESSION_METADATA })
+}
+
+test("discovery ignores compression sessions that are tracked, placed and listed", async () => {
+    // Arrange
+    const deps = discoveryDeps({
+        stored: "ses_tracked",
+        snapshot: snap({ placement: "ses_placed" }),
+        target: async (id) => compression(id),
+        pages: { "": { records: [compression("ses_listed")] } },
+    })
+
+    // Act
+    const result = await discoverLoopSession(ROOT, deps)
+
+    // Assert
+    assert.equal(result.state, "none")
+    assert.deepEqual(result.sessions, [])
+})
+
+test("discovery finds the one real loop beside compression sessions", async () => {
+    // Arrange
+    const deps = discoveryDeps({
+        stored: "ses_tracked",
+        snapshot: snap({ placement: "ses_placed" }),
+        target: async (id) => compression(id),
+        pages: { "": { records: [compression("ses_listed"), info("ses_real")] } },
+    })
+
+    // Act
+    const result = await discoverLoopSession(ROOT, deps)
+
+    // Assert
+    assert.equal(result.state, "found")
+    assert.equal(result.session, "ses_real")
+    assert.deepEqual(result.sessions, ["ses_real"])
+})
+
+const compressionMetadataCases: ReadonlyArray<{
+    name: string
+    session: Partial<LoopSessionInfo>
+    counted: boolean
+}> = [
+    { name: "no parent field", session: { parentID: undefined, metadata: COMPRESSION_METADATA }, counted: false },
+    {
+        name: "the target as parent",
+        session: { parentID: "ses_compressed", metadata: COMPRESSION_METADATA },
+        counted: false,
+    },
+    { name: "no metadata", session: {}, counted: true },
+    { name: "null metadata", session: { metadata: null }, counted: true },
+    { name: "a missing flag", session: { metadata: { dcpOobTarget: "ses_compressed" } }, counted: true },
+    {
+        name: "a non-true flag",
+        session: { metadata: { dcpOob: "true", dcpOobTarget: "ses_compressed" } },
+        counted: true,
+    },
+    { name: "a missing target", session: { metadata: { dcpOob: true } }, counted: true },
+    { name: "an empty target", session: { metadata: { dcpOob: true, dcpOobTarget: "" } }, counted: true },
+    { name: "a non-string target", session: { metadata: { dcpOob: true, dcpOobTarget: 1 } }, counted: true },
+    { name: "itself as target", session: { metadata: { dcpOob: true, dcpOobTarget: "ses_subject" } }, counted: true },
+    { name: "a different parent", session: { parentID: PARENT, metadata: COMPRESSION_METADATA }, counted: true },
+]
+
+for (const entry of compressionMetadataCases) {
+    test(`discovery ${entry.counted ? "counts" : "ignores"} a session with ${entry.name}`, async () => {
+        // Arrange
+        const deps = discoveryDeps({ pages: { "": { records: [info("ses_subject", entry.session)] } } })
+
+        // Act
+        const result = await discoverLoopSession(ROOT, deps)
+
+        // Assert
+        assert.deepEqual(result.sessions, entry.counted ? ["ses_subject"] : [])
+    })
+}
+
+test("reconcile leaves a fenced compression session untouched", async () => {
+    // Arrange
+    const { deps, calls } = reattachFixture({
+        snapshot: snap({ fenced: ["ses_compression"] }),
+        target: async (id) => compression(id),
+    })
+
+    // Act
+    const result = await createLoopReattach(deps).reconcile(ROOT)
+
+    // Assert
+    assert.equal(result.state, "none")
+    assert.deepEqual(calls.sequence, [])
+})

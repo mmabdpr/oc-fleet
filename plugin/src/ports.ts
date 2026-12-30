@@ -123,6 +123,8 @@ export interface SessionRecord {
     readonly parentID?: string | null
     readonly agent?: string | null
     readonly title?: string | null
+    /** Free-form host metadata; older hosts may omit this field. */
+    readonly metadata?: Readonly<Record<string, unknown>> | null
     /**
      * The model the host reports for the session, when it exposes one. Older
      * hosts may omit this field; the server then relies on the model recorded
