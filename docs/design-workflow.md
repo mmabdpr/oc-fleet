@@ -15,17 +15,19 @@ evidence captured from the shipped host path. Do not commit mockups, reference
 screenshots, review captures, verification evidence, or other testing and review
 artifacts to the repository.
 
-- **HTML/CSS mockups** stay local to the contributor's workspace and are never
-  tracked in the repository. Keep them outside version control and use synthetic
-  or scrubbed content only. They are not runtime code, build inputs, or public
-  product documentation. Never import, execute, or open them as part of the
-  product, build, or test suites, and do not copy their sample content, demo
-  identifiers, provider references, or raw visual values into product code,
-  tests, or reviewed tokens.
-- **Reference screenshots** from other sources stay local or in the design
-  discussion and are never committed. Label every screenshot as a design input,
-  not acceptance evidence. Use synthetic or scrubbed content only; never include
-  real user data, credentials, or secrets.
+- **HTML/CSS mockups** stay local to the contributor's workspace, as board or
+  task attachments, or in ignored artifact output directories such as
+  `artifacts/` or `plugin/test/e2e/visual/artifacts/`; they are never tracked
+  in the repository. Use synthetic or scrubbed content only. They are not
+  runtime code, build inputs, or public product documentation. Never import,
+  execute, or open them as part of the product, build, or test suites, and do
+  not copy their sample content, demo identifiers, provider references, or raw
+  visual values into product code, tests, or reviewed tokens.
+- **Reference screenshots** from other sources stay local, in the design
+  discussion, as board or task attachments, or in ignored artifact output
+  directories, and are never committed. Label every screenshot as a design
+  input, not acceptance evidence. Use synthetic or scrubbed content only;
+  never include real user data, credentials, or secrets.
 
 `docs/design/` tracks authored Markdown design contracts and policy only. The
 recorded token, grid, type, color, target, and state constraints live in

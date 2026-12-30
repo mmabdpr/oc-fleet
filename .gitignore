@@ -17,8 +17,15 @@ plugin/test/e2e/visual/baselines/screenshots/
 *.user
 .DS_Store
 plugin/node_modules/
-plugin/coverage/
+coverage/
 TestResults/
+test-results/
+playwright-report/
+*.trx
+*.har
+*.coverage
+*.log
+*.pdf
 __pycache__/
 *.pyc
 .vscode/

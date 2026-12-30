@@ -7,15 +7,18 @@ namespace OcFleet.Tests;
 /// reviewed inputs to the test suite; transient output from running or
 /// reviewing tests and reference design inputs are not repository content.
 ///
-/// The guard classifies tracked paths using two rules:
+/// The guard classifies tracked paths using three rules:
 ///
-/// - artifact locations and mockup names are rejected wherever they appear,
-///   so screenshots, captures, evidence, spikes, artifacts, and mockups cannot
-///   be checked in under a new directory;
-/// - capture and reference-design file types are rejected unless the path is
-///   an explicitly listed maintained fixture, while baselines may contain only
-///   their reviewed JSON and TXT snapshots and docs/design may contain only
-///   authored Markdown.
+/// - artifact locations, mockup names, and standard test-output directories
+///   such as TestResults, test-results, coverage, and playwright-report are
+///   rejected wherever they appear, so screenshots, captures, evidence,
+///   spikes, artifacts, reports, and mockups cannot be checked in under a new
+///   directory;
+/// - capture, reference-design, and test-output file types (including
+///   screenshots, videos, mockups, .trx, .har, .log, .pdf, and .coverage) are
+///   rejected unless the path is an explicitly listed maintained fixture,
+///   while baselines may contain only their reviewed JSON and TXT snapshots
+///   and docs/design may contain only authored Markdown.
 ///
 /// The classifier is exercised directly with representative rejected and
 /// maintained paths, and the inventory test applies it to every path returned
@@ -31,11 +34,16 @@ public sealed class RepositoryArtifactGuardrailTests
     [
         "artifacts",
         "captures",
+        "coverage",
         "evidence",
+        "playwright-report",
         "recordings",
         "review-captures",
         "screenshots",
         "spikes",
+        "test-output",
+        "test-results",
+        "testresults",
         "verification",
     ];
 
@@ -70,6 +78,15 @@ public sealed class RepositoryArtifactGuardrailTests
         ".psd",
         ".sketch",
         ".xd",
+    ];
+
+    private static readonly string[] TestOutputExtensions =
+    [
+        ".coverage",
+        ".har",
+        ".log",
+        ".pdf",
+        ".trx",
     ];
 
     private static readonly string[] MaintainedBaselineExtensions =
@@ -115,6 +132,7 @@ public sealed class RepositoryArtifactGuardrailTests
     [InlineData("apps/board-prototype/evidence/ready.json")]
     [InlineData("apps/board-prototype/evidence/board-prototype.png")]
     [InlineData("artifacts/board-prototype/measurements.json")]
+    [InlineData("coverage/lcov.info")]
     [InlineData("docs/design/fleet-board-app-priority-action.html")]
     [InlineData("docs/design/fleet-panel-mockup.html")]
     [InlineData("docs/design/fleet-tui-mockup.html")]
@@ -127,15 +145,23 @@ public sealed class RepositoryArtifactGuardrailTests
     [InlineData("docs/screenshots/after.png")]
     [InlineData("docs/spike-console-candidate-capture.md")]
     [InlineData("docs/spike-vm-second-user-screen-recording.md")]
-    [InlineData("plugin/test/e2e/spikes/console-candidate-probe.sh")]
-    [InlineData("plugin/test/e2e/fixtures/panel.png")]
+    [InlineData("docs/verification-report.pdf")]
+    [InlineData("playwright-report/report.json")]
     [InlineData("plugin/test/e2e/fixtures/panel-mockup.html")]
+    [InlineData("plugin/test/e2e/fixtures/panel.png")]
+    [InlineData("plugin/test/e2e/session.har")]
+    [InlineData("plugin/test/e2e/spikes/console-candidate-probe.sh")]
+    [InlineData("plugin/test/e2e/verification.log")]
     [InlineData("plugin/test/e2e/visual/artifacts/gui/gui-popup.json")]
     [InlineData("plugin/test/e2e/visual/baselines/gui/gui-popup.png")]
     [InlineData("plugin/test/e2e/visual/baselines/notes.md")]
     [InlineData("plugin/test/e2e/visual/baselines/screenshots/gui/gui-popup.png")]
     [InlineData("plugin/test/e2e/visual/baselines/screenshots/tui/tui-popup.svg")]
     [InlineData("recordings/walkthrough.mp4")]
+    [InlineData("test-results/results.json")]
+    [InlineData("tests/OcFleet.Tests/verification.coverage")]
+    [InlineData("tests/TestResults/coverage.cobertura.xml")]
+    [InlineData("tests/TestResults/results.trx")]
     public void ClassifierRejectsArtifactsAndReferenceDesignInputs(string path)
     {
         // Act
@@ -183,6 +209,7 @@ public sealed class RepositoryArtifactGuardrailTests
         string extension = Path.GetExtension(fileName);
         return HasArtifactLocation(segments, fileName)
             || HasCaptureOrReferenceDesignExtension(extension)
+            || HasTestOutputExtension(extension)
             || IsUnsupportedDocumentPath(normalized, fileName, extension);
     }
 
@@ -199,6 +226,11 @@ public sealed class RepositoryArtifactGuardrailTests
     {
         return CaptureOrImageExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase)
             || ReferenceDesignExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static bool HasTestOutputExtension(string extension)
+    {
+        return TestOutputExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
     }
 
     private static bool IsUnsupportedDocumentPath(string normalized, string fileName, string extension)
