@@ -15,6 +15,7 @@ internal static class Composition
         var clock = new SystemClock();
         var stop = new StopRequestState();
         var store = new DaemonStore(fileSystem, clock);
+        var diagnostics = new DaemonDiagnostics(store, clock);
         var git = new SystemGitProbe();
         var processRunner = new SystemProcessRunner();
         var roots = new FleetRootLocator(git, fleetFiles);
@@ -47,7 +48,8 @@ internal static class Composition
                 stop,
                 boards,
                 configs,
-                store),
+                store,
+                diagnostics),
             store);
     }
 }

@@ -1,9 +1,12 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using OcFleet.Core;
 
 [assembly: InternalsVisibleTo("OcFleet.Tests")]
@@ -404,10 +407,12 @@ internal sealed partial class DaemonTickRunner(
     StopRequestState stop,
     IBoardStatusSource boards,
     IConfigLoader configs,
-    DaemonStore store) : ITickRunner
+    DaemonStore store,
+    IDaemonDiagnostics diagnostics) : ITickRunner
 {
     private const string AutomaticTickPrompt = "fleet tick";
     private const string ForcedTickPrompt = "fleet tick (forced)";
+    private const int OutputDrainMilliseconds = 10_000;
 
     [GeneratedRegex(@"\bses_[A-Za-z0-9]+\b", RegexOptions.CultureInvariant)]
     private static partial Regex SessionPatternValue();
@@ -517,6 +522,11 @@ internal sealed partial class DaemonTickRunner(
     {
         var exitCode = -1;
         var timedOut = false;
+
+        // Cleared first so that a tick which fails part way can never record the
+        // output of an earlier tick.
+        fileSystem.WriteAllText(stdoutPath, string.Empty);
+        fileSystem.WriteAllText(stderrPath, string.Empty);
         try
         {
             IProcessHandle running = StartTickProcess(root, command);
@@ -525,7 +535,7 @@ internal sealed partial class DaemonTickRunner(
             {
                 if (stop.Requested)
                 {
-                    Terminate(process);
+                    Terminate(root, process);
                     exitCode = 130;
                     break;
                 }
@@ -539,13 +549,20 @@ internal sealed partial class DaemonTickRunner(
                 if (started.Elapsed > timeout)
                 {
                     timedOut = true;
-                    Terminate(process);
+                    Terminate(root, process);
                     exitCode = 124;
                     break;
                 }
             }
 
+            // Every wait is bounded: a tick ends at most about 30 seconds after
+            // its timeout (termination, exit, then output).
             process.WaitForExit(10_000);
+            if (!process.DrainOutput(OutputDrainMilliseconds))
+            {
+                TryEmitDiagnostic(root, DaemonDiagnostic.OutputHeldOpen(OutputDrainMilliseconds));
+            }
+
             var tickStdout = process.Output.GetAwaiter().GetResult();
             var tickStderr = process.Error.GetAwaiter().GetResult();
             fileSystem.WriteAllText(stdoutPath, tickStdout);
@@ -649,7 +666,7 @@ internal sealed partial class DaemonTickRunner(
         return processes.Start(request);
     }
 
-    private static void Terminate(IProcessHandle process)
+    private void Terminate(string root, IProcessHandle process)
     {
         try
         {
@@ -659,6 +676,14 @@ internal sealed partial class DaemonTickRunner(
         {
             return;
         }
+        catch (Win32Exception)
+        {
+            TryEmitDiagnostic(root, DaemonDiagnostic.KillFailed(DaemonKillFailure.Win32));
+        }
+        catch (AggregateException)
+        {
+            TryEmitDiagnostic(root, DaemonDiagnostic.KillFailed(DaemonKillFailure.Aggregate));
+        }
 
         try
         {
@@ -667,6 +692,19 @@ internal sealed partial class DaemonTickRunner(
         catch (InvalidOperationException)
         {
             // Already gone.
+        }
+    }
+
+    private void TryEmitDiagnostic(string root, DaemonDiagnostic diagnostic)
+    {
+        try
+        {
+            diagnostics.Emit(root, diagnostic);
+        }
+        catch (Exception exception)
+        {
+            // Diagnostics are best effort and never change the tick outcome or capture.
+            _ = exception;
         }
     }
 
@@ -794,19 +832,24 @@ internal sealed class DaemonStore(IDaemonFileSystem fileSystem, IClock clock)
     {
         try
         {
-            var path = DaemonPaths.LogPath(root);
-            fileSystem.CreateDirectory(DaemonPaths.LoopDirectory(root));
-            if (fileSystem.FileExists(path) && fileSystem.FileLength(path) > 5_000_000)
-            {
-                fileSystem.Move(path, path + ".1", overwrite: true);
-            }
-
-            fileSystem.AppendAllText(path, $"[{FleetTime.Format(clock.UtcNow)}] {message}\n");
+            AppendLine(root, $"[{FleetTime.Format(clock.UtcNow)}] {message}");
         }
         catch (IOException)
         {
             // Logging must never stop the heartbeat.
         }
+    }
+
+    public void AppendLine(string root, string line)
+    {
+        var path = DaemonPaths.LogPath(root);
+        fileSystem.CreateDirectory(DaemonPaths.LoopDirectory(root));
+        if (fileSystem.FileExists(path) && fileSystem.FileLength(path) > 5_000_000)
+        {
+            fileSystem.Move(path, path + ".1", overwrite: true);
+        }
+
+        fileSystem.AppendAllText(path, line + "\n");
     }
 
     public void TryDelete(string path)
@@ -820,6 +863,139 @@ internal sealed class DaemonStore(IDaemonFileSystem fileSystem, IClock clock)
             // Best effort.
         }
     }
+}
+
+internal enum DaemonKillFailure
+{
+    Win32,
+    Aggregate,
+}
+
+/// <summary>
+/// One structured daemon diagnostic. Event and error codes are stable tokens,
+/// and failure details are closed values instead of raw exception text.
+/// </summary>
+internal sealed record DaemonDiagnostic
+{
+    private DaemonDiagnostic(string @event, string level, string errorCode, int? waitMs, string? failure)
+    {
+        Event = @event;
+        Level = level;
+        ErrorCode = errorCode;
+        WaitMs = waitMs;
+        Failure = failure;
+    }
+
+    public string Event { get; }
+
+    public string Level { get; }
+
+    public string ErrorCode { get; }
+
+    public int? WaitMs { get; }
+
+    public string? Failure { get; }
+
+    public static DaemonDiagnostic OutputHeldOpen(int waitMilliseconds) =>
+        new("daemon.tick.output_held_open", "warn", "output_held_open", waitMilliseconds, null);
+
+    public static DaemonDiagnostic KillFailed(DaemonKillFailure failure) =>
+        new(
+            "daemon.tick.kill_failed",
+            "warn",
+            "kill_failed",
+            null,
+            failure == DaemonKillFailure.Win32 ? "win32_exception" : "aggregate_exception");
+}
+
+internal interface IDaemonDiagnostics
+{
+    void Emit(string root, DaemonDiagnostic diagnostic);
+}
+
+/// <summary>
+/// Bounded asynchronous daemon diagnostics adapter. Emission only enqueues a
+/// structured, redacted record into a bounded channel; a background pump writes
+/// to the daemon log and drops sink failures so tick outcomes never depend on
+/// logging I/O.
+/// </summary>
+internal sealed class DaemonDiagnostics : IDaemonDiagnostics
+{
+    private const int QueueCapacity = 64;
+
+    private readonly DaemonStore store;
+    private readonly IClock clock;
+    private readonly Lock gate = new();
+    private readonly Channel<PendingDiagnostic> queue = Channel.CreateBounded<PendingDiagnostic>(
+        new BoundedChannelOptions(QueueCapacity)
+        {
+            FullMode = BoundedChannelFullMode.DropWrite,
+            SingleReader = true,
+        });
+
+    private Task? pump;
+
+    public DaemonDiagnostics(DaemonStore store, IClock clock)
+    {
+        this.store = store;
+        this.clock = clock;
+    }
+
+    public void Emit(string root, DaemonDiagnostic diagnostic)
+    {
+        var fields = new Dictionary<string, object>
+        {
+            ["timestamp"] = FleetTime.Format(clock.UtcNow),
+            ["level"] = diagnostic.Level,
+            ["subsystem"] = "daemon",
+            ["event"] = diagnostic.Event,
+            ["error_code"] = diagnostic.ErrorCode,
+        };
+        if (diagnostic.WaitMs is { } waitMs)
+        {
+            fields["wait_ms"] = waitMs;
+        }
+
+        if (diagnostic.Failure is { } failure)
+        {
+            fields["failure"] = failure;
+        }
+
+        var line = JsonSerializer.Serialize(fields);
+        lock (gate)
+        {
+            pump ??= Task.Run(PumpAsync);
+        }
+
+        _ = queue.Writer.TryWrite(new PendingDiagnostic(root, line));
+    }
+
+    public Task DrainAsync()
+    {
+        _ = queue.Writer.TryComplete();
+        lock (gate)
+        {
+            return pump ?? Task.CompletedTask;
+        }
+    }
+
+    private async Task PumpAsync()
+    {
+        await foreach (PendingDiagnostic pending in queue.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            try
+            {
+                store.AppendLine(pending.Root, pending.Line);
+            }
+            catch (Exception exception)
+            {
+                // A sink failure is dropped and never reaches the tick path.
+                _ = exception;
+            }
+        }
+    }
+
+    private readonly record struct PendingDiagnostic(string Root, string Line);
 }
 
 internal static class DaemonPaths
@@ -1134,6 +1310,13 @@ internal interface IProcessHandle : IDisposable
 
     Task<string> Error { get; }
 
+    /// <summary>
+    /// Waits for both output streams to end. On return <see cref="Output"/> and
+    /// <see cref="Error"/> are complete with all text read so far.
+    /// </summary>
+    /// <returns>False when a stream was still open after the wait.</returns>
+    bool DrainOutput(int milliseconds);
+
     bool WaitForExit(int milliseconds);
 
     int ExitCode { get; }
@@ -1215,12 +1398,16 @@ internal sealed partial class SystemProcessPort : IProcessPort
 internal sealed class SystemProcessHandle : IProcessHandle
 {
     private readonly Process _process;
+    private readonly PipeCapture? _output;
+    private readonly PipeCapture? _error;
 
     public SystemProcessHandle(Process process, bool redirectOutput)
     {
         _process = process;
-        Output = redirectOutput ? process.StandardOutput.ReadToEndAsync() : Task.FromResult(string.Empty);
-        Error = redirectOutput ? process.StandardError.ReadToEndAsync() : Task.FromResult(string.Empty);
+        _output = redirectOutput ? new PipeCapture(process.StandardOutput) : null;
+        _error = redirectOutput ? new PipeCapture(process.StandardError) : null;
+        Output = _output?.Text ?? Task.FromResult(string.Empty);
+        Error = _error?.Text ?? Task.FromResult(string.Empty);
     }
 
     public int Id => _process.Id;
@@ -1229,13 +1416,101 @@ internal sealed class SystemProcessHandle : IProcessHandle
 
     public Task<string> Error { get; }
 
+    public bool DrainOutput(int milliseconds)
+    {
+        var ended = Task.WaitAll([Output, Error], milliseconds);
+        CloseCaptures();
+        return ended;
+    }
+
     public bool WaitForExit(int milliseconds) => _process.WaitForExit(milliseconds);
 
     public int ExitCode => _process.ExitCode;
 
     public void Kill(bool entireProcessTree) => _process.Kill(entireProcessTree);
 
-    public void Dispose() => _process.Dispose();
+    public void Dispose()
+    {
+        CloseCaptures();
+        _process.Dispose();
+    }
+
+    private void CloseCaptures()
+    {
+        _output?.Dispose();
+        _error?.Dispose();
+    }
+}
+
+/// <summary>
+/// Reads a text stream as it arrives, so that the text read so far stays
+/// available when the stream never ends or fails.
+/// </summary>
+internal sealed class PipeCapture : IDisposable
+{
+    private readonly TextReader _reader;
+    private readonly StringBuilder _text = new();
+    private readonly Lock _gate = new();
+    private readonly TaskCompletionSource<string> _completion =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private readonly CancellationTokenSource _cancellation = new();
+    private bool _disposed;
+
+    public PipeCapture(TextReader reader)
+    {
+        _reader = reader;
+        _ = PumpAsync(_cancellation.Token);
+    }
+
+    public Task<string> Text => _completion.Task;
+
+    /// <summary>Completes <see cref="Text"/> with what was read, then stops reading and closes the stream.</summary>
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        Complete();
+        _cancellation.Cancel();
+        _cancellation.Dispose();
+        _reader.Dispose();
+    }
+
+    private async Task PumpAsync(CancellationToken cancellation)
+    {
+        var buffer = new char[4096];
+        try
+        {
+            int read;
+            while ((read = await _reader.ReadAsync(buffer.AsMemory(), cancellation).ConfigureAwait(false)) > 0)
+            {
+                lock (_gate)
+                {
+                    _text.Append(buffer, 0, read);
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or OperationCanceledException)
+        {
+            // The text read before the stream stopped is still the result.
+        }
+        finally
+        {
+            Complete();
+        }
+    }
+
+    private void Complete()
+    {
+        lock (_gate)
+        {
+            _completion.TrySetResult(_text.ToString());
+        }
+    }
 }
 
 public sealed record DaemonBoardStatus

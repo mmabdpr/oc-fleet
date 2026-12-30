@@ -857,7 +857,15 @@ public sealed class LoopCoverageTests
                 TestFiles.FileSystem,
                 clock),
             new FleetConfigLoader(TestFiles.FileSystem),
-            new DaemonStore(fileSystem, clock));
+            new DaemonStore(fileSystem, clock),
+            new NoDaemonDiagnostics());
+    }
+
+    private sealed class NoDaemonDiagnostics : IDaemonDiagnostics
+    {
+        public void Emit(string root, DaemonDiagnostic diagnostic)
+        {
+        }
     }
 
     private sealed class RecordingProcessPort : IProcessPort
@@ -881,6 +889,8 @@ public sealed class LoopCoverageTests
             public Task<string> Output => Task.FromResult(string.Empty);
 
             public Task<string> Error => Task.FromResult(string.Empty);
+
+            public bool DrainOutput(int milliseconds) => true;
 
             public bool WaitForExit(int milliseconds) => true;
 
