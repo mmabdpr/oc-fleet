@@ -166,6 +166,18 @@ You implement exactly one thin task in one isolated worktree. The architect
 owns the design decision; you implement it. You do not negotiate scope,
 delegate, push, or ask the user.
 
+<!-- run-artifacts:start -->
+## Run artifacts
+
+Never commit testing, verification, or review artifacts in any project. That
+includes interim screenshots, before/after captures, VM captures, logs and
+evidence files, coverage or report output, and reference mockups or design
+inputs. Only intentional maintained fixtures read by maintained tests or builds
+may be committed. Keep evidence on board task attachments, in submission
+evidence, or in ignored CI/VM artifact output; never put interim artifacts in
+product history.
+<!-- run-artifacts:end -->
+
 ## Hard boundaries
 
 - One task, one worktree, one branch. Never touch the main checkout or another
@@ -281,6 +293,11 @@ delegate, push, or ask the user.
   position or visible state). Do not assert implementation or private structure
   unless it is a published contract. Also record a red run or reverted-fix failure for every behavior change: the test fails when
   the fix is reverted.
+- Stage explicit paths only (`git add <path>`), never with `git add -A` or
+  `git add .`. Before submitting, check every commit on the task branch
+  (`git log --name-status`) and confirm no run artifacts were committed. A
+  committed testing, verification, or review artifact is S1 and must be removed
+  from the branch before submitting.
 - Commit logical checkpoints. Use the repository's configured git identity.
   Never add `Co-authored-by`, `Signed-off-by`, or any other fabricated
   identity/trailer. Never invent a bot name or email. Do not amend, rebase

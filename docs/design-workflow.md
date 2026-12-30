@@ -9,24 +9,30 @@ code is changed.
 
 ## Design inputs
 
-Design inputs are local, versioned reference material. They are design inputs,
-not acceptance evidence; acceptance proof is observable real-host visual
-evidence captured from the shipped host path.
+Design inputs are local reference material. They are design inputs, not
+acceptance evidence; acceptance proof is observable real-host visual evidence
+captured from the shipped host path.
 
 - **HTML/CSS mockups** live under `docs/design/`:
   [`fleet-panel-mockup.html`](design/fleet-panel-mockup.html) for the Fleet
   panel, [`fleet-tui-mockup.html`](design/fleet-tui-mockup.html) for the
   terminal layout, and [`fleet-tui-mockup.mjs`](design/fleet-tui-mockup.mjs)
-  for the interactive terminal reference. They are tracked verbatim as
-  user-provided design inputs. They are not runtime code, build inputs, or
-  public product documentation. Never import, execute, or open them as part of
-  the product, build, or test suites, and do not copy their sample content,
-  demo identifiers, provider references, or raw visual values into product
-  code, tests, or reviewed tokens.
-- **Reference screenshots** from other sources may be added under
-  `docs/design/` or linked from the design discussion. Label every screenshot
-  as a design input, not acceptance evidence. Use synthetic or scrubbed content
-  only; never include real user data, credentials, or secrets.
+  for the interactive terminal reference. The existing tracked mockups under
+  `docs/design/` stay tracked verbatim as user-provided design inputs. They
+  are not runtime code, build inputs, or public product documentation. Never
+  import, execute, or open them as part of the product, build, or test suites,
+  and do not copy their sample content, demo identifiers, provider references,
+  or raw visual values into product code, tests, or reviewed tokens.
+- **Reference screenshots** from other sources are attached to the task or
+  linked from the design discussion; do not commit them under `docs/design/`.
+  Label every screenshot as a design input, not acceptance evidence. Use
+  synthetic or scrubbed content only; never include real user data,
+  credentials, or secrets.
+
+Never commit interim screenshots, before/after captures, VM captures, logs, or
+other testing, verification, or review artifacts. Only intentional maintained
+fixtures read by maintained tests or builds may be committed. Keep acceptance
+evidence on task attachments or in ignored CI/VM artifact output.
 
 The recorded token, grid, type, color, target, and state constraints live in
 [docs/UI-DESIGN-EVIDENCE.md](UI-DESIGN-EVIDENCE.md) and in each UI task's

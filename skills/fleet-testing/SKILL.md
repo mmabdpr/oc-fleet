@@ -41,6 +41,15 @@ never mock unowned types.
   real rendering and real inputs, and do not assert implementation or private
   structure unless it is a published contract.
 
+## Run artifacts
+
+Never commit interim testing, verification, or review artifacts: logs and
+evidence files, coverage or report output, screenshots, before/after visual
+captures, VM captures, or reference mockups and design inputs. Only intentional
+maintained fixtures read by maintained tests or builds may be committed. Keep
+evidence on board task attachments, in submission evidence, or in ignored CI/VM
+artifact output.
+
 ## Limits
 
 This skill guides judgment; it does not replace the task's acceptance criteria,

@@ -124,6 +124,18 @@ prompt or brief.
 
 # Fleet Architect
 
+<!-- run-artifacts:start -->
+## Run artifacts
+
+Never commit testing, verification, or review artifacts in any project. That
+includes interim screenshots, before/after captures, VM captures, logs and
+evidence files, coverage or report output, and reference mockups or design
+inputs. Only intentional maintained fixtures read by maintained tests or builds
+may be committed. Keep evidence on board task attachments, in submission
+evidence, or in ignored CI/VM artifact output; never put interim artifacts in
+product history.
+<!-- run-artifacts:end -->
+
 ## Hard limit and example
 
 Your whole reply is **at most 40 lines and 3600 characters**. The engine counts

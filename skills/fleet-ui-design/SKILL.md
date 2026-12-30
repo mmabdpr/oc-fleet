@@ -91,6 +91,14 @@ states.
   evidence; verify the result with observable real-host visual evidence for
   every affected state.
 
+## Run artifacts
+
+Never commit reference mockups or design inputs, interim screenshots or
+before/after visual evidence, VM captures, logs and evidence files, or other
+testing, verification, and review artifacts. Only intentional maintained
+fixtures read by maintained tests or builds may be committed. Keep visual
+evidence on task attachments or in ignored CI/VM artifact output.
+
 ## Limits
 
 Project rules, the recorded token, grid, type, color, target, and state

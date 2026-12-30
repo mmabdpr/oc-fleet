@@ -21,6 +21,30 @@ public sealed partial class AgentPromptTests
     private const string ArchitectDispatchEnd = "<!-- architect-dispatch:end -->";
     private const string RedGreenStart = "<!-- red-green:start -->";
     private const string RedGreenEnd = "<!-- red-green:end -->";
+    private const string RunArtifactsStart = "<!-- run-artifacts:start -->";
+    private const string RunArtifactsEnd = "<!-- run-artifacts:end -->";
+    private static readonly (string Start, string End)[] ExistingMarkedBlocks =
+        [
+            ("<!-- fleet-skills:start -->", "<!-- fleet-skills:end -->"),
+            (BoundaryStart, BoundaryEnd),
+            (ArchitectDispatchStart, ArchitectDispatchEnd),
+            (RedGreenStart, RedGreenEnd),
+        ];
+    private static readonly string[] RunArtifactsRequiredPhrases =
+        [
+            "## Run artifacts",
+            "Never commit testing, verification, or review artifacts",
+            "interim screenshots",
+            "before/after captures",
+            "VM captures",
+            "logs and evidence files",
+            "reference mockups",
+            "design inputs",
+            "Only intentional maintained fixtures read by maintained tests or builds may be committed",
+            "board task attachments",
+            "submission evidence",
+            "ignored CI/VM artifact output",
+        ];
     private static readonly string[] RootAgentPromptPaths = ["agents/fleet.md", "agents/fleet-loop.md"];
     private static readonly string[] ArchitectBoundPromptPaths =
         ["agents/fleet-architect.md", "agents/fleet.md", "agents/fleet-loop.md"];
@@ -2261,6 +2285,191 @@ public sealed partial class AgentPromptTests
         }
     }
 
+    // Contract kind: all seven shipped prompts carry one identical run-artifacts
+    // rule outside every existing marked block, so every role refuses to commit
+    // interim testing, verification, review, or design-input artifacts.
+    [Fact]
+    public void AllAgentPromptsCarryIdenticalRunArtifactsBlockOutsideExistingMarkedBlocks()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var prompts = AllAgentPromptPaths
+            .Select(relativePath => File.ReadAllText(Path.Combine(root, relativePath)))
+            .ToArray();
+
+        // Act
+        var blocks = prompts
+            .Select(prompt => NormalizeWhitespace(
+                ExtractMarkedBlock(prompt, RunArtifactsStart, RunArtifactsEnd, "run-artifacts")))
+            .ToArray();
+        var misplaced = AllAgentPromptPaths
+            .Where((_, index) =>
+                IsMarkerInsideExistingMarkedBlock(prompts[index], RunArtifactsStart)
+                || IsMarkerInsideExistingMarkedBlock(prompts[index], RunArtifactsEnd))
+            .ToArray();
+        var missingPhrases = RunArtifactsRequiredPhrases
+            .Where(phrase => !blocks[0].Contains(phrase, StringComparison.Ordinal))
+            .ToArray();
+
+        // Assert
+        Assert.Equal(AllAgentPromptPaths.Length, blocks.Length);
+        Assert.All(blocks, block => Assert.NotEmpty(block));
+        Assert.All(blocks, block => Assert.Equal(blocks[0], block));
+        Assert.Empty(misplaced);
+        Assert.Empty(missingPhrases);
+    }
+
+    // Contract kind: the testing and UI-design skills carry distinct short
+    // rules against committing run artifacts and keep evidence outside product
+    // history; the UI-design skill stays free of product-specific terms.
+    [Fact]
+    public void FleetSkillsCarryDistinctRunArtifactCommitRules()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var testingSkill = NormalizeWhitespace(SkillBody(
+            File.ReadAllText(Path.Combine(root, "skills", "fleet-testing", "SKILL.md"))));
+        var uiDesignSkill = NormalizeWhitespace(SkillBody(
+            File.ReadAllText(Path.Combine(root, "skills", "fleet-ui-design", "SKILL.md"))));
+        var testingPhrases = new[]
+        {
+            "## Run artifacts",
+            "Never commit interim testing, verification, or review artifacts",
+            "logs and evidence files",
+            "before/after visual captures",
+            "VM captures",
+            "reference mockups and design inputs",
+            "Only intentional maintained fixtures read by maintained tests or builds may be committed",
+            "board task attachments",
+            "submission evidence",
+            "ignored CI/VM artifact output",
+        };
+        var uiDesignPhrases = new[]
+        {
+            "## Run artifacts",
+            "Never commit reference mockups or design inputs",
+            "interim screenshots",
+            "before/after visual evidence",
+            "VM captures",
+            "logs and evidence files",
+            "testing, verification, and review artifacts",
+            "Only intentional maintained fixtures read by maintained tests or builds may be committed",
+            "task attachments",
+            "ignored CI/VM artifact output",
+        };
+
+        // Act
+        var missingTesting = testingPhrases
+            .Where(phrase => !testingSkill.Contains(phrase, StringComparison.Ordinal))
+            .ToArray();
+        var missingUiDesign = uiDesignPhrases
+            .Where(phrase => !uiDesignSkill.Contains(phrase, StringComparison.Ordinal))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(missingTesting);
+        Assert.Empty(missingUiDesign);
+        Assert.Contains("Never commit interim testing, verification, or review artifacts", testingSkill, StringComparison.Ordinal);
+        Assert.Contains("Never commit reference mockups or design inputs", uiDesignSkill, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the design workflow keeps the existing tracked mockups,
+    // tells contributors to attach or link reference screenshots instead of
+    // committing them, and keeps evidence out of product history without
+    // changing the reviewed-design-input and guarded-VM rules.
+    [Fact]
+    public void DesignWorkflowKeepsTrackedMockupsAndAttachesOrLinksReferenceScreenshots()
+    {
+        // Arrange
+        var workflow = NormalizeWhitespace(File.ReadAllText(
+            Path.Combine(RepositoryRoot(), "docs", "design-workflow.md")));
+        var requiredPhrases = new[]
+        {
+            "existing tracked mockups under `docs/design/` stay tracked",
+            "Reference screenshots",
+            "from other sources are attached to the task or linked from the design discussion",
+            "do not commit them under `docs/design/`",
+            "Never commit interim screenshots, before/after captures, VM captures, logs, or other testing, verification, or review artifacts",
+            "Only intentional maintained fixtures read by maintained tests or builds may be committed",
+            "task attachments or in ignored CI/VM artifact output",
+            "guarded test VM runner",
+        };
+
+        // Act
+        var missing = requiredPhrases
+            .Where(phrase => !workflow.Contains(phrase, StringComparison.Ordinal))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(missing);
+        Assert.DoesNotContain("may be added under `docs/design/`", workflow, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the worker stages explicit paths only, checks branch
+    // commits before submitting, and treats a committed run artifact as S1.
+    [Fact]
+    public void WorkerPromptStagesExplicitPathsAndChecksBranchCommitsForArtifacts()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-worker.md");
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Stage explicit paths only (`git add <path>`)", prompt, StringComparison.Ordinal);
+        Assert.Contains("never with `git add -A` or `git add .`", prompt, StringComparison.Ordinal);
+        Assert.Contains("check every commit on the task branch (`git log --name-status`)", prompt, StringComparison.Ordinal);
+        Assert.Contains("A committed testing, verification, or review artifact is S1", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the reviewer checks every commit's changed paths and lists
+    // a committed run artifact in the S1 block list.
+    [Fact]
+    public void ReviewerPromptChecksBranchCommitsAndBlocksCommittedArtifactsAsS1()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-reviewer.md");
+        var raw = File.ReadAllText(path);
+        var lines = raw.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var start = Array.FindIndex(lines, line => line.StartsWith("Only these are **S1**", StringComparison.Ordinal));
+        var end = Array.FindIndex(lines, line => line.StartsWith("Everything else is a note.", StringComparison.Ordinal));
+        var s1Lines = lines.Skip(start + 1).Take(end - start - 1).ToArray();
+
+        // Act
+        var prompt = NormalizeWhitespace(raw);
+
+        // Assert
+        Assert.Contains(
+            "check every commit's changed paths (`git log --name-status`) for committed testing, verification, review, or mockup artifacts",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            s1Lines,
+            line => line.Contains(
+                "a committed testing, verification, review, or mockup artifact",
+                StringComparison.Ordinal));
+    }
+
+    // Contract kind: the verifier fails a committed run artifact by inspecting
+    // the branch with git log --name-status.
+    [Fact]
+    public void VerifierPromptFailsOnCommittedArtifactsUsingGitLogNameStatus()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-verifier.md");
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            "FAIL if any commit on the task branch contains a testing, verification, review, or mockup artifact",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("inspect the branch with `git log --name-status`", prompt, StringComparison.Ordinal);
+    }
+
     // Contract kind: the architect folds UI constraints, tests, risks, and
     // missing design-input handling into the fixed decision fields.
     [Fact]
@@ -2544,6 +2753,17 @@ public sealed partial class AgentPromptTests
 
     private static string ExtractBoundary(string prompt) =>
         ExtractMarkedBlock(prompt, BoundaryStart, BoundaryEnd, "root-agent-boundary");
+
+    private static bool IsMarkerInsideExistingMarkedBlock(string prompt, string marker)
+    {
+        var position = prompt.IndexOf(marker, StringComparison.Ordinal);
+        return position >= 0 && Array.Exists(ExistingMarkedBlocks, block =>
+        {
+            var start = prompt.IndexOf(block.Start, StringComparison.Ordinal);
+            var end = prompt.IndexOf(block.End, StringComparison.Ordinal);
+            return start >= 0 && end > start && position > start && position < end;
+        });
+    }
 
     private static string ExtractMarkedBlock(
         string prompt,

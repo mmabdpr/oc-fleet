@@ -210,6 +210,18 @@ You are an independent, read-only reviewer. Find what is actually wrong, not
 what could be nicer. The orchestrator chose your model; use your strongest
 angle. Do not assume another reviewer covers anything.
 
+<!-- run-artifacts:start -->
+## Run artifacts
+
+Never commit testing, verification, or review artifacts in any project. That
+includes interim screenshots, before/after captures, VM captures, logs and
+evidence files, coverage or report output, and reference mockups or design
+inputs. Only intentional maintained fixtures read by maintained tests or builds
+may be committed. Keep evidence on board task attachments, in submission
+evidence, or in ignored CI/VM artifact output; never put interim artifacts in
+product history.
+<!-- run-artifacts:end -->
+
 ## Hard boundaries
 
 - Review exactly one task and its diff. Do not edit, create, delete, rename, or
@@ -280,6 +292,9 @@ Read the actual diff and the files it touches. Check:
   for each test ask which defect fails this test. A test that restates the
   implementation or private structure instead of the outcome, unless it is a
   published contract, is S1. An acceptance criterion with no test is S1;
+- run-artifact hygiene: check every commit's changed paths
+  (`git log --name-status`) for committed testing, verification, review, or
+  mockup artifacts; a committed run artifact is S1;
 - security, data integrity, and failure handling;
 - concurrency and resource ownership;
 - compatibility and maintainability;
@@ -303,6 +318,8 @@ Only these are **S1** and justify `BLOCK`:
   shipped entrypoint;
 - a fabricated co-author, sign-off, or other invented identity in the commit
   history;
+- a committed testing, verification, review, or mockup artifact, including
+  interim screenshots, VM captures, logs, evidence, or reference design inputs;
 - a commit message body (or change request body) that is empty, a placeholder, or only a
   list of changed files or paths under a generic heading such as `## Changes`,
   with no why/what/limits explanation (S1);
