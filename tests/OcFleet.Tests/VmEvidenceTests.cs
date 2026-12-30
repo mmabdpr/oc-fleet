@@ -17,6 +17,8 @@ public sealed class VmEvidenceTests : IDisposable
     private const string OtherHead = "1123456789abcdef0123456789abcdef01234567";
     private const string Artifact = "after-panel.png";
     private const string Rows = "SELECT COUNT(*) FROM attachment_vm_receipts";
+    private const string CanonicalReceiptSchema =
+        """CREATE TABLE "attachment_vm_receipts" ( "attachment_id" TEXT NOT NULL PRIMARY KEY, "task_id" TEXT NOT NULL, "artifact_name" TEXT NOT NULL, "head_sha" TEXT NOT NULL, "receipt" BLOB NOT NULL, "signature" BLOB NOT NULL, "selection" BLOB NOT NULL )""";
 
     private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
 
@@ -149,6 +151,21 @@ public sealed class VmEvidenceTests : IDisposable
     }
 
     [Fact]
+    public void RemovingAnAttachmentFromABoardWithoutTheReceiptTableCreatesIt()
+    {
+        // Arrange: an existing board that predates the receipt table.
+        Execute("DROP TABLE attachment_vm_receipts");
+
+        // Act
+        _board.RemoveAttachment(_task.Id, _attachment.Id);
+
+        // Assert
+        Assert.Equal(0L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(CanonicalReceiptSchema, StoredReceiptSchema(_root));
+    }
+
+    [Fact]
     public void AFailedByteWriteLeavesNoReceiptRow()
     {
         // Arrange
@@ -162,6 +179,40 @@ public sealed class VmEvidenceTests : IDisposable
         // Assert
         Assert.IsType<IOException>(error);
         Assert.Equal(0L, Scalar(Rows));
+    }
+
+    [Fact]
+    public void AFailedByteWriteWithoutTheReceiptTableRollsBackAndKeepsTheOriginalError()
+    {
+        // Arrange: an existing board without the receipt table and a writer that fails.
+        Execute("DROP TABLE attachment_vm_receipts");
+        var store = new FailingWrite(_root, _ => { });
+        FleetBoard board = TestBoards.Open(_root, store);
+
+        // Act
+        Exception? error = Record.Exception(() => board.AddAttachment(Image(_task.Id)));
+
+        // Assert
+        IOException failure = Assert.IsType<IOException>(error);
+        Assert.Equal("write failed", failure.Message);
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(CanonicalReceiptSchema, StoredReceiptSchema(_root));
+    }
+
+    [Fact]
+    public void CleanupWithNoOrphansCreatesAMissingReceiptTable()
+    {
+        // Arrange: an existing board with a live attachment and no receipt table.
+        Execute("DROP TABLE attachment_vm_receipts");
+
+        // Act
+        AttachmentCleanupResult result = _board.CleanupAttachments();
+
+        // Assert
+        Assert.Equal(0, result.RemovedRecords);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(CanonicalReceiptSchema, StoredReceiptSchema(_root));
     }
 
     [Fact]
@@ -321,6 +372,21 @@ public sealed class VmEvidenceTests : IDisposable
 
         // Assert
         Assert.Equal(Documents(request), StoredDocuments(_root));
+    }
+
+    [Fact]
+    public void SavingAReceiptOnABoardWithoutTheReceiptTableCreatesTheCanonicalTable()
+    {
+        // Arrange: an existing board that predates the receipt table.
+        Execute("DROP TABLE attachment_vm_receipts");
+        SaveVmReceiptRequest request = Request();
+
+        // Act
+        _board.SaveVmReceipt(request);
+
+        // Assert
+        Assert.Equal(Documents(request), StoredDocuments(_root));
+        Assert.Equal(CanonicalReceiptSchema, StoredReceiptSchema(_root));
     }
 
     [Fact]
@@ -841,6 +907,13 @@ public sealed class VmEvidenceTests : IDisposable
             TestFiles.FileSystem,
             pin);
     }
+
+    private string StoredReceiptSchema(string root) =>
+        string.Join(
+            ' ',
+            ((string)Scalar(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts'",
+                root)!).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     private static string[] Documents(SaveVmReceiptRequest request) =>
     [

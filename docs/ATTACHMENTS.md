@@ -52,9 +52,12 @@ most one row per attachment:
 | `selection` | VM selection document whose digest the receipt signs. |
 
 The row is deleted in the same transaction as its attachment. Opening an
-existing board leaves its schema unchanged. Exporting a board whose snapshot
-lacks the table adds the empty table to the private export snapshot, never to
-the live board, so the archive matches the current backup format. Importing or
+existing board leaves its schema unchanged. An attachment removal,
+failed-write rollback, cleanup, or receipt save on a board that predates the
+table creates the canonical table inside its own write transaction before
+touching receipt rows. Exporting a board whose snapshot lacks the table adds
+the empty table to the private export snapshot, never to the live board, so
+the archive matches the current backup format. Importing or
 restoring a backup still requires the snapshot to contain the table with the
 canonical definition: all seven columns above, their required types and
 nullability, `attachment_id` as its only primary key, and no extra check,

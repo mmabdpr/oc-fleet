@@ -80,6 +80,7 @@ public sealed partial class FleetBoard
             {
                 using FleetDbContext database = _store.Create();
                 using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+                EnsureVmReceiptTable(database);
                 AttachmentEntity attachment = RequireAttachment(database, taskId, attachmentId);
                 database.Attachments.Remove(attachment);
                 DeleteVmReceipt(database, attachmentId);
@@ -106,6 +107,7 @@ public sealed partial class FleetBoard
         {
             using FleetDbContext database = _store.Create();
             using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            EnsureVmReceiptTable(database);
             var head = RequireTask(database, task).HeadSha ?? string.Empty;
             AttachmentEntity attachment = RequireAttachment(database, task, id);
             EnsureStoredPath(attachment);
@@ -132,6 +134,14 @@ public sealed partial class FleetBoard
             return true;
         });
     }
+
+    /// <summary>
+    /// Boards created before run receipts do not have the receipt table, and opening them must not
+    /// change the schema. Every write transaction that touches receipt rows creates the canonical
+    /// table first, so attachment removal, cleanup, rollback, and save also work on those boards.
+    /// </summary>
+    private static void EnsureVmReceiptTable(FleetDbContext database) =>
+        _ = database.Database.ExecuteSqlRaw(VmReceiptRows.CreateTableSql);
 
     private static void DeleteVmReceipt(FleetDbContext database, string attachmentId) =>
         _ = database.Database.ExecuteSql($"DELETE FROM attachment_vm_receipts WHERE attachment_id = {attachmentId}");
@@ -224,6 +234,7 @@ public sealed partial class FleetBoard
         {
             using FleetDbContext database = _store.Create();
             using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            EnsureVmReceiptTable(database);
             AttachmentEntity attachment = RequireAttachment(database, task, id);
             database.Attachments.Remove(attachment);
             DeleteVmReceipt(database, id);
@@ -277,6 +288,7 @@ public sealed partial class FleetBoard
         {
             using FleetDbContext database = _store.Create();
             using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            EnsureVmReceiptTable(database);
             var ids = orphanRecords.Select(static record => record.AttachmentId).ToArray();
             var rows = database.Attachments
                 .Where(attachment => ids.Contains(attachment.Id))
