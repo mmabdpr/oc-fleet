@@ -156,32 +156,58 @@ user's live Desktop, OpenCode session, config, layout, or `drafts.sqlite`.
 Runner support for live installed-panel verification is tracked in
 [Commands](testing-vm-runner.md#commands),
 [Provisioning probes](testing-vm-runner.md#provisioning-probes), and
-[Verification](testing-vm-runner.md#verification). The Desktop-host package
-provisioning and launcher setup for this suite have not been ported to the
-maintained clone workflow; do not run the click-through against the host or
-follow Linux-specific guest package, display-bus, or launcher instructions.
-The suite requires an Ubuntu 26.04 arm64 guest; the reserved Tart base
-`ui-test-base` is not documented as Ubuntu, no live installed-panel pass exists
-yet, and the suite is not ported to or verified on the maintained clone
-workflow. The C# runner isolation guard used by the runner CLI and the
-installed-panel check accepts the `Apple Virtualization Generic Platform` DMI
-value, which is unverified in a live guest until a live pass captures it. The
-plugin harness isolation guard (`runtime-isolation.ts`) keeps its own vendor
-list and does not accept this DMI value.
+[Verification](testing-vm-runner.md#verification).
 
-When a supported guest setup is available, the guarded `installed-panel` suite
-must attest the installed-panel surface before any profile write, then install
-the checkout into an isolated temporary profile with `bash install.sh` and
-`bash install.sh --verify`, launch the installed Desktop host against a
-loopback server, and fail closed when required UI nodes, snapshots, scroll or
-overlay behavior, `fleet_init` creation or seeding, screenshots, route
-selection, or teardown evidence is missing or invalid. Preflight failures write
-an error diagnostic and no `failure=` record or evidence files, while the
-no-launch teardown receipt still lets the runner discard its owned guest state.
-Failure evidence that cannot be written fails with `write run evidence failed`
-instead of reporting success. See
+#### macOS guest provisioning
+
+The suite runs in the arm64 macOS clone (macOS 13 or later) with OpenCode
+Desktop 2.6.1 installed as `/Applications/OpenCode.app`, plus `git`, `node`,
+`npm`, `dotnet`, and `zsh`. Provision the app once per clone through the guarded
+runner's `exec` command; the check never installs or updates it.
+
+1. In a new guest scratch directory, download `opencode-desktop-mac-arm64.zip`
+   and `SHA256SUMS` from the
+   [2.6.1 publisher release](https://github.com/anomalyco/opencode/releases/tag/v2.6.1)
+   and require the archive to match its `SHA256SUMS` entry.
+2. Extract with `ditto -x -k`, then require `codesign --verify --deep --strict`
+   and `spctl --assess --type execute` to accept the bundle. Never remove
+   quarantine attributes or otherwise bypass Gatekeeper.
+3. With `exec --as-root`, confirm `/Applications/OpenCode.app` does not exist,
+   copy the verified bundle there with `ditto`, verify it again, and remove the
+   scratch directory. The clone's base image stays unchanged.
+
+The read-only probe checks the guest and the installed bundle without writing:
+
+```sh
+dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release -- installed-panel probe
+```
+
+It requires the bundle identifier `ai.opencode.desktop`, version 2.6.1 for both
+the app and its bundled CLI, executable arm64 binaries, and a signature from the
+publisher's Developer ID team. The check also still accepts an Ubuntu 26.04
+arm64 guest with the packaged Desktop.
+
+#### What the suite does
+
+The guarded `installed-panel` suite attests the installed-panel surface before
+any profile write, then installs the checkout into an isolated temporary profile
+with `bash install.sh` and `bash install.sh --verify`, launches the bundled
+server and Desktop against an ephemeral loopback port, and fails closed when
+required UI nodes, snapshots, scroll or overlay behavior, `fleet_init` creation
+or seeding, screenshots, route selection, or teardown evidence is missing or
+invalid. Preflight failures write an error diagnostic and no `failure=` record
+or evidence files, while the no-launch teardown receipt still lets the runner
+discard its owned guest state. Failure evidence that cannot be written fails
+with `write run evidence failed` instead of reporting success. See
 [Verification](testing-vm-runner.md#verification) for runner evidence and
 teardown behavior.
+
+On macOS each launch runs in its own process group, with the profile as its home
+directory. Teardown signals a group only after confirming that the launched
+process is a child of the supervising shell and leads that group. The receipt is
+withheld when ownership is unconfirmed, a group still has members, or any
+process command line still names the temporary profile. A helper that leaves its
+group without naming the profile in its command line is not detected.
 
 ## Coverage boundaries
 

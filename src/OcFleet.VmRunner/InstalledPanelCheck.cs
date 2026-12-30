@@ -51,7 +51,7 @@ internal interface IDriveClient : IDisposable
 
     void Type(string text);
 
-    void Press(string key, bool ctrl = false, bool shift = false);
+    void Press(string key, bool ctrl = false, bool shift = false, bool command = false);
 
     void Click(UiNode node);
 
@@ -184,9 +184,12 @@ internal sealed class DriveClient : IDriveClient
         _ = Call("ui.type", new { text });
     }
 
-    public void Press(string key, bool ctrl = false, bool shift = false)
+    public void Press(string key, bool ctrl = false, bool shift = false, bool command = false)
     {
-        _ = Call("ui.press", new { key, modifiers = new { ctrl, shift } });
+        object modifiers = command
+            ? new { ctrl, shift, super = true }
+            : new { ctrl, shift };
+        _ = Call("ui.press", new { key, modifiers });
     }
 
     public void Click(UiNode node)
@@ -436,6 +439,19 @@ internal sealed class InstalledPanelCheck(
     private const string ExpectedSessionTitle = "Greeting";
     private const string LauncherPath = "/usr/bin/opencode";
     private const string CliPath = "/usr/share/opencode/opencode-cli";
+    private const string MacBundlePath = "/Applications/OpenCode.app";
+    private const string MacLauncherPath = MacBundlePath + "/Contents/MacOS/OpenCode";
+    private const string MacCliPath = MacBundlePath + "/Contents/Resources/opencode-cli";
+    private const string MacBundleIdentifier = "ai.opencode.desktop";
+    private const string MacPublisherRequirement =
+        "-R=anchor apple generic and certificate leaf[subject.OU] = \"5NZ4Q7NXJ4\"";
+    private const int MinimumMacOsMajorVersion = 13;
+    private const string MacServerScript =
+        "set -m; \"$1\" serve --hostname 127.0.0.1 --port 0 > \"$2\" 2>&1 & "
+        + "printf '%s\\n' \"$!\" > \"$3\"; wait \"$!\"";
+    private const string MacDesktopScript =
+        "set -m; \"$1\" --server \"$2\" --directory \"$3\" > \"$4\" 2>&1 & "
+        + "printf '%s\\n' \"$!\" > \"$5\"; wait \"$!\"";
     private const string ExpectedArchitecture = "arm64";
     private const string DriveInstance = "oc-fleet-installed-panel";
     private const int WideWidth = 1600;
@@ -466,6 +482,15 @@ internal sealed class InstalledPanelCheck(
         "setsid",
     ];
 
+    private static readonly string[] MacRequiredTools =
+    [
+        "git",
+        "node",
+        "npm",
+        "dotnet",
+        "zsh",
+    ];
+
     private static readonly Regex ServerEndpointPattern = new(
         @"server listening on (http://127\.0\.0\.1:\d+)",
         RegexOptions.CultureInvariant);
@@ -476,7 +501,12 @@ internal sealed class InstalledPanelCheck(
 
     private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-    private sealed record GuestProbe(string OsId, string OsVersion, string Architecture, string PackageVersion);
+    private sealed record GuestProbe(string OsId, string OsVersion, string Architecture, string PackageVersion)
+    {
+        public bool IsMacOs => OsId == "macos";
+
+        public string Launcher => IsMacOs ? MacLauncherPath : LauncherPath;
+    }
 
     private sealed record ProcessEntry(int Pid, int SessionId);
 
@@ -486,7 +516,10 @@ internal sealed class InstalledPanelCheck(
 
         public IProcessHandle Handle { get; } = handle;
 
-        public int SessionId => Handle.Id;
+        // The Linux launcher leads its own session; on macOS this becomes the child's process group.
+        public int SessionId { get; set; } = handle.Id;
+
+        public string? PidFile { get; init; }
 
         public bool SessionVerified { get; set; }
     }
@@ -524,6 +557,8 @@ internal sealed class InstalledPanelCheck(
         }
     }
 
+    private bool _macOs;
+
     internal IDriveClient CreateDriveClient(Uri endpoint)
     {
         if (driveFactory is not null)
@@ -539,7 +574,7 @@ internal sealed class InstalledPanelCheck(
         GuestProbe probe = ProbeGuest();
         output.WriteLine(
             $"installed-panel: guest {probe.OsId} {probe.OsVersion} {probe.Architecture}; "
-            + $"opencode {probe.PackageVersion}; launcher {LauncherPath}; desktop tools ready");
+            + $"opencode {probe.PackageVersion}; launcher {probe.Launcher}; desktop tools ready");
         return 0;
     }
 
@@ -550,6 +585,7 @@ internal sealed class InstalledPanelCheck(
         {
             RequireAttestation();
             probe = ProbeGuest();
+            _macOs = probe.IsMacOs;
         }
         catch
         {
@@ -565,7 +601,7 @@ internal sealed class InstalledPanelCheck(
             $"guest_os={probe.OsId} {probe.OsVersion}",
             $"guest_arch={probe.Architecture}",
             $"opencode_version={probe.PackageVersion}",
-            $"launcher={LauncherPath}",
+            $"launcher={probe.Launcher}",
             $"build_stamp={buildStamp}",
         };
         ProfileLayout? profile = null;
@@ -778,6 +814,101 @@ internal sealed class InstalledPanelCheck(
 
     private GuestProbe ProbeGuest()
     {
+        ProcessResult kernel = Require(
+            process.Run(new ProcessRequest("uname", ["-s"], repoRoot, ProcessTimeouts.ProbeMilliseconds)),
+            "read guest kernel");
+        return kernel.StdOut.Trim() == "Darwin" ? ProbeMacOsGuest() : ProbeUbuntuGuest();
+    }
+
+    private GuestProbe ProbeMacOsGuest()
+    {
+        string osVersion = ReadValue("sw_vers", ["-productVersion"], "read guest operating system");
+        if (!int.TryParse(osVersion.Split('.')[0], NumberStyles.None, CultureInfo.InvariantCulture, out int major)
+            || major < MinimumMacOsMajorVersion)
+        {
+            throw new InstalledPanelException(
+                $"installed-panel requires macOS {MinimumMacOsMajorVersion} or later, found '{osVersion}'");
+        }
+
+        string arch = ReadValue("uname", ["-m"], "read guest architecture");
+        if (arch != ExpectedArchitecture)
+        {
+            throw new InstalledPanelException(
+                $"installed-panel requires an {ExpectedArchitecture} guest, found '{arch}'");
+        }
+
+        RequireBundleValue("CFBundleIdentifier", MacBundleIdentifier, "bundle identifier");
+        RequireBundleValue("CFBundleShortVersionString", ExpectedVersion, "bundle version");
+        string cliVersion = ReadValue("cat", [MacCliPath + ".version"], "read OpenCode CLI version");
+        if (cliVersion != ExpectedVersion)
+        {
+            throw new InstalledPanelException(
+                $"OpenCode CLI version must be '{ExpectedVersion}', found '{cliVersion}'");
+        }
+
+        RequireExecutable(MacLauncherPath, "OpenCode Desktop launcher");
+        RequireExecutable(MacCliPath, "OpenCode CLI");
+        RequireArchitectureSlice(MacLauncherPath, "OpenCode Desktop launcher");
+        RequireArchitectureSlice(MacCliPath, "OpenCode CLI");
+        _ = Require(
+            process.Run(new ProcessRequest(
+                "codesign",
+                ["--verify", "--deep", "--strict", MacPublisherRequirement, MacBundlePath],
+                repoRoot,
+                ProcessTimeouts.CommandMilliseconds)),
+            "verify OpenCode Desktop publisher signature");
+        RequireTools(MacRequiredTools);
+        return new GuestProbe("macos", osVersion, arch, ExpectedVersion);
+    }
+
+    private string ReadValue(string fileName, IReadOnlyList<string> arguments, string action) =>
+        Require(
+            process.Run(new ProcessRequest(fileName, arguments, repoRoot, ProcessTimeouts.ProbeMilliseconds)),
+            action).StdOut.Trim();
+
+    private void RequireBundleValue(string key, string expected, string label)
+    {
+        string actual = ReadValue(
+            "plutil",
+            ["-extract", key, "raw", "-o", "-", MacBundlePath + "/Contents/Info.plist"],
+            $"read OpenCode Desktop {label}");
+        if (actual != expected)
+        {
+            throw new InstalledPanelException(
+                $"OpenCode Desktop {label} must be '{expected}', found '{actual}'");
+        }
+    }
+
+    private void RequireArchitectureSlice(string path, string label)
+    {
+        string slices = ReadValue("lipo", ["-archs", path], $"read {label} architectures");
+        if (!slices.Split(' ').Contains(ExpectedArchitecture, StringComparer.Ordinal))
+        {
+            throw new InstalledPanelException(
+                $"{label} {path} has no {ExpectedArchitecture} slice: '{slices}'");
+        }
+    }
+
+    private void RequireTools(string[] requiredTools)
+    {
+        ProcessResult tools = process.Run(new ProcessRequest(
+            "/bin/sh",
+            [
+                "-c",
+                "for tool in \"$@\"; do command -v \"$tool\" >/dev/null || { printf '%s' \"$tool\"; exit 1; }; done",
+                "installed-panel",
+                .. requiredTools,
+            ],
+            repoRoot,
+            ProcessTimeouts.ProbeMilliseconds));
+        if (!tools.Succeeded)
+        {
+            throw new InstalledPanelException($"missing desktop or build tool: {tools.StdOut.Trim()}");
+        }
+    }
+
+    private GuestProbe ProbeUbuntuGuest()
+    {
         ProcessResult os = Require(
             process.Run(new ProcessRequest("cat", ["/etc/os-release"], repoRoot, ProcessTimeouts.ProbeMilliseconds)),
             "read guest operating system");
@@ -820,21 +951,7 @@ internal sealed class InstalledPanelCheck(
         RequireExecutable(LauncherPath, "OpenCode Desktop launcher");
         RequireExecutable(CliPath, "OpenCode CLI");
 
-        ProcessResult tools = process.Run(new ProcessRequest(
-            "/bin/sh",
-            [
-                "-c",
-                "for tool in \"$@\"; do command -v \"$tool\" >/dev/null || { printf '%s' \"$tool\"; exit 1; }; done",
-                "installed-panel",
-                .. RequiredTools,
-            ],
-            repoRoot,
-            ProcessTimeouts.ProbeMilliseconds));
-        if (!tools.Succeeded)
-        {
-            throw new InstalledPanelException($"missing desktop or build tool: {tools.StdOut.Trim()}");
-        }
-
+        RequireTools(RequiredTools);
         return new GuestProbe(osId, osVersion, arch, fields[1]);
     }
 
@@ -961,20 +1078,21 @@ internal sealed class InstalledPanelCheck(
         Dictionary<string, string> serverEnvironment = profile.Environment();
         serverEnvironment["OPENCODE_SERVER_PASSWORD"] = password;
         serverEnvironment["OPENCODE_DISABLE_MODELS_FETCH"] = "1";
-        _ = StartTracked(
-            new ProcessRequest(
-                "/bin/sh",
+        var serverPidFile = Path.Combine(profile.Root, "server.pid");
+        StartOwned(
+            _macOs
+                ? [MacServerScript, "installed-panel", MacCliPath, serverLog, serverPidFile]
+                :
                 [
-                    "-c",
                     "exec setsid \"$1\" serve --hostname 127.0.0.1 --port 0 > \"$2\" 2>&1",
                     "installed-panel",
                     CliPath,
                     serverLog,
                 ],
-                profile.Workspace,
-                ProcessTimeouts.CommandMilliseconds,
-                serverEnvironment),
+            profile,
+            serverEnvironment,
             "server",
+            serverPidFile,
             launched);
         string serverUrl = WaitForServer(serverLog);
         log.Add($"server={serverUrl}");
@@ -985,11 +1103,12 @@ internal sealed class InstalledPanelCheck(
         launchEnvironment["OPENCODE_DRIVE"] = DriveInstance;
         launchEnvironment["OPENCODE_SERVER_PASSWORD"] = password;
         launchEnvironment["OPENCODE_DISABLE_MODELS_FETCH"] = "1";
-        _ = StartTracked(
-            new ProcessRequest(
-                "/bin/sh",
+        var appPidFile = Path.Combine(profile.Root, "app.pid");
+        StartOwned(
+            _macOs
+                ? [MacDesktopScript, "installed-panel", MacLauncherPath, serverUrl, profile.Workspace, appLog, appPidFile]
+                :
                 [
-                    "-c",
                     "exec setsid dbus-run-session -- \"$1\" --server \"$2\" --directory \"$3\" > \"$4\" 2>&1",
                     "installed-panel",
                     LauncherPath,
@@ -997,10 +1116,10 @@ internal sealed class InstalledPanelCheck(
                     profile.Workspace,
                     appLog,
                 ],
-                profile.Workspace,
-                ProcessTimeouts.CommandMilliseconds,
-                launchEnvironment),
+            profile,
+            launchEnvironment,
             "desktop",
+            appPidFile,
             launched);
         Uri endpoint = WaitForDrive(appLog);
         log.Add($"drive_endpoint={endpoint.GetLeftPart(UriPartial.Authority)}");
@@ -1302,7 +1421,7 @@ internal sealed class InstalledPanelCheck(
 
     private void RunCommand(IDriveClient drive, List<string> log, string command)
     {
-        drive.Press("p", ctrl: true, shift: true);
+        drive.Press("p", ctrl: !_macOs, shift: true, command: _macOs);
         waiter.Sleep(TimeSpan.FromSeconds(1));
         drive.Type(command);
         waiter.Sleep(TimeSpan.FromMilliseconds(500));
@@ -1346,7 +1465,7 @@ internal sealed class InstalledPanelCheck(
         UiNode input = WaitForNode(drive, IsRenameInput, "rename session input", out _);
         drive.Click(input);
         waiter.Sleep(TimeSpan.FromMilliseconds(300));
-        drive.Press("a", ctrl: true);
+        drive.Press("a", ctrl: !_macOs, command: _macOs);
         drive.Type("Greeting");
         waiter.Sleep(TimeSpan.FromMilliseconds(300));
         drive.Press("Enter");
@@ -2051,16 +2170,36 @@ internal sealed class InstalledPanelCheck(
         log.Add("seeded_tasks=18");
     }
 
-    private IProcessHandle StartTracked(
-        ProcessRequest request,
+    private void StartOwned(
+        IReadOnlyList<string> shellArguments,
+        ProfileLayout profile,
+        Dictionary<string, string> environment,
         string label,
+        string pidFile,
         List<LaunchedProcess> launched)
     {
-        IProcessHandle handle = process.Start(request);
-        var item = new LaunchedProcess(label, handle);
+        if (_macOs)
+        {
+            // Keeps Foundation preferences and ~/Library lookups inside the isolated profile.
+            environment["CFFIXED_USER_HOME"] = profile.Home;
+        }
+
+        IProcessHandle handle = process.Start(new ProcessRequest(
+            "/bin/sh",
+            ["-c", .. shellArguments],
+            profile.Workspace,
+            ProcessTimeouts.CommandMilliseconds,
+            environment));
+        var item = new LaunchedProcess(label, handle) { PidFile = _macOs ? pidFile : null };
         launched.Add(item);
-        VerifySession(item);
-        return handle;
+        if (item.PidFile is null)
+        {
+            VerifySession(item);
+        }
+        else
+        {
+            VerifyProcessGroup(item, item.PidFile);
+        }
     }
 
     private void VerifySession(LaunchedProcess launched)
@@ -2083,21 +2222,96 @@ internal sealed class InstalledPanelCheck(
         launched.SessionVerified = true;
     }
 
+    private void VerifyProcessGroup(LaunchedProcess launched, string pidFile)
+    {
+        int child = WaitForChildPid(launched, pidFile);
+        ProcessResult listing = Require(
+            process.Run(new ProcessRequest(
+                "ps",
+                ["-axo", "pid=,ppid=,pgid="],
+                repoRoot,
+                ProcessTimeouts.ProbeMilliseconds)),
+            "list guest processes");
+        string[] expected =
+        [
+            child.ToString(CultureInfo.InvariantCulture),
+            launched.Handle.Id.ToString(CultureInfo.InvariantCulture),
+            child.ToString(CultureInfo.InvariantCulture),
+        ];
+        bool owned = Array.Exists(
+            listing.StdOut.Split('\n'),
+            line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(expected));
+        if (!owned)
+        {
+            throw new InstalledPanelException(
+                $"launched {launched.Label} pid {child} is not a child of shell {launched.Handle.Id} "
+                + "leading its own process group");
+        }
+
+        launched.SessionId = child;
+        launched.SessionVerified = true;
+    }
+
+    private int WaitForChildPid(LaunchedProcess launched, string pidFile)
+    {
+        for (var attempt = 0; attempt < WaitAttempts; attempt++)
+        {
+            string content = ReadIfExists(pidFile);
+            if (content.EndsWith('\n'))
+            {
+                return int.TryParse(content.AsSpan().Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int pid)
+                    && pid > 0
+                    ? pid
+                    : throw new InstalledPanelException(
+                        $"launched {launched.Label} reported an invalid child pid '{content.Trim()}'");
+            }
+
+            waiter.Sleep(TeardownPollInterval);
+        }
+
+        throw new InstalledPanelException($"launched {launched.Label} did not report its child pid");
+    }
+
     private List<ProcessEntry> ListGuestProcesses(ProfileLayout? teardownProfile)
     {
-        Dictionary<string, string>? environment = teardownProfile is null
+        ProcessResult result = process.Run(new ProcessRequest(
+            "ps",
+            _macOs ? ["-axo", "pid=,pgid="] : ["-eo", "pid=,sid="],
+            repoRoot,
+            ProcessTimeouts.ProbeMilliseconds,
+            TeardownEnvironment(teardownProfile)));
+        return ParseProcessListing(result);
+    }
+
+    private static Dictionary<string, string>? TeardownEnvironment(ProfileLayout? teardownProfile) =>
+        teardownProfile is null
             ? null
             : new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 [PanelRootEnvironment] = teardownProfile.Root,
             };
-        ProcessResult result = process.Run(new ProcessRequest(
-            "ps",
-            ["-eo", "pid=,sid="],
-            repoRoot,
-            ProcessTimeouts.ProbeMilliseconds,
-            environment));
-        return ParseProcessListing(result);
+
+    // A helper can leave its launch group, so an empty group alone does not prove a clean guest.
+    private void RequireNoProfileProcesses(ProfileLayout profile)
+    {
+        ProcessResult result = Require(
+            process.Run(new ProcessRequest(
+                "ps",
+                ["-axo", "pid=,command="],
+                repoRoot,
+                ProcessTimeouts.ProbeMilliseconds,
+                TeardownEnvironment(profile))),
+            "list guest process commands");
+        string[] remaining = result.StdOut
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(line => line.Contains(profile.Root, StringComparison.Ordinal))
+            .Select(line => line.Split(' ')[0])
+            .ToArray();
+        if (remaining.Length > 0)
+        {
+            throw new InstalledPanelException(
+                "processes still reference the isolated profile: " + string.Join(",", remaining));
+        }
     }
 
     private static List<ProcessEntry> ParseProcessListing(ProcessResult result)
@@ -2152,6 +2366,11 @@ internal sealed class InstalledPanelCheck(
         }
 
         launched.Clear();
+        if (_macOs && failures.Count == 0)
+        {
+            RequireNoProfileProcesses(profile);
+        }
+
         if (failures.Count > 0)
         {
             throw new InstalledPanelException(string.Join("; ", failures));

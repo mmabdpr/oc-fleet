@@ -1204,7 +1204,7 @@ public sealed class CliTests
             fixture.Output.ToString(),
             StringComparison.Ordinal);
         Assert.Equal(
-            ["cat", "dpkg", "dpkg-query", "/bin/sh", "/bin/sh", "/bin/sh"],
+            ["uname", "cat", "dpkg", "dpkg-query", "/bin/sh", "/bin/sh", "/bin/sh"],
             fixture.Process.Requests.Select(request => request.FileName));
         Assert.Empty(fixture.Driver.Operations);
     }
