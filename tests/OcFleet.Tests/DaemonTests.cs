@@ -1128,6 +1128,93 @@ public sealed class DaemonTests
                 Path.Combine(DaemonPaths.LoopDirectory("/root"), "last_tick.stderr")]);
     }
 
+    // Test kind: collaboration test with a crash double for a refused kill.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TickFailedKillRecordsOnlyThisTicksOutput(bool aggregate)
+    {
+        // Arrange
+        var harness = new Harness();
+        SeedEarlierTickOutput(harness);
+        using var handle = new FakeProcessHandle
+        {
+            KillFailure = aggregate
+                ? new AggregateException("kill refused")
+                : new Win32Exception("kill refused"),
+            Output = Task.FromResult("fresh output"),
+        };
+        harness.Processes.StartHandler = _ => handle;
+        harness.Stop.Request();
+
+        // Act
+        TickResult result = harness.Runner.Run("/root", new TickOptions());
+
+        // Assert
+        Assert.Equal(130, result.ExitCode);
+        Assert.Null(result.Session);
+        Assert.Contains(
+            "\"output\": \"fresh output\"",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+        Assert.Contains(
+            "tick kill failed",
+            harness.FileSystem.Files[DaemonPaths.LogPath("/root")], StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test. The fake output completes only when drained,
+    // as a pipe held open by a surviving descendant would.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TickWithAPipeLeftOpenRecordsThePartialOutput(bool timedOut)
+    {
+        // Arrange
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
+        using var handle = new FakeProcessHandle();
+        handle.SetPartialOutput("partial output");
+        handle.WaitResults.Enqueue(!timedOut);
+        harness.Processes.StartHandler = _ => handle;
+        harness.Clock.Timer.Elapsed = TimeSpan.FromMinutes(1);
+
+        // Act
+        TickResult result = await Task
+            .Run(() => harness.Runner.Run("/root", new TickOptions { TimeoutMinutes = 0 }))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(timedOut ? 124 : 0, result.ExitCode);
+        Assert.Contains(
+            "\"output\": \"partial output\"",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void TickStartFailureNeverRecordsAnEarlierTicksOutput()
+    {
+        // Arrange
+        var harness = new Harness();
+        SeedEarlierTickOutput(harness);
+        harness.Processes.StartHandler = _ => throw new IOException("boom");
+
+        // Act
+        TickResult result = harness.Runner.Run("/root", new TickOptions());
+
+        // Assert
+        Assert.Null(result.Session);
+        Assert.Contains(
+            "\"output\": \"\\nboom\"",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+    }
+
+    private static void SeedEarlierTickOutput(Harness harness)
+    {
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
+        harness.FileSystem.Files[
+            Path.Combine(DaemonPaths.LoopDirectory("/root"), "last_tick.stdout")] = "ses_stale";
+    }
+
     [Fact]
     public void TickTimeoutTerminatesTheChildWithExit124()
     {
@@ -1195,7 +1282,7 @@ public sealed class DaemonTests
         Assert.False(result.TimedOut);
         var loop = DaemonPaths.LoopDirectory("/root");
         Assert.Equal("boom", harness.FileSystem.Files[Path.Combine(loop, "last_tick.stderr")]);
-        Assert.False(harness.FileSystem.Files.ContainsKey(Path.Combine(loop, "last_tick.stdout")));
+        Assert.Equal(string.Empty, harness.FileSystem.Files[Path.Combine(loop, "last_tick.stdout")]);
         Assert.True(harness.FileSystem.Files.ContainsKey(result.Log!));
         DaemonState state = harness.ReadState();
         Assert.Equal(1, state.Failures);
@@ -1266,6 +1353,24 @@ public sealed class DaemonTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("\"output\": \"out\"", harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void TickMissingStdoutFileFallsBackToEmpty()
+    {
+        // Arrange
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
+        harness.Processes.StartHandler = _ => ExitedProcess(0, "out", "err");
+        harness.FileSystem.SkipWrites.Add(
+            Path.Combine(DaemonPaths.LoopDirectory("/root"), "last_tick.stdout"));
+
+        // Act
+        TickResult result = harness.Runner.Run("/root", new TickOptions());
+
+        // Assert
+        Assert.Contains("\"output\": \"\\nerr\"", harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1829,6 +1934,76 @@ public sealed class DaemonTests
         Assert.True(exited);
     }
 
+    // Test kind: state-based unit test.
+    [Fact]
+    public async Task PipeCaptureCompletesWithAllTextAtEndOfStream()
+    {
+        // Arrange
+        var text = new string('a', 10_000);
+        using var reader = new StringReader(text);
+
+        // Act
+        using var capture = new PipeCapture(reader);
+
+        // Assert
+        Assert.Equal(text, await capture.Text);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public async Task PipeCaptureDisposedDuringAReadKeepsTheTextReadSoFar()
+    {
+        // Arrange
+        using var reader = new ScriptedReader("partial", failure: null);
+        var capture = new PipeCapture(reader);
+
+        // Act
+        capture.Dispose();
+
+        // Assert
+        Assert.Equal("partial", await capture.Text);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PipeCaptureReadFailureKeepsTheTextReadSoFar(bool disposed)
+    {
+        // Arrange
+        Exception failure = disposed ? new ObjectDisposedException("pipe") : new IOException("broken pipe");
+        using var reader = new ScriptedReader("partial", failure);
+
+        // Act
+        using var capture = new PipeCapture(reader);
+
+        // Assert
+        Assert.Equal("partial", await capture.Text);
+    }
+
+    // Test kind: true external-boundary integration test over real process pipes.
+    [Fact]
+    public async Task SystemProcessHandleDrainGivesUpOnAPipeHeldByADescendant()
+    {
+        // Arrange
+        var request = new ProcessRequest(
+            "/bin/sh",
+            Path.GetTempPath(),
+            ["-c", "sleep 5 & printf kept"],
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            RedirectOutput: true,
+            "cannot start");
+        using IProcessHandle handle = new SystemProcessPort().Start(request);
+        handle.WaitForExit(5_000);
+
+        // Act
+        var ended = handle.DrainOutput(1_000);
+
+        // Assert
+        Assert.False(ended);
+        Assert.Equal("kept", await handle.Output);
+    }
+
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
@@ -2190,6 +2365,20 @@ public sealed class DaemonTests
 
         public bool Disposed { get; private set; }
 
+        public Exception? KillFailure { get; set; }
+
+        private TaskCompletionSource<string>? _openPipe;
+        private string _partial = string.Empty;
+
+        public void SetPartialOutput(string value)
+        {
+            _partial = value;
+            _openPipe = new TaskCompletionSource<string>();
+            Output = _openPipe.Task;
+        }
+
+        public bool DrainOutput(int milliseconds) => _openPipe?.TrySetResult(_partial) != true;
+
         public bool WaitForExit(int milliseconds)
         {
             WaitCalls.Add(milliseconds);
@@ -2204,6 +2393,11 @@ public sealed class DaemonTests
         public void Kill(bool entireProcessTree)
         {
             KillCalls.Add(entireProcessTree);
+            if (KillFailure is not null)
+            {
+                throw KillFailure;
+            }
+
             if (KillThrows)
             {
                 throw new InvalidOperationException("kill");
@@ -2318,6 +2512,30 @@ public sealed class DaemonTests
         {
             Calls.Add((root, options));
             return Handler(root, options);
+        }
+    }
+
+    /// <summary>Yields one chunk, then fails or waits until the read is cancelled.</summary>
+    private sealed class ScriptedReader(string chunk, Exception? failure) : TextReader
+    {
+        private bool _read;
+
+        public override async ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_read)
+            {
+                _read = true;
+                chunk.CopyTo(buffer.Span);
+                return chunk.Length;
+            }
+
+            if (failure is not null)
+            {
+                throw failure;
+            }
+
+            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            return 0;
         }
     }
 

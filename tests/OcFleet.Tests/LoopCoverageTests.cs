@@ -882,6 +882,8 @@ public sealed class LoopCoverageTests
 
             public Task<string> Error => Task.FromResult(string.Empty);
 
+            public bool DrainOutput(int milliseconds) => true;
+
             public bool WaitForExit(int milliseconds) => true;
 
             public int ExitCode => 0;
