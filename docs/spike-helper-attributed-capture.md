@@ -76,10 +76,11 @@ readable to LaunchServices.
   only over stdin pipes (account creation and the console-UID `osascript`
   authorization-sheet submission); the probe does not write it to files,
   process arguments, its environment, or logs, and plaintext exists
-  transiently in root-shell memory and the stdin stream. The helper ran as a
-  fresh temporary non-admin user (`ocfleetspike<run-tag>`, uid 503) with a
-  random stdin-set credential discarded after creation and shell
-  `/usr/bin/false`.
+  transiently in root-shell memory and the `osascript` stdin stream, then as
+  synthetic `keystroke` events that System Events sends into the console GUI
+  session's authorization fields. The helper ran as a fresh temporary
+  non-admin user (`ocfleetspike<run-tag>`, uid 503) with a random stdin-set
+  credential discarded after creation and shell `/usr/bin/false`.
 - `/etc/kcpassword` mode was left untouched at its baseline (`644`); the probe
   decoded it in root memory with the real 11-byte XOR key to verify that the
   decoded console login credential authenticates and to prove that credential
@@ -90,13 +91,15 @@ readable to LaunchServices.
   Settings approval. It contains only the console account's own login
   credential, which is not an administrator credential. The ephemeral
   operator credential is not readable by the candidate (its local user plist
-  is root-only). It is entered into the System Settings authorization sheet
-  through console-UID `osascript` stdin only while the OpenCode candidate
-  process is stopped and verified absent, and System Settings is closed before
-  the candidate is relaunched. This is not root-memory-only: plaintext briefly
-  exists in the console-UID `osascript` process/input stream, and
-  non-candidate console-UID OS processes remain; this is weaker than a
-  live-operator or separate-session credential route.
+  is root-only). It is fed to console-UID `osascript` stdin only while the
+  OpenCode candidate process is stopped and verified absent; System Events
+  then types it as synthetic keystrokes into the System Settings authorization
+  sheet in the console GUI session, and System Settings is closed before the
+  candidate is relaunched. This is not root-memory-only and does not stop at
+  the `osascript` input stream: plaintext briefly exists in the console-UID
+  `osascript` process/input stream and in the synthetic keyboard event path
+  into the console session, and non-candidate console-UID OS processes remain;
+  this is weaker than a live-operator or separate-session credential route.
 - Pre-existing guest baseline ScreenCapture grants (13) for shells,
   `osascript`, `python3`, `swift`, `sshd-keygen-wrapper`, and the automation
   agent were present. The probe asserts the helper adds exactly one new grant,
@@ -222,15 +225,21 @@ helper launch.
    job exit code 4, and no image file.
 6. **Scripted helper-only grant (candidate stopped) — consent criterion
    NO-GO** — helper calls `CGRequestScreenCaptureAccess`; system alert names
-   the helper display name; probe clicks `Open System Settings`, locates the
-   unique helper row in Screen Recording, stops the candidate process tree and
+   the helper display name; the probe records the alert PID only after
+   verifying the prompt text names this run's unique bundle
+   (`ui_ownership app=consent-alert ... verified=1`), clicks
+   `Open System Settings`, records the System Settings PID only after
+   confirming it started from a verified absent state and after the probe's
+   open (`ui_ownership app=settings ... verified=1`), locates the unique
+   helper row in Screen Recording, stops the candidate process tree and
    verifies no matching OpenCode process remains
    (`operator_auth_route candidate_stopped=1 candidate_processes=0`), toggles
    the helper row, confirms the Privacy & Security authorization sheet, fills
    its two administrator fields with the ephemeral operator admin username
-   and random credential via scripted System Events guest automation as the
-   console user, and clicks `Modify Settings`; the sheet closes. The probe
-   verifies a new `kTCCServiceScreenCapture` row for
+   fed over console-UID `osascript` stdin and typed into the console session
+   as System Events synthetic keystrokes under scripted guest automation as
+   the console user, and clicks `Modify Settings`; the sheet closes. The
+   probe verifies a new `kTCCServiceScreenCapture` row for
    `org.ocfleet.spike.helper-attributed-capture` with `client_type=0`,
    `auth_value=2`, and that exactly one helper grant was added while baseline
    grants were preserved. The probe logs
@@ -240,40 +249,45 @@ helper launch.
    proof, so the consent criterion fails. The probe completes the remaining
    capture, attribution, revocation, and cleanup checks, then reports
    `probe_result=NO-GO` and exits 1.
-7. **Post-approval attribution and capture** — System Settings is closed
-   before the candidate is relaunched for capture. Helper self-check reports
-   `preflight=1` while keeping `effective_uid=503` and
-   `window_server_access=1`; TCC logs show `AUTHREQ_SUBJECT` for the helper
-   identifier, `AUTHREQ_ATTRIBUTION` with the helper's euid 503 and app-bundle
-   binary path, and WindowServer's accessor check resolves to the same helper.
-   The helper selects the candidate's largest on-screen layer-0 window,
-   corroborates its owner PID and window ID through `SCShareableContent`,
-   computes expected pixel dimensions from the display mode pixel width
-   (`display_mode_pixels=2048x1536`, points `1024x768`, scale 2.00), verifies
-   `SCWindow.frame` and `SCContentFilter.contentRect` times
-   `SCContentFilter.pointPixelScale` equal the `CGWindow` bounds times the real
-   backing scale, and fails on any mismatch before capturing with
-   `scalesToFit=NO`. It checks exact post-capture geometry and non-blank
-   thresholds on the content area below the title bar (a 56-pixel crop for a
-   28-point title bar at scale 2.00), and only then writes the PNG. The probe
-   verifies all reported fields, removes the PNG, and checks TCC attribution
-   again around the capture, requiring a WindowServer accessor line whose
-   `pid` is exactly the capture helper PID (in addition to the helper bundle,
-   euid, and binary path).
+7. **Post-approval attribution and capture** — System Settings is closed only
+   after verifying and closing this probe's owned PID before the candidate is
+   relaunched for capture. Helper self-check reports `preflight=1` while
+   keeping `effective_uid=503` and `window_server_access=1`; the post-approval
+   TCC excerpt is filtered to the post-approval self-check helper PID and
+   shows `AUTHREQ_ATTRIBUTION` with that PID, euid 503, and app-bundle binary
+   path plus WindowServer accessor lines for that same PID (with the bundle
+   identity checks still enforced across the excerpt). The helper selects the
+   candidate's largest on-screen layer-0 window, corroborates its owner PID
+   and window ID through `SCShareableContent`, computes expected pixel
+   dimensions from the display mode pixel width (`display_mode_pixels=2048x1536`,
+   points `1024x768`, scale 2.00), verifies `SCWindow.frame` and
+   `SCContentFilter.contentRect` times `SCContentFilter.pointPixelScale` equal
+   the `CGWindow` bounds times the real backing scale, and fails on any
+   mismatch before capturing with `scalesToFit=NO`. It checks exact
+   post-capture geometry and non-blank thresholds on the content area below
+   the title bar (a 56-pixel crop for a 28-point title bar at scale 2.00), and
+   only then writes the PNG. The probe verifies all reported fields, removes
+   the PNG, and checks TCC attribution again around the capture, requiring a
+   WindowServer accessor line whose `pid` is exactly the capture helper PID
+   (in addition to the helper bundle, euid, and binary path).
 8. **Revocation and cleanup** — the candidate is stopped and the route guard
-   verified before revocation; through System Settings, the helper row is
-   toggled off (a non-admin auth sheet is handled by the same operator
-   credential flow if it appears), and the probe verifies the helper grant
-   disappears; self-check returns `preflight=0`; System Settings is closed,
-   the candidate is relaunched, and capture refuses after attempting
-   ScreenCaptureKit with exit 4 and no image. Cleanup then runs `tccutil reset
-   ScreenCapture` for the helper bundle identifier to remove the residual
-   denied helper TCC row (the UI toggle leaves an `auth_value=0` row in this
-   guest). Cleanup is gated on per-run ownership flags, revokes via UI only
-   for this run's installed helper if a grant remains, stops only the
-   probe-owned candidate process tree/process group (unique launch token and
-   dedicated session) and reports other matching processes without signalling
-   them, unregisters LaunchServices, deletes the helper and operator
+   verified before revocation; through System Settings, opened and recorded as
+   a verified probe-owned PID, the helper row is toggled off (a non-admin auth
+   sheet is handled by the same operator credential flow if it appears), and
+   the probe verifies the helper grant disappears; self-check returns
+   `preflight=0`; the owned System Settings PID is closed, the candidate is
+   relaunched, and capture refuses after attempting ScreenCaptureKit with exit
+   4 and no image. Cleanup then runs `tccutil reset ScreenCapture` for the
+   helper bundle identifier to remove the residual denied helper TCC row (the
+   UI toggle leaves an `auth_value=0` row in this guest). Cleanup is gated on
+   per-run ownership flags, revokes via UI only for this run's installed
+   helper if a grant remains, stops only the probe-owned candidate process
+   tree/process group (unique launch token and dedicated session) and reports
+   other matching processes without signalling them, closes only verified
+   probe-owned UI PIDs (consent alert by PID recorded from a prompt naming
+   this run's unique bundle, System Settings by PID recorded after a verified
+   absent state plus start time) and logs unverified or foreign UI without
+   signalling it, unregisters LaunchServices, deletes the helper and operator
    users/groups/homes, removes the unique daemon job/plist, spike root, probe
    client, sockets, work directory, and image files, restores the candidate
    admin group membership and candidate-specific sudoers drop-in (retaining
@@ -301,11 +315,11 @@ probe: baseline tcc_screen_rows=24
 probe: isolation check=ok guest_macos=26.6.2 console_user=admin console_uid=501
 probe: compile_start
 probe: compile_exit=0 warnings=0
-probe: operator_identity user=ocfleetop98e0ce41 admin=1 credential_source=random-stdin printed=0
-probe: helper_identity user=ocfleetspike98e0ce41 uid=503 group=ocfleetspikeg98e0ce41 gid=20 distinct_from_console=1 admin=0 credential_source=random-stdin printed=0
+probe: operator_identity user=ocfleetopa566df17 admin=1 credential_source=random-stdin printed=0
+probe: helper_identity user=ocfleetspikea566df17 uid=503 group=ocfleetspikega566df17 gid=20 distinct_from_console=1 admin=0 credential_source=random-stdin printed=0
 probe: helper signed identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659 signature=adhoc
 probe: launchservices_registration=ok
-probe: permissions spike_root=root:ocfleetspikeg98e0ce41 711 helper_app=root:wheel 755 helper_plist=root:wheel 644 helper_bin=root:ocfleetspikeg98e0ce41 750 channel_dir=root:ocfleetspikeg98e0ce41 710 output_dir=ocfleetspike98e0ce41:ocfleetspikeg98e0ce41 700
+probe: permissions spike_root=root:ocfleetspikega566df17 711 helper_app=root:wheel 755 helper_plist=root:wheel 644 helper_bin=root:ocfleetspikega566df17 750 channel_dir=root:ocfleetspikega566df17 710 output_dir=ocfleetspikea566df17:ocfleetspikega566df17 700
 probe: candidate_demoted admin_group=0 baseline_admin=1
 probe: escalation_disable candidate_sudo_dropins_moved=1
 probe: visudo_after_disable_exit=0
@@ -345,7 +359,7 @@ probe: nonce_generated_hex_chars=64 nonce_in_argv=0 root_nonce_mode=600 helper_n
 probe: negative candidate action=root_nonce_file_read exit=1 result=denied
 probe: negative candidate action=helper_nonce_file_read exit=1 result=denied
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
-probe: server=probe ready socket=/private/tmp/ocfleet-probe.9AOtSR/probe.sock pid=71013
+probe: server=probe ready socket=/private/tmp/ocfleet-probe.ePON51/probe.sock pid=17403
 connected=1 peer_uid=0 authorized=1 response="REJECT" token_match=0
 probe: probe_socket candidate_uid=501 valid_nonce=1 exit=70 result=rejected
 connected=1 peer_uid=0 authorized=1 response="REJECT" token_match=0
@@ -354,43 +368,43 @@ connected=1 peer_uid=0 authorized=1 response=OK token_match=1
 probe: probe_socket trusted_uid=0 valid_nonce=1 exit=0 result=accepted
 probe: server=probe exit=0
 status=ready
-socket="/private/tmp/ocfleet-probe.9AOtSR/probe.sock"
+socket="/private/tmp/ocfleet-probe.ePON51/probe.sock"
 socket_mode=0666
 expected_uid=0
-connection index=0 peer_uid=501 peer_pid=71022 path_match=1 digest_match=1 nonce_match=1 accepted=0
-connection index=1 peer_uid=0 peer_pid=71026 path_match=1 digest_match=1 nonce_match=0 accepted=0
-connection index=2 peer_uid=0 peer_pid=71030 path_match=1 digest_match=1 nonce_match=1 accepted=1
+connection index=0 peer_uid=501 peer_pid=17412 path_match=1 digest_match=1 nonce_match=1 accepted=0
+connection index=1 peer_uid=0 peer_pid=17416 path_match=1 digest_match=1 nonce_match=0 accepted=0
+connection index=2 peer_uid=0 peer_pid=17420 path_match=1 digest_match=1 nonce_match=1 accepted=1
 connections=3
 status=ok
-connection index=0 peer_uid=501 peer_gid=20 peer_pid=71022 peer_path="/private/tmp/ocfleet-probe.9AOtSR/probe-client" peer_path_match=1 peer_digest_match=1 nonce_len=64 nonce_match=1 accepted=0 expected_uid=0
-connection index=1 peer_uid=0 peer_gid=0 peer_pid=71026 peer_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture" peer_path_match=1 peer_digest_match=1 nonce_len=70 nonce_match=0 accepted=0 expected_uid=0
-connection index=2 peer_uid=0 peer_gid=0 peer_pid=71030 peer_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture" peer_path_match=1 peer_digest_match=1 nonce_len=64 nonce_match=1 accepted=1 expected_uid=0
+connection index=0 peer_uid=501 peer_gid=20 peer_pid=17412 peer_path="/private/tmp/ocfleet-probe.ePON51/probe-client" peer_path_match=1 peer_digest_match=1 nonce_len=64 nonce_match=1 accepted=0 expected_uid=0
+connection index=1 peer_uid=0 peer_gid=0 peer_pid=17416 peer_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture" peer_path_match=1 peer_digest_match=1 nonce_len=70 nonce_match=0 accepted=0 expected_uid=0
+connection index=2 peer_uid=0 peer_gid=0 peer_pid=17420 peer_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture" peer_path_match=1 peer_digest_match=1 nonce_len=64 nonce_match=1 accepted=1 expected_uid=0
 probe: probe socket removed after server exit
 probe: probe_socket summary accepted_connections=1 candidate_rejected=1 wrong_nonce_rejected=1 raw_nonce_in_outputs=0
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
-probe: server=protected ready socket=/Library/Application Support/ocfleet-capture-spike/channel/channel.sock pid=71067
-probe: protected_channel socket_stat=ocfleetspike98e0ce41:ocfleetspikeg98e0ce41 600 1337937
+probe: server=protected ready socket=/Library/Application Support/ocfleet-capture-spike/channel/channel.sock pid=17457
+probe: protected_channel socket_stat=ocfleetspikea566df17:ocfleetspikega566df17 600 1342619
 connected=0 errno=13 error=Permission denied
 probe: protected_channel candidate_connect exit=77 errno=13 result=denied
 probe: negative candidate action=protected_socket_remove exit=1 result=denied
 probe: negative candidate action=protected_socket_move exit=1 result=denied
 probe: negative candidate action=protected_socket_replace exit=1 result=denied
 probe: negative candidate action=protected_socket_link exit=1 result=denied
-probe: protected_channel candidate_replace_attempts=4 socket_unchanged=1 stat=ocfleetspike98e0ce41:ocfleetspikeg98e0ce41 600 1337937
+probe: protected_channel candidate_replace_attempts=4 socket_unchanged=1 stat=ocfleetspikea566df17:ocfleetspikega566df17 600 1342619
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=protected-helper exit=0 output=/Library/Application Support/ocfleet-capture-spike/output/out/protected-helper.out
 connected=1 peer_uid=0 authorized=1 response=OK token_match=1
 probe: server=protected exit=0
-connection index=0 peer_uid=503 peer_gid=20 peer_pid=71117 peer_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture" peer_path_match=1 peer_digest_match=1 nonce_len=64 nonce_match=1 accepted=1 expected_uid=503
+connection index=0 peer_uid=503 peer_gid=20 peer_pid=17507 peer_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture" peer_path_match=1 peer_digest_match=1 nonce_len=64 nonce_match=1 accepted=1 expected_uid=503
 probe: protected_channel helper_connect=accepted peer_uid=503 peer_path_match=1 peer_digest_match=1 nonce_match=1 socket_removed=1
 probe: protected_channel nonce_exposure=0 argv_exposure=0 plist_exposure=0
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=self-before exit=0 output=/Library/Application Support/ocfleet-capture-spike/output/out/self-before.out
 mode=self-check
-effective_uid=503 real_uid=503 process_pid=71179
+effective_uid=503 real_uid=503 process_pid=17569
 bundle_id=org.ocfleet.spike.helper-attributed-capture
-bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app"
-executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture"
+bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app"
+executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture"
 expected_uid=503
 uid_match=1
 display_id=1
@@ -400,36 +414,36 @@ display_mode_points=1024x768
 display_mode_pixels=2048x1536
 display_scale=2.00
 window_list_readable=1
-window_count=29
-onscreen_window_count=15
+window_count=32
+onscreen_window_count=18
 window_server_access=1
 preflight=0
 status=ok
 probe: before_consent helper_identity=verified effective_uid=503 window_server_access=1 preflight=0 tcc_helper_grant=0
 probe: candidate_launch target=/Applications/OpenCode.app/Contents/MacOS/OpenCode
-probe: candidate_launch tag=pre-consent pgid=71202 launcher_pid=71202 target=/Applications/OpenCode.app/Contents/MacOS/OpenCode
-probe: candidate_pid=71205 console_uid=501 pgid=71202
+probe: candidate_launch tag=pre-consent pgid=17592 launcher_pid=17592 target=/Applications/OpenCode.app/Contents/MacOS/OpenCode
+probe: candidate_pid=17595 console_uid=501 pgid=17592
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=candidate-window-poll exit=0 output=/Library/Application Support/ocfleet-capture-spike/output/out/candidate-window-poll.out
 probe: candidate_window_ready label=pre-consent poll=1
-window id=724 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title=""
+window id=891 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title=""
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=capture-before exit=4 output=/Library/Application Support/ocfleet-capture-spike/output/out/capture-before.out
 mode=capture-window
-effective_uid=503 real_uid=503 process_pid=71931
+effective_uid=503 real_uid=503 process_pid=18322
 bundle_id=org.ocfleet.spike.helper-attributed-capture
-bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app"
-executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture"
+bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app"
+executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture"
 window_server_access=1
-pid=71205
+pid=17595
 preflight=0
 owner_window_count=5
-window id=728 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=727 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=726 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=725 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=724 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title=""
-window_id=724
+window id=895 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=894 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=893 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=892 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=891 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title=""
+window_id=891
 window_x=0
 window_y=30
 window_width=1024
@@ -446,31 +460,33 @@ status=refused
 probe: before_consent_capture exit=4 refused=1 preflight=0 sck_attempted=1 sck_denied=1 image_present=0
 probe: negative candidate action=operator_auth_while_candidate_running guard=refused
 probe: negative candidate action=work_dir_list_while_running exit=1 result=denied
-probe: candidate_stop_begin reason=before-consent-operator-auth pgid=71202
+probe: candidate_stop_begin reason=before-consent-operator-auth pgid=17592
 probe: candidate_stop reason=before-consent-operator-auth owned_remaining=0 group_remaining=0
 probe: operator_auth_route candidate_stopped=1 candidate_processes=0
 probe: consent_request_begin
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=request-consent exit=0 output=/Library/Application Support/ocfleet-capture-spike/output/out/request-consent.out
 mode=request-consent
-effective_uid=503 real_uid=503 process_pid=74519
+effective_uid=503 real_uid=503 process_pid=20917
 bundle_id=org.ocfleet.spike.helper-attributed-capture
-bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app"
-executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture"
+bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app"
+executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture"
 window_server_access=1
 preflight_before=0
 request_returned=0
 preflight_after=0
 status=ok
 probe: consent_requested helper_preflight_after=0 helper_grant=0
-probe: consent_alert_prompt=Screen Recording|“HelperAttributedCapture-98e0ce41” would like to record this computer’s screen and audio.Grant access to this application in Privacy & Security settings, located in System Settings.Screen Recording|Open System SettingsDenymissing value 
+probe: consent_alert_prompt=18323|Screen Recording|“HelperAttributedCapture-a566df17” would like to record this computer’s screen and audio.Grant access to this application in Privacy & Security settings, located in System Settings.Screen Recording|Open System SettingsDenymissing value 
+probe: ui_ownership app=consent-alert pid=18323 start_epoch=1798673725 verified=1 method=prompt_names_run_bundle
+probe: ui_ownership app=settings pid=20964 start_epoch=1798673732 open_marker=1798673731 verified=1 method=started_after_probe_open
 probe: consent_alert_action=opened_system_settings
 probe: settings_checkboxes_ready poll=2
-probe: settings_checkboxes_before=bash=1,HelperAttributedCapture-04f40867.app=0,HelperAttributedCapture-06a766a4.app=0,HelperAttributedCapture-7a9874a7.app=0,HelperAttributedCapture-7d7268ad.app=0,HelperAttributedCapture-50b96b90.app=0,HelperAttributedCapture-72c973a5.app=0,HelperAttributedCapture-98e0ce41=0,HelperAttributedCapture-782a5580.app=0,HelperAttributedCapture-4747461b.app=0,HelperAttributedCapture-79612513.app=0,HelperAttributedCapture.app=0,HelperAttributedCapture.app=0,osascript=1,python3=1,sshd-keygen-wrapper=1,swift=1,tart-guest-agent=1,Terminal=1,Xcode=1,zsh=1,
+probe: settings_checkboxes_before=bash=1,HelperAttributedCapture-04f40867.app=0,HelperAttributedCapture-06a766a4.app=0,HelperAttributedCapture-7a9874a7.app=0,HelperAttributedCapture-7d7268ad.app=0,HelperAttributedCapture-50b96b90.app=0,HelperAttributedCapture-72c973a5.app=0,HelperAttributedCapture-782a5580.app=0,HelperAttributedCapture-4747461b.app=0,HelperAttributedCapture-79612513.app=0,HelperAttributedCapture-a566df17=0,HelperAttributedCapture.app=0,HelperAttributedCapture.app=0,osascript=1,python3=1,sshd-keygen-wrapper=1,swift=1,tart-guest-agent=1,Terminal=1,Xcode=1,zsh=1,
 probe: settings_baseline_grants_observed=1
 probe: consent_toggle clicked=1
 probe: consent_sheet_present=1
-probe: operator_auth credential_source=ephemeral-operator-admin printed=0 candidate_processes=0 candidate_stopped=1 route=console_uid_osascript_stdin
+probe: operator_auth credential_source=ephemeral-operator-admin printed=0 candidate_processes=0 candidate_stopped=1 route=console_uid_osascript_stdin system_events_synthetic_keystrokes=1
 probe: consent_sheet_auth_result=clicked_modify_settings fields=2 roles=AXTextField,AXTextField, names=missing value,Password, 
 probe: consent_sheet_confirm clicked=modify_settings
 probe: consent_sheet_after_submit_state=NO_SHEET
@@ -482,10 +498,10 @@ probe: consent_method=scripted-system-events-automation live_operator=0 real_ope
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=self-after-approval exit=0 output=/Library/Application Support/ocfleet-capture-spike/output/out/self-after-approval.out
 mode=self-check
-effective_uid=503 real_uid=503 process_pid=74679
+effective_uid=503 real_uid=503 process_pid=21100
 bundle_id=org.ocfleet.spike.helper-attributed-capture
-bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app"
-executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture"
+bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app"
+executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture"
 expected_uid=503
 uid_match=1
 display_id=1
@@ -495,58 +511,59 @@ display_mode_points=1024x768
 display_mode_pixels=2048x1536
 display_scale=2.00
 window_list_readable=1
-window_count=42
-onscreen_window_count=16
+window_count=45
+onscreen_window_count=19
 window_server_access=1
 preflight=1
 status=ok
 probe: self_after_approval attempt=1 preflight=1
 probe: attribution stage=post-approval excerpt_lines=77
-probe: attribution[post-approval] 2026-12-30 22:30:08.809 Df tccd[196:4570a] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=71179.1, attribution={requesting={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=71179, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture}, },
-probe: attribution[post-approval] 2026-12-30 22:30:08.862 Df tccd[196:4570a] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=71179.1, subject=org.ocfleet.spike.helper-attributed-capture,
-probe: attribution[post-approval] 2026-12-30 22:30:08.863 Df tccd[196:4570a] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier org.ocfleet.spike.helper-attributed-capture, type: 0: 0xbd0db4600 at /Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app
-probe: attribution[post-approval] 2026-12-30 22:30:08.877 Df tccd[196:4570a] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=192.1790, attribution={accessing={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=71179, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
-probe: attribution[post-approval] 2026-12-30 22:30:08.877 Df tccd[196:4570a] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=71179, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture
-probe: attribution[post-approval] 2026-12-30 22:30:08.881 Df tccd[196:4570a] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=192.1790, subject=org.ocfleet.spike.helper-attributed-capture,
-probe: attribution[post-approval] 2026-12-30 22:30:08.882 Df tccd[196:4570a] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier org.ocfleet.spike.helper-attributed-capture, type: 0: 0xbd0db4600 at /Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app
-probe: attribution[post-approval] 2026-12-30 22:30:08.904 Df tccd[196:4570a] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=192.1791, attribution={accessing={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=71179, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
-probe: attribution stage=post-approval window_server_accessor_matches=12 required_pid=any
-probe: attribution[post-approval] windowserver 2026-12-30 22:30:08.877 Df tccd[196:4570a] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=71179, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture
-probe: after_approval helper_effective_uid=503 helper_window_server_access=1 helper_preflight=1
+probe: attribution stage=post-approval pid_excerpt_lines=6 required_pid=21100
+probe: attribution[post-approval] 2026-12-30 23:35:57.810 Df tccd[196:67e71] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=21100.1, attribution={requesting={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21100, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture}, },
+probe: attribution[post-approval] 2026-12-30 23:35:57.811 Df tccd[196:67e71] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=192.2101, attribution={accessing={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21100, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+probe: attribution[post-approval] 2026-12-30 23:35:57.811 Df tccd[196:67e71] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21100, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture
+probe: attribution[post-approval] 2026-12-30 23:35:57.826 Df tccd[196:67e71] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=192.2102, attribution={accessing={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21100, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+probe: attribution[post-approval] 2026-12-30 23:35:57.826 Df tccd[196:67e71] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21100, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture
+probe: attribution[post-approval] 2026-12-30 23:35:57.829 Df tccd[196:68052] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=21100.2, attribution={requesting={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21100, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture}, },
+probe: attribution stage=post-approval window_server_accessor_matches=2 required_pid=21100
+probe: attribution stage=post-approval window_server_accessor_pid=21100 matches=2
+probe: attribution[post-approval] windowserver 2026-12-30 23:35:57.811 Df tccd[196:67e71] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21100, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture
+probe: after_approval helper_effective_uid=503 helper_window_server_access=1 helper_preflight=1 self_check_pid=21100
+probe: ui_close app=settings pid=20964 owner=verified action=term remaining=0
 probe: settings_closed_after_approval=1
-probe: candidate_launch tag=capture pgid=74722 launcher_pid=74722 target=/Applications/OpenCode.app/Contents/MacOS/OpenCode
-probe: candidate_pid=74725 console_uid=501 pgid=74722
+probe: candidate_launch tag=capture pgid=21168 launcher_pid=21168 target=/Applications/OpenCode.app/Contents/MacOS/OpenCode
+probe: candidate_pid=21171 console_uid=501 pgid=21168
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=candidate-window-poll exit=0 output=/Library/Application Support/ocfleet-capture-spike/output/out/candidate-window-poll.out
 probe: candidate_window_ready label=capture poll=1
-window id=747 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title="OpenCode"
+window id=914 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title="OpenCode"
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=capture-after exit=0 output=/Library/Application Support/ocfleet-capture-spike/output/out/capture-after.out
 mode=capture-window
-effective_uid=503 real_uid=503 process_pid=75451
+effective_uid=503 real_uid=503 process_pid=21904
 bundle_id=org.ocfleet.spike.helper-attributed-capture
-bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app"
-executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture"
+bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app"
+executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture"
 window_server_access=1
-pid=74725
+pid=21171
 preflight=1
 owner_window_count=5
-window id=751 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=750 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=749 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=747 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title="OpenCode"
-window id=748 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window_id=747
+window id=918 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=917 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=916 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=915 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=914 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title="OpenCode"
+window_id=914
 window_x=0
 window_y=30
 window_width=1024
 window_height=660
 display_scale=2.00
 window_bounds_pixels=2048x1320
-shareable_window_count=35
-shareable_owner_pid=74725
+shareable_window_count=38
+shareable_owner_pid=21171
 shareable_owner_pid_match=1
-shareable_window_id=747
+shareable_window_id=914
 shareable_window_id_match=1
 shareable_application_name="OpenCode"
 shareable_bundle_id="ai.opencode.desktop"
@@ -578,30 +595,33 @@ non_uniform=1
 png_path="/Library/Application Support/ocfleet-capture-spike/output/capture.png"
 png_bytes=111076
 status=ok
-probe: capture_ok window_id=747 owner_pid=74725 display_scale=2.00 filter_content_rect=1024x660 expected=2048x1320 image=2048x1320 content_title_bar_pixels=56 unique_colors=41 luma_stddev=11.23 non_background_ratio=0.0498 png_bytes=111076 png_sha256=ff6570cbe733cf9273411e442dfbecba6cd34128845ff2ccb2c2608f39afc19d
-probe: attribution stage=post-capture excerpt_lines=68
-probe: attribution[post-capture] 2026-12-30 22:31:03.586 Df tccd[196:4aede] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier org.ocfleet.spike.helper-attributed-capture, type: 0: 0xbd0db6100 at /Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app
-probe: attribution[post-capture] 2026-12-30 22:31:04.052 Df tccd[196:4ae65] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=74679.1, attribution={requesting={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=74679, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture}, },
-probe: attribution[post-capture] 2026-12-30 22:31:04.053 Df tccd[196:4ae65] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=74679.1, subject=org.ocfleet.spike.helper-attributed-capture,
-probe: attribution[post-capture] 2026-12-30 22:31:04.054 Df tccd[196:4ae65] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier org.ocfleet.spike.helper-attributed-capture, type: 0: 0xbd0db4600 at /Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app
-probe: attribution[post-capture] 2026-12-30 22:31:04.055 Df tccd[196:4aede] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=192.1830, attribution={accessing={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=74679, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
-probe: attribution[post-capture] 2026-12-30 22:31:04.055 Df tccd[196:4aede] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=74679, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture
-probe: attribution[post-capture] 2026-12-30 22:31:04.056 Df tccd[196:4aede] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=192.1830, subject=org.ocfleet.spike.helper-attributed-capture,
-probe: attribution[post-capture] 2026-12-30 22:31:04.057 Df tccd[196:4aede] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier org.ocfleet.spike.helper-attributed-capture, type: 0: 0xbd0db4600 at /Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app
-probe: attribution stage=post-capture window_server_accessor_matches=8 required_pid=75451
-probe: attribution stage=post-capture window_server_accessor_pid=75451 matches=8
-probe: attribution[post-capture] windowserver 2026-12-30 22:31:08.927 Df tccd[196:4aede] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=75451, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture
-probe: post_capture_attribution capture_helper_pid=75451 observed_in_tccd=1
+probe: capture_ok window_id=914 owner_pid=21171 display_scale=2.00 filter_content_rect=1024x660 expected=2048x1320 image=2048x1320 content_title_bar_pixels=56 unique_colors=41 luma_stddev=11.23 non_background_ratio=0.0498 png_bytes=111076 png_sha256=ff6570cbe733cf9273411e442dfbecba6cd34128845ff2ccb2c2608f39afc19d
+probe: attribution stage=post-capture excerpt_lines=130
+probe: attribution stage=post-capture pid_excerpt_lines=20 required_pid=21904
+probe: attribution[post-capture] 2026-12-30 23:36:01.237 Df tccd[196:68052] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=21904.1, attribution={requesting={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21904, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture}, },
+probe: attribution[post-capture] 2026-12-30 23:36:01.239 Df tccd[196:68052] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=192.2108, attribution={accessing={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21904, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+probe: attribution[post-capture] 2026-12-30 23:36:01.239 Df tccd[196:68052] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21904, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture
+probe: attribution[post-capture] 2026-12-30 23:36:01.255 Df tccd[196:68052] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=192.2109, attribution={accessing={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21904, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+probe: attribution[post-capture] 2026-12-30 23:36:01.255 Df tccd[196:68052] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21904, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture
+probe: attribution[post-capture] 2026-12-30 23:36:01.257 Df tccd[196:67e71] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=21904.2, attribution={requesting={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21904, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture}, },
+probe: attribution[post-capture] 2026-12-30 23:36:01.267 Df tccd[196:68052] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=513.67, attribution={accessing={TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21904, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture}, requesting={TCCDProcess: identifier=com.apple.replayd, pid=513, auid=501, euid=501, binary_path=/usr/libexec/replayd}, },
+probe: attribution[post-capture] 2026-12-30 23:36:01.267 Df tccd[196:68052] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.replayd, pid=513, auid=501, euid=501, binary_path=/usr/libexec/replayd is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21904, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture
+probe: attribution stage=post-capture window_server_accessor_matches=8 required_pid=21904
+probe: attribution stage=post-capture window_server_accessor_pid=21904 matches=8
+probe: attribution[post-capture] windowserver 2026-12-30 23:36:01.239 Df tccd[196:68052] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=192, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=org.ocfleet.spike.helper-attributed-capture, pid=21904, auid=501, euid=503, binary_path=/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture
+probe: post_capture_attribution capture_helper_pid=21904 observed_in_tccd=1
 probe: capture_output_removed image_present=0
-probe: candidate_stop_begin reason=before-revocation-operator-auth pgid=74722
+probe: candidate_stop_begin reason=before-revocation-operator-auth pgid=21168
 probe: candidate_stop reason=before-revocation-operator-auth owned_remaining=0 group_remaining=0
 probe: operator_auth_route candidate_stopped=1 candidate_processes=0 phase=revocation
 probe: revoke_consent_begin method=system-settings-ui
-probe: revoke_ui begin target=HelperAttributedCapture-98e0ce41.app
+probe: revoke_ui begin target=HelperAttributedCapture-a566df17.app
+probe: ui_ownership app=settings pid=24703 start_epoch=1798673772 open_marker=1798673772 verified=1 method=started_after_probe_open
+probe: ui_open app=settings pid=24703 owned=1 opened=1
 probe: revoke_ui checkbox_before=1
 probe: revoke_ui checkbox_clicked=1
 probe: revoke_ui sheet_present=1
-probe: operator_auth credential_source=ephemeral-operator-admin printed=0 candidate_processes=0 candidate_stopped=1 route=console_uid_osascript_stdin
+probe: operator_auth credential_source=ephemeral-operator-admin printed=0 candidate_processes=0 candidate_stopped=1 route=console_uid_osascript_stdin system_events_synthetic_keystrokes=1
 probe: revoke_ui auth_clicked=1
 probe: revoke_ui status=ok
 probe: revoke helper_tcc_rows=kTCCServiceScreenCapture|org.ocfleet.spike.helper-attributed-capture|0|0|4;
@@ -609,10 +629,10 @@ probe: revoke helper_grant_present=0 method=system-settings-ui ui_status=ok
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=self-after-revoke exit=0 output=/Library/Application Support/ocfleet-capture-spike/output/out/self-after-revoke.out
 mode=self-check
-effective_uid=503 real_uid=503 process_pid=78706
+effective_uid=503 real_uid=503 process_pid=24823
 bundle_id=org.ocfleet.spike.helper-attributed-capture
-bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app"
-executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture"
+bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app"
+executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture"
 expected_uid=503
 uid_match=1
 display_id=1
@@ -622,36 +642,37 @@ display_mode_points=1024x768
 display_mode_pixels=2048x1536
 display_scale=2.00
 window_list_readable=1
-window_count=44
-onscreen_window_count=17
+window_count=47
+onscreen_window_count=20
 window_server_access=1
 preflight=0
 status=ok
 probe: after_revoke helper_preflight=0
+probe: ui_close app=settings pid=24703 owner=verified action=term remaining=0
 probe: settings_closed_after_revoke=1
-probe: candidate_launch tag=post-revoke pgid=78729 launcher_pid=78729 target=/Applications/OpenCode.app/Contents/MacOS/OpenCode
-probe: candidate_pid=78732 console_uid=501 pgid=78729
+probe: candidate_launch tag=post-revoke pgid=24861 launcher_pid=24861 target=/Applications/OpenCode.app/Contents/MacOS/OpenCode
+probe: candidate_pid=24864 console_uid=501 pgid=24861
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=candidate-window-poll exit=0 output=/Library/Application Support/ocfleet-capture-spike/output/out/candidate-window-poll.out
 probe: candidate_window_ready label=post-revoke poll=1
-window id=771 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title=""
+window id=938 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title=""
 probe: verify helper signature=valid identifier=org.ocfleet.spike.helper-attributed-capture cdhash=75f7a93ddcb2fc35406100e4cf61b522f6bedec0 executable_sha256=b6ceb31bf9f882c576e4accbc440945215824179487ca3916ad270040af95659
 probe: run helper job=capture-after-revoke exit=4 output=/Library/Application Support/ocfleet-capture-spike/output/out/capture-after-revoke.out
 mode=capture-window
-effective_uid=503 real_uid=503 process_pid=79462
+effective_uid=503 real_uid=503 process_pid=25596
 bundle_id=org.ocfleet.spike.helper-attributed-capture
-bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app"
-executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-98e0ce41.app/Contents/MacOS/helper-attributed-capture"
+bundle_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app"
+executable_path="/Library/Application Support/ocfleet-capture-spike/HelperAttributedCapture-a566df17.app/Contents/MacOS/helper-attributed-capture"
 window_server_access=1
-pid=78732
+pid=24864
 preflight=0
 owner_window_count=5
-window id=775 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=774 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=773 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=772 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
-window id=771 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title=""
-window_id=771
+window id=942 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=941 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=940 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window id=938 onscreen=1 layer=0 alpha=1.00 x=0 y=30 width=1024 height=660 owner="OpenCode" title=""
+window id=939 onscreen=0 layer=0 alpha=1.00 x=0 y=0 width=1024 height=30 owner="OpenCode" title=""
+window_id=938
 window_x=0
 window_y=30
 window_width=1024
@@ -666,7 +687,7 @@ refused=1
 reason=screen-capture-authorization-absent
 status=refused
 probe: after_revoke_capture exit=4 refused=1 sck_attempted=1 sck_denied=1 image_present=0
-probe: candidate_stop_begin reason=after-post-revoke-capture pgid=78729
+probe: candidate_stop_begin reason=after-post-revoke-capture pgid=24861
 probe: candidate_stop reason=after-post-revoke-capture owned_remaining=0 group_remaining=0
 probe: cleanup_begin
 probe: cleanup candidate_owned_processes_remaining=0
@@ -676,6 +697,8 @@ probe: cleanup candidate_app_present=1
 probe: cleanup candidate_executable_present=1
 probe: cleanup helper_job_loaded=0
 probe: cleanup helper_job_plist_present=0
+probe: ui_close app=consent-alert pid=18323 owner=verified prompt_names_run_bundle=1 prompt_window=0 action=term remaining=0
+probe: cleanup ui_foreign_processes=0 signalled=0
 probe: cleanup ui_processes_remaining=0
 probe: cleanup helper_processes_remaining=0
 probe: cleanup tcc_reset_status=0
@@ -767,22 +790,30 @@ candidate.
   process is running, and the `sudo -S`/`su` controls pass it over stdin, to
   test that it has no administrator rights and cannot obtain root. The
   ephemeral operator admin credential is random, root-owned, and not readable
-  by the candidate (operator user plist denied); it is entered into the System
-  Settings authorization sheet through console-UID `osascript` stdin only while
-  the OpenCode candidate process is stopped and verified absent, and System
-  Settings is closed before the candidate is relaunched. This is not
-  root-memory-only: plaintext briefly exists in the console-UID `osascript`
-  process/input stream, residual non-candidate console-UID OS processes remain,
-  and a live-operator or separate-session credential route would be stronger.
+  by the candidate (operator user plist denied); it is fed to console-UID
+  `osascript` stdin only while the OpenCode candidate process is stopped and
+  verified absent, and System Events then sends it as synthetic keystrokes
+  into the System Settings authorization fields in the console GUI session,
+  with System Settings closed before the candidate is relaunched. This is not
+  root-memory-only and does not stop at the `osascript` input stream: plaintext
+  briefly exists in the console-UID `osascript` process/input stream and in
+  the synthetic keyboard event route into the console session, residual
+  non-candidate console-UID OS processes remain, and a live-operator or
+  separate-session credential route would be stronger.
 - Shared-VM safety relies on the lock and guards refusing any pre-existing
   candidate app/service, consent alert, System Settings, or spike resource.
   The lock does not prevent another runner job from starting OpenCode
   concurrently; cleanup stops only this probe's candidate process tree/process
   group, identified by its unique launch token and dedicated session, and
-  reports other matching processes without signalling them. The probe moves
-  only candidate-specific passwordless-sudo drop-ins and leaves
-  `/etc/kcpassword` mode unchanged. A dedicated disposable image is still
-  preferred.
+  reports other matching processes without signalling them. UI teardown is
+  also ownership-scoped: the probe records the consent alert PID only after
+  its prompt names this run's unique bundle, records the System Settings PID
+  only after opening it from a verified absent state and checking its process
+  start time, and closes only those verified PIDs; if ownership cannot be
+  established it reports incomplete cleanup without signalling the process and
+  logs foreign UI processes without touching them. The probe moves only
+  candidate-specific passwordless-sudo drop-ins and leaves `/etc/kcpassword`
+  mode unchanged. A dedicated disposable image is still preferred.
 - Because the spike VM is a mutable clone, earlier exploratory path-keyed
   attempts left non-granting denied/pending TCC rows (`auth_value=0`,
   `auth_reason=4`). No helper ScreenCapture grant remains; this run's bundle-ID

@@ -12,9 +12,10 @@
 # the capture, refusal, attribution, geometry, and cleanup checks pass. It
 # never edits TCC or uses an inherited automation grant for capture. The
 # console account is temporarily demoted to a standard account; an ephemeral
-# operator admin credential is entered into the System Settings authorization
-# sheet only while the OpenCode candidate process is stopped and verified
-# absent.
+# operator admin credential is fed over console-UID osascript stdin and then
+# typed by System Events as synthetic keystrokes into the console GUI session's
+# authorization sheet only while the OpenCode candidate process is stopped and
+# verified absent (not a live operator or separate-session credential route).
 set -u
 
 usage() {
@@ -87,6 +88,10 @@ DAEMON_PLIST_OWNED=0
 DAEMON_JOB_LOADED=0
 UI_OPENED=0
 CONSENT_REQUESTED=0
+CONSENT_ALERT_PID=""
+CONSENT_ALERT_START=""
+SETTINGS_PID=""
+SETTINGS_START=""
 CANDIDATE_ADMIN_BASELINE=0
 CANDIDATE_DEMOTED=0
 CANDIDATE_SHELL_BASELINE=""
@@ -415,6 +420,101 @@ require_preflight() {
     require_grep "$file" "^preflight=$expected\$" "preflight mismatch expected $expected"
 }
 
+pid_alive() {
+    local pid="$1" stat
+    [ -n "$pid" ] || return 1
+    stat=$(ps -p "$pid" -o stat= 2>/dev/null | tr -d ' ')
+    [ -n "$stat" ] && [ "${stat#Z}" = "$stat" ]
+}
+
+process_start_epoch() {
+    local pid="$1" lstart start
+    lstart=$(ps -p "$pid" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -n "$lstart" ] || return 1
+    start=$(LC_ALL=C date -j -f "%a %b %d %H:%M:%S %Y" "$lstart" +%s 2>/dev/null) || return 1
+    [ -n "$start" ] || return 1
+    printf '%s\n' "$start"
+}
+
+settings_pids() {
+    pgrep -f "System Settings.app/Contents/MacOS/System Settings" 2>/dev/null || true
+}
+
+verify_settings_pid_owned() {
+    [ -n "${SETTINGS_PID:-}" ] && [ -n "${SETTINGS_START:-}" ] || return 1
+    pid_alive "$SETTINGS_PID" || return 1
+    ps -p "$SETTINGS_PID" -o command= 2>/dev/null | grep -Fq "System Settings.app/Contents/MacOS/System Settings" || return 1
+    local start
+    start=$(process_start_epoch "$SETTINGS_PID" || true)
+    [ -n "$start" ] && [ "$start" = "$SETTINGS_START" ]
+}
+
+verify_consent_alert_owned() {
+    [ -n "${CONSENT_ALERT_PID:-}" ] && [ -n "${CONSENT_ALERT_START:-}" ] || return 1
+    pid_alive "$CONSENT_ALERT_PID" || return 1
+    ps -p "$CONSENT_ALERT_PID" -o command= 2>/dev/null | grep -Fq "universalAccessAuthWarn" || return 1
+    local start
+    start=$(process_start_epoch "$CONSENT_ALERT_PID" || true)
+    [ -n "$start" ] && [ "$start" = "$CONSENT_ALERT_START" ]
+}
+
+claim_settings_owned() {
+    local marker="$1" i pids count pid start
+    for i in $(seq 1 100); do
+        pids=$(settings_pids)
+        count=$(printf '%s\n' "$pids" | awk 'NF {n++} END {print n+0}')
+        if [ "$count" -eq 1 ]; then
+            pid="$pids"
+            start=$(process_start_epoch "$pid" || true)
+            if [ -n "$start" ] && [ "$start" -ge "$marker" ]; then
+                SETTINGS_PID="$pid"
+                SETTINGS_START="$start"
+                log "ui_ownership app=settings pid=$pid start_epoch=$start open_marker=$marker verified=1 method=started_after_probe_open"
+                return 0
+            fi
+            log "ui_ownership app=settings pid=$pid start_epoch=${start:-unknown} open_marker=$marker verified=0 reason=not_started_after_probe_open"
+            return 1
+        fi
+        if [ "$count" -gt 1 ]; then
+            log "ui_ownership app=settings pids=$(printf '%s' "$pids" | tr '\n' ',') verified=0 reason=multiple_processes"
+            return 1
+        fi
+        sleep 0.2
+    done
+    log "ui_ownership app=settings verified=0 reason=process_not_observed"
+    return 1
+}
+
+open_settings_pane_owned() {
+    local url="$1"
+    if [ -n "${SETTINGS_PID:-}" ]; then
+        if ! pid_alive "$SETTINGS_PID"; then
+            SETTINGS_PID=""
+            SETTINGS_START=""
+            UI_OPENED=0
+        elif ! verify_settings_pid_owned; then
+            log "ui_open app=settings pid=$SETTINGS_PID owned=0 reason=identity_changed signalled=0"
+            return 1
+        else
+            run_as_console_quiet /usr/bin/open "$url" || true
+            log "ui_open app=settings pid=$SETTINGS_PID owned=1 reused=1"
+            return 0
+        fi
+    fi
+    local existing marker
+    existing=$(settings_pids)
+    if [ -n "$existing" ]; then
+        log "ui_open app=settings refused=1 reason=existing_process pids=$(printf '%s' "$existing" | tr '\n' ',') owned=0 signalled=0"
+        return 1
+    fi
+    UI_OPENED=1
+    marker=$(date +%s)
+    run_as_console_quiet /usr/bin/open "$url" || true
+    claim_settings_owned "$marker" || return 1
+    log "ui_open app=settings pid=$SETTINGS_PID owned=1 opened=1"
+    return 0
+}
+
 collect_attribution() {
     local stage="$1" seconds="$2" require_ws="${3:-0}" required_pid="${4:-}"
     local raw="$WORK/tccd-$stage-raw.log"
@@ -423,12 +523,29 @@ collect_attribution() {
     /usr/bin/log show --last "${seconds}s" --style compact --predicate 'process == "tccd" OR process == "WindowServer"' > "$raw" 2>/dev/null || true
     grep -F "$BUNDLE_ID" "$raw" | grep -E 'AUTHREQ_SUBJECT|AUTHREQ_ATTRIBUTION|static code for|checking access for accessor' > "$excerpt" 2>/dev/null || true
     log "attribution stage=$stage excerpt_lines=$(wc -l < "$excerpt" | tr -d ' ')"
+    local source_excerpt="$excerpt"
+    if [ -n "$required_pid" ]; then
+        local pid_excerpt="$WORK/tccd-$stage-pid-excerpt.log"
+        grep -F "pid=$required_pid," "$excerpt" > "$pid_excerpt" 2>/dev/null || true
+        local pid_lines
+        pid_lines=$(wc -l < "$pid_excerpt" | tr -d ' ')
+        log "attribution stage=$stage pid_excerpt_lines=$pid_lines required_pid=$required_pid"
+        if [ "$pid_lines" -gt 0 ]; then
+            source_excerpt="$pid_excerpt"
+        else
+            log "attribution stage=$stage required_pid_lines=0 excerpt_label=historical"
+        fi
+    fi
     local i=0
     while IFS= read -r line; do
         i=$((i + 1))
         [ "$i" -le 8 ] || break
-        log "attribution[$stage] $line"
-    done < "$excerpt"
+        if [ -n "$required_pid" ] && [ "$source_excerpt" = "$excerpt" ]; then
+            log "attribution[$stage][historical] $line"
+        else
+            log "attribution[$stage] $line"
+        fi
+    done < "$source_excerpt"
     grep -F 'AUTHREQ_SUBJECT' "$excerpt" | grep -F "subject=$BUNDLE_ID" >/dev/null || die "missing helper tccd subject attribution at stage $stage"
     grep -F 'AUTHREQ_ATTRIBUTION' "$excerpt" | grep -F "identifier=$BUNDLE_ID" | grep -F "euid=$HELPER_UID" | grep -F "binary_path=$HELPER_BIN" >/dev/null || die "missing helper tccd process attribution at stage $stage"
     if [ -n "$required_pid" ]; then
@@ -520,10 +637,13 @@ submit_operator_auth() {
     local escaped_user escaped_pass
     escaped_user=$(printf '%s' "$op_user" | sed 's/\\/\\\\/g; s/"/\\"/g')
     escaped_pass=$(printf '%s' "$op_pass" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    log "operator_auth credential_source=ephemeral-operator-admin printed=0 candidate_processes=0 candidate_stopped=1 route=console_uid_osascript_stdin"
+    log "operator_auth credential_source=ephemeral-operator-admin printed=0 candidate_processes=0 candidate_stopped=1 route=console_uid_osascript_stdin system_events_synthetic_keystrokes=1"
     # Feed the AppleScript through a root-shell builtin printf pipeline so the
     # credential is not written to a temp file, process arguments, or env; it
-    # exists transiently in root-shell memory and the osascript stdin stream.
+    # exists transiently in root-shell memory and the osascript stdin stream,
+    # and System Events then sends it as synthetic keystroke events into the
+    # console GUI session's authorization fields while the candidate is
+    # stopped and verified absent.
     {
         printf '%s\n' 'tell application "System Events"'
         printf '%s\n' '  tell process "System Settings"'
@@ -600,9 +720,12 @@ revoke_consent_ui() {
         log "revoke_ui preconditions=missing"
         return 1
     fi
-    UI_OPENED=1
     log "revoke_ui begin target=$BUNDLE_NAME"
-    run_as_console_quiet /usr/bin/open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" || true
+    local pane_url="x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+    if ! open_settings_pane_owned "$pane_url"; then
+        log "revoke_ui ui_ownership=unverified signalled=0"
+        return 1
+    fi
     local ready=0 i
     for i in $(seq 1 25); do
         settings_checkboxes > "$WORK/revoke-checkboxes.out" 2>/dev/null || true
@@ -613,7 +736,7 @@ revoke_consent_ui() {
         sleep 1
     done
     if [ "$ready" -ne 1 ]; then
-        run_as_console_quiet /usr/bin/open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" || true
+        run_as_console_quiet /usr/bin/open "$pane_url" || true
         for i in $(seq 1 15); do
             settings_checkboxes > "$WORK/revoke-checkboxes.out" 2>/dev/null || true
             if grep -qx "$CHECKBOX_NAME=1" "$WORK/revoke-checkboxes.out" || grep -qx "$BUNDLE_NAME=1" "$WORK/revoke-checkboxes.out"; then
@@ -864,19 +987,160 @@ stop_candidate_processes() {
     return 0
 }
 
-close_settings_ui() {
-    [ "$UI_OPENED" -eq 1 ] || return 0
-    run_as_console_quiet /usr/bin/osascript -e 'tell application "System Settings" to quit' || true
-    sleep 0.5
-    pkill -f "System Settings.app/Contents/MacOS/System Settings" >/dev/null 2>&1 || true
-    local i
+inspect_consent_alert() {
+    local out="$1"
+    run_as_console /usr/bin/osascript > "$out" 2>&1 <<'EOF'
+tell application "System Events"
+  set targetProcess to process "universalAccessAuthWarn"
+  set processId to ((unix id of targetProcess) as text)
+  tell targetProcess
+    set frontmost to true
+    if (count of windows) is 0 then return processId & "|NO_WINDOW"
+    return processId & "|" & ((name of every window) as text) & "|" & ((value of every static text of window 1) as text) & "|" & ((name of every button of window 1) as text)
+  end tell
+end tell
+EOF
+}
+
+close_consent_prompt() {
+    if [ -z "${CONSENT_ALERT_PID:-}" ]; then
+        if [ "$CONSENT_REQUESTED" -eq 1 ]; then
+            local pids count
+            pids=$(pgrep -x universalAccessAuthWarn 2>/dev/null || true)
+            count=$(printf '%s\n' "$pids" | awk 'NF {n++} END {print n+0}')
+            if [ "$count" -eq 0 ]; then
+                log "ui_close app=consent-alert owned=0 no_process=1 signalled=0"
+                return 0
+            fi
+            if [ "$count" -ne 1 ]; then
+                log "ui_close app=consent-alert owned=0 pids=$(printf '%s' "$pids" | tr '\n' ',') ownership=unverified reason=multiple_processes signalled=0"
+                return 1
+            fi
+            if inspect_consent_alert "$WORK/cleanup-prompt-inspect.out" \
+                && grep -q 'Screen Recording' "$WORK/cleanup-prompt-inspect.out" \
+                && grep -qF "$CHECKBOX_NAME" "$WORK/cleanup-prompt-inspect.out" \
+                && grep -q 'Open System Settings' "$WORK/cleanup-prompt-inspect.out"; then
+                local pid start
+                pid=$(sed -n 's/^\([0-9][0-9]*\)|.*/\1/p' "$WORK/cleanup-prompt-inspect.out" | head -1)
+                if [ -n "$pid" ] && [ "$pid" = "$pids" ]; then
+                    start=$(process_start_epoch "$pid" || true)
+                    if [ -n "$start" ] && pid_alive "$pid" && ps -p "$pid" -o command= 2>/dev/null | grep -Fq "universalAccessAuthWarn"; then
+                        CONSENT_ALERT_PID="$pid"
+                        CONSENT_ALERT_START="$start"
+                        log "ui_ownership app=consent-alert pid=$pid start_epoch=$start verified=1 method=cleanup_prompt_names_run_bundle"
+                    fi
+                fi
+            fi
+            if [ -z "${CONSENT_ALERT_PID:-}" ]; then
+                log "ui_close app=consent-alert owned=0 foreign_pids=$(printf '%s' "$pids" | tr '\n' ',') ownership=unverified signalled=0"
+                return 1
+            fi
+        else
+            return 0
+        fi
+    fi
+    local pid="$CONSENT_ALERT_PID" i
+    if ! pid_alive "$pid"; then
+        log "ui_close app=consent-alert pid=$pid already_closed=1 owned=1 action=none signalled=0"
+        CONSENT_ALERT_PID=""
+        CONSENT_ALERT_START=""
+        return 0
+    fi
+    if ! verify_consent_alert_owned; then
+        log "ui_close app=consent-alert pid=$pid owned=0 reason=identity_changed signalled=0"
+        return 1
+    fi
+    local prompt_window=1
+    if ! inspect_consent_alert "$WORK/close-prompt-inspect.out"; then
+        log "ui_close app=consent-alert pid=$pid owned=0 reason=inspect_failed signalled=0"
+        return 1
+    fi
+    if ! sed -n 's/^\([0-9][0-9]*\)|.*/\1/p' "$WORK/close-prompt-inspect.out" | grep -qx "$pid"; then
+        log "ui_close app=consent-alert pid=$pid owned=0 reason=pid_mismatch signalled=0"
+        return 1
+    fi
+    if grep -qx "$pid|NO_WINDOW" "$WORK/close-prompt-inspect.out"; then
+        prompt_window=0
+    elif ! grep -qF "$CHECKBOX_NAME" "$WORK/close-prompt-inspect.out"; then
+        log "ui_close app=consent-alert pid=$pid owned=0 reason=prompt_identity_changed signalled=0"
+        return 1
+    fi
+    kill -TERM "$pid" >/dev/null 2>&1 || true
     for i in $(seq 1 20); do
-        if ! pgrep -f "System Settings.app/Contents/MacOS/System Settings" >/dev/null 2>&1; then
+        if ! pid_alive "$pid"; then
+            log "ui_close app=consent-alert pid=$pid owner=verified prompt_names_run_bundle=1 prompt_window=$prompt_window action=term remaining=0"
+            CONSENT_ALERT_PID=""
+            CONSENT_ALERT_START=""
+            return 0
+        fi
+        sleep 0.2
+    done
+    kill -KILL "$pid" >/dev/null 2>&1 || true
+    sleep 0.3
+    if ! pid_alive "$pid"; then
+        log "ui_close app=consent-alert pid=$pid owner=verified prompt_names_run_bundle=1 prompt_window=$prompt_window action=kill remaining=0"
+        CONSENT_ALERT_PID=""
+        CONSENT_ALERT_START=""
+        return 0
+    fi
+    log "ui_close app=consent-alert pid=$pid owner=verified prompt_names_run_bundle=1 prompt_window=$prompt_window action=kill remaining=1"
+    return 1
+}
+
+close_settings_ui() {
+    if [ -z "${SETTINGS_PID:-}" ]; then
+        if [ "$UI_OPENED" -eq 1 ]; then
+            log "ui_close app=settings owned=0 reason=no_owned_pid ownership=unverified signalled=0"
+            return 1
+        fi
+        local foreign
+        foreign=$(settings_pids)
+        if [ -n "$foreign" ]; then
+            log "ui_close app=settings owned=0 foreign_pids=$(printf '%s' "$foreign" | tr '\n' ',') signalled=0"
+        else
+            log "ui_close app=settings owned=0 already_closed=1 signalled=0"
+        fi
+        return 0
+    fi
+    local pid="$SETTINGS_PID" i
+    if ! pid_alive "$pid"; then
+        log "ui_close app=settings pid=$pid already_closed=1 owned=1 action=none signalled=0"
+        SETTINGS_PID=""
+        SETTINGS_START=""
+        UI_OPENED=0
+        return 0
+    fi
+    if ! verify_settings_pid_owned; then
+        log "ui_close app=settings pid=$pid owned=0 reason=identity_changed signalled=0"
+        return 1
+    fi
+    local others
+    others=$(settings_pids | grep -vx "$pid" || true)
+    if [ -n "$others" ]; then
+        log "ui_close app=settings pid=$pid owned=0 foreign_pids=$(printf '%s' "$others" | tr '\n' ',') signalled=0"
+        return 1
+    fi
+    kill -TERM "$pid" >/dev/null 2>&1 || true
+    for i in $(seq 1 25); do
+        if ! pid_alive "$pid"; then
+            log "ui_close app=settings pid=$pid owner=verified action=term remaining=0"
+            SETTINGS_PID=""
+            SETTINGS_START=""
             UI_OPENED=0
             return 0
         fi
         sleep 0.2
     done
+    kill -KILL "$pid" >/dev/null 2>&1 || true
+    sleep 0.3
+    if ! pid_alive "$pid"; then
+        log "ui_close app=settings pid=$pid owner=verified action=kill remaining=0"
+        SETTINGS_PID=""
+        SETTINGS_START=""
+        UI_OPENED=0
+        return 0
+    fi
+    log "ui_close app=settings pid=$pid owner=verified action=kill remaining=1"
     return 1
 }
 
@@ -978,25 +1242,38 @@ cleanup() {
         fi
     fi
 
-    if [ "$CONSENT_REQUESTED" -eq 1 ] || [ "$UI_OPENED" -eq 1 ]; then
-        if [ "$UI_OPENED" -eq 1 ] && [ -n "${CONSOLE_UID:-}" ]; then
-            run_as_console_quiet /usr/bin/osascript -e 'tell application "System Settings" to quit' || true
-        fi
+    if [ "$CONSENT_REQUESTED" -eq 1 ] || [ "$UI_OPENED" -eq 1 ] || [ -n "${SETTINGS_PID:-}" ]; then
+        local ui_close_ok=1
         if [ "$CONSENT_REQUESTED" -eq 1 ]; then
-            pkill -x universalAccessAuthWarn >/dev/null 2>&1 || true
+            if ! close_consent_prompt; then
+                ui_close_ok=0
+            fi
         fi
-        if [ "$UI_OPENED" -eq 1 ]; then
-            sleep 0.5
-            pkill -f "System Settings.app/Contents/MacOS/System Settings" >/dev/null 2>&1 || true
+        if [ "$UI_OPENED" -eq 1 ] || [ -n "${SETTINGS_PID:-}" ]; then
+            if ! close_settings_ui; then
+                ui_close_ok=0
+            fi
         fi
-        local ui_remaining=0
-        if [ "$CONSENT_REQUESTED" -eq 1 ] && pgrep -x universalAccessAuthWarn >/dev/null 2>&1; then
-            ui_remaining=1
+        local ui_owned_remaining=0
+        if [ -n "${CONSENT_ALERT_PID:-}" ] && pid_alive "$CONSENT_ALERT_PID"; then
+            ui_owned_remaining=1
         fi
-        if [ "$UI_OPENED" -eq 1 ] && pgrep -f "System Settings.app/Contents/MacOS/System Settings" >/dev/null 2>&1; then
-            ui_remaining=1
+        if [ -n "${SETTINGS_PID:-}" ] && pid_alive "$SETTINGS_PID"; then
+            ui_owned_remaining=1
         fi
-        if [ "$ui_remaining" -eq 1 ]; then
+        local ui_foreign="" ui_pid
+        for ui_pid in $(pgrep -x universalAccessAuthWarn 2>/dev/null || true) $(settings_pids); do
+            [ -n "$ui_pid" ] || continue
+            [ "${CONSENT_ALERT_PID:-}" = "$ui_pid" ] && continue
+            [ "${SETTINGS_PID:-}" = "$ui_pid" ] && continue
+            ui_foreign="$ui_foreign $ui_pid"
+        done
+        if [ -n "$ui_foreign" ]; then
+            log "cleanup ui_foreign_processes=1 pids=$(printf '%s' "$ui_foreign" | tr ' ' ',') signalled=0"
+        else
+            log "cleanup ui_foreign_processes=0 signalled=0"
+        fi
+        if [ "$ui_owned_remaining" -eq 1 ] || [ "$ui_close_ok" -ne 1 ]; then
             log "cleanup ui_processes_remaining=1"
             ok=0
         else
@@ -1358,8 +1635,12 @@ log "compile_exit=0 warnings=$(wc -l < "$WORK/compile.out" | tr -d ' ')"
 # Ephemeral operator admin: random credential is generated in root shell
 # memory, passed to sysadminctl over stdin, and later fed through a root-shell
 # builtin printf pipe to console-UID osascript stdin while the candidate is
-# stopped. It is not placed in argv, environment, logs, or probe-written files;
-# plaintext exists transiently in root-shell memory and that input stream.
+# stopped. System Events then sends that credential as synthetic keystrokes
+# into the console GUI session's authorization fields. The credential is not
+# placed in argv, environment, logs, or probe-written files; plaintext exists
+# transiently in root-shell memory, the osascript input stream, and the
+# synthetic keyboard event route while the candidate is stopped and verified
+# absent.
 OPERATOR_PASSWORD=$(openssl rand -hex 16 2>/dev/null || true)
 [ "${#OPERATOR_PASSWORD}" -eq 32 ] || die "cannot generate operator credential"
 OPUSER_CREATED=1
@@ -1687,6 +1968,9 @@ wait_for_candidate_window "pre-consent"
 # and leave no image.
 PRE_CAPTURE_OUT=$(helper_output_for "capture-before")
 rm -f "$PRE_CAPTURE_OUT" "$OUTPUT_DIR/before.png"
+# The grant-absent ScreenCaptureKit attempt can make the system raise its
+# consent alert; allow cleanup to establish ownership from that prompt's text.
+CONSENT_REQUESTED=1
 run_helper_daemon "capture-before" --capture-window "$CAND_PID" "$OUTPUT_DIR/before.png"
 cp "$LAST_HELPER_OUTPUT" "$WORK/capture-before.out"
 cat "$LAST_HELPER_OUTPUT"
@@ -1734,20 +2018,23 @@ if tcc_helper_has_grant; then
 fi
 log "consent_requested helper_preflight_after=0 helper_grant=0"
 
-# The system consent alert must name the helper and be actionable.
+# The system consent alert must name the helper and be actionable. Record its
+# PID from System Events together with the prompt text naming this run's unique
+# bundle so teardown can dismiss only a verified probe-owned alert.
 PROMPT_FOUND=0
+PROMPT_PID=""
+PROMPT_START=""
 for i in $(seq 1 10); do
-    if run_as_console /usr/bin/osascript > "$WORK/prompt-inspect.out" 2>&1 <<'EOF'
-tell application "System Events"
-  tell process "universalAccessAuthWarn"
-    set frontmost to true
-    return ((name of every window) as text) & "|" & ((value of every static text of window 1) as text) & "|" & ((name of every button of window 1) as text)
-  end tell
-end tell
-EOF
-    then
-        if grep -q 'Screen Recording' "$WORK/prompt-inspect.out" && grep -q 'HelperAttributedCapture' "$WORK/prompt-inspect.out" && grep -q 'Open System Settings' "$WORK/prompt-inspect.out"; then
+    if inspect_consent_alert "$WORK/prompt-inspect.out"; then
+        PROMPT_PID=$(sed -n 's/^\([0-9][0-9]*\)|.*/\1/p' "$WORK/prompt-inspect.out" | head -1)
+        PROMPT_START=""
+        if [ -n "$PROMPT_PID" ] && pid_alive "$PROMPT_PID" && ps -p "$PROMPT_PID" -o command= 2>/dev/null | grep -Fq "universalAccessAuthWarn"; then
+            PROMPT_START=$(process_start_epoch "$PROMPT_PID" || true)
+        fi
+        if [ -n "$PROMPT_PID" ] && [ -n "$PROMPT_START" ] && grep -q 'Screen Recording' "$WORK/prompt-inspect.out" && grep -qF "$CHECKBOX_NAME" "$WORK/prompt-inspect.out" && grep -q 'Open System Settings' "$WORK/prompt-inspect.out"; then
             PROMPT_FOUND=1
+            CONSENT_ALERT_PID="$PROMPT_PID"
+            CONSENT_ALERT_START="$PROMPT_START"
             break
         fi
     fi
@@ -1758,7 +2045,14 @@ done
     die "helper-specific Screen Recording consent alert was not observed"
 }
 log "consent_alert_prompt=$(tr '\n' ' ' < "$WORK/prompt-inspect.out")"
+log "ui_ownership app=consent-alert pid=$CONSENT_ALERT_PID start_epoch=$CONSENT_ALERT_START verified=1 method=prompt_names_run_bundle"
 
+EXISTING_SETTINGS=$(settings_pids)
+if [ -n "$EXISTING_SETTINGS" ]; then
+    die "System Settings is already running before probe opened it"
+fi
+UI_OPENED=1
+SETTINGS_OPEN_MARKER=$(date +%s)
 run_as_console /usr/bin/osascript > "$WORK/open-settings.out" 2>&1 <<'EOF'
 tell application "System Events"
   tell process "universalAccessAuthWarn"
@@ -1774,7 +2068,9 @@ tell application "System Events"
 end tell
 EOF
 [ $? -eq 0 ] || { cat "$WORK/open-settings.out" >&2; die "failed to open System Settings from consent alert"; }
-UI_OPENED=1
+if ! claim_settings_owned "$SETTINGS_OPEN_MARKER"; then
+    die "System Settings ownership could not be established after opening from consent alert"
+fi
 log "consent_alert_action=opened_system_settings"
 
 CHECKBOX_FOUND=0
@@ -1920,8 +2216,10 @@ done
 require_grep "$LAST_HELPER_OUTPUT" "^effective_uid=$HELPER_UID real_uid=$HELPER_UID process_pid=" "helper effective uid mismatch after approval"
 require_grep "$LAST_HELPER_OUTPUT" '^window_server_access=1$' "helper lacks WindowServer access after approval"
 require_preflight "$LAST_HELPER_OUTPUT" 1
-collect_attribution "post-approval" 60 0
-log "after_approval helper_effective_uid=$HELPER_UID helper_window_server_access=1 helper_preflight=1"
+SELF_AFTER_PID=$(sed -n 's/^effective_uid=[0-9][0-9]* real_uid=[0-9][0-9]* process_pid=\([0-9][0-9]*\).*$/\1/p' "$LAST_HELPER_OUTPUT" | head -1)
+[ -n "$SELF_AFTER_PID" ] || die "post-approval self-check output missing helper pid"
+collect_attribution "post-approval" 60 0 "$SELF_AFTER_PID"
+log "after_approval helper_effective_uid=$HELPER_UID helper_window_server_access=1 helper_preflight=1 self_check_pid=$SELF_AFTER_PID"
 if ! close_settings_ui; then
     die "could not close System Settings before relaunching candidate"
 fi
