@@ -6,6 +6,7 @@
     <Project Path="src/OcFleet.Diagnostics/OcFleet.Diagnostics.csproj" />
     <Project Path="src/OcFleet.Engine/OcFleet.Engine.csproj" />
     <Project Path="src/OcFleet.VmRunner/OcFleet.VmRunner.csproj" />
+    <Project Path="src/OcFleet.VmRunner.ReapProbe/OcFleet.VmRunner.ReapProbe.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OcFleet.Tests/OcFleet.Tests.csproj" />

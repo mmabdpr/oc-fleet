@@ -70,6 +70,31 @@ public sealed class CoverageTests
         Assert.Equal(string.Empty, error.ToString());
     }
 
+    // Test kind: state-based unit test for the required guest ownership probe assembly.
+    [Fact]
+    public void CoverageCheckerFailsWhenProbeAssemblyIsMissing()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var packages = string.Concat(CoverageChecker.ExpectedPackages
+            .Where(name => name != "OcFleet.VmRunner.ReapProbe")
+            .Select(FullPackage));
+
+        WriteReport(workspace, "report.cobertura.xml", packages);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        // Act
+        var exit = CoverageChecker.Run(workspace.Root, output, error);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains(
+            "expected package OcFleet.VmRunner.ReapProbe missing from coverage reports",
+            error.ToString(),
+            StringComparison.Ordinal);
+    }
+
     // Test kind: state-based unit test for package aggregation across reports.
     [Fact]
     public void CoverageCheckerMergesMultipleReportsForTheSamePackage()

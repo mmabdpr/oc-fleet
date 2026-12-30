@@ -386,8 +386,7 @@ public sealed class VmRunnerServiceTests
         Assert.All(fixture.Driver.CopyOutRoots, root => Assert.Equal(runDirectory, root));
     }
 
-    // Test kind: state-based unit test; every suite receives the guest build-server reuse
-    // isolation settings so runs never share a build server.
+    // Test kind: collaboration test; the VM driver receives isolation settings on every suite step.
     [Theory]
     [InlineData("e2e")]
     [InlineData("visual")]
@@ -409,13 +408,27 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(0, exit);
-        var commands = fixture.Driver.Executes
-            .Where(command => command.Environment?.GetValueOrDefault("OC_FLEET_UI_ISOLATION_RUN") == fixture.RunIds.Value)
-            .ToList();
-        Assert.NotEmpty(commands);
-        Assert.All(commands, command =>
+        (string[] Arguments, string Directory)[] steps = suite switch
         {
+            "e2e" => [(["npm", "run", "test:e2e"], "/plugin")],
+            "visual" => [(["npm", "run", "test:visual"], "/plugin")],
+            "coverage" => [(["npm", "run", "test:coverage"], "/plugin")],
+            "all" => [(["npm", "run", "test:e2e"], "/plugin"), (["npm", "run", "test:coverage"], "/plugin")],
+            "board" => [
+                (["bash", "apps/board-prototype/scripts/launch-check.sh", "--evidence-dir", "artifacts/board-prototype/evidence"], ""),
+                (["bash", "apps/board-prototype/scripts/measure.sh", "artifacts/board-prototype/measurements.json"], ""),
+                (["bash", "apps/board-prototype/scripts/package.sh", "--rids", "host", "--smoke", "--output-dir", "artifacts/board-prototype/package"], ""),
+            ],
+            "installed-panel" => [(["dotnet", "run", "--project", "src/OcFleet.VmRunner/OcFleet.VmRunner.csproj", "-c", "Release", "--", "installed-panel", "run", "--evidence-dir", "artifacts/installed-panel"], "")],
+            _ => throw new ArgumentOutOfRangeException(nameof(suite)),
+        };
+        var repo = $"{(request.GuestRoot.Length == 0 ? AgentScripts.DefaultGuestRoot : request.GuestRoot)}/{fixture.RunIds.Value}/repo";
+        Assert.All(steps, step =>
+        {
+            var command = Assert.Single(fixture.Driver.Executes, candidate =>
+                candidate.WorkingDirectory == repo + step.Directory && candidate.Arguments.SequenceEqual(step.Arguments));
             IReadOnlyDictionary<string, string> environment = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(command.Environment);
+            Assert.Equal(fixture.RunIds.Value, environment.GetValueOrDefault("OC_FLEET_UI_ISOLATION_RUN"));
             Assert.Equal("1", environment.GetValueOrDefault("MSBUILDDISABLENODEREUSE"));
             Assert.Equal("0", environment.GetValueOrDefault("DOTNET_CLI_USE_MSBUILD_SERVER"));
             Assert.Equal("false", environment.GetValueOrDefault("UseSharedCompilation"));

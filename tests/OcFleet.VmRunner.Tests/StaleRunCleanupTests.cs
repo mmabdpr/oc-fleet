@@ -1219,6 +1219,337 @@ public sealed class StaleRunCleanupTests
         }
     }
 
+    // Test kind: contract test with a fake Linux proc tree and shimmed ps/kill; an argv path
+    // with traversal segments that escapes the run directory must not authorize a signal.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void RemoveStaleRunRejectsTraversalArgvPathsThatEscapeTheRunDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        const string decoyPid = "424261";
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-linux-traversal-").FullName;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            CreateRunPaths(guestRoot, channelRoot, logs, RunB);
+            var traversal = $"{Path.Combine(guestRoot, RunA)}/../{RunB}/repo";
+            var fakeProc = CreateFakeProcRoot(temp);
+            var procDir = Path.Combine(fakeProc, decoyPid);
+            Directory.CreateDirectory(procDir);
+            File.WriteAllBytes(Path.Combine(procDir, "environ"), []);
+            File.WriteAllBytes(Path.Combine(procDir, "cmdline"), Encoding.UTF8.GetBytes($"node\0{traversal}\0"));
+            var killLog = Path.Combine(temp, "kill.log");
+            var psShim = "ps() { "
+                + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
+                + $"if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-A\" ]; then printf '%s\\n' {ShellQuote.Quote($"{decoyPid} node {traversal}")}; return 0; fi; "
+                + $"if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-A\" ]; then printf '%s\\n' {ShellQuote.Quote($"{decoyPid} node {traversal}")}; return 0; fi; "
+                + $"if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-p\" ]; then printf '%s\\n' {ShellQuote.Quote($"node {traversal}")}; return 0; fi; "
+                + $"if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-p\" ]; then printf '%s\\n' {ShellQuote.Quote($"{decoyPid} node {traversal}")}; return 0; fi; "
+                + "echo \"unexpected ps $*\" >&2; return 99; }; ";
+            var killShim = "kill() { "
+                + $"printf '%s\\n' \"$*\" >> {ShellQuote.Quote(killLog)}; "
+                + "return 0; }; sleep() { return 0; }; ";
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA, fakeProc);
+
+            // Act
+            ShellResult result = RunShellCapture(psShim + killShim + script);
+
+            // Assert
+            Assert.True(result.ExitCode == 0, $"exit={result.ExitCode} stdout={result.StdOut} stderr={result.StdErr}");
+            Assert.Contains("reaped=0 remaining=0", result.StdOut, StringComparison.Ordinal);
+            Assert.False(File.Exists(killLog));
+            Assert.True(Directory.Exists(procDir));
+            Assert.False(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.True(Directory.Exists(Path.Combine(guestRoot, RunB, "repo")));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    // Test kind: contract test with a fake Linux proc tree and shimmed ps/kill; only validated
+    // --name=value options are option values, never arbitrary '=' or ':' characters in operands.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void RemoveStaleRunDoesNotTreatArbitraryOperandDelimitersAsOptionValues()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        const string equalsPid = "424262";
+        const string colonPid = "424263";
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-linux-option-").FullName;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            var tempPath = Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}");
+            var fakeProc = CreateFakeProcRoot(temp);
+            var entries = new (string Pid, string Argument)[]
+            {
+                (equalsPid, $"note={tempPath}"),
+                (colonPid, $"note:{tempPath}"),
+            };
+            var lines = new List<string>();
+            foreach (var entry in entries)
+            {
+                var procDir = Path.Combine(fakeProc, entry.Pid);
+                Directory.CreateDirectory(procDir);
+                File.WriteAllBytes(Path.Combine(procDir, "environ"), []);
+                File.WriteAllBytes(Path.Combine(procDir, "cmdline"), Encoding.UTF8.GetBytes($"node\0{entry.Argument}\0"));
+                lines.Add($"{entry.Pid} node {entry.Argument}");
+            }
+
+            var pidFile = Path.Combine(temp, "pids");
+            File.WriteAllLines(pidFile, lines);
+            var killLog = Path.Combine(temp, "kill.log");
+            var psShim = "ps() { "
+                + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
+                + $"if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-A\" ]; then cat {ShellQuote.Quote(pidFile)}; return 0; fi; "
+                + $"if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-A\" ]; then cat {ShellQuote.Quote(pidFile)}; return 0; fi; "
+                + $"if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-p\" ]; then grep -E '^{equalsPid} |^{colonPid} ' {ShellQuote.Quote(pidFile)} | sed -E 's/^[0-9]+ //'; return 0; fi; "
+                + $"if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-p\" ]; then grep -E '^{equalsPid} |^{colonPid} ' {ShellQuote.Quote(pidFile)}; return 0; fi; "
+                + "echo \"unexpected ps $*\" >&2; return 99; }; ";
+            var killShim = "kill() { "
+                + $"printf '%s\\n' \"$*\" >> {ShellQuote.Quote(killLog)}; "
+                + "return 0; }; sleep() { return 0; }; ";
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA, fakeProc);
+
+            // Act
+            ShellResult result = RunShellCapture(psShim + killShim + script);
+
+            // Assert
+            Assert.True(result.ExitCode == 0, $"exit={result.ExitCode} stdout={result.StdOut} stderr={result.StdErr}");
+            Assert.Contains("reaped=0 remaining=0", result.StdOut, StringComparison.Ordinal);
+            Assert.False(File.Exists(killLog));
+            Assert.True(Directory.Exists(Path.Combine(fakeProc, equalsPid)));
+            Assert.True(Directory.Exists(Path.Combine(fakeProc, colonPid)));
+            Assert.False(Directory.Exists(tempPath));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    // Test kind: contract test with a fake Linux proc tree; an inaccessible PID directory is a
+    // metadata failure, never a confirmed absent process, so paths remain.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void RemoveStaleRunFailsClosedWhenPidDirectoryIsInaccessible()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        const string fakePid = "424264";
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-linux-inaccessible-").FullName;
+        var fakeProc = Path.Combine(temp, "proc");
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            Directory.CreateDirectory(Path.Combine(fakeProc, "self"));
+            File.WriteAllText(Path.Combine(fakeProc, "self", "environ"), string.Empty);
+            File.WriteAllText(Path.Combine(fakeProc, "self", "cmdline"), string.Empty);
+            var procDir = Path.Combine(fakeProc, fakePid);
+            Directory.CreateDirectory(procDir);
+            File.WriteAllBytes(Path.Combine(procDir, "environ"), Encoding.UTF8.GetBytes($"OC_FLEET_UI_ISOLATION_RUN={RunA}\0"));
+            File.WriteAllBytes(Path.Combine(procDir, "cmdline"), Encoding.UTF8.GetBytes("node\0"));
+            File.SetUnixFileMode(fakeProc, UnixFileMode.None);
+            var killLog = Path.Combine(temp, "kill.log");
+            var psShim = "ps() { "
+                + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
+                + $"if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-A\" ]; then printf '%s\\n' '{fakePid} node'; return 0; fi; "
+                + $"if [ \"$1\" = \"-Eww\" ] && [ \"$2\" = \"-A\" ]; then printf '%s\\n' '{fakePid} node'; return 0; fi; "
+                + "echo \"unexpected ps $*\" >&2; return 99; }; ";
+            var killShim = $"kill() {{ printf '%s\\n' \"$*\" >> {ShellQuote.Quote(killLog)}; return 0; }}; sleep() {{ return 0; }}; ";
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA, fakeProc);
+
+            // Act
+            ShellResult result = RunShellCapture(psShim + killShim + script);
+
+            // Assert
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("cannot list processes", result.StdErr, StringComparison.Ordinal);
+            Assert.False(File.Exists(killLog));
+            Assert.True(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.True(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.True(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}")));
+            Assert.True(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
+        }
+        finally
+        {
+            File.SetUnixFileMode(fakeProc, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    // Test kind: contract test; a missing probe payload fails before any signal or path removal.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void RemoveStaleRunFailsClosedWhenProbePayloadIsMissing()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        const string fakePid = "424271";
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-missing-payload-").FullName;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            var killLog = Path.Combine(temp, "kill.log");
+            var psShim = "ps() { "
+                + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
+                + $"if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-A\" ]; then printf '%s\\n' '{fakePid} node'; return 0; fi; "
+                + "echo \"unexpected ps $*\" >&2; return 99; }; ";
+            var killShim = $"kill() {{ printf '%s\\n' \"$*\" >> {ShellQuote.Quote(killLog)}; return 0; }}; sleep() {{ return 0; }}; ";
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+
+            // Act
+            ShellResult result = RunShellCapture(
+                psShim + killShim + script,
+                new Dictionary<string, string> { ["OC_FLEET_REAP_PROBE"] = Path.Combine(temp, "missing.dll") });
+
+            // Assert
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("process ownership probe is missing", result.StdErr, StringComparison.Ordinal);
+            Assert.False(File.Exists(killLog));
+            Assert.True(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.True(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.True(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}")));
+            Assert.True(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    // Test kind: contract test; an incomplete probe report fails before any signal or path removal.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void RemoveStaleRunFailsClosedWhenProbeOutputIsIncomplete()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        const string firstPid = "424272";
+        const string secondPid = "424273";
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-incomplete-probe-").FullName;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            var killLog = Path.Combine(temp, "kill.log");
+            var psShim = "ps() { "
+                + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
+                + $"if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-A\" ]; then printf '%s\\n' '{firstPid} node' '{secondPid} node'; return 0; fi; "
+                + "echo \"unexpected ps $*\" >&2; return 99; }; ";
+            var probeShim = $"dotnet() {{ printf '%s\\n' '{firstPid} own'; return 0; }}; ";
+            var killShim = $"kill() {{ printf '%s\\n' \"$*\" >> {ShellQuote.Quote(killLog)}; return 0; }}; sleep() {{ return 0; }}; ";
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+
+            // Act
+            ShellResult result = RunShellCapture(probeShim + psShim + killShim + script);
+
+            // Assert
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("cannot list processes", result.StdErr, StringComparison.Ordinal);
+            Assert.False(File.Exists(killLog));
+            Assert.True(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.True(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.True(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}")));
+            Assert.True(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    // Test kind: contract test; malformed probe output before a signal fails closed without signaling.
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void RemoveStaleRunFailsClosedWhenPreSignalProbeOutputIsMalformed()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        const string ownedPid = "424274";
+        const string otherPid = "424275";
+        var temp = Directory.CreateTempSubdirectory("oc-fleet-reap-malformed-probe-").FullName;
+        try
+        {
+            var guestRoot = Path.Combine(temp, "guest");
+            var channelRoot = Path.Combine(temp, "channel");
+            var logs = Path.Combine(temp, "logs");
+            CreateRunPaths(guestRoot, channelRoot, logs, RunA);
+            var killLog = Path.Combine(temp, "kill.log");
+            var countFile = Path.Combine(temp, "probe-count");
+            var psShim = "ps() { "
+                + "if [ \"$#\" -ge 5 ] && [ \"$3\" = \"ppid=\" ]; then command ps \"$@\"; return $?; fi; "
+                + $"if [ \"$1\" = \"-ww\" ] && [ \"$2\" = \"-A\" ]; then printf '%s\\n' '{ownedPid} node' '{otherPid} node'; return 0; fi; "
+                + "echo \"unexpected ps $*\" >&2; return 99; }; ";
+            var probeShim = "dotnet() { "
+                + $"_count=0; if [ -f {ShellQuote.Quote(countFile)} ]; then _count=\"$(cat {ShellQuote.Quote(countFile)})\"; fi; "
+                + "_count=$((_count + 1)); printf '%s\\n' \"$_count\" > "
+                + ShellQuote.Quote(countFile)
+                + "; if [ \"$_count\" -eq 1 ]; then "
+                + $"printf '%s\\n' '{ownedPid} own' '{otherPid} none'; else printf '%s\\n' '{ownedPid} maybe'; fi; return 0; }}; ";
+            var killShim = $"kill() {{ printf '%s\\n' \"$*\" >> {ShellQuote.Quote(killLog)}; return 0; }}; sleep() {{ return 0; }}; ";
+            var script = AgentScripts.RemoveStaleRun(guestRoot, channelRoot, logs, RunA);
+
+            // Act
+            ShellResult result = RunShellCapture(probeShim + psShim + killShim + script);
+
+            // Assert
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("cannot verify process ownership", result.StdErr, StringComparison.Ordinal);
+            Assert.False(File.Exists(killLog));
+            Assert.True(Directory.Exists(Path.Combine(guestRoot, RunA)));
+            Assert.True(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.True(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}")));
+            Assert.True(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
     private static string CreateFakeProcRoot(string temp)
     {
         var procRoot = Path.Combine(temp, "proc");
@@ -1407,11 +1738,25 @@ public sealed class StaleRunCleanupTests
 
     private static int RunShell(string script) => RunShellCapture(script).ExitCode;
 
-    private static ShellResult RunShellCapture(string script)
+    private static string ProbeDllPath =>
+        Path.Combine(AppContext.BaseDirectory, "reapprobe", GuestProbePayload.DllFileName);
+
+    private static ShellResult RunShellCapture(
+        string script,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         var info = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
         info.ArgumentList.Add("-c");
         info.ArgumentList.Add(script);
+        info.Environment["OC_FLEET_REAP_PROBE"] = ProbeDllPath;
+        if (environment is not null)
+        {
+            foreach (KeyValuePair<string, string> pair in environment)
+            {
+                info.Environment[pair.Key] = pair.Value;
+            }
+        }
+
         using Process process = Process.Start(info)
             ?? throw new InvalidOperationException("the shell process did not start");
         Task<string> stdout = process.StandardOutput.ReadToEndAsync();
@@ -1423,11 +1768,21 @@ public sealed class StaleRunCleanupTests
 
     private static async Task<(ShellResult Result, string Line)> RunShellCaptureWhileReadingLineAsync(
         string script,
-        Process lineSource)
+        Process lineSource,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         var info = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
         info.ArgumentList.Add("-c");
         info.ArgumentList.Add(script);
+        info.Environment["OC_FLEET_REAP_PROBE"] = ProbeDllPath;
+        if (environment is not null)
+        {
+            foreach (KeyValuePair<string, string> pair in environment)
+            {
+                info.Environment[pair.Key] = pair.Value;
+            }
+        }
+
         using Process process = Process.Start(info)
             ?? throw new InvalidOperationException("the shell process did not start");
         Task<string> stdout = process.StandardOutput.ReadToEndAsync();

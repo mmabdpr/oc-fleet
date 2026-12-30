@@ -37,404 +37,6 @@ internal static class AgentScripts
         return true;
     }
 
-    // Boundary-preserving process ownership probe executed on the guest through the existing
-    // guest shell port. It reads NUL-delimited environments and arguments from /proc on Linux or
-    // from the kernel process-arguments buffer (KERN_PROCARGS2) on macOS, classifies ownership
-    // without printing any environment value, and matches argv paths only as whole operands or
-    // option values, allowing descendants.
-    private const string ReapProbeSource = """
-        #nullable enable
-        using System;
-        using System.Collections.Generic;
-        using System.Globalization;
-        using System.IO;
-        using System.Runtime.InteropServices;
-        using System.Text;
-
-        internal static class ReapProbe
-        {
-            private const string MarkerPrefix = "OC_FLEET_UI_ISOLATION_RUN=";
-            private const int SysCtlKern = 1;
-            private const int SysCtlKernProcArgs2 = 49;
-
-            [DllImport("libc", SetLastError = true)]
-            private static extern int sysctl(int[] name, uint namelen, IntPtr oldp, ref IntPtr oldlenp, IntPtr newp, IntPtr newlen);
-
-            [DllImport("libc", SetLastError = true)]
-            private static extern int kill(int pid, int sig);
-
-            public static int Main()
-            {
-                try
-                {
-                    return Run();
-                }
-                catch (Exception)
-                {
-                    return 2;
-                }
-            }
-
-            private static int Run()
-            {
-                string marker = Environment.GetEnvironmentVariable("OC_REAP_MARKER") ?? string.Empty;
-                string temp = Environment.GetEnvironmentVariable("OC_REAP_TEMP") ?? string.Empty;
-                string guest = Environment.GetEnvironmentVariable("OC_REAP_GUEST") ?? string.Empty;
-                string procRoot = Environment.GetEnvironmentVariable("OC_REAP_PROC") ?? "/proc";
-                if (marker.Length == 0)
-                {
-                    return 2;
-                }
-
-                bool procMode = Directory.Exists(Path.Combine(procRoot, "self"));
-                var output = new StringBuilder();
-                while (true)
-                {
-                    string? line = Console.In.ReadLine();
-                    if (line is null)
-                    {
-                        break;
-                    }
-
-                    string trimmed = line.Trim();
-                    if (trimmed.Length == 0)
-                    {
-                        continue;
-                    }
-
-                    if (!int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) || pid <= 0)
-                    {
-                        return 2;
-                    }
-
-                    string state = procMode
-                        ? InspectProc(procRoot, pid, marker, temp, guest)
-                        : InspectDarwin(pid, marker, temp, guest);
-                    output.Append(pid.ToString(CultureInfo.InvariantCulture));
-                    output.Append(' ');
-                    output.Append(state);
-                    output.Append('\n');
-                }
-
-                Console.Out.Write(output.ToString());
-                return 0;
-            }
-
-            private static string InspectProc(string procRoot, int pid, string marker, string temp, string guest)
-            {
-                string pidDirectory = Path.Combine(procRoot, pid.ToString(CultureInfo.InvariantCulture));
-                if (!Directory.Exists(pidDirectory))
-                {
-                    return "gone";
-                }
-
-                byte[]? environ = ReadProcFile(Path.Combine(pidDirectory, "environ"), pidDirectory);
-                if (environ is null)
-                {
-                    return "gone";
-                }
-
-                string environmentState = ClassifyEnvironment(SplitNul(environ), marker);
-                if (environmentState == "own" || environmentState == "foreign")
-                {
-                    return environmentState;
-                }
-
-                byte[]? cmdline = ReadProcFile(Path.Combine(pidDirectory, "cmdline"), pidDirectory);
-                if (cmdline is null)
-                {
-                    return "gone";
-                }
-
-                return MatchesAnyPath(SplitNul(cmdline), temp, guest) ? "path" : "none";
-            }
-
-            private static byte[]? ReadProcFile(string path, string pidDirectory)
-            {
-                try
-                {
-                    return File.ReadAllBytes(path);
-                }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-                {
-                    if (!Directory.Exists(pidDirectory))
-                    {
-                        return null;
-                    }
-
-                    throw new IOException("cannot read process metadata");
-                }
-            }
-
-            private static string InspectDarwin(int pid, string marker, string temp, string guest)
-            {
-                byte[]? buffer = ReadProcessArguments(pid);
-                if (buffer is null)
-                {
-                    return "gone";
-                }
-
-                if (buffer.Length < 4)
-                {
-                    throw new IOException("process arguments buffer is truncated");
-                }
-
-                int argc = BitConverter.ToInt32(buffer, 0);
-                if (argc < 0)
-                {
-                    throw new IOException("process arguments count is invalid");
-                }
-
-                int offset = 4;
-                int terminator = Array.IndexOf(buffer, (byte)0, offset);
-                if (terminator < 0)
-                {
-                    throw new IOException("process arguments buffer is malformed");
-                }
-
-                offset = terminator + 1;
-                while (offset < buffer.Length && buffer[offset] == 0)
-                {
-                    offset++;
-                }
-
-                var arguments = new List<string>();
-                for (int index = 0; index < argc; index++)
-                {
-                    terminator = Array.IndexOf(buffer, (byte)0, offset);
-                    if (terminator < 0)
-                    {
-                        throw new IOException("process arguments buffer is malformed");
-                    }
-
-                    arguments.Add(Encoding.UTF8.GetString(buffer, offset, terminator - offset));
-                    offset = terminator + 1;
-                }
-
-                var environment = new List<string>();
-                while (offset < buffer.Length)
-                {
-                    terminator = Array.IndexOf(buffer, (byte)0, offset);
-                    if (terminator < 0)
-                    {
-                        break;
-                    }
-
-                    if (terminator > offset)
-                    {
-                        environment.Add(Encoding.UTF8.GetString(buffer, offset, terminator - offset));
-                    }
-
-                    offset = terminator + 1;
-                }
-
-                string environmentState = ClassifyEnvironment(environment, marker);
-                if (environmentState == "own" || environmentState == "foreign")
-                {
-                    return environmentState;
-                }
-
-                return MatchesAnyPath(arguments, temp, guest) ? "path" : "none";
-            }
-
-            private static byte[]? ReadProcessArguments(int pid)
-            {
-                int[] mib = [SysCtlKern, SysCtlKernProcArgs2, pid];
-                IntPtr size = IntPtr.Zero;
-                int result = sysctl(mib, 3, IntPtr.Zero, ref size, IntPtr.Zero, IntPtr.Zero);
-                if (result != 0)
-                {
-                    if (ProcessExists(pid))
-                    {
-                        throw new IOException("cannot read process arguments size");
-                    }
-
-                    return null;
-                }
-
-                long length = size.ToInt64();
-                if (length <= 0 || length > int.MaxValue)
-                {
-                    if (ProcessExists(pid))
-                    {
-                        throw new IOException("process arguments size is invalid");
-                    }
-
-                    return null;
-                }
-
-                IntPtr buffer = Marshal.AllocHGlobal((int)length);
-                try
-                {
-                    IntPtr requested = size;
-                    result = sysctl(mib, 3, buffer, ref requested, IntPtr.Zero, IntPtr.Zero);
-                    if (result != 0)
-                    {
-                        if (ProcessExists(pid))
-                        {
-                            throw new IOException("cannot read process arguments");
-                        }
-
-                        return null;
-                    }
-
-                    long actual = requested.ToInt64();
-                    if (actual <= 0 || actual > length)
-                    {
-                        if (ProcessExists(pid))
-                        {
-                            throw new IOException("process arguments length is invalid");
-                        }
-
-                        return null;
-                    }
-
-                    byte[] data = new byte[actual];
-                    Marshal.Copy(buffer, data, 0, (int)actual);
-                    return data;
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(buffer);
-                }
-            }
-
-            private static bool ProcessExists(int pid)
-            {
-                if (pid <= 0)
-                {
-                    return false;
-                }
-
-                if (kill(pid, 0) == 0)
-                {
-                    return true;
-                }
-
-                return Marshal.GetLastPInvokeError() != 3;
-            }
-
-            private static string ClassifyEnvironment(List<string> entries, string marker)
-            {
-                int count = 0;
-                bool exact = false;
-                foreach (string entry in entries)
-                {
-                    if (entry.StartsWith(MarkerPrefix, StringComparison.Ordinal))
-                    {
-                        count++;
-                        if (entry == marker)
-                        {
-                            exact = true;
-                        }
-                    }
-                }
-
-                if (count > 1)
-                {
-                    return "foreign";
-                }
-
-                if (count == 1)
-                {
-                    return exact ? "own" : "foreign";
-                }
-
-                return "none";
-            }
-
-            private static List<string> SplitNul(byte[] data)
-            {
-                var entries = new List<string>();
-                int start = 0;
-                for (int index = 0; index < data.Length; index++)
-                {
-                    if (data[index] == 0)
-                    {
-                        if (index > start)
-                        {
-                            entries.Add(Encoding.UTF8.GetString(data, start, index - start));
-                        }
-
-                        start = index + 1;
-                    }
-                }
-
-                if (start < data.Length)
-                {
-                    entries.Add(Encoding.UTF8.GetString(data, start, data.Length - start));
-                }
-
-                return entries;
-            }
-
-            private static bool MatchesAnyPath(List<string> arguments, string temp, string guest)
-            {
-                foreach (string argument in arguments)
-                {
-                    if (MatchesPath(argument, temp) || MatchesPath(argument, guest))
-                    {
-                        return true;
-                    }
-
-                    if (temp.StartsWith("/tmp/", StringComparison.Ordinal) && MatchesPath(argument, "/private" + temp))
-                    {
-                        return true;
-                    }
-
-                    if (guest.StartsWith("/tmp/", StringComparison.Ordinal) && MatchesPath(argument, "/private" + guest))
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-            }
-
-            private static bool MatchesPath(string argument, string path)
-            {
-                if (path.Length == 0 || argument.Length == 0)
-                {
-                    return false;
-                }
-
-                if (MatchesWholePath(argument, 0, path))
-                {
-                    return true;
-                }
-
-                for (int index = 0; index < argument.Length; index++)
-                {
-                    char current = argument[index];
-                    if (current == '=' || current == ':')
-                    {
-                        if (MatchesWholePath(argument, index + 1, path))
-                        {
-                            return true;
-                        }
-                    }
-                }
-
-                return false;
-            }
-
-            private static bool MatchesWholePath(string argument, int start, string path)
-            {
-                if (argument.Length - start < path.Length)
-                {
-                    return false;
-                }
-
-                if (string.CompareOrdinal(argument, start, path, 0, path.Length) != 0)
-                {
-                    return false;
-                }
-
-                int after = start + path.Length;
-                return after == argument.Length || argument[after] == '/';
-            }
-        }
-        """;
 
     // Fails unless the full process listing succeeds and shows no agent for the run. The match
     // string is assembled at run time so the script's own command line never matches itself.
@@ -519,6 +121,10 @@ internal static class AgentScripts
               exit 1
             }
 
+            probe_path="${OC_FLEET_REAP_PROBE:-}"
+            if [ -z "$probe_path" ]; then fail "process ownership probe is missing"; fi
+            if [ ! -f "$probe_path" ]; then fail "process ownership probe is missing"; fi
+
             dotnet_bin="$(command -v dotnet 2>/dev/null || true)"
             if [ -z "$dotnet_bin" ]; then
               for candidate in /usr/local/bin/dotnet /usr/share/dotnet/dotnet /usr/bin/dotnet /var/root/.dotnet/dotnet; do
@@ -530,17 +136,8 @@ internal static class AgentScripts
             fi
             if [ -z "$dotnet_bin" ]; then fail "cannot locate dotnet for process ownership probe"; fi
 
-            probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/oc-fleet-ui-reap-probe.XXXXXX")" || fail "cannot prepare process ownership probe"
-            probe_source="$probe_dir/reap-probe.cs"
-            probe_error="$probe_dir/error"
-            cleanup_probe() {
-              rm -rf "$probe_dir"
-            }
-            trap cleanup_probe EXIT
-
-            cat > "$probe_source" <<'OC_FLEET_REAP_PROBE'
-            {{ReapProbeSource}}
-            OC_FLEET_REAP_PROBE
+            dotnet_tmp="${TMPDIR:-/tmp}"
+            if [ "${dotnet_tmp%/}" = "$dotnet_tmp" ]; then dotnet_tmp="$dotnet_tmp/"; fi
 
             excluded=" $$ "
             cur=$$
@@ -611,19 +208,60 @@ internal static class AgentScripts
             }
             '
 
+            validate_probe_awk='
+            function is_number(s,   i, n, c) {
+              n = length(s)
+              if (n == 0) return 0
+              i = 1
+              while (i <= n) {
+                c = substr(s, i, 1)
+                if (index("0123456789", c) == 0) return 0
+                i = i + 1
+              }
+              return 1
+            }
+            function is_state(s) {
+              return s == "own" || s == "path" || s == "foreign" || s == "none" || s == "gone"
+            }
+            {
+              if (NF != 2) exit 2
+              if (is_number($1) == 0) exit 2
+              if (is_state($2) == 0) exit 2
+              if (seen[$1] == 1) exit 2
+              seen[$1] = 1
+              count = count + 1
+            }
+            END {
+              if (NR != count) exit 2
+              print count + 0
+            }
+            '
+
             run_probe() {
               OC_REAP_MARKER="$marker" \
               OC_REAP_TEMP="$temp_path" \
               OC_REAP_GUEST="$guest_run" \
               OC_REAP_PROC="$proc_root" \
-              TMPDIR="$probe_dir/" \
+              TMPDIR="$dotnet_tmp" \
               DOTNET_CLI_TELEMETRY_OPTOUT=1 \
               DOTNET_NOLOGO=1 \
-              DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
-              MSBUILDDISABLENODEREUSE=1 \
-              DOTNET_CLI_USE_MSBUILD_SERVER=0 \
-              UseSharedCompilation=false \
-              "$dotnet_bin" run "$probe_source" -p:UseSharedCompilation=false 2>"$probe_error"
+              "$dotnet_bin" exec "$probe_path" 2>/dev/null
+            }
+
+            validate_probe_output() {
+              _validate_input="$1"
+              _validate_output="$2"
+              _validate_input_count="$(printf '%s\n' "$_validate_input" | awk 'NF > 0 { count = count + 1 } END { print count + 0 }')" || return 2
+              _validate_output_count="$(printf '%s\n' "$_validate_output" | awk "$validate_probe_awk")" || return 2
+              if [ "$_validate_input_count" -ne "$_validate_output_count" ]; then return 2; fi
+              if [ "$_validate_output_count" -eq 0 ]; then return 0; fi
+              while IFS=' ' read -r _validate_pid _validate_state; do
+                if [ -z "$_validate_pid" ]; then return 2; fi
+                if ! printf '%s\n' "$_validate_input" | grep -F -x -q -- "$_validate_pid"; then return 2; fi
+              done <<EOF
+            $_validate_output
+            EOF
+              return 0
             }
 
             scan_owned() {
@@ -633,6 +271,7 @@ internal static class AgentScripts
                 return 0
               fi
               probe_out="$(printf '%s\n' "$pid_list" | run_probe)" || return 2
+              validate_probe_output "$pid_list" "$probe_out" || return 2
               owned_raw=""
               while IFS=' ' read -r scan_pid scan_state; do
                 if [ -z "$scan_pid" ]; then continue; fi
@@ -653,6 +292,7 @@ internal static class AgentScripts
             probe_pid() {
               _probe_pid="$1"
               _probe_out="$(printf '%s\n' "$_probe_pid" | run_probe)" || return 2
+              validate_probe_output "$_probe_pid" "$_probe_out" || return 2
               _probe_state=""
               while IFS=' ' read -r _probe_result_pid _probe_result_state; do
                 if [ -z "$_probe_result_pid" ]; then continue; fi

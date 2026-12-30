@@ -166,6 +166,9 @@
           "Microsoft.Data.Sqlite": "[11.0.0, )"
         }
       },
+      "ocfleet.vmrunner.reapprobe": {
+        "type": "Project"
+      },
       "Microsoft.Data.Sqlite": {
         "type": "CentralTransitive",
         "requested": "[11.0.0, )",

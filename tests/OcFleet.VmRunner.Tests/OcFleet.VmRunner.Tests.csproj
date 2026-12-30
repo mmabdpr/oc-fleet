@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/OcFleet.VmRunner/OcFleet.VmRunner.csproj" />
+    <ProjectReference Include="../../src/OcFleet.VmRunner.ReapProbe/OcFleet.VmRunner.ReapProbe.csproj" />
   </ItemGroup>
 
   <ItemGroup>

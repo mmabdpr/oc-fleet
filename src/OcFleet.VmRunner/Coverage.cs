@@ -37,6 +37,7 @@ internal static partial class CoverageChecker
         "BoardPrototype",
         "BoardFixture",
         "OcFleet.VmRunner",
+        "OcFleet.VmRunner.ReapProbe",
     ];
 
     [GeneratedRegex(@"^\s*(\d+)%\s*\((\d+)\s*/\s*(\d+)\)\s*$", RegexOptions.CultureInvariant)]

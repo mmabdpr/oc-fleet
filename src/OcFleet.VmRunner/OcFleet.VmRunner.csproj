@@ -5,10 +5,17 @@
     <AssemblyName>OcFleet.VmRunner</AssemblyName>
     <RootNamespace>OcFleet.VmRunner</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ReapProbeOutputDirectory>..\OcFleet.VmRunner.ReapProbe\bin\$(Configuration)\net11.0\</ReapProbeOutputDirectory>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OcFleet.VmRunner.ReapProbe\OcFleet.VmRunner.ReapProbe.csproj" ReferenceOutputAssembly="false" />
+    <Content Include="$(ReapProbeOutputDirectory)OcFleet.VmRunner.ReapProbe.dll;$(ReapProbeOutputDirectory)OcFleet.VmRunner.ReapProbe.runtimeconfig.json"
+             Link="reapprobe\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

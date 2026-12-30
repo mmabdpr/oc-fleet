@@ -92,16 +92,16 @@ public sealed class ArchitectureTests
         "new FileStream(",
     ];
 
-    // The engine entry point is the one approved exception: it wires the
-    // diagnostics composition root so the host can own the logging pipeline.
-    // CLI and daemon still reference Core only.
+    // The engine wires the diagnostics composition root; the VM runner builds
+    // the guest probe as a sidecar without referencing its assembly at runtime.
     private static readonly IReadOnlyDictionary<string, string[]> EntryPointReferences =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
             ["OcFleet.Cli"] = ["OcFleet.Core.csproj"],
             ["OcFleet.Daemon"] = ["OcFleet.Core.csproj"],
             ["OcFleet.Engine"] = ["OcFleet.Core.csproj", "OcFleet.Diagnostics.csproj"],
-            ["OcFleet.VmRunner"] = [],
+            ["OcFleet.VmRunner"] = ["OcFleet.VmRunner.ReapProbe.csproj"],
+            ["OcFleet.VmRunner.ReapProbe"] = [],
         };
 
     [Fact]
@@ -117,6 +117,7 @@ public sealed class ArchitectureTests
         Assert.Empty(references);
     }
 
+    // Test kind: contract test for the repository's executable dependency boundaries.
     [Fact]
     public void EntryPointProjectsReferenceOnlyApprovedProjects()
     {
@@ -136,6 +137,21 @@ public sealed class ArchitectureTests
             Assert.Equal(EntryPointReferences[entry.Project], entry.References));
     }
 
+    // Test kind: contract test for the host-to-guest build dependency.
+    [Fact]
+    public void VmRunnerBuildsGuestProbeWithoutReferencingItsAssembly()
+    {
+        // Arrange
+        var projectPath = ProjectPath("OcFleet.VmRunner");
+
+        // Act
+        var references = XDocument.Load(projectPath).Descendants("ProjectReference").ToArray();
+
+        // Assert
+        var probe = Assert.Single(references);
+        Assert.Equal("false", (string?)probe.Attribute("ReferenceOutputAssembly"));
+    }
+
     // Test kind: state-based unit test. The negative probe proves the entry
     // point rule rejects a diagnostics reference from any project other than
     // the approved engine composition root.
@@ -153,6 +169,7 @@ public sealed class ArchitectureTests
             violations);
     }
 
+    // Test kind: contract test for production projects' dependencies.
     [Fact]
     public void ProductionProjectsDoNotReferenceTestsOrTestFrameworks()
     {
@@ -165,6 +182,7 @@ public sealed class ArchitectureTests
             "OcFleet.Diagnostics",
             "OcFleet.Engine",
             "OcFleet.VmRunner",
+            "OcFleet.VmRunner.ReapProbe",
         };
         const string forbiddenProject = "OcFleet.Tests.csproj";
         var forbiddenPackagePrefixes = new[] { "xunit", "coverlet", "Microsoft.NET.Test", "Microsoft.Testing" };

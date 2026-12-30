@@ -181,6 +181,181 @@ public sealed class ProcessTartTests
         return (driver, process, workspace);
     }
 
+    // Test kind: collaboration test for the audited guest process boundary.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    public void CleanupStagesValidatedProbeAndRemovesStagingOnGuestFailure(int failedStep)
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var cleanup = workspace;
+        process.Requests.Clear();
+        int count = 0;
+        process.RunHandler = _ => ++count == failedStep ? new ProcessResult(9, [], []) : new ProcessResult(0, [], []);
+        var command = new ExecCommand(["sh", "-c", "cleanup"], "/", new Dictionary<string, string> { ["PRESERVE"] = "yes" }, AsRoot: true, AuditAction: "run-cleanup", Cleanup: true);
+
+        // Act
+        ProcessResult result = driver.Execute(command);
+
+        // Assert
+        Assert.Equal(failedStep == 0 ? 0 : 9, result.ExitCode);
+        Assert.Contains("mkdir", process.Requests[0].Arguments[^1], StringComparison.Ordinal);
+        Assert.Contains("rm -rf", process.Requests[^1].Arguments[^1], StringComparison.Ordinal);
+        if (failedStep == 0)
+        {
+            Assert.Equal(6, process.Requests.Count);
+            Assert.All(process.Requests.Skip(1).Take(2), request =>
+            {
+                Assert.Equal("-i", request.Arguments[1]);
+                Assert.NotEmpty(Assert.IsType<byte[]>(request.StandardInput));
+            });
+            Assert.Contains("sha256sum", process.Requests[3].Arguments[^1], StringComparison.Ordinal);
+            Assert.Equal("run-cleanup", process.Requests[4].AuditAction);
+            Assert.Contains("OC_FLEET_REAP_PROBE", process.Requests[4].Arguments[^1], StringComparison.Ordinal);
+            Assert.Contains("PRESERVE", process.Requests[4].Arguments[^1], StringComparison.Ordinal);
+        }
+    }
+
+    // Test kind: collaboration test for retry of a confirmed pre-dispatch guest connection failure.
+    [Fact]
+    public void CleanupRetriesIdenticalTransientRequest()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified(delay: _ => { });
+        using var cleanup = workspace;
+        process.Requests.Clear();
+        process.RunHandler = _ => process.Requests.Count == 2
+            ? new ProcessResult(1, [], Encoding.UTF8.GetBytes("Failed to connect to the VM using its control socket: unavailable, is the Tart Guest Agent running?"))
+            : new ProcessResult(0, [], []);
+
+        // Act
+        ProcessResult result = driver.ExecuteAsRoot(new ExecCommand(["true"], "/", RetryTransient: true, Cleanup: true));
+
+        // Assert
+        Assert.True(result.Succeeded);
+        Assert.Equal(7, process.Requests.Count);
+        Assert.Same(process.Requests[1], process.Requests[2]);
+    }
+
+    // Test kind: collaboration test for refusing a non-root cleanup before dispatch.
+    [Fact]
+    public void CleanupRefusesNonRootDispatch()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var cleanup = workspace;
+        process.Requests.Clear();
+
+        // Act
+        ProcessResult result = driver.Execute(new ExecCommand(["true"], "/", Cleanup: true));
+
+        // Assert
+        Assert.False(result.Succeeded);
+        Assert.Empty(process.Requests);
+    }
+
+    // Test kind: collaboration test for audited stdin transfer of the guest probe.
+    [Fact]
+    public void CleanupAuditsProbeTransfersWithoutLoggingPayloadBytes()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string payloadText = "fixture-probe-content-not-for-audit";
+        byte[] payloadBytes = Encoding.UTF8.GetBytes(payloadText);
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction == "isolation" ? StatusResult() : new ProcessResult(0, [], []),
+        };
+        var audit = new FakeAuditLog();
+        var driver = new TartDriver(Policy, new AuditingProcessPort(process, audit, new FakeClock(), "run-probe", Selected),
+            workspace.Root, "tart-ui", "/repo", loadProbePayload: () => GuestProbePayload.Create(payloadBytes, "{}"u8.ToArray()));
+        driver.VerifyIsolation();
+        audit.Records.Clear();
+        process.Requests.Clear();
+
+        // Act
+        ProcessResult result = driver.Execute(new ExecCommand(["true"], "/", AsRoot: true, AuditAction: "run-cleanup", Cleanup: true));
+
+        // Assert
+        Assert.True(result.Succeeded);
+        Assert.Equal(payloadBytes, process.Requests[1].StandardInput);
+        Assert.Equal(process.Requests.SelectMany(request => new[] { request.AuditAction, request.AuditAction }),
+            audit.Records.Select(record => record.Action));
+        Assert.All(audit.Records, record =>
+        {
+            string text = record.ToString();
+            Assert.DoesNotContain(payloadText, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(Convert.ToBase64String(payloadBytes), text, StringComparison.Ordinal);
+        });
+    }
+
+    // Test kind: collaboration test for missing payload isolation.
+    [Fact]
+    public void CleanupDoesNotDispatchWithoutPayload()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes(StatusForBase(Policy.SelectedId)), []),
+        };
+        var driver = new TartDriver(Policy, process, workspace.Root, "tart-ui", "/repo",
+            loadProbePayload: () => throw new DriverUnavailableException("probe unavailable"));
+        driver.VerifyIsolation();
+        process.Requests.Clear();
+
+        // Act
+        ProcessResult result = driver.Execute(new ExecCommand(["true"], "/", AsRoot: true, Cleanup: true));
+
+        // Assert
+        Assert.Contains("probe unavailable", result.StdErr, StringComparison.Ordinal);
+        Assert.Empty(process.Requests);
+    }
+
+    // Test kind: collaboration test for unknown dispatch, which must not be retried.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void CleanupPreservesOriginalDispatchException(int removalFailure)
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified();
+        using var cleanup = workspace;
+        process.Requests.Clear();
+        var original = new DriverUnavailableException("dispatch unknown");
+        process.RunHandler = request =>
+        {
+            if (request.AuditAction == "run-cleanup")
+            {
+                throw original;
+            }
+
+            if (request.Arguments[^1].Contains("rm -rf", StringComparison.Ordinal))
+            {
+                if (removalFailure == 1) throw new DriverUnavailableException("removal failed");
+                if (removalFailure == 2) throw new IOException("removal failed");
+            }
+
+            return new ProcessResult(0, [], []);
+        };
+        var command = new ExecCommand(["true"], "/", AsRoot: true, AuditAction: "run-cleanup", ReadOnlyProbe: true, Cleanup: true);
+
+        // Act
+        var failure = Record.Exception(() => driver.Execute(command));
+
+        // Assert
+        Assert.Same(original, failure);
+        Assert.Single(process.Requests, request => request.AuditAction == "run-cleanup");
+        Assert.Contains("rm -rf", process.Requests[^1].Arguments[^1], StringComparison.Ordinal);
+    }
+
     // Test kind: contract test for the real OS process adapter.
     [Fact]
     public void SystemProcessPortRunsProcessCapturesOutputAndEnvironment()

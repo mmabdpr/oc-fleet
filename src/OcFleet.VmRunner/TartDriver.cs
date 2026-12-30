@@ -178,10 +178,13 @@ internal sealed partial class TartDriver(
     string workingDirectory = "",
     bool skipModes = false,
     Action<TimeSpan>? delay = null,
-    string? tartHome = null) : IVmDriver
+    string? tartHome = null,
+    Func<GuestProbePayload>? loadProbePayload = null) : IVmDriver
 {
     private const int MaxProbeAttempts = 3;
     private const int CopyInChunkBytes = 4_194_304;
+    private const string CleanupProbeAction = "run-cleanup-probe";
+    private const string ProbeStagingPrefix = "/var/run/oc-fleet-ui-reap-";
     private const string ReceiptPending = "pending";
     private const string ReceiptStarted = "started";
     private const string ReceiptStopped = "stopped";
@@ -202,6 +205,7 @@ internal sealed partial class TartDriver(
         tartHome,
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         workingDirectory);
+    private readonly Func<GuestProbePayload> _loadProbePayload = loadProbePayload ?? GuestProbePayload.Load;
     private bool _verified;
 
     private sealed record Receipt(string State, string Identity);
@@ -499,6 +503,11 @@ internal sealed partial class TartDriver(
     public ProcessResult Execute(ExecCommand command)
     {
         RequireVerified();
+        if (command.Cleanup)
+        {
+            return ExecuteCleanup(command, command.AuditAction ?? "exec");
+        }
+
         var line = GuestCommandFormatter.Format(command);
         return RunGuest(command.AuditAction ?? "exec", line, standardInput: null, command.TimeoutMilliseconds, command.ReadOnlyProbe || command.RetryTransient);
     }
@@ -506,8 +515,162 @@ internal sealed partial class TartDriver(
     public ProcessResult ExecuteAsRoot(ExecCommand command)
     {
         RequireVerified();
-        var line = GuestCommandFormatter.Format(command with { AsRoot = true });
-        return RunGuest("exec-root", line, standardInput: null, command.TimeoutMilliseconds, command.ReadOnlyProbe || command.RetryTransient);
+        var rooted = command with { AsRoot = true };
+        if (rooted.Cleanup)
+        {
+            return ExecuteCleanup(rooted, rooted.AuditAction ?? "exec-root");
+        }
+
+        var line = GuestCommandFormatter.Format(rooted);
+        return RunGuest("exec-root", line, standardInput: null, rooted.TimeoutMilliseconds, rooted.ReadOnlyProbe || rooted.RetryTransient);
+    }
+
+    private ProcessResult ExecuteCleanup(ExecCommand command, string action)
+    {
+        if (!command.AsRoot)
+        {
+            return FailedResult("cleanup command must run as root");
+        }
+
+        GuestProbePayload payload;
+        try
+        {
+            payload = _loadProbePayload();
+        }
+        catch (DriverUnavailableException error)
+        {
+            return FailedResult(error.Message);
+        }
+
+        var staging = $"{ProbeStagingPrefix}{Guid.NewGuid():N}";
+        ProcessResult result;
+        try
+        {
+            result = StageAndRunCleanup(command, action, staging, payload);
+        }
+        catch (Exception error) when (error is VmRunnerException or IOException or UnauthorizedAccessException)
+        {
+            TryRemoveProbeStaging(staging, command.TimeoutMilliseconds);
+            throw;
+        }
+
+        ProcessResult removal = RemoveProbeStaging(staging, command.TimeoutMilliseconds);
+        return result.Succeeded && !removal.Succeeded ? removal : result;
+    }
+
+    private ProcessResult StageAndRunCleanup(
+        ExecCommand command,
+        string action,
+        string staging,
+        GuestProbePayload payload)
+    {
+        ProcessResult directory = RunCleanupProbeStep(
+            $"umask 077; mkdir -p {ShellQuote.Quote(staging)} && chmod 700 {ShellQuote.Quote(staging)}",
+            standardInput: null,
+            command);
+        if (!directory.Succeeded)
+        {
+            return directory;
+        }
+
+        foreach (GuestProbeFile file in payload.Files)
+        {
+            ProcessResult upload = RunCleanupProbeStep(
+                $"umask 077; cat > {ShellQuote.Quote($"{staging}/{file.Name}")}",
+                file.Content,
+                command);
+            if (!upload.Succeeded)
+            {
+                return upload;
+            }
+        }
+
+        ProcessResult validation = RunCleanupProbeStep(
+            BuildProbeValidationScript(staging, payload),
+            standardInput: null,
+            command);
+        if (!validation.Succeeded)
+        {
+            return validation;
+        }
+
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (command.Environment is not null)
+        {
+            foreach (KeyValuePair<string, string> pair in command.Environment)
+            {
+                environment[pair.Key] = pair.Value;
+            }
+        }
+
+        environment["OC_FLEET_REAP_PROBE"] = $"{staging}/{GuestProbePayload.DllFileName}";
+        var line = GuestCommandFormatter.Format(command with { Environment = environment });
+        return RunGuest(action, line, standardInput: null, command.TimeoutMilliseconds, command.ReadOnlyProbe || command.RetryTransient);
+    }
+
+    private ProcessResult RunCleanupProbeStep(string script, byte[]? standardInput, ExecCommand command)
+    {
+        var step = new ExecCommand(["sh", "-c", script], "/", AsRoot: true);
+        var line = GuestCommandFormatter.Format(step);
+        return RunGuest(CleanupProbeAction, line, standardInput, command.TimeoutMilliseconds, command.RetryTransient);
+    }
+
+    private ProcessResult RemoveProbeStaging(string staging, int timeoutMilliseconds)
+    {
+        var step = new ExecCommand(["sh", "-c", $"rm -rf {ShellQuote.Quote(staging)}"], "/", AsRoot: true);
+        var line = GuestCommandFormatter.Format(step);
+        return RunGuest(CleanupProbeAction, line, standardInput: null, timeoutMilliseconds, retryable: false);
+    }
+
+    private void TryRemoveProbeStaging(string staging, int timeoutMilliseconds)
+    {
+        try
+        {
+            _ = RemoveProbeStaging(staging, timeoutMilliseconds);
+        }
+        catch (VmRunnerException)
+        {
+            // Staging cleanup is best effort when a cleanup command is already failing.
+        }
+        catch (IOException)
+        {
+            // Staging cleanup is best effort when a cleanup command is already failing.
+        }
+    }
+
+    private static ProcessResult FailedResult(string message) =>
+        new(1, [], Encoding.UTF8.GetBytes(message + "\n"));
+
+    private static string BuildProbeValidationScript(string staging, GuestProbePayload payload)
+    {
+        var builder = new StringBuilder();
+        builder.Append("set -eu\n");
+        builder.Append("check_probe_file() {\n");
+        builder.Append("  _probe_file=\"$1\"\n");
+        builder.Append("  _probe_size=\"$2\"\n");
+        builder.Append("  _probe_hash=\"$3\"\n");
+        builder.Append("  test \"$(wc -c < \"$_probe_file\" | tr -d '[:space:]')\" = \"$_probe_size\"\n");
+        builder.Append("  if command -v shasum >/dev/null 2>&1; then\n");
+        builder.Append("    _probe_actual=\"$(shasum -a 256 \"$_probe_file\" | cut -d ' ' -f 1)\"\n");
+        builder.Append("  elif command -v sha256sum >/dev/null 2>&1; then\n");
+        builder.Append("    _probe_actual=\"$(sha256sum \"$_probe_file\" | cut -d ' ' -f 1)\"\n");
+        builder.Append("  else\n");
+        builder.Append("    exit 1\n");
+        builder.Append("  fi\n");
+        builder.Append("  test \"$_probe_actual\" = \"$_probe_hash\"\n");
+        builder.Append("}\n");
+        foreach (GuestProbeFile file in payload.Files)
+        {
+            builder.Append("check_probe_file ");
+            builder.Append(ShellQuote.Quote($"{staging}/{file.Name}"));
+            builder.Append(' ');
+            builder.Append(file.Content.Length.ToString(CultureInfo.InvariantCulture));
+            builder.Append(' ');
+            builder.Append(file.Sha256);
+            builder.Append('\n');
+        }
+
+        return builder.ToString();
     }
 
     public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes)

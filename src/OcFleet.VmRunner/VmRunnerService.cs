@@ -442,7 +442,8 @@ internal sealed partial class VmRunnerService(
             "/",
             AsRoot: true,
             AuditAction: RecoveryActions.RunCleanup,
-            RetryTransient: true));
+            RetryTransient: true,
+            Cleanup: true));
         if (!result.Succeeded)
         {
             failure = $"cannot remove the guest state for run {runId} (exit {result.ExitCode}); the ownership record is kept";
@@ -1261,7 +1262,8 @@ internal sealed partial class VmRunnerService(
             "/",
             AsRoot: true,
             AuditAction: RecoveryActions.RunCleanup,
-            RetryTransient: true));
+            RetryTransient: true,
+            Cleanup: true));
         if (!result.Succeeded)
         {
             throw new DriverUnavailableException(
