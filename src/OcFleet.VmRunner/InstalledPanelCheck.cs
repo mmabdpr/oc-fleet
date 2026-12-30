@@ -84,13 +84,14 @@ internal sealed class DriveClient : IDriveClient
     private static readonly int[] OfferedVersions = [1];
 
     private readonly Uri _endpoint;
+    private readonly TimeSpan _connectTimeout;
     private readonly TimeSpan _requestTimeout;
     private readonly ClientWebSocket _socket = new();
     private int _nextId;
     private bool _connected;
     private bool _disposed;
 
-    public DriveClient(Uri endpoint, TimeSpan? requestTimeout = null)
+    public DriveClient(Uri endpoint, TimeSpan? requestTimeout = null, TimeSpan? connectTimeout = null)
     {
         if (!endpoint.IsAbsoluteUri
             || endpoint.Scheme != "ws"
@@ -103,6 +104,7 @@ internal sealed class DriveClient : IDriveClient
 
         _endpoint = endpoint;
         _requestTimeout = requestTimeout ?? TimeSpan.FromSeconds(30);
+        _connectTimeout = connectTimeout ?? _requestTimeout;
     }
 
     public void Handshake()
@@ -112,7 +114,7 @@ internal sealed class DriveClient : IDriveClient
             throw new InstalledPanelException("OpenCode Drive handshake was already completed");
         }
 
-        Run("OpenCode Drive connect", token => _socket.ConnectAsync(_endpoint, token));
+        Run("OpenCode Drive connect", _connectTimeout, token => _socket.ConnectAsync(_endpoint, token));
         JsonElement result = Call(
             "simulation.handshake",
             new
@@ -302,12 +304,12 @@ internal sealed class DriveClient : IDriveClient
         }
 
         var payload = Encoding.UTF8.GetBytes(request.ToJsonString());
-        Run($"OpenCode Drive {method}", token => _socket.SendAsync(
+        Run($"OpenCode Drive {method}", _requestTimeout, token => _socket.SendAsync(
             payload,
             WebSocketMessageType.Text,
             endOfMessage: true,
             token));
-        var response = Run($"OpenCode Drive {method}", token => ReceiveMessageAsync(token));
+        var response = Run($"OpenCode Drive {method}", _requestTimeout, token => ReceiveMessageAsync(token));
         JsonDocument document;
         try
         {
@@ -377,16 +379,16 @@ internal sealed class DriveClient : IDriveClient
         }
     }
 
-    private void Run(string action, Func<CancellationToken, Task> operation) =>
-        Run<object?>(action, async token =>
+    private static void Run(string action, TimeSpan limit, Func<CancellationToken, Task> operation) =>
+        Run<object?>(action, limit, async token =>
         {
             await operation(token);
             return null;
         });
 
-    private T Run<T>(string action, Func<CancellationToken, Task<T>> operation)
+    private static T Run<T>(string action, TimeSpan limit, Func<CancellationToken, Task<T>> operation)
     {
-        using var timeout = new CancellationTokenSource(_requestTimeout);
+        using var timeout = new CancellationTokenSource(limit);
         try
         {
             return operation(timeout.Token).GetAwaiter().GetResult();

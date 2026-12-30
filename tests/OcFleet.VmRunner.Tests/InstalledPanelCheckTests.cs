@@ -4387,18 +4387,45 @@ public sealed class InstalledPanelCheckTests
     }
 
     // Test kind: contract test for bounded OpenCode Drive request timeout.
-    [Fact]
-    public void DriveClientTimesOutStalledRequest()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(500)]
+    public async Task DriveClientTimesOutStalledRequest(int acceptDelayMilliseconds)
     {
         // Arrange
-        using var server = new LoopbackDriveServer(_ => string.Empty) { Stall = true };
-        using var client = new DriveClient(server.Endpoint, TimeSpan.FromMilliseconds(150));
+        using var server = new LoopbackDriveServer(_ => string.Empty)
+        {
+            Stall = true,
+            AcceptDelay = TimeSpan.FromMilliseconds(acceptDelayMilliseconds),
+        };
+        using var client = new DriveClient(
+            server.Endpoint,
+            requestTimeout: TimeSpan.FromMilliseconds(150),
+            connectTimeout: TimeSpan.FromSeconds(30));
 
         // Act
-        var error = Assert.Throws<InstalledPanelException>(() => client.Handshake());
+        var error = await Assert.ThrowsAsync<InstalledPanelException>(() => HandshakeWithinGuard(client));
 
         // Assert
         Assert.Equal("OpenCode Drive simulation.handshake timed out", error.Message);
+    }
+
+    // Test kind: contract test for bounded OpenCode Drive connect timeout.
+    [Fact]
+    public async Task DriveClientTimesOutStalledConnect()
+    {
+        // Arrange
+        using var server = new LoopbackDriveServer(_ => string.Empty) { NeverAccept = true };
+        using var client = new DriveClient(
+            server.Endpoint,
+            requestTimeout: TimeSpan.FromMinutes(5),
+            connectTimeout: TimeSpan.FromMilliseconds(150));
+
+        // Act
+        var error = await Assert.ThrowsAsync<InstalledPanelException>(() => HandshakeWithinGuard(client));
+
+        // Assert
+        Assert.Equal("OpenCode Drive connect timed out", error.Message);
     }
 
     // Test kind: contract test for server-closed OpenCode Drive connections.
@@ -4431,6 +4458,12 @@ public sealed class InstalledPanelCheckTests
         // Assert
         Assert.Null(error);
     }
+
+    // Fails with TimeoutException, instead of hanging the run, if the client never times out.
+    private static Task HandshakeWithinGuard(DriveClient client) =>
+        Task.Factory
+            .StartNew(client.Handshake, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+            .WaitAsync(TimeSpan.FromSeconds(60));
 
     private static void Invoke(string operation, DriveClient client)
     {
@@ -4575,6 +4608,10 @@ public sealed class InstalledPanelCheckTests
 
         public bool Stall { get; init; }
 
+        public TimeSpan AcceptDelay { get; init; }
+
+        public bool NeverAccept { get; init; }
+
         public bool CloseWithoutResponse { get; init; }
 
         public void Dispose()
@@ -4630,6 +4667,7 @@ public sealed class InstalledPanelCheckTests
         {
             try
             {
+                await Task.Delay(NeverAccept ? Timeout.InfiniteTimeSpan : AcceptDelay, _stop.Token);
                 HttpListenerWebSocketContext websocket = await context.AcceptWebSocketAsync(null);
                 using WebSocket socket = websocket.WebSocket;
                 await ServeSocketAsync(socket);
