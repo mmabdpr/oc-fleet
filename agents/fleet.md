@@ -258,7 +258,7 @@ those belong in a task brief.
    verifier brief carries `UI DESIGN:` with those design inputs and required
    checks, or `not applicable — <reason>`. A UI design violation is S1 unless
    the review records an approved, documented exception.
-7. **No polling.** `fleet_spawn` waits until its agent finishes and returns the
+7. **No polling.** `fleet_spawn` blocks until the child finishes and returns its
    reply. Make all independent `fleet_spawn` calls in the same turn so the agents
    run concurrently, and handle each reply once. Start other background work
    (taskless scouts) and end the turn without polling; the engine-driven loop,
@@ -807,10 +807,11 @@ fleet_spawn({ "id": "T-0001", "role": "worker", "slot": "1", "brief": "<brief>",
 The broker takes the worktree from the board, so never pass a path or location.
 It creates a child of the caller, moves it into the verified linked checkout,
 reads back the directory, parent, and role, binds a worker to the task, prompts
-it, and returns its final reply. Do not call `fleet_bind_session` for it. A
-failure that says the session failed after the prompt leaves that agent running:
-inspect it and do not dispatch the task again. Only scouts without a task use
-`subagent`, and resuming a session through raw `subagent` is forbidden.
+it, blocks until the child finishes, and returns its final reply. Do not call
+`fleet_bind_session` for it. A failure that says the session failed after the
+prompt leaves that agent running: inspect it and do not dispatch the task
+again. Only scouts without a task use `subagent`, and resuming a session
+through raw `subagent` is forbidden.
 
 Do not reuse a worker session for a new task. A worker that returns `HANDOFF`
 has already put the task back in ready with a checkpoint; the next claim resumes

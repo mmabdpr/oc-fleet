@@ -75,12 +75,6 @@ public sealed class SpawnTargetTests
         return (new SpawnTarget(git, files), git, files);
     }
 
-    private static void AssertRejected(SpawnTarget target, FleetTask task, string role, string code)
-    {
-        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, task, role));
-        Assert.Equal(code, error.Code);
-    }
-
     // Test kind: state-based unit. AAA: Arrange/one Resolve Act/Assert.
     [Fact]
     public void ResolveReturnsLinkedWorktreeForWorkerDoing()
@@ -134,8 +128,11 @@ public sealed class SpawnTargetTests
         // Arrange
         (SpawnTarget target, FakeGit git, RecordingFileSystem files) = Subject();
 
-        // Act & Assert
-        AssertRejected(target, Task(), role, "invalid_role");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(), role));
+
+        // Assert
+        Assert.Equal("invalid_role", error.Code);
         Assert.Empty(git.Roots);
         Assert.Empty(files.Directories);
     }
@@ -152,8 +149,11 @@ public sealed class SpawnTargetTests
         // Arrange
         (SpawnTarget target, _, _) = Subject();
 
-        // Act & Assert
-        AssertRejected(target, Task(status), role, "target_status_rejected");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(status), role));
+
+        // Assert
+        Assert.Equal("target_status_rejected", error.Code);
     }
 
     // Test kind: state-based unit.
@@ -167,8 +167,12 @@ public sealed class SpawnTargetTests
         // Arrange
         (SpawnTarget target, _, _) = Subject();
 
-        // Act & Assert
-        AssertRejected(target, Task(worktree: worktree, branch: branch), "worker", "missing_worktree");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => target.Resolve(Root, Task(worktree: worktree, branch: branch), "worker"));
+
+        // Assert
+        Assert.Equal("missing_worktree", error.Code);
     }
 
     // Test kind: state-based unit.
@@ -178,8 +182,11 @@ public sealed class SpawnTargetTests
         // Arrange
         (SpawnTarget target, FakeGit git, _) = Subject(directoryExists: false);
 
-        // Act & Assert
-        AssertRejected(target, Task(), "worker", "worktree_missing");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(), "worker"));
+
+        // Assert
+        Assert.Equal("worktree_missing", error.Code);
         Assert.Empty(git.Roots);
     }
 
@@ -190,8 +197,11 @@ public sealed class SpawnTargetTests
         // Arrange
         (SpawnTarget target, _, _) = Subject(toplevel: null);
 
-        // Act & Assert
-        AssertRejected(target, Task(), "worker", "worktree_not_registered");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(), "worker"));
+
+        // Assert
+        Assert.Equal("worktree_not_registered", error.Code);
     }
 
     // Test kind: state-based unit. A successful git call with a blank toplevel is not a registered checkout.
@@ -201,8 +211,11 @@ public sealed class SpawnTargetTests
         // Arrange
         (SpawnTarget target, _, _) = Subject(toplevel: "");
 
-        // Act & Assert
-        AssertRejected(target, Task(), "worker", "worktree_not_registered");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(), "worker"));
+
+        // Assert
+        Assert.Equal("worktree_not_registered", error.Code);
     }
 
     // Test kind: state-based unit. An empty worktree list cannot register a linked checkout.
@@ -212,8 +225,11 @@ public sealed class SpawnTargetTests
         // Arrange
         (SpawnTarget target, _, _) = Subject(list: "");
 
-        // Act & Assert
-        AssertRejected(target, Task(), "worker", "worktree_not_linked");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(), "worker"));
+
+        // Assert
+        Assert.Equal("worktree_not_linked", error.Code);
     }
 
     // Test kind: state-based unit.
@@ -224,8 +240,11 @@ public sealed class SpawnTargetTests
         var git = new FakeGit { Toplevel = Worktree, List = null };
         var target = new SpawnTarget(git, new RecordingFileSystem(true));
 
-        // Act & Assert
-        AssertRejected(target, Task(), "worker", "worktree_list_failed");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(), "worker"));
+
+        // Assert
+        Assert.Equal("worktree_list_failed", error.Code);
     }
 
     // Test kind: state-based unit. A symlinked path resolving to the main checkout is never accepted.
@@ -235,8 +254,11 @@ public sealed class SpawnTargetTests
         // Arrange
         (SpawnTarget target, _, _) = Subject(toplevel: Root);
 
-        // Act & Assert
-        AssertRejected(target, Task(), "worker", "worktree_main");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(), "worker"));
+
+        // Assert
+        Assert.Equal("worktree_main", error.Code);
     }
 
     // Test kind: state-based unit.
@@ -246,8 +268,12 @@ public sealed class SpawnTargetTests
         // Arrange
         (SpawnTarget target, _, _) = Subject(toplevel: Root);
 
-        // Act & Assert
-        AssertRejected(target, Task(worktree: Root), "worker", "worktree_main");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => target.Resolve(Root, Task(worktree: Root), "worker"));
+
+        // Assert
+        Assert.Equal("worktree_main", error.Code);
     }
 
     // Test kind: state-based unit.
@@ -258,8 +284,11 @@ public sealed class SpawnTargetTests
         (SpawnTarget target, _, _) = Subject(
             list: WorktreeList((Root, "main"), ("/workspace/.fleet/worktrees/other", "fleet/other")));
 
-        // Act & Assert
-        AssertRejected(target, Task(), "worker", "worktree_not_linked");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(), "worker"));
+
+        // Assert
+        Assert.Equal("worktree_not_linked", error.Code);
     }
 
     // Test kind: state-based unit.
@@ -270,8 +299,11 @@ public sealed class SpawnTargetTests
         (SpawnTarget target, _, _) = Subject(
             list: WorktreeList((Root, "main"), (Worktree, "fleet/other")));
 
-        // Act & Assert
-        AssertRejected(target, Task(), "worker", "branch_mismatch");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(), "worker"));
+
+        // Assert
+        Assert.Equal("branch_mismatch", error.Code);
     }
 
     // Test kind: state-based unit. A detached checkout has no branch line.
@@ -281,8 +313,11 @@ public sealed class SpawnTargetTests
         // Arrange
         (SpawnTarget target, _, _) = Subject(list: WorktreeList((Root, "main"), (Worktree, "")));
 
-        // Act & Assert
-        AssertRejected(target, Task(), "worker", "branch_mismatch");
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => target.Resolve(Root, Task(), "worker"));
+
+        // Assert
+        Assert.Equal("branch_mismatch", error.Code);
     }
 
     // Test kind: real-git integration. Hermetic repository with explicit main branch,

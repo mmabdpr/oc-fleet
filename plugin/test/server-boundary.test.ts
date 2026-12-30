@@ -510,6 +510,7 @@ test("fleet_spawn accepts only task, role, slot, brief, and model inputs", async
 
         // Assert
         assert.ok(registration)
+        assert.match(registration.description, /blocks until the child finishes/)
         assert.deepEqual(Object.keys(registration.input.properties).sort(), ["brief", "id", "model", "role", "slot"])
         assert.deepEqual(registration.input.required, ["id", "role", "slot", "brief"])
         assert.deepEqual(registration.input.properties.role, {
@@ -1081,6 +1082,27 @@ test("tick RPC drives the engine tick command path and prompts the loop", async 
         assert.equal(h.sessionCalls.prompt[0]?.delivery, "queue")
         assert.equal(h.sessionCalls.create.length, 1)
         assertNoToolCall(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick observation reports a user message without text as absent", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    h.behavior.context = async () => [{ type: "user" }]
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await flush()
+
+        // Assert
+        const tick = h.engineCalls.findLast((call) => call.method === "loop_tick")
+        const session = tick?.params.session as Record<string, unknown> | undefined
+        assert.equal(session?.last_message_type, "user")
+        assert.equal(session?.last_message_text, null)
     } finally {
         h.runCleanup()
     }

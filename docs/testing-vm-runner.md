@@ -163,6 +163,12 @@ Every probe is audited as a provision step with a satisfied or missing outcome.
 
 The full suite has passed live on a macOS 26.6.2 arm64 guest with OpenCode Desktop 2.6.1. The standalone `installed-panel probe` command has no live run of its own; the suite performs the same checks before it starts. No live pass has been recorded on an Ubuntu guest. A Linux guest also depends on the isolation guard accepting its DMI value: the `Apple Virtualization Generic Platform` DMI signal is unverified in a live Linux guest, and a mismatch still needs a hypervisor file or CPU flag or the runner guard refuses.
 
+## Installed-host spawn suite
+
+`run --suite e2e` also runs `plugin/test/e2e/spawn-host.test.tsx`, which checks the installed task-agent broker against a real served host. The harness requires the provisioned macOS guest app at `/Applications/OpenCode.app` with `Contents/Resources/opencode-cli` version `2.6.1`; it fails rather than skips when the app or version is absent and never falls back to the host. See [macOS guest provisioning](testing-tui-harness.md#macos-guest-provisioning).
+
+Before launching the scripted loopback model or the host, the harness verifies the disposable-VM isolation guard. It then installs the committed checkout into an isolated `HOME` and XDG profile with `install.sh`, checks the installed plugin, engine, and skills with `install.sh --verify`, starts `opencode-cli serve` on loopback with a scripted model, and drives real Fleet sessions. The scenario covers parent identity, role placement and permissions, replies, active liveness, concurrent spawns, rejected dispatch, raw subagent input keys, and leaves the installed artifacts under `artifacts/e2e/spawn-host`. Like the other e2e scenarios, it runs only through the guarded VM runner and never on the host.
+
 ## Run receipts
 
 A run receipt is a signed statement that a run's suites passed, its artifacts were collected, and its guest state was removed, for one task and one commit. `receipt verify` checks one offline, without a virtual machine, a policy file, or git.

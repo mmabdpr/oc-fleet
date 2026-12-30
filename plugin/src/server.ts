@@ -3849,7 +3849,7 @@ function fleetToolEntries(
         commandTool(commands.fleet_spawn, {
             name: "fleet_spawn",
             description:
-                "Start a task-bound agent in its assigned worktree. Resolves the worktree from the board, creates a child of the caller, moves it to the verified linked checkout, reads it back, binds a worker, prompts, waits, and returns the reply.",
+                "Start a task-bound agent in its assigned worktree. Resolves the worktree from the board, creates a child of the caller, moves it to the verified linked checkout, reads it back, binds a worker, prompts, and blocks until the child finishes before returning the reply.",
             input: schema(
                 {
                     id: { type: "string" },

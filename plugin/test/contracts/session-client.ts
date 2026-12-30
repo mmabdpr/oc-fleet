@@ -447,6 +447,29 @@ export function misreportingSessionClient(base: SessionClient, reported: Partial
     return { ...base, get: async (sessionID) => ({ ...(await base.get(sessionID)), ...reported }) }
 }
 
+/**
+ * Failure double: reads keep reporting a stale directory for a bounded number
+ * of calls after a move; later reads reflect the stored session.
+ */
+export function delayedReadbackSessionClient(
+    base: SessionClient,
+    staleDirectory = "/repo",
+    staleReads = 1,
+): SessionClient {
+    let remaining = staleReads
+    return {
+        ...base,
+        get: async (sessionID) => {
+            const record = await base.get(sessionID)
+            if (remaining === 0) {
+                return record
+            }
+            remaining -= 1
+            return { ...record, location: { directory: staleDirectory } }
+        },
+    }
+}
+
 /** Double for a child whose context holds the given SDK-shaped messages. */
 export function replyingSessionClient(base: SessionClient, messages: readonly SessionMessage[]): SessionClient {
     return { ...base, context: async () => messages }
@@ -455,6 +478,11 @@ export function replyingSessionClient(base: SessionClient, messages: readonly Se
 /** Failure-only double for the worker bind. */
 export async function deniedAttach(): Promise<never> {
     throw new Error("attach denied")
+}
+
+/** Failure-only double for a worker bind that rejects with a non-Error value. */
+export async function stringAttachFailure(): Promise<never> {
+    throw "bind string"
 }
 
 function sessionIDs(records: readonly SessionRecord[]): string[] {
@@ -864,7 +892,7 @@ function defineAbsentCapabilityContracts(): void {
     })
 }
 
-function defineFailureDoubleContracts(): void {
+function defineDoubleContracts(): void {
     const points = ["create", "move", "get", "remove", "prompt", "wait", "context"] as const
     for (const point of points) {
         const invocation = failureInvocations.find((entry) => entry.name === point)
@@ -902,6 +930,69 @@ function defineFailureDoubleContracts(): void {
         // Assert
         assert.deepEqual(record, { ...LOOP_SESSION, parentID: "ses_other" })
     })
+
+    test("session client contract [double]: a delayed readback reports the stale directory first", async () => {
+        // Arrange
+        const base = memorySessionClient().client
+        await base.move(LOOP_SESSION.id, "/moved")
+        const client = delayedReadbackSessionClient(base, "/repo", 1)
+
+        // Act
+        const record = await client.get(LOOP_SESSION.id)
+
+        // Assert
+        assert.equal(record.location?.directory, "/repo")
+    })
+
+    test("session client contract [double]: a delayed readback catches up after the stale read", async () => {
+        // Arrange
+        const base = memorySessionClient().client
+        await base.move(LOOP_SESSION.id, "/moved")
+        const client = delayedReadbackSessionClient(base, "/repo", 1)
+        await client.get(LOOP_SESSION.id)
+
+        // Act
+        const record = await client.get(LOOP_SESSION.id)
+
+        // Assert
+        assert.equal(record.location?.directory, "/moved")
+    })
+
+    test("session client contract [double]: a replying session returns the supplied SDK messages", async () => {
+        // Arrange
+        const messages: readonly SessionMessage[] = [
+            {
+                type: "assistant",
+                content: [
+                    { type: "text", text: "first" },
+                    { type: "text", text: "second" },
+                ],
+            },
+        ]
+        const client = replyingSessionClient(memorySessionClient().client, messages)
+
+        // Act
+        const reply = await client.context(LOOP_SESSION.id)
+
+        // Assert
+        assert.deepEqual(reply, messages)
+    })
+
+    test("session client contract [failure double]: denied attach rejects as an error", async () => {
+        // Act
+        const attempt = deniedAttach()
+
+        // Assert
+        await assert.rejects(attempt, /attach denied/)
+    })
+
+    test("session client contract [failure double]: string attach failure preserves its non-Error value", async () => {
+        // Act
+        const attempt = stringAttachFailure()
+
+        // Assert
+        await assert.rejects(attempt, (error: unknown) => error === "bind string")
+    })
 }
 
 function defineFailureContracts(): void {
@@ -928,5 +1019,5 @@ export function defineSessionClientContracts(): void {
     defineContractSuite("session command", implementations, commandCases)
     defineAbsentCapabilityContracts()
     defineFailureContracts()
-    defineFailureDoubleContracts()
+    defineDoubleContracts()
 }

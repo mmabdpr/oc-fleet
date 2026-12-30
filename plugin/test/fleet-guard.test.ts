@@ -149,7 +149,14 @@ test("allows tool calls without a resolvable command", () => {
 // Test kind: state-based unit. Raw subagent dispatch for task-bound roles and raw
 // resumes are denied for Fleet callers; only taskless scouts stay allowed. Each
 // case is one Act.
-const guard = (agent: string, tool: string, input: unknown) => () => assertFleetToolAllowed({ agent, tool, input })
+function thrownBy(action: () => void): unknown {
+    try {
+        action()
+        return undefined
+    } catch (error) {
+        return error
+    }
+}
 
 const DENIED_DISPATCHES: readonly Record<string, unknown>[] = [
     { agent: "fleet-worker" },
@@ -167,10 +174,14 @@ for (const caller of ["fleet", "fleet-loop", "fleet-worker"]) {
     for (const input of DENIED_DISPATCHES) {
         test(`denies ${caller} the raw subagent ${JSON.stringify(input)}`, () => {
             // Arrange
-            const call = guard(caller, "subagent", input)
+            const call = { agent: caller, tool: "subagent", input }
 
-            // Act and assert
-            assert.throws(call, { message: RAW_SUBAGENT_BAN })
+            // Act
+            const error = thrownBy(() => assertFleetToolAllowed(call))
+
+            // Assert
+            assert.ok(error instanceof Error)
+            assert.equal(error.message, RAW_SUBAGENT_BAN)
         })
     }
 }
@@ -189,10 +200,14 @@ const DENIED_RESUMES: readonly Record<string, unknown>[] = [
 for (const input of DENIED_RESUMES) {
     test(`denies the raw resume ${JSON.stringify(input)}`, () => {
         // Arrange
-        const call = guard("fleet", "subagent", input)
+        const call = { agent: "fleet", tool: "subagent", input }
 
-        // Act and assert
-        assert.throws(call, { message: FLEET_RESUME_BAN })
+        // Act
+        const error = thrownBy(() => assertFleetToolAllowed(call))
+
+        // Assert
+        assert.ok(error instanceof Error)
+        assert.equal(error.message, FLEET_RESUME_BAN)
     })
 }
 
@@ -216,9 +231,12 @@ const ALLOWED_CALLS: ReadonlyArray<readonly [string, string, unknown]> = [
 for (const [caller, tool, input] of ALLOWED_CALLS) {
     test(`allows ${caller} the ${tool} call ${JSON.stringify(input) ?? "without input"}`, () => {
         // Arrange
-        const call = guard(caller, tool, input)
+        const call = { agent: caller, tool, input }
 
-        // Act and assert
-        assert.doesNotThrow(call)
+        // Act
+        const error = thrownBy(() => assertFleetToolAllowed(call))
+
+        // Assert
+        assert.equal(error, undefined)
     })
 }

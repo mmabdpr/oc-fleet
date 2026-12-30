@@ -21,17 +21,17 @@ contract subjects; private fixtures in other test files are out of scope (see
 Known gaps). Every case is a complete Arrange-Act-Assert body; the factory only
 builds the fixture.
 
-| Port                              | Production adapter    | Fakes and doubles                                                                                          | Contract suite      |
-| --------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------- |
-| `PluginFilesystem`                | `nodeFilesystem`      | `memoryFilesystem`; `missingFileFilesystem`, `existingLeaseFilesystem`, `readOnlyFilesystem` crash doubles | `filesystem.ts`     |
-| `EngineClock`                     | `nodeClock`           | `memoryClock`                                                                                              | `engine-ports.ts`   |
-| `PluginIds`                       | `nodeIds`             | `sequentialIds`                                                                                            | `engine-ports.ts`   |
-| `EngineEnvironment`               | `nodeEnvironment`     | `memoryEnvironment`                                                                                        | `engine-ports.ts`   |
-| `EngineSpawn`                     | `nodeSpawn`           | `scriptedSpawn` / `scriptedProcess`; missing-executable scenario                                           | `engine-ports.ts`   |
-| `EnginePorts`                     | `nodeEnginePorts`     | n/a (composition contract)                                                                                 | `engine-ports.ts`   |
-| `SessionQuery` / `SessionCommand` | `createSessionClient` | `memorySessionClient`; `sessionHostFixture` host fixture; `deniedSessionHost` crash double                 | `session-client.ts` |
-| `PsychoscriptRpcTransport`        | Psychoscript host adapter (`Server.RpcAsync`) | `createMemoryRpcTransport`; `createPsychoscriptHostFixture` host fixture; `createFailingRpcHostFixture` / `failingRpcServer`, `createFailingLayoutHostFixture` command failure doubles | `psychoscript.ts`   |
-| `AttachmentSource`                | `createSessionAttachmentSource` | Empty-context missing case; uri-only expired-metadata case; rejected-context unreadable failure | `attachment-source.ts` |
+| Port                              | Production adapter                            | Fakes and doubles                                                                                                                                                                                                                                                                 | Contract suite         |
+| --------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| `PluginFilesystem`                | `nodeFilesystem`                              | `memoryFilesystem`; `missingFileFilesystem`, `existingLeaseFilesystem`, `readOnlyFilesystem` crash doubles                                                                                                                                                                        | `filesystem.ts`        |
+| `EngineClock`                     | `nodeClock`                                   | `memoryClock`                                                                                                                                                                                                                                                                     | `engine-ports.ts`      |
+| `PluginIds`                       | `nodeIds`                                     | `sequentialIds`                                                                                                                                                                                                                                                                   | `engine-ports.ts`      |
+| `EngineEnvironment`               | `nodeEnvironment`                             | `memoryEnvironment`                                                                                                                                                                                                                                                               | `engine-ports.ts`      |
+| `EngineSpawn`                     | `nodeSpawn`                                   | `scriptedSpawn` / `scriptedProcess`; missing-executable scenario                                                                                                                                                                                                                  | `engine-ports.ts`      |
+| `EnginePorts`                     | `nodeEnginePorts`                             | n/a (composition contract)                                                                                                                                                                                                                                                        | `engine-ports.ts`      |
+| `SessionQuery` / `SessionCommand` | `createSessionClient`                         | `memorySessionClient`; `sessionHostFixture` host fixture; failure/reply doubles `crashingSessionClient`, `ignoredMoveSessionClient`, `misreportingSessionClient`, `replyingSessionClient`, `delayedReadbackSessionClient`; attach callbacks `deniedAttach`, `stringAttachFailure` | `session-client.ts`    |
+| `PsychoscriptRpcTransport`        | Psychoscript host adapter (`Server.RpcAsync`) | `createMemoryRpcTransport`; `createPsychoscriptHostFixture` host fixture; `createFailingRpcHostFixture` / `failingRpcServer`, `createFailingLayoutHostFixture` command failure doubles                                                                                            | `psychoscript.ts`      |
+| `AttachmentSource`                | `createSessionAttachmentSource`               | Empty-context missing case; uri-only expired-metadata case; rejected-context unreadable failure                                                                                                                                                                                   | `attachment-source.ts` |
 
 The real process and filesystem cases are thin true external-boundary checks.
 They prove the adapter and our understanding of the platform; the port
@@ -54,15 +54,22 @@ working fake with one method overridden: each double exists only for a failure
 path. No single double implements the whole contract; the set covers it
 collectively.
 
-| Double                     | Failure response                           | Contract case it mirrors                       |
-| -------------------------- | ------------------------------------------ | ---------------------------------------------- |
-| `missingFileFilesystem`    | `ENOENT` for reads, stat, and unlink       | the real adapter's missing-path cases          |
-| `existingLeaseFilesystem`  | `EEXIST` for `writeNew` and `link`         | the real adapter's create-new collision cases  |
-| `readOnlyFilesystem`       | `EACCES` for writes and directory creation | the real adapter's permission failure class    |
-| `deniedSessionHost`        | every host call rejects                    | the session client's failure propagation cases |
-| scripted spawn `missing()` | the `error` event carries `ENOENT`         | the real spawn's missing-executable case       |
-| `failingRpcServer` / `createFailingRpcHostFixture` | server RPC returns `ok: false` with status 503 and error text | the RPC bridge failure propagation cases |
-| `createFailingLayoutHostFixture` | `Layout.TogglePanel` throws `PsychoscriptHostUnavailableError` | the palette command failure case in the host adapter suite |
+| Double                                             | Failure response                                               | Contract case it mirrors                                   |
+| -------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------- |
+| `missingFileFilesystem`                            | `ENOENT` for reads, stat, and unlink                           | the real adapter's missing-path cases                      |
+| `existingLeaseFilesystem`                          | `EEXIST` for `writeNew` and `link`                             | the real adapter's create-new collision cases              |
+| `readOnlyFilesystem`                               | `EACCES` for writes and directory creation                     | the real adapter's permission failure class                |
+| `deniedSessionHost`                                | every host call rejects                                        | the session client's failure propagation cases             |
+| `crashingSessionClient`                            | the named port calls reject; other calls keep the base         | the session client failure double cases                    |
+| `ignoredMoveSessionClient`                         | an accepted move leaves the directory unchanged                | the ignored move contract case                             |
+| `misreportingSessionClient`                        | reads report the supplied wrong fields                         | the misreporting read contract case                        |
+| `replyingSessionClient`                            | context returns the supplied SDK-shaped messages               | the reply double contract case                             |
+| `delayedReadbackSessionClient`                     | bounded reads report the stale directory before the moved one  | the delayed readback contract cases                        |
+| `deniedAttach`                                     | worker bind rejects with an error                              | the denied attach contract case                            |
+| `stringAttachFailure`                              | worker bind rejects with a non-Error string                    | the non-Error attach contract case                         |
+| scripted spawn `missing()`                         | the `error` event carries `ENOENT`                             | the real spawn's missing-executable case                   |
+| `failingRpcServer` / `createFailingRpcHostFixture` | server RPC returns `ok: false` with status 503 and error text  | the RPC bridge failure propagation cases                   |
+| `createFailingLayoutHostFixture`                   | `Layout.TogglePanel` throws `PsychoscriptHostUnavailableError` | the palette command failure case in the host adapter suite |
 
 The permission failure class is a deliberate, documented scope. Arranging a
 real `EACCES` requires changing filesystem ownership or permissions, which is
@@ -128,7 +135,10 @@ real UI suites and is guarded against host execution, run it locally through
   cases run against both the adapter and the exported fake. The session command
   move contract covers the `sessionID`/`directory` input, readback of the moved
   directory, an absent `SessionHost.move` returning `false` so callers fail
-  closed, and the denied host propagating failure unchanged. Moving a child
+  closed, and the denied host propagating failure unchanged. The failure
+  doubles cover a rejected create/move/get/remove/prompt/wait/context, an
+  ignored move, a stale first readback, a misreporting read, an SDK-shaped
+  reply list, and both error and non-Error worker bind failures. Moving a child
   into its assigned worktree must happen before readback and binding; the
   broker contract calls the same port.
 - The real Psychoscript host exists only inside OpenCode Desktop. The host

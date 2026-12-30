@@ -13,11 +13,13 @@ import {
 } from "../src/task-spawn.ts"
 import {
     crashingSessionClient,
+    delayedReadbackSessionClient,
     deniedAttach,
     ignoredMoveSessionClient,
     memorySessionClient,
     misreportingSessionClient,
     replyingSessionClient,
+    stringAttachFailure,
     type SessionCall,
 } from "./contracts/session-client.ts"
 
@@ -347,17 +349,7 @@ for (const failure of PRE_PROMPT_FAILURES) {
 
 test("readback retries until the host reports the worktree", async () => {
     // Arrange
-    let reads = 0
-    const s = scenario({
-        session: (base) => ({
-            ...base,
-            get: async (sessionID) => {
-                const record = await base.get(sessionID)
-                reads += 1
-                return reads === 1 ? { ...record, location: { directory: "/repo" } } : record
-            },
-        }),
-    })
+    const s = scenario({ session: (base) => delayedReadbackSessionClient(base) })
 
     // Act
     const result = await spawnTask(s.deps, input())
@@ -470,15 +462,28 @@ test("message text skips parts without text", () => {
 
 test("a non-Error failure keeps its text", async () => {
     // Arrange
-    const s = scenario({
-        attachWorker: async () => {
-            throw "bind string"
-        },
-    })
+    const s = scenario({ attachWorker: stringAttachFailure })
 
     // Act
     const attempt = spawnTask(s.deps, input())
 
     // Assert
     await assert.rejects(attempt, /bind string/)
+})
+
+test("a non-Error failure during failed cleanup keeps both failure texts", async () => {
+    // Arrange
+    const s = scenario({
+        session: (base) => crashingSessionClient(base, "remove"),
+        attachWorker: stringAttachFailure,
+    })
+
+    // Act
+    const attempt = spawnTask(s.deps, input())
+
+    // Assert
+    await assert.rejects(
+        attempt,
+        /fleet_spawn failed \(bind string\) and failed to remove child ses_created \(host denied\)/,
+    )
 })
