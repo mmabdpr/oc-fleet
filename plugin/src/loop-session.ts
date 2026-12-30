@@ -190,43 +190,68 @@ export const asSentence = (text: string): string => `${text.replace(/[\s.]+$/, "
 const NEXT_START = "the next eligible automatic tick or /fleet run"
 
 /**
- * The host refused or failed a loop create. The install step is named only when
- * the host confirms that the loop agent is missing.
+ * Confirms through the host agent registry that the loop agent does not exist.
+ * Session create and agent switch declare no missing-agent error, so only the
+ * registry can answer; an unanswered lookup confirms nothing.
  */
+export async function isLoopAgentMissing(lookup: () => Promise<unknown>): Promise<boolean> {
+    try {
+        await lookup()
+        return false
+    } catch (error) {
+        return typeof error === "object" && error !== null && "_tag" in error && error._tag === "AgentNotFoundError"
+    }
+}
+
+/** The install step, named only for a confirmed missing loop agent. */
+export const loopAgentInstallHint = (missing: boolean): string =>
+    missing ? " Install agents/fleet-loop.md and reload OpenCode." : ""
+
+/** The host refused or failed a loop create. */
 export class LoopCreateFailedError extends Error {
-    constructor(cause: unknown) {
-        const missingAgent =
-            typeof cause === "object" && cause !== null && "_tag" in cause && cause._tag === "AgentNotFoundError"
+    constructor(cause: unknown, missingAgent: boolean) {
         super(
             `The Fleet loop requires agent ${LOOP_AGENT} and a parent foreground fleet agent session: ` +
                 asSentence(describeError(cause)) +
-                (missingAgent ? " Install agents/fleet-loop.md and reload OpenCode." : ""),
+                loopAgentInstallHint(missingAgent),
             { cause },
         )
     }
 }
 
-/** Last real timer-tick failure per project root, logged only when it changes. */
+/** Where a timer poll can fail; each source logs and clears independently. */
+export type TickFailureSource = "claim" | "stall" | "maintenance" | "tick"
+
+/** Current timer-poll failures per project root, logged only when they change. */
 export interface TickFailureRecord {
-    record(projectRoot: string, reason: string): void
-    clear(projectRoot: string): void
+    record(
+        projectRoot: string,
+        source: TickFailureSource,
+        reason: string,
+        log: (line: string) => void,
+        label?: string,
+    ): void
+    clear(projectRoot: string, source: TickFailureSource): void
     read(projectRoot: string): { readonly last_tick_error?: string }
 }
 
-export function createTickFailureRecord(logError: (line: string) => void): TickFailureRecord {
-    const failures = new Map<string, string>()
+export function createTickFailureRecord(): TickFailureRecord {
+    const failures = new Map<string, Map<TickFailureSource, string>>()
     return {
-        record: (projectRoot, reason) => {
-            if (failures.get(projectRoot) === reason) return
-            failures.set(projectRoot, reason)
-            logError(`[oc-fleet] tick loop: ${scrubSessionIds(reason)}`)
+        record: (projectRoot, source, reason, log, label) => {
+            const current = failures.get(projectRoot) ?? new Map<TickFailureSource, string>()
+            failures.set(projectRoot, current)
+            const text = scrubSessionIds(reason)
+            if (current.get(source) === text) return
+            current.set(source, text)
+            log(`[oc-fleet] ${label === undefined ? "" : `${label}: `}${text}`)
         },
-        clear: (projectRoot) => {
-            failures.delete(projectRoot)
+        clear: (projectRoot, source) => {
+            failures.get(projectRoot)?.delete(source)
         },
         read: (projectRoot) => {
-            const reason = failures.get(projectRoot)
-            return reason === undefined ? {} : { last_tick_error: reason }
+            const current = [...(failures.get(projectRoot)?.values() ?? [])]
+            return current.length === 0 ? {} : { last_tick_error: current.join("; ") }
         },
     }
 }
@@ -697,11 +722,13 @@ export interface LoopSessionDeps {
      */
     rememberAppliedModel(projectRoot: string, model: SessionModel, appliedRouting?: string): Promise<void>
     logError(message: string): void
+    /** True only when the host confirms that the loop agent does not exist. */
+    agentMissing(projectRoot: string): Promise<boolean>
 }
 
 function requireLoopParent(): never {
     throw new Error(
-        "The Fleet loop must be a subagent of a foreground fleet agent session. Open a foreground fleet agent session and run a tick.",
+        "The Fleet loop must be a subagent of a foreground fleet agent session. Open a foreground fleet agent session, then wait for the next eligible automatic tick or run /fleet run.",
     )
 }
 
@@ -866,7 +893,7 @@ async function createLoopSessionLeased(
         )
     } catch (error) {
         if (error instanceof LoopCreateBlockedError) throw error
-        throw new LoopCreateFailedError(error)
+        throw new LoopCreateFailedError(error, await deps.agentMissing(projectRoot))
     }
     if (!created.parentID) {
         const error = await refuseParentlessLoopSession(created.id, {
@@ -1958,7 +1985,7 @@ async function replaceRecoveryLoop(
             error: describeError(prepareError),
             next_step: withReload(
                 `The loop now uses session ${created.id}; fix the session error, then ${NEXT_START} prepares ` +
-                    "replacement is prepared for the loop agent.",
+                    "the replacement for the loop agent.",
             ),
         }
     }

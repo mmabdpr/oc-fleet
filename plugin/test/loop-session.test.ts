@@ -713,6 +713,7 @@ function loopSessionFixture(
         rememberAppliedModel: async (_projectRoot: string, model: SessionModel) => {
             calls.push(`model:${serializeAppliedModel(model)}`)
         },
+        agentMissing: async () => false,
         logError: (message: string) => {
             calls.push(`error:${message}`)
         },
@@ -722,7 +723,7 @@ function loopSessionFixture(
     if (!overrides.reattach) {
         const parentless = (ids: readonly string[]): string =>
             `The Fleet loop must be a subagent of a foreground fleet agent session (${ids.join(", ")}). ` +
-            "Open a foreground fleet agent session and run a tick."
+            "Open a foreground fleet agent session, then wait for the next eligible automatic tick or run /fleet run."
         const discover = async (projectRoot: string): Promise<LoopDiscoveryResult> => {
             let storedID: string | undefined
             try {
@@ -2416,6 +2417,7 @@ function modelRecoveryFixture(overrides: Partial<LoopModelRecoveryDeps> = {}) {
             calls.push(`create:${input.parentID}`)
             return { id: "ses_new", parentID: input.parentID, agent: input.agent, title: input.title }
         },
+        agentMissing: async () => false,
         logError: (message: string) => {
             calls.push(`error:${message}`)
         },
@@ -2923,7 +2925,11 @@ test("recovery reports a preparation failure after a successful replacement", as
     assert.equal(result.matches, true)
     assert.equal(result.retirement_failed, undefined)
     assert.match(result.error ?? "", /parent storage unavailable/)
-    assert.match(result.next_step, /next eligible automatic tick.*\/fleet run/)
+    assert.equal(
+        result.next_step,
+        "The loop now uses session ses_new; fix the session error, then the next eligible automatic tick or " +
+            "/fleet run prepares the replacement for the loop agent.",
+    )
     assert.ok(fixture.calls.includes("retire:ses_loop"))
     assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
     assert.ok(
@@ -3343,6 +3349,7 @@ function settleDeps(
                 (async (id: string) => {
                     calls.push(`archive:${id}`)
                 }),
+            agentMissing: async () => false,
             logError: (message: string) => {
                 calls.push(`error:${message}`)
             },

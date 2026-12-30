@@ -490,11 +490,14 @@ the host did create it, and otherwise refuses until the reservation is released.
 
 ### Timer tick failures and recovery without a loop
 
-When an automatic tick cannot start, the plugin logs the reason when it first
-appears or changes, and reports it as `last_tick_error` in the loop state,
-`fleet_status`, and `fleet_models`. The next tick that starts clears it.
-Expected skips, such as a paused Fleet or an engine `wait` decision, neither set
-nor clear it. The value is kept in memory, so a plugin reload forgets it.
+Each automatic poll claims the ticker, watches for a stalled Fleet loop,
+maintains a paused loop's context, and starts a tick. When any of these fails,
+the plugin logs the reason when it first appears or changes, and reports it as
+`last_tick_error` in the loop state, `fleet_status`, and `fleet_models`.
+Several current failures are joined with `; `. A failure clears when the same
+step next succeeds. Expected skips, such as a paused Fleet or an engine `wait`
+decision, neither set nor clear a tick failure. The values are kept in memory,
+so a plugin reload forgets them.
 
 When agent model settings changed and no Fleet loop is live,
 `fleet_model_recover` applies them and updates the previously recorded routing

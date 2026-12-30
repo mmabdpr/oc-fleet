@@ -6388,7 +6388,11 @@ test("a timer failure without a loop session appears in the loop view", async ()
     }
 })
 
-test("a changed timer failure logs again and a successful tick clears it", async () => {
+function waitingDecision(h: LoopModelHarness): void {
+    h.setEngine("loop_decision", () => ({ action: "wait", reason: "backoff" }))
+}
+
+test("a changed timer failure logs again", async () => {
     // Arrange
     const h = await loopModelHarness()
     try {
@@ -6396,41 +6400,71 @@ test("a changed timer failure logs again and a successful tick clears it", async
         failingDecision(h, "first failure")
         await poll(h)
         failingDecision(h, "second failure")
+
+        // Act
         await poll(h)
-        const changed = (await loopView(h)).last_tick_error
+
+        // Assert
+        assert.deepEqual(tickFailureLines(h), [
+            "[oc-fleet] tick loop: first failure",
+            "[oc-fleet] tick loop: second failure",
+        ])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a successful timer tick clears the failure", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        failingDecision(h, "decision offline")
+        await poll(h)
         h.setEngine("loop_decision", () => ({ action: "tick" }))
 
         // Act
         await poll(h)
 
         // Assert
-        assert.equal(changed, "second failure")
-        assert.equal(tickFailureLines(h).length, 2)
         assert.equal((await loopView(h)).last_tick_error, undefined)
     } finally {
         h.runCleanup()
     }
 })
 
-test("an ordinary timer skip neither records nor clears a failure", async () => {
+test("an ordinary timer skip records no failure", async () => {
     // Arrange
     const h = await loopModelHarness()
     try {
         liveLoop(h)
-        h.setEngine("loop_decision", () => ({ action: "wait", reason: "backoff" }))
-        await poll(h)
-        const skipped = (await loopView(h)).last_tick_error
-        failingDecision(h, "decision offline")
-        await poll(h)
-        h.setEngine("loop_decision", () => ({ action: "wait", reason: "backoff" }))
+        waitingDecision(h)
 
         // Act
         await poll(h)
 
         // Assert
-        assert.equal(skipped, undefined)
+        assert.equal((await loopView(h)).last_tick_error, undefined)
+        assert.deepEqual(tickFailureLines(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an ordinary timer skip does not clear a failure", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        failingDecision(h, "decision offline")
+        await poll(h)
+        waitingDecision(h)
+
+        // Act
+        await poll(h)
+
+        // Assert
         assert.equal((await loopView(h)).last_tick_error, "decision offline")
-        assert.equal(tickFailureLines(h).length, 1)
     } finally {
         h.runCleanup()
     }
@@ -6470,3 +6504,95 @@ test("a timer tick that finds the loop lease held is an ordinary skip", async ()
         h.runCleanup()
     }
 })
+
+// ---------------------------------------------------------------------------
+// Poll failures outside the tick: claim, stall watch, paused maintenance
+// ---------------------------------------------------------------------------
+
+const pollFailures = [
+    {
+        name: "ticker claim",
+        level: "warn",
+        error: "cannot claim ticker lease: claim offline",
+        arrange: (h: LoopModelHarness) => {
+            h.setEngine("loop_ticker", () => {
+                throw new Error("claim offline")
+            })
+        },
+        recover: (h: LoopModelHarness) => {
+            h.setEngine("loop_ticker", () => true)
+        },
+    },
+    {
+        name: "stall watch",
+        level: "warn",
+        error: "loop stall observation failed: observe offline",
+        arrange: (h: LoopModelHarness) => {
+            h.setEngine("loop_stall_observe", () => {
+                throw new Error("observe offline")
+            })
+        },
+        recover: (h: LoopModelHarness) => {
+            h.setEngine("loop_stall_observe", () => ({ restart: false }))
+        },
+    },
+    {
+        name: "paused maintenance",
+        level: "warn",
+        error: "could not read loop status for context maintenance: status offline",
+        arrange: (h: LoopModelHarness) => {
+            h.setEngine("loop_ticker", () => false)
+            h.setEngine("loop_status", () => {
+                throw new Error("status offline")
+            })
+        },
+        recover: (h: LoopModelHarness) => {
+            h.setEngine("loop_status", () => ({ paused: false }))
+        },
+    },
+] as const
+
+for (const failure of pollFailures) {
+    test(`a repeated ${failure.name} failure logs once and is reported as last_tick_error`, async () => {
+        // Arrange
+        const h = await loopModelHarness()
+        try {
+            liveLoop(h)
+            failure.arrange(h)
+
+            // Act
+            await poll(h)
+            await poll(h)
+
+            // Assert
+            assert.deepEqual(
+                h.logs[failure.level].filter((line) => line.includes(failure.error)),
+                [`[oc-fleet] ${failure.error}`],
+            )
+            // The loop view reads engine status itself; no poll runs after this.
+            failure.recover(h)
+            assert.equal((await loopView(h)).last_tick_error, failure.error)
+        } finally {
+            h.runCleanup()
+        }
+    })
+
+    test(`a recovered ${failure.name} clears last_tick_error`, async () => {
+        // Arrange
+        const h = await loopModelHarness()
+        try {
+            liveLoop(h)
+            failure.arrange(h)
+            await poll(h)
+            failure.recover(h)
+
+            // Act
+            await poll(h)
+
+            // Assert
+            assert.equal((await loopView(h)).last_tick_error, undefined)
+        } finally {
+            h.runCleanup()
+        }
+    })
+}

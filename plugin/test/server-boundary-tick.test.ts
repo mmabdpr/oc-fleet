@@ -4,6 +4,7 @@
 // adapter cases are thin true external-boundary integration tests.
 // Each tick path drives the real handler with a fake host, storage, engine,
 // and session ports; decisions are scripted through the narrow engine port.
+import { OpenCode, isAgentNotFoundError, type AgentNotFoundError } from "@opencode/client"
 import assert from "node:assert/strict"
 import {
     chmodSync,
@@ -1559,6 +1560,9 @@ test("tick reports a failed loop agent switch with agent guidance", async () => 
     h.behavior.switchAgent = async () => {
         throw new Error("agent not installed")
     }
+    h.behavior.getAgent = async () => {
+        throw missingAgentError
+    }
     try {
         // Act
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
@@ -1568,6 +1572,23 @@ test("tick reports a failed loop agent switch with agent guidance", async () => 
         assert.match(String(result.reason), /Loop session cannot use agent fleet-loop: agent not installed/)
         assert.match(String(result.reason), /Install agents\/fleet-loop\.md/)
         assert.doesNotMatch(String(result.reason), /ses_stale/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a failed loop agent switch with the agent installed gives no install step", async () => {
+    // Arrange
+    const h = await staleLoopHarness()
+    h.behavior.switchAgent = async () => {
+        throw new Error("host busy")
+    }
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.reason, "Loop session cannot use agent fleet-loop: host busy.")
     } finally {
         h.runCleanup()
     }
@@ -4276,18 +4297,53 @@ test("fleet_tick proceeds without reconciling while the maintenance lease is hel
     }
 })
 
+// Contract case for the agent registry stubs below, run against the installed
+// host client: `agent.get` raises AgentNotFoundError for a missing agent. The
+// host declares no such error for session create or agent switch.
+const missingAgentError: AgentNotFoundError = {
+    _tag: "AgentNotFoundError",
+    agentID: "fleet-loop",
+    message: "Agent not found: fleet-loop",
+}
+
+test("the installed host client raises AgentNotFoundError for a missing agent lookup", async () => {
+    // Arrange
+    const client = OpenCode.make({
+        baseUrl: "http://host.invalid",
+        fetch: (async () => Response.json(missingAgentError, { status: 404 })) as unknown as typeof fetch,
+    })
+
+    // Act
+    const [lookup] = await Promise.allSettled([client.agent.get({ agentID: "fleet-loop" })])
+
+    // Assert
+    assert.equal(lookup.status === "rejected" && isAgentNotFoundError(lookup.reason), true)
+})
+
 // Unit cases for typed create refusals through the public tick handler.
 const createRefusalCases = [
     {
         name: "a confirmed missing agent names the install step",
-        failure: Object.assign(new Error("Agent not found: fleet-loop."), { _tag: "AgentNotFoundError" }),
+        failure: new Error("session refused"),
+        lookup: async (): Promise<unknown> => {
+            throw missingAgentError
+        },
         reason:
             "The Fleet loop requires agent fleet-loop and a parent foreground fleet agent session: " +
-            "Agent not found: fleet-loop. Install agents/fleet-loop.md and reload OpenCode.",
+            "session refused. Install agents/fleet-loop.md and reload OpenCode.",
     },
     {
         name: "an unrelated refusal gives no install step",
         failure: new Error("transport closed."),
+        lookup: async (): Promise<unknown> => ({}),
+        reason: "The Fleet loop requires agent fleet-loop and a parent foreground fleet agent session: transport closed.",
+    },
+    {
+        name: "an unanswered agent lookup gives no install step",
+        failure: new Error("transport closed"),
+        lookup: async (): Promise<unknown> => {
+            throw new Error("registry offline")
+        },
         reason: "The Fleet loop requires agent fleet-loop and a parent foreground fleet agent session: transport closed.",
     },
 ]
@@ -4299,6 +4355,7 @@ for (const refusal of createRefusalCases) {
         h.behavior.create = async () => {
             throw refusal.failure
         }
+        h.behavior.getAgent = refusal.lookup
         try {
             // Act
             const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>

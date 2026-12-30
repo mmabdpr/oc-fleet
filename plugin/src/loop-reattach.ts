@@ -422,7 +422,7 @@ function parentlessError(ids: readonly string[], all: readonly string[], pending
     if (all.length > 1) return `${ambiguousError(all)}${pendingGuidance}`
     return (
         `The Fleet loop must be a subagent of a foreground fleet agent session (${ids.join(", ")}).` +
-        `${pendingGuidance} Archive that Fleet loop or open a foreground fleet agent session and run a tick.`
+        `${pendingGuidance} Archive that Fleet loop or open a foreground fleet agent session; then the next eligible automatic tick or /fleet run proceeds.`
     )
 }
 

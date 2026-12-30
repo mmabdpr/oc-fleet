@@ -318,6 +318,7 @@ export function createHarness(options: HarnessOptions = {}) {
             createdSessions.get(sessionID) ?? sessionInfo(sessionID),
         list: async (_input: ListInput): Promise<HostSessionListPage> => ({ data: [sessionInfo(PARENT)] }),
         switchAgent: async (_input: { sessionID: string; agent: string }): Promise<void> => undefined,
+        getAgent: async (_input: { agentID: string; location: { directory: string } }): Promise<unknown> => ({}),
         update: async (input: { sessionID: string; title?: string; archived?: boolean }): Promise<void> => {
             const existing = createdSessions.get(input.sessionID)
             if (!existing) return
@@ -424,6 +425,7 @@ export function createHarness(options: HarnessOptions = {}) {
             },
         },
         agent: {
+            get: async (input) => await behavior.getAgent(input),
             transform: async (callback) => {
                 callback({
                     update: (id, update) => {

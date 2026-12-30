@@ -44,6 +44,8 @@ import {
     LoopLeaseHeldError,
     asSentence,
     createTickFailureRecord,
+    isLoopAgentMissing,
+    loopAgentInstallHint,
     FORCE_TICK_PROMPT,
     TICK_PROMPT,
     FLEET_CONFIG_PATH,
@@ -261,6 +263,7 @@ export interface FleetServerHost {
     }
     session: SessionHost
     agent: {
+        get(input: { agentID: string; location: { directory: string } }): Promise<unknown>
         transform(editor: (editor: AgentModelEditor) => void): Promise<unknown>
     }
     rpc: {
@@ -666,6 +669,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     // The engine child is shared by every project root in this server. Each
     // request carries its own root so one process can serve all workspaces.
+    const tickFailures = createTickFailureRecord()
+    const reportError = (line: string): void => {
+        consoleOutput.error(line)
+    }
+    const reportWarning = (line: string): void => {
+        consoleOutput.warn(line)
+    }
+
     const claimTicker = async (projectRoot: string): Promise<boolean> => {
         try {
             const claimed = await enginePort(projectRoot).call<boolean>(
@@ -678,10 +689,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 projectRoot,
             )
             emit(projectRoot, "plugin.tick", { action: claimed ? "claim" : "skip" })
+            tickFailures.clear(projectRoot, "claim")
             return claimed
         } catch (error) {
             emit(projectRoot, "plugin.tick", { action: "skip" })
-            consoleOutput.warn(`[oc-fleet] cannot claim ticker lease: ${message(error)}`)
+            tickFailures.record(projectRoot, "claim", `cannot claim ticker lease: ${message(error)}`, reportWarning)
             return false
         }
     }
@@ -822,6 +834,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return pickLoopParent(explicit, orchestrator)
     }
 
+    const loopAgentMissing = (projectRoot: string): Promise<boolean> =>
+        isLoopAgentMissing(() => ctx.agent.get({ agentID: LOOP_AGENT, location: { directory: projectRoot } }))
+
     const prepareLoopSession = async (
         projectRoot: string,
         loopSession: { id: string; agent?: string | null; title?: string | null },
@@ -838,8 +853,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             })
         } catch (error) {
             throw new Error(
-                `Loop session cannot use agent ${LOOP_AGENT}: ${asSentence(message(error))} ` +
-                    "Install agents/fleet-loop.md and reload OpenCode.",
+                `Loop session cannot use agent ${LOOP_AGENT}: ${asSentence(message(error))}` +
+                    loopAgentInstallHint(await loopAgentMissing(projectRoot)),
                 { cause: error },
             )
         }
@@ -1179,13 +1194,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const pausedCompactionPlan = async (
         projectRoot: string,
-    ): Promise<{ sessionID: string; usage: number } | undefined> => {
+    ): Promise<{ sessionID: string; usage: number } | "failed" | undefined> => {
         let status: LoopStatus | undefined
         try {
             status = await enginePort(projectRoot).call<LoopStatus | undefined>("loop_status", {}, projectRoot)
         } catch (error) {
-            consoleOutput.warn(`[oc-fleet] could not read loop status for context maintenance: ${message(error)}`)
-            return undefined
+            const reason = `could not read loop status for context maintenance: ${message(error)}`
+            tickFailures.record(projectRoot, "maintenance", reason, reportWarning)
+            return "failed"
         }
         if (status?.paused !== true || typeof status.context_limit !== "number" || status.context_limit <= 0) {
             return undefined
@@ -1217,8 +1233,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 projectRoot,
             )
         } catch (error) {
-            consoleOutput.warn(`[oc-fleet] could not evaluate paused loop context: ${logMessage(error, sessionID)}`)
-            return undefined
+            const reason = `could not evaluate paused loop context: ${logMessage(error, sessionID)}`
+            tickFailures.record(projectRoot, "maintenance", reason, reportWarning)
+            return "failed"
         }
         if (!requestsLoopCompaction(decision)) {
             return undefined
@@ -1243,7 +1260,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         maintainingByRoot.add(projectRoot)
         try {
             const plan = await pausedCompactionPlan(projectRoot)
+            // A failed plan is already recorded and stays reported.
+            if (plan === "failed") return
             if (!plan) {
+                tickFailures.clear(projectRoot, "maintenance")
                 return
             }
             // Take the lease only when there is a compaction to run, so polls
@@ -1263,6 +1283,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             if (compacted) {
                 maintenanceFailures.delete(projectRoot)
+                tickFailures.clear(projectRoot, "maintenance")
                 return
             }
             const text = logMessage(compactionError, plan.sessionID)
@@ -1272,9 +1293,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 retryAt: deps.clock.now() + maintenanceBackoffMs(failures),
                 lastError: text,
             })
-            if (previousFailure?.lastError !== text) {
-                consoleOutput.error(`[oc-fleet] loop compaction failed: ${text}`)
-            }
+            tickFailures.record(projectRoot, "maintenance", `loop compaction failed: ${text}`, reportError)
         } finally {
             // The outer finally still runs when releaseLease throws, so a
             // failed release cannot strand this root in the in-flight set.
@@ -1408,6 +1427,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     )
 
     const loopSessionDeps: LoopSessionDeps = {
+        agentMissing: loopAgentMissing,
         quotaStop: quotaStopPort,
         targetSession: targetSession,
         reattach: loopReattach,
@@ -1590,7 +1610,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         )
     }
 
-    const loopStallDeps: LoopStallDeps = {
+    const loopStallDeps: Omit<LoopStallDeps, "warn"> = {
         findLoop: async (projectRoot) => {
             const discovery = await loopDiscovery.discover(projectRoot)
             if (discovery.state === "found") return discovery.session
@@ -1611,9 +1631,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         interrupt: (sessionID) => interruptLoop(sessionID),
         recordOutcome: async (projectRoot, sessionID, outcome) => {
             await enginePort(projectRoot).call("loop_stall_outcome", { session: sessionID, outcome }, projectRoot)
-        },
-        warn: (line) => {
-            consoleOutput.warn(line)
         },
     }
 
@@ -1692,9 +1709,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
-    const tickFailures = createTickFailureRecord((line) => {
-        consoleOutput.error(line)
-    })
     // Refusals that are expected scheduling outcomes, not timer failures.
     const ordinarySkips = new WeakSet<TickFailure>()
     const skipped = (outcome: TickFailure): TickFailure => {
@@ -1725,10 +1739,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             } catch (error) {
                 // A maintenance failure must never escape the tick: the
                 // in-flight flag is cleared by fail() so later ticks still run.
-                consoleOutput.warn(`[oc-fleet] paused context maintenance failed: ${message(error)}`)
+                const reason = `paused context maintenance failed: ${message(error)}`
+                tickFailures.record(projectRoot, "maintenance", reason, reportWarning)
             }
             return skipped(fail(pausedMessage(preflight.paused_reason)))
         }
+        // A running or forced Fleet has no paused context left to maintain.
+        if (!preflight.paused) tickFailures.clear(projectRoot, "maintenance")
         return undefined
     }
 
@@ -1989,7 +2006,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 }
             })
 
-        tickFailures.clear(projectRoot)
+        tickFailures.clear(projectRoot, "tick")
         return { started: true, session: sessionID }
     }
 
@@ -2657,6 +2674,32 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
     }
 
+    const pollLoopStall = async (projectRoot: string): Promise<void> => {
+        const warnings: string[] = []
+        const warn = (line: string): void => {
+            warnings.push(line.replace("[oc-fleet] ", ""))
+        }
+        try {
+            await watchLoopStall(projectRoot, { ...loopStallDeps, warn })
+            if (warnings.length === 0) tickFailures.clear(projectRoot, "stall")
+            else tickFailures.record(projectRoot, "stall", warnings.join("; "), reportWarning)
+        } catch (error) {
+            tickFailures.record(projectRoot, "stall", `loop stall watch: ${message(error)}`, reportError)
+        }
+    }
+
+    const pollTick = async (projectRoot: string): Promise<void> => {
+        try {
+            await settleCandidateOnce(projectRoot)
+            const outcome = await runTick(projectRoot)
+            if (!outcome.started && !ordinarySkips.has(outcome)) {
+                tickFailures.record(projectRoot, "tick", outcome.reason, reportError, "tick loop")
+            }
+        } catch (error) {
+            tickFailures.record(projectRoot, "tick", message(error), reportError, "tick loop")
+        }
+    }
+
     let timer: FleetInterval | undefined
     if (ownsTicker) {
         timer = deps.setInterval(() => {
@@ -2665,26 +2708,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     if (claimed) {
                         // The stall poll runs before and independent of the tick, so a
                         // wedged turn that blocks every new tick is still recovered.
-                        void watchLoopStall(projectRoot, loopStallDeps).catch((error: unknown) => {
-                            consoleOutput.error(`[oc-fleet] loop stall watch: ${message(error)}`)
-                        })
-                        void settleCandidateOnce(projectRoot)
-                            .then(() => runTick(projectRoot))
-                            .then((outcome) => {
-                                if (!outcome.started && !ordinarySkips.has(outcome)) {
-                                    tickFailures.record(projectRoot, outcome.reason)
-                                }
-                            })
-                            .catch((error: unknown) => {
-                                tickFailures.record(projectRoot, message(error))
-                            })
+                        void pollLoopStall(projectRoot)
+                        void pollTick(projectRoot)
                         return
                     }
                     // A denied claim means the engine is paused or another live
                     // ticker owns the loop. Only the paused path needs maintenance;
                     // the live owner bounds context through tick admission.
                     void maintainPausedLoopContext(projectRoot).catch((error: unknown) => {
-                        consoleOutput.error(`[oc-fleet] paused context maintenance: ${message(error)}`)
+                        const reason = `paused context maintenance: ${message(error)}`
+                        tickFailures.record(projectRoot, "maintenance", reason, reportError)
                     })
                 })
             }
