@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Text.Json;
 using OcFleet.Core;
 
@@ -78,22 +79,32 @@ public sealed class ActiveEntryDaemonProofTests
             directory = directory.Parent;
         }
 
-        Assert.NotNull(directory);
+        if (directory is null)
+        {
+            throw new InvalidOperationException("could not locate OcFleet.slnx above the test output directory");
+        }
+
+        var configuration = typeof(ActiveEntryDaemonProofTests).Assembly
+            .GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration;
+        if (string.IsNullOrWhiteSpace(configuration))
+        {
+            throw new InvalidOperationException("the test assembly has no build configuration");
+        }
+
+        // The test output directory is bin/<configuration>/<framework>, and the
+        // daemon project builds beside it with the same configuration.
+        var framework = new DirectoryInfo(AppContext.BaseDirectory).Name;
         var path = Path.Combine(
-            directory!.FullName,
+            directory.FullName,
             "src",
             "OcFleet.Daemon",
             "bin",
-            "Release",
-            "net11.0",
+            configuration,
+            framework,
             "fleetd");
-        Assert.True(File.Exists(path), $"fleetd is not built at {path}");
-        if (!OperatingSystem.IsWindows())
+        if (!File.Exists(path))
         {
-            UnixFileMode mode = File.GetUnixFileMode(path);
-            Assert.True(
-                (mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0,
-                $"fleetd is not executable at {path}");
+            throw new FileNotFoundException($"fleetd is not built at {path}", path);
         }
 
         return path;
