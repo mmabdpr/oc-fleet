@@ -21,6 +21,7 @@ public sealed class VmEvidenceTests : IDisposable
         """CREATE TABLE "attachment_vm_receipts" ( "attachment_id" TEXT NOT NULL PRIMARY KEY, "task_id" TEXT NOT NULL, "artifact_name" TEXT NOT NULL, "head_sha" TEXT NOT NULL, "receipt" BLOB NOT NULL, "signature" BLOB NOT NULL, "selection" BLOB NOT NULL )""";
 
     private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
+    private static readonly byte[] Png2 = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 2];
 
     private static readonly Dictionary<string, string> TamperingStatements = new(StringComparer.Ordinal)
     {
@@ -693,6 +694,900 @@ public sealed class VmEvidenceTests : IDisposable
         Assert.Equal("vm_receipt_content", error.Code);
     }
 
+    // Test kind: contract test of the read-only receipt preflight over a real SQLite board.
+    [Fact]
+    public void APreflightQueryReturnsHeadAndAttachmentMetadata()
+    {
+        // Arrange
+        var query = new SqliteReceiptPreflightQuery(FleetRoot.BoardPath(_root));
+
+        // Act
+        ReceiptPreflightResult result = query.Query(_task.Id);
+
+        // Assert
+        Assert.Equal((Head, true, (string?)null), (result.HeadSha, result.ReceiptTablePresent, result.ErrorCode));
+        Assert.Equal(_attachment, Assert.Single(result.Attachments));
+    }
+
+    // Test kind: contract test of the preflight result on a board without the receipt table.
+    [Fact]
+    public void APreflightQueryReportsLegacyBoardsWithoutChangingTheSchema()
+    {
+        // Arrange
+        Execute("DROP TABLE attachment_vm_receipts");
+        var query = new SqliteReceiptPreflightQuery(FleetRoot.BoardPath(_root));
+        var before = SchemaDump(_root);
+
+        // Act
+        ReceiptPreflightResult result = query.Query(_task.Id);
+
+        // Assert
+        Assert.Equal((Head, false, "vm_receipt_upgrade_required"), (result.HeadSha, result.ReceiptTablePresent, result.ErrorCode));
+        Assert.Equal(_attachment, Assert.Single(result.Attachments));
+        Assert.Equal(before, SchemaDump(_root));
+    }
+
+    // Test kind: contract test of a preflight on a board without the attachments table.
+    [Fact]
+    public void APreflightQueryTreatsAMissingAttachmentsTableAsEmpty()
+    {
+        // Arrange
+        Execute("ALTER TABLE attachments RENAME TO hidden_attachments");
+        var query = new SqliteReceiptPreflightQuery(FleetRoot.BoardPath(_root));
+        var before = SchemaDump(_root);
+
+        // Act
+        ReceiptPreflightResult result = query.Query(_task.Id);
+
+        // Assert
+        Assert.Equal((Head, true, (string?)null), (result.HeadSha, result.ReceiptTablePresent, result.ErrorCode));
+        Assert.Empty(result.Attachments);
+        Assert.Equal(before, SchemaDump(_root));
+    }
+
+    // Test kind: contract test of a task without a submitted head.
+    [Fact]
+    public void APreflightQueryReturnsANullHeadWhenTheTaskHasNone()
+    {
+        // Arrange
+        Execute("UPDATE tasks SET head_sha = NULL");
+        var query = new SqliteReceiptPreflightQuery(FleetRoot.BoardPath(_root));
+
+        // Act
+        ReceiptPreflightResult result = query.Query(_task.Id);
+
+        // Assert
+        Assert.Null(result.HeadSha);
+        Assert.True(result.ReceiptTablePresent);
+    }
+
+    // Test kind: contract test of preflight task validation.
+    [Theory]
+    [InlineData("T-9999", "unknown_task")]
+    [InlineData("../bad", "invalid_attachment_path")]
+    public void APreflightRejectsAnUnknownOrUnsafeTask(string taskId, string code)
+    {
+        // Arrange
+        var query = new SqliteReceiptPreflightQuery(FleetRoot.BoardPath(_root));
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => query.Query(taskId));
+
+        // Assert
+        Assert.Equal(code, error.Code);
+    }
+
+    // Test kind: contract test of the shared receipt reader over the real filesystem.
+    [Fact]
+    public void AReceiptReaderOpensItsReceiptDirectoryByIdentifier()
+    {
+        // Arrange
+        var workspace = Path.Combine(_temp, "reader-workspace");
+        Directory.CreateDirectory(workspace);
+        var root = Path.Combine(_temp, "reader-root");
+        var id = "Run_1-" + new string('a', 58);
+        var directory = WriteReceiptAt(Path.Combine(root, id, "receipt"), _task.Id, Head, [(Artifact, Png)]);
+        var reader = new DirectoryVmReceiptReader(root, [workspace]);
+
+        // Act
+        IVmReceiptFiles files = reader.Open(id);
+
+        // Assert
+        Assert.Equal(Png, files.Read("files/" + Artifact, VmReceiptContract.MaxFileBytes));
+        Assert.Equal(
+            File.ReadAllBytes(Path.Combine(directory, VmReceiptContract.ReceiptFileName)),
+            files.Read(VmReceiptContract.ReceiptFileName, VmReceiptContract.MaxDocumentBytes));
+    }
+
+    // Test kind: contract test of unsafe receipt identifiers.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("../x")]
+    [InlineData("a/b")]
+    [InlineData("a b")]
+    public void AReceiptReaderRejectsAnUnsafeIdentifier(string? receiptId)
+    {
+        // Arrange
+        var reader = new DirectoryVmReceiptReader(Path.Combine(_temp, "receipts"), []);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => reader.Open(receiptId!));
+
+        // Assert
+        Assert.Equal("vm_receipt_unsafe_entry", error.Code);
+    }
+
+    // Test kind: contract test of the receipt identifier length limit.
+    [Fact]
+    public void AReceiptReaderRejectsAnOverlongIdentifier()
+    {
+        // Arrange
+        var reader = new DirectoryVmReceiptReader(Path.Combine(_temp, "receipts"), []);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => reader.Open(new string('a', 65)));
+
+        // Assert
+        Assert.Equal("vm_receipt_unsafe_entry", error.Code);
+    }
+
+    // Test kind: contract test of receipt root containment against workspaces.
+    [Theory]
+    [InlineData("equal")]
+    [InlineData("nested")]
+    public void AReceiptRootInsideAWorkspaceIsRejected(string placement)
+    {
+        // Arrange
+        var workspace = Path.Combine(_temp, "reader-workspace");
+        Directory.CreateDirectory(workspace);
+        var root = placement == "equal" ? workspace : Path.Combine(workspace, "receipts");
+        var reader = new DirectoryVmReceiptReader(root, [workspace]);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => reader.Open("run-1"));
+
+        // Assert
+        Assert.Equal("vm_receipt_unsafe_entry", error.Code);
+    }
+
+    // Test kind: contract test of receipt root containment after resolving a link.
+    [Fact]
+    public void AReceiptRootLinkedIntoAWorkspaceIsRejected()
+    {
+        // Arrange
+        var workspace = Path.Combine(_temp, "reader-workspace");
+        Directory.CreateDirectory(workspace);
+        var link = Path.Combine(_temp, "linked-receipt-root");
+        Directory.CreateSymbolicLink(link, workspace);
+        var reader = new DirectoryVmReceiptReader(link, [workspace]);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => reader.Open("run-1"));
+
+        // Assert
+        Assert.Equal("vm_receipt_unsafe_entry", error.Code);
+    }
+
+    // Test kind: contract test of receipt path containment against escaping links.
+    [Theory]
+    [InlineData("run-directory")]
+    [InlineData("receipt-directory")]
+    public void AReceiptLinkEscapingItsRootIsRejected(string linkedPart)
+    {
+        // Arrange
+        var root = Path.Combine(_temp, "reader-root");
+        Directory.CreateDirectory(root);
+        var outside = Path.Combine(_temp, "outside-receipt");
+        Directory.CreateDirectory(Path.Combine(outside, VmReceiptContract.FilesDirectoryName));
+        const string id = "run-1";
+        if (linkedPart == "run-directory")
+        {
+            Directory.CreateSymbolicLink(Path.Combine(root, id), outside);
+        }
+        else
+        {
+            var idDirectory = Path.Combine(root, id);
+            Directory.CreateDirectory(idDirectory);
+            Directory.CreateSymbolicLink(Path.Combine(idDirectory, "receipt"), Path.Combine(outside, "receipt"));
+        }
+
+        var reader = new DirectoryVmReceiptReader(root, []);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => reader.Open(id));
+
+        // Assert
+        Assert.Equal("vm_receipt_unsafe_entry", error.Code);
+    }
+
+    // Test kind: contract test of the moved receipt directory adapter.
+    [Fact]
+    public void AReceiptDirectoryListsFilesDirectoriesAndLinks()
+    {
+        // Arrange
+        var directory = Path.Combine(_temp, "listed-receipt");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "top.txt"), "abc");
+        Directory.CreateDirectory(Path.Combine(directory, "empty"));
+        var linkedTarget = Path.Combine(_temp, "linked-target.txt");
+        File.WriteAllText(linkedTarget, "target");
+        File.CreateSymbolicLink(Path.Combine(directory, "linked.txt"), linkedTarget);
+        Directory.CreateDirectory(Path.Combine(directory, VmReceiptContract.FilesDirectoryName));
+        File.WriteAllBytes(Path.Combine(directory, VmReceiptContract.FilesDirectoryName, Artifact), Png);
+        var files = new DirectoryReceiptFiles(directory);
+
+        // Act
+        IReadOnlyList<VmReceiptEntry> entries = files.List();
+
+        // Assert
+        Assert.Contains(new VmReceiptEntry("top.txt", VmReceiptEntryKind.File, 3), entries);
+        Assert.Contains(new VmReceiptEntry("empty", VmReceiptEntryKind.Directory, 0), entries);
+        Assert.Contains(new VmReceiptEntry("linked.txt", VmReceiptEntryKind.Other, 0), entries);
+        Assert.Contains(new VmReceiptEntry(VmReceiptContract.FilesDirectoryName, VmReceiptEntryKind.Directory, 0), entries);
+        Assert.Contains(
+            new VmReceiptEntry(
+                VmReceiptContract.FilesDirectoryName + "/" + Artifact,
+                VmReceiptEntryKind.File,
+                Png.LongLength),
+            entries);
+    }
+
+    // Test kind: contract test of the receipt directory adapter without a files subdirectory.
+    [Fact]
+    public void AReceiptDirectoryWithoutFilesStillListsTopLevel()
+    {
+        // Arrange
+        var directory = Path.Combine(_temp, "plain-receipt");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "receipt.json"), "{}");
+        var files = new DirectoryReceiptFiles(directory);
+
+        // Act
+        IReadOnlyList<VmReceiptEntry> entries = files.List();
+
+        // Assert
+        Assert.Equal([new VmReceiptEntry("receipt.json", VmReceiptEntryKind.File, 2)], entries);
+    }
+
+    // Test kind: contract test rejecting a receipt directory that is itself a link.
+    [Fact]
+    public void AReceiptDirectoryItselfMustNotBeALink()
+    {
+        // Arrange
+        var real = Path.Combine(_temp, "real-receipt");
+        Directory.CreateDirectory(real);
+        var link = Path.Combine(_temp, "linked-receipt");
+        Directory.CreateSymbolicLink(link, real);
+        var files = new DirectoryReceiptFiles(link);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => files.List());
+
+        // Assert
+        Assert.Equal("vm_receipt_unsafe_entry", error.Code);
+    }
+
+    // Test kind: contract test rejecting an overcrowded receipt directory.
+    [Fact]
+    public void AnOvercrowdedReceiptDirectoryIsRejected()
+    {
+        // Arrange
+        var directory = Path.Combine(_temp, "overcrowded-receipt");
+        Directory.CreateDirectory(directory);
+        foreach (var index in Enumerable.Range(0, VmReceiptContract.MaxFiles + 9))
+        {
+            File.WriteAllText(Path.Combine(directory, $"extra-{index}"), "x");
+        }
+
+        var files = new DirectoryReceiptFiles(directory);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => files.List());
+
+        // Assert
+        Assert.Equal("vm_receipt_unexpected", error.Code);
+    }
+
+    // Test kind: contract test of missing receipt files.
+    [Theory]
+    [InlineData("absent.json")]
+    [InlineData("missing/child.json")]
+    public void AnAbsentReceiptFileIsReportedAsMissing(string path)
+    {
+        // Arrange
+        var directory = Path.Combine(_temp, "empty-receipt");
+        Directory.CreateDirectory(directory);
+        var files = new DirectoryReceiptFiles(directory);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => files.Read(path, 8));
+
+        // Assert
+        Assert.Equal("vm_receipt_missing", error.Code);
+    }
+
+    // Test kind: true external-boundary integration test of unreadable receipt files.
+    [Fact]
+    public void AnUnreadableReceiptFileIsReportedAsIo()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var directory = Path.Combine(_temp, "unreadable-receipt");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "receipt.json");
+        File.WriteAllText(path, "x");
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        var files = new DirectoryReceiptFiles(directory);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => files.Read("receipt.json", 8));
+
+        // Assert
+        Assert.Equal("vm_receipt_io", error.Code);
+    }
+
+    // Test kind: state-based unit test of the bounded file reader.
+    [Fact]
+    public void BoundedFileReadsAFileWithinItsLimit()
+    {
+        // Arrange
+        var path = Path.Combine(_temp, "bounded.txt");
+        File.WriteAllText(path, "abc");
+
+        // Act
+        byte[] content = BoundedFile.Read(path, 3);
+
+        // Assert
+        Assert.Equal("abc"u8.ToArray(), content);
+    }
+
+    // Test kind: state-based unit test of bounded file size limits.
+    [Theory]
+    [InlineData("")]
+    [InlineData("123456789")]
+    public void BoundedFileRejectsAnEmptyOrOverlongFile(string content)
+    {
+        // Arrange
+        var path = Path.Combine(_temp, "bounded-rejected.txt");
+        File.WriteAllText(path, content);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => BoundedFile.Read(path, 8));
+
+        // Assert
+        Assert.Equal("vm_receipt_size", error.Code);
+    }
+
+    // Test kind: true external-boundary integration test of canonical path resolution.
+    [Fact]
+    public void CanonicalPathResolvesSymbolicLinks()
+    {
+        // Arrange
+        var real = Path.Combine(_temp, "canonical-real");
+        Directory.CreateDirectory(real);
+        var link = Path.Combine(_temp, "canonical-link");
+        Directory.CreateSymbolicLink(link, real);
+
+        // Act
+        var resolved = CanonicalPath.Resolve(Path.Combine(link, "child"));
+
+        // Assert
+        Assert.Equal("canonical-real", Path.GetFileName(Path.GetDirectoryName(resolved)));
+        Assert.Equal("child", Path.GetFileName(resolved));
+        Assert.DoesNotContain("canonical-link", resolved, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test of canonical path containment.
+    [Theory]
+    [InlineData("equal", true)]
+    [InlineData("child", true)]
+    [InlineData("sibling", false)]
+    public void CanonicalPathChecksDirectoryContainment(string placement, bool expected)
+    {
+        // Arrange
+        var root = Path.Combine(_temp, "canonical-root");
+        Directory.CreateDirectory(root);
+        var candidate = placement switch
+        {
+            "equal" => root,
+            "child" => Path.Combine(root, "child"),
+            _ => root + "-sibling",
+        };
+
+        // Act
+        var actual = CanonicalPath.IsWithin(candidate, root);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    // Test kind: contract test of the file-backed verifier pin.
+    [Fact]
+    public void AFilePinOutsideItsForbiddenDirectoriesReadsItsPem()
+    {
+        // Arrange
+        var workspace = Path.Combine(_temp, "pin-workspace");
+        Directory.CreateDirectory(workspace);
+        var path = Path.Combine(_temp, "outside.pin");
+        File.WriteAllText(path, _signer.ReadPublicPem()!);
+        var pin = new FileVmReceiptPin(path, [workspace]);
+
+        // Act
+        var pem = pin.ReadPublicPem();
+
+        // Assert
+        Assert.Equal(_signer.ReadPublicPem(), pem);
+    }
+
+    // Test kind: contract test rejecting a pin inside a forbidden directory.
+    [Fact]
+    public void AFilePinInsideAForbiddenDirectoryIsRejected()
+    {
+        // Arrange
+        var workspace = Path.Combine(_temp, "pin-workspace");
+        Directory.CreateDirectory(workspace);
+        var path = Path.Combine(workspace, "pin.pem");
+        File.WriteAllText(path, _signer.ReadPublicPem()!);
+        var pin = new FileVmReceiptPin(path, [workspace]);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => pin.ReadPublicPem());
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+    }
+
+    // Test kind: contract test rejecting a missing pin file.
+    [Fact]
+    public void AnAbsentFilePinIsRejectedAsAPinError()
+    {
+        // Arrange
+        var pin = new FileVmReceiptPin(Path.Combine(_temp, "missing.pin"), []);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => pin.ReadPublicPem());
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+    }
+
+    // Test kind: contract test rejecting a pin linked into a forbidden directory.
+    [Fact]
+    public void AFilePinLinkedIntoAForbiddenDirectoryIsRejected()
+    {
+        // Arrange
+        var workspace = Path.Combine(_temp, "pin-workspace");
+        Directory.CreateDirectory(workspace);
+        var inside = Path.Combine(workspace, "real.pem");
+        File.WriteAllText(inside, _signer.ReadPublicPem()!);
+        var link = Path.Combine(_temp, "linked.pin");
+        File.CreateSymbolicLink(link, inside);
+        var pin = new FileVmReceiptPin(link, [workspace]);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => pin.ReadPublicPem());
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+    }
+
+    // Test kind: real-SQLite contract test of receipt ingress and atomic attachment rows.
+    [Fact]
+    public void AValidIngressStoresEveryPngWithItsReceiptRow()
+    {
+        // Arrange
+        var directory = WriteReceipt("ingress-valid", artifacts: [(Artifact, Png), ("before-panel.png", Png2)]);
+        var files = new DirectoryReceiptFiles(directory);
+        var expectedDocuments = new[]
+        {
+            Convert.ToHexString(File.ReadAllBytes(Path.Combine(directory, VmReceiptContract.ReceiptFileName))),
+            Convert.ToHexString(File.ReadAllBytes(Path.Combine(directory, VmReceiptContract.SignatureFileName))),
+            Convert.ToHexString(File.ReadAllBytes(Path.Combine(directory, VmReceiptContract.SelectionFileName))),
+        };
+
+        // Act
+        IReadOnlyList<FleetAttachment> added = _board.AddReceiptAttachments(_task.Id, files);
+
+        // Assert
+        Assert.Equal([Artifact, "before-panel.png"], added.Select(attachment => attachment.OriginalFileName).ToArray());
+        Assert.Equal(Png, _board.OpenAttachment(_task.Id, added[0].Id));
+        Assert.Equal(Png2, _board.OpenAttachment(_task.Id, added[1].Id));
+        Assert.All(added, attachment =>
+        {
+            Assert.Equal((_task.Id, "image/png"), (attachment.TaskId, attachment.MediaType));
+            Assert.True(File.Exists(Path.Combine(_root, attachment.StoragePath)));
+        });
+        Assert.Equal(3L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal(2L, Scalar(Rows));
+        string[][] rows = ReceiptRowValues(_root);
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, row =>
+        {
+            Assert.Equal((_task.Id, Head), (row[1], row[3]));
+            Assert.Equal(expectedDocuments, row[4..7]);
+        });
+        Assert.Equal(added.Select(attachment => attachment.Id).Order(), rows.Select(row => row[0]).Order());
+        Assert.Equal([Artifact, "before-panel.png"], rows.Select(row => row[2]).Order());
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM events WHERE kind = 'vm_receipt_ingested'"));
+    }
+
+    // Test kind: real-SQLite contract test of ingress on a legacy board.
+    [Fact]
+    public void IngressOnALegacyBoardLeavesNoRowsOrSchemaChanges()
+    {
+        // Arrange
+        Execute("DROP TABLE attachment_vm_receipts");
+        var before = SchemaDump(_root);
+        var directory = WriteReceipt("ingress-legacy");
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => _board.AddReceiptAttachments(_task.Id, new DirectoryReceiptFiles(directory)));
+
+        // Assert
+        Assert.Equal("vm_receipt_upgrade_required", error.Code);
+        Assert.Equal(before, SchemaDump(_root));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal(
+            0L,
+            Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts'"));
+    }
+
+    // Test kind: collaboration test proving pre-rejected ingress never starts a write context.
+    [Theory]
+    [InlineData("wrong-task", "vm_receipt_binding")]
+    [InlineData("wrong-head", "vm_receipt_binding")]
+    [InlineData("no-head", "vm_receipt_binding")]
+    [InlineData("signature", "vm_receipt_signature")]
+    [InlineData("pin", "vm_receipt_pin")]
+    [InlineData("unsafe-task", "invalid_attachment_path")]
+    public void APreRejectedIngressCreatesNoWriteContextAndLeavesTheSchemaUnchanged(string fault, string code)
+    {
+        // Arrange
+        if (fault == "no-head")
+        {
+            Execute("UPDATE tasks SET head_sha = NULL");
+        }
+
+        var directory = fault switch
+        {
+            "wrong-task" => WriteReceipt("pre-wrong-task", taskId: "T-9999"),
+            "wrong-head" => WriteReceipt("pre-wrong-head", head: OtherHead),
+            "signature" => WriteReceipt("pre-signature", sign: receipt =>
+            {
+                byte[] signature = _signer.Sign(receipt);
+                signature[^1] ^= 0xff;
+                return signature;
+            }),
+            _ => WriteReceipt("pre-" + fault),
+        };
+        var store = new RecordingBoardStore(new SqliteBoardStore(_root));
+        IVmReceiptPin pin = fault == "pin" ? new AbsentVmReceiptPin() : _signer;
+        FleetBoard board = Open(_root, pin, store: store);
+        var taskId = fault == "unsafe-task" ? "../" + _task.Id : _task.Id;
+        var before = SchemaDump(_root);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => board.AddReceiptAttachments(taskId, new DirectoryReceiptFiles(directory)));
+
+        // Assert
+        Assert.Equal(code, error.Code);
+        Assert.Equal(0, store.CreateCalls);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal(before, SchemaDump(_root));
+    }
+
+    // Test kind: collaboration guardrail test proving legacy preflight never creates a write context.
+    [Fact]
+    public void ALegacyIngressPreflightsWithoutCreatingAWriteContext()
+    {
+        // Arrange
+        Execute("DROP TABLE attachment_vm_receipts");
+        var directory = WriteReceipt("guard-legacy");
+        var store = new RecordingBoardStore(new SqliteBoardStore(_root));
+        FleetBoard board = Open(_root, _signer, store: store);
+        var before = SchemaDump(_root);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => board.AddReceiptAttachments(_task.Id, new DirectoryReceiptFiles(directory)));
+
+        // Assert
+        Assert.Equal("vm_receipt_upgrade_required", error.Code);
+        Assert.Equal(0, store.CreateCalls);
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal(before, SchemaDump(_root));
+    }
+
+    // Test kind: contract test of the default unwired board source failing closed.
+    [Fact]
+    public void ADefaultBoardSourceRejectsReceiptIngress()
+    {
+        // Arrange
+        var directory = WriteReceipt("source-default");
+        FleetBoard board = TestBoards.Source(new SystemGitProbe()).Open(_root);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => board.AddReceiptAttachments(_task.Id, new DirectoryReceiptFiles(directory)));
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: contract test of a board source configured with a pin.
+    [Fact]
+    public void ABoardSourceWithASuppliedPinAcceptsReceiptIngress()
+    {
+        // Arrange
+        var directory = WriteReceipt("source-pin");
+        var processes = new SystemProcessRunner();
+        var source = new SqliteBoardSource(
+            new SystemGitProbe(),
+            processes,
+            new SystemDeliveryProcess(processes, new SystemGitProbe()),
+            TestFiles.FileSystem,
+            TestClocks.Real(),
+            receiptPin: _signer);
+        FleetBoard board = source.Open(_root);
+
+        // Act
+        IReadOnlyList<FleetAttachment> added = board.AddReceiptAttachments(
+            _task.Id,
+            new DirectoryReceiptFiles(directory));
+
+        // Assert
+        Assert.Single(added);
+        Assert.Equal(1L, Scalar(Rows));
+    }
+
+    // Test kind: contract test of a read-only board source retaining its supplied pin.
+    [Fact]
+    public void AReaderBoardSourceWithoutSchemaUpgradeKeepsItsSuppliedPin()
+    {
+        // Arrange
+        var directory = WriteReceipt("source-readonly-pin");
+        var processes = new SystemProcessRunner();
+        var source = new SqliteBoardSource(
+            new SystemGitProbe(),
+            processes,
+            new SystemDeliveryProcess(processes, new SystemGitProbe()),
+            TestFiles.FileSystem,
+            TestClocks.Real(),
+            receiptPin: _signer);
+        FleetBoard board = source.WithoutSchemaUpgrade().Open(_root);
+
+        // Act
+        IReadOnlyList<FleetAttachment> added = board.AddReceiptAttachments(
+            _task.Id,
+            new DirectoryReceiptFiles(directory));
+
+        // Assert
+        Assert.Single(added);
+        Assert.Equal(1L, Scalar(Rows));
+    }
+
+    // Test kind: collaboration test of a head change between preflight and the write transaction.
+    [Fact]
+    public void AHeadChangedAfterPreflightRollsBackIngress()
+    {
+        // Arrange
+        var directory = WriteReceipt("after-preflight-head");
+        var preflight = new AfterPreflightQuery(
+            new SqliteReceiptPreflightQuery(FleetRoot.BoardPath(_root)),
+            () => Execute("UPDATE tasks SET head_sha = NULL"));
+        FleetBoard board = Open(_root, _signer, preflight: preflight);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => board.AddReceiptAttachments(_task.Id, new DirectoryReceiptFiles(directory)));
+
+        // Assert
+        Assert.Equal("vm_receipt_binding", error.Code);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal([_attachment.Id], StoredFileIds(_task.Id));
+    }
+
+    // Test kind: collaboration test of a pin change between preflight and the write transaction.
+    [Fact]
+    public void APinChangedAfterPreflightRollsBackIngress()
+    {
+        // Arrange
+        var directory = WriteReceipt("after-preflight-pin");
+        var pin = new SequencePin(_signer.ReadPublicPem()!, string.Empty);
+        FleetBoard board = Open(_root, pin);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => board.AddReceiptAttachments(_task.Id, new DirectoryReceiptFiles(directory)));
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+        Assert.True(pin.Calls >= 2);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal([_attachment.Id], StoredFileIds(_task.Id));
+    }
+
+    // Test kind: collaboration test of the table recheck inside the write transaction.
+    [Fact]
+    public void AReceiptTableRemovedAfterPreflightRejectsIngressWithoutRecreatingIt()
+    {
+        // Arrange
+        var directory = WriteReceipt("after-preflight-table");
+        var preflight = new AfterPreflightQuery(
+            new SqliteReceiptPreflightQuery(FleetRoot.BoardPath(_root)),
+            () => Execute("DROP TABLE attachment_vm_receipts"));
+        FleetBoard board = Open(_root, _signer, preflight: preflight);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => board.AddReceiptAttachments(_task.Id, new DirectoryReceiptFiles(directory)));
+
+        // Assert
+        Assert.Equal("vm_receipt_upgrade_required", error.Code);
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal(
+            0L,
+            Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts'"));
+    }
+
+    // Test kind: collaboration test of compensating a failed later byte write.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ALaterByteWriteFailureRemovesAllRowsAndWrittenFiles(int failOn)
+    {
+        // Arrange
+        var directory = WriteReceipt(
+            "write-failure-" + failOn,
+            artifacts: [(Artifact, Png), ("before-panel.png", Png2)]);
+        var store = new FailingLaterWrite(new FileSystemAttachmentStore(_root), failOn);
+        FleetBoard board = Open(_root, _signer, store);
+
+        // Act
+        IOException error = Assert.Throws<IOException>(
+            () => board.AddReceiptAttachments(_task.Id, new DirectoryReceiptFiles(directory)));
+
+        // Assert
+        Assert.Equal("write failed", error.Message);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal([_attachment.Id], StoredFileIds(_task.Id));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM events WHERE kind = 'vm_receipt_write_failed'"));
+    }
+
+    // Test kind: state-based unit test proving snapshots are taken once and remain authoritative.
+    [Fact]
+    public void SourceChangesAfterVerificationCannotAlterStoredBytes()
+    {
+        // Arrange
+        var directory = WriteReceipt("source-changes");
+        var artifactPath = Path.Combine(directory, VmReceiptContract.FilesDirectoryName, Artifact);
+        byte[] tampered = [.. Png[..^1], 7];
+        var files = new MutatingReceiptFiles(
+            new DirectoryReceiptFiles(directory),
+            () => File.WriteAllBytes(artifactPath, tampered));
+
+        // Act
+        IReadOnlyList<FleetAttachment> added = _board.AddReceiptAttachments(_task.Id, files);
+
+        // Assert
+        FleetAttachment stored = Assert.Single(added);
+        Assert.Equal(Png, _board.OpenAttachment(_task.Id, stored.Id));
+        Assert.Equal(tampered, File.ReadAllBytes(artifactPath));
+        Assert.Equal(1, files.ListCalls);
+        Assert.Equal(1, files.ReadCalls["files/" + Artifact]);
+        Assert.All(files.ReadCalls.Values, count => Assert.Equal(1, count));
+        Assert.Equal(1L, Scalar(Rows));
+    }
+
+    private string WriteReceipt(
+        string name,
+        string? taskId = null,
+        string? head = null,
+        IReadOnlyList<(string Name, byte[] Content)>? artifacts = null,
+        Func<byte[], byte[]>? sign = null) =>
+        WriteReceiptAt(
+            Path.Combine(_temp, "receipts", name, "receipt"),
+            taskId ?? _task.Id,
+            head ?? Head,
+            artifacts ?? [(Artifact, Png)],
+            sign);
+
+    private string WriteReceiptAt(
+        string directory,
+        string taskId,
+        string head,
+        IReadOnlyList<(string Name, byte[] Content)> artifacts,
+        Func<byte[], byte[]>? sign = null)
+    {
+        var filesDirectory = Path.Combine(directory, VmReceiptContract.FilesDirectoryName);
+        Directory.CreateDirectory(filesDirectory);
+        foreach ((string name, byte[] content) in artifacts)
+        {
+            File.WriteAllBytes(Path.Combine(filesDirectory, name), content);
+        }
+
+        var selection = VmReceiptContract.Encode(new VmRunSelection(
+            VmReceiptContract.SelectionSchema, 1, "run-1", "tart", "ui-base", "selected-vm", ["selected-vm"]));
+        var receipt = new VmReceipt(
+            VmReceiptContract.ReceiptSchema,
+            VmReceiptContract.ReceiptVersion,
+            "run-1",
+            "e2e",
+            "selected-vm",
+            new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero),
+            true,
+            VmReceiptContract.Digest(selection),
+            [.. artifacts.Select(file => new VmReceiptFile(
+                file.Name,
+                file.Content.LongLength,
+                VmReceiptContract.Digest(file.Content)))],
+            taskId,
+            head);
+        var encoded = VmReceiptContract.Encode(receipt);
+        File.WriteAllBytes(Path.Combine(directory, VmReceiptContract.SelectionFileName), selection);
+        File.WriteAllBytes(Path.Combine(directory, VmReceiptContract.ReceiptFileName), encoded);
+        File.WriteAllBytes(
+            Path.Combine(directory, VmReceiptContract.SignatureFileName),
+            sign is null ? _signer.Sign(encoded) : sign(encoded));
+        return directory;
+    }
+
+    private static string SchemaDump(string root)
+    {
+        using SqliteConnection connection = Connect(root);
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT type || ':' || name || ':' || coalesce(sql, '') FROM sqlite_master ORDER BY type, name";
+        using SqliteDataReader reader = command.ExecuteReader();
+        var rows = new List<string>();
+        while (reader.Read())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return string.Join('\n', rows);
+    }
+
+    private static string[][] ReceiptRowValues(string root)
+    {
+        using SqliteConnection connection = Connect(root);
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT attachment_id, task_id, artifact_name, head_sha, hex(receipt), hex(signature), hex(selection) "
+            + "FROM attachment_vm_receipts ORDER BY attachment_id";
+        using SqliteDataReader reader = command.ExecuteReader();
+        var rows = new List<string[]>();
+        while (reader.Read())
+        {
+            rows.Add([.. Enumerable.Range(0, 7).Select(index => reader.GetString(index))]);
+        }
+
+        return [.. rows];
+    }
+
+    private string[] StoredFileIds(string taskId)
+    {
+        var directory = Path.Combine(_root, ".fleet", AttachmentRules.DirectoryName, taskId);
+        return !Directory.Exists(directory)
+            ? []
+            : [.. Directory.GetFiles(directory)
+                .Select(path => Path.GetFileName(path)!)
+                .Order(StringComparer.Ordinal)];
+    }
+
     private SaveVmReceiptRequest Request(Func<VmReceipt, VmReceipt>? change = null)
     {
         var selection = VmReceiptContract.Encode(new VmRunSelection(
@@ -888,14 +1783,19 @@ public sealed class VmEvidenceTests : IDisposable
         Content = Png,
     };
 
-    private static FleetBoard Open(string root, IVmReceiptPin pin, IAttachmentFileStore? attachments = null)
+    private static FleetBoard Open(
+        string root,
+        IVmReceiptPin pin,
+        IAttachmentFileStore? attachments = null,
+        IReceiptPreflightQuery? preflight = null,
+        IBoardStore? store = null)
     {
         IClock clock = TestClocks.Real();
         var processes = new SystemProcessRunner();
         var deliveries = new FleetDeliveries(root, clock, TestFiles.FileSystem);
         return new(
             root,
-            new SqliteBoardStore(root),
+            store ?? new SqliteBoardStore(root),
             clock,
             FleetConfig.Load(root, TestFiles.FileSystem),
             attachments ?? new FileSystemAttachmentStore(root),
@@ -905,7 +1805,8 @@ public sealed class VmEvidenceTests : IDisposable
             new DeliveryStateCommandHandler(deliveries),
             new SystemGitProbe(),
             TestFiles.FileSystem,
-            pin);
+            pin,
+            preflight);
     }
 
     private string StoredReceiptSchema(string root) =>
@@ -974,6 +1875,102 @@ public sealed class VmEvidenceTests : IDisposable
         using SqliteCommand command = connection.CreateCommand();
         command.CommandText = sql;
         return command.ExecuteScalar();
+    }
+
+    private sealed class RecordingBoardStore(IBoardStore inner) : IBoardStore
+    {
+        public int CreateCalls { get; private set; }
+
+        public string DatabasePath => inner.DatabasePath;
+
+        public FleetDbContext Create()
+        {
+            CreateCalls++;
+            return inner.Create();
+        }
+
+        public void EnsureCreated() => inner.EnsureCreated();
+    }
+
+    private sealed class AfterPreflightQuery(IReceiptPreflightQuery inner, Action after) : IReceiptPreflightQuery
+    {
+        public ReceiptPreflightResult Query(string taskId)
+        {
+            ReceiptPreflightResult result = inner.Query(taskId);
+            after();
+            return result;
+        }
+    }
+
+    private sealed class SequencePin(params string?[] values) : IVmReceiptPin
+    {
+        private int _calls;
+
+        public int Calls => _calls;
+
+        public string? ReadPublicPem()
+        {
+            var index = Math.Min(_calls, values.Length - 1);
+            _calls++;
+            return values[index];
+        }
+    }
+
+    private sealed class MutatingReceiptFiles(IVmReceiptFiles inner, Action afterArtifactRead) : IVmReceiptFiles
+    {
+        private readonly Dictionary<string, int> _readCalls = new(StringComparer.Ordinal);
+
+        public int ListCalls { get; private set; }
+
+        public IReadOnlyDictionary<string, int> ReadCalls => _readCalls;
+
+        public IReadOnlyList<VmReceiptEntry> List()
+        {
+            ListCalls++;
+            return inner.List();
+        }
+
+        public byte[] Read(string path, int maxBytes)
+        {
+            _readCalls[path] = _readCalls.GetValueOrDefault(path) + 1;
+            byte[] content = inner.Read(path, maxBytes);
+            if (path == "files/" + Artifact)
+            {
+                afterArtifactRead();
+            }
+
+            return content;
+        }
+    }
+
+    private sealed class FailingLaterWrite(IAttachmentFileStore inner, int failOn) : IAttachmentFileStore
+    {
+        private int _writes;
+
+        public void Write(string taskId, string attachmentId, byte[] content)
+        {
+            _writes++;
+            if (_writes == failOn)
+            {
+                throw new IOException("write failed");
+            }
+
+            inner.Write(taskId, attachmentId, content);
+        }
+
+        public byte[] Read(string taskId, string attachmentId) => inner.Read(taskId, attachmentId);
+
+        public bool Exists(string taskId, string attachmentId) => inner.Exists(taskId, attachmentId);
+
+        public void Remove(string taskId, string attachmentId) => inner.Remove(taskId, attachmentId);
+
+        public IReadOnlyList<AttachmentFileEntry> ListFiles() => inner.ListFiles();
+
+        public IReadOnlyList<string> ListTaskDirectories() => inner.ListTaskDirectories();
+
+        public bool PruneEmptyTaskDirectory(string taskId) => inner.PruneEmptyTaskDirectory(taskId);
+
+        public int RemoveStaleTemporaryFiles(DateTimeOffset olderThan) => inner.RemoveStaleTemporaryFiles(olderThan);
     }
 
     private sealed class Signer : IVmReceiptPin, IDisposable

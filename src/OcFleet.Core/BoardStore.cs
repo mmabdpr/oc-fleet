@@ -162,6 +162,7 @@ public sealed class SqliteBoardSource : IBoardSource
     private readonly IClock _clock;
     private readonly Func<string, FleetConfig> _loadConfig;
     private readonly bool _upgradeSchema;
+    private readonly IVmReceiptPin _receiptPin;
 
     public SqliteBoardSource(
         IGit git,
@@ -169,8 +170,9 @@ public sealed class SqliteBoardSource : IBoardSource
         IDeliveryProcess deliveryProcess,
         IFleetFileSystem fileSystem,
         IClock clock,
-        Func<string, FleetConfig>? loadConfig = null)
-        : this(git, processes, deliveryProcess, fileSystem, clock, loadConfig, upgradeSchema: true)
+        Func<string, FleetConfig>? loadConfig = null,
+        IVmReceiptPin? receiptPin = null)
+        : this(git, processes, deliveryProcess, fileSystem, clock, loadConfig, upgradeSchema: true, receiptPin)
     {
     }
 
@@ -181,10 +183,12 @@ public sealed class SqliteBoardSource : IBoardSource
         IFleetFileSystem fileSystem,
         IClock clock,
         Func<string, FleetConfig>? loadConfig,
-        bool upgradeSchema)
+        bool upgradeSchema,
+        IVmReceiptPin? receiptPin)
     {
         _upgradeSchema = upgradeSchema;
         _loadConfig = loadConfig ?? (root => FleetConfig.Load(root, fileSystem));
+        _receiptPin = receiptPin ?? new AbsentVmReceiptPin();
         _git = git;
         _processes = processes;
         _deliveryProcess = deliveryProcess;
@@ -198,14 +202,15 @@ public sealed class SqliteBoardSource : IBoardSource
     /// board a writable open has already upgraded.
     /// </summary>
     public SqliteBoardSource WithoutSchemaUpgrade() =>
-        new(_git, _processes, _deliveryProcess, _fileSystem, _clock, _loadConfig, upgradeSchema: false);
+        new(_git, _processes, _deliveryProcess, _fileSystem, _clock, _loadConfig, upgradeSchema: false, _receiptPin);
 
     public FleetBoard Open(string root)
     {
         var deliveries = new FleetDeliveries(root, _clock, _fileSystem);
+        var store = new SqliteBoardStore(root, upgradeSchema: _upgradeSchema);
         return new(
             root,
-            new SqliteBoardStore(root, upgradeSchema: _upgradeSchema),
+            store,
             _clock,
             _loadConfig(root),
             new FileSystemAttachmentStore(root),
@@ -214,7 +219,9 @@ public sealed class SqliteBoardSource : IBoardSource
             new DeliveryQueryHandler(deliveries),
             new DeliveryStateCommandHandler(deliveries),
             _git,
-            _fileSystem);
+            _fileSystem,
+            _receiptPin,
+            new SqliteReceiptPreflightQuery(store.DatabasePath));
     }
 }
 

@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 
 namespace OcFleet.Core;
 
-public sealed partial class FleetBoard
+public sealed partial class FleetBoard : IReceiptAttachmentWritePort
 {
     private static readonly TimeSpan StaleTemporaryFileAge = TimeSpan.FromHours(1);
 
@@ -93,6 +93,166 @@ public sealed partial class FleetBoard
         }
 
         return GetAttachment(taskId, attachmentId);
+    }
+
+    /// <summary>
+    /// Snapshots the receipt files once, preflights the task read-only, verifies the signed
+    /// receipt against the pin, task, and submitted head, and stores every listed PNG attachment
+    /// and receipt row atomically. Boards without the receipt table are rejected without DDL.
+    /// </summary>
+    public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+        string taskId,
+        IVmReceiptFiles files,
+        string actor = "fleet")
+    {
+        var task = AttachmentRules.ValidateSegment(taskId, "task id");
+        var snapshot = new ReceiptSnapshot(files);
+        _ = snapshot.List();
+        ReceiptPreflightResult preflight = _receiptPreflight.Query(task);
+        if (preflight.ErrorCode is not null)
+        {
+            throw new FleetException(
+                "the board needs the run-receipt schema upgrade before receipt ingress",
+                preflight.ErrorCode);
+        }
+
+        VmReceipt verified = VerifyReceipt(snapshot, task, preflight.HeadSha ?? string.Empty);
+        byte[] receiptBytes = snapshot.Read(VmReceiptContract.ReceiptFileName, VmReceiptContract.MaxDocumentBytes);
+        byte[] signatureBytes = snapshot.Read(VmReceiptContract.SignatureFileName, VmReceiptContract.MaxSignatureBytes);
+        byte[] selectionBytes = snapshot.Read(VmReceiptContract.SelectionFileName, VmReceiptContract.MaxDocumentBytes);
+        var createdAt = FleetTime.Format(_clock.UtcNow);
+        var plans = new List<ReceiptIngressPlan>(verified.Files.Count);
+        foreach (var name in verified.Files.Select(file => file.Name))
+        {
+            byte[] content = snapshot.Read(
+                $"{VmReceiptContract.FilesDirectoryName}/{name}",
+                VmReceiptContract.MaxFileBytes);
+            AttachmentRules.ValidateSize(content.LongLength);
+            var id = AttachmentRules.NewAttachmentId();
+            plans.Add(new ReceiptIngressPlan(
+                new AttachmentEntity
+                {
+                    Id = id,
+                    TaskId = task,
+                    OriginalFileName = name,
+                    DisplayName = AttachmentRules.BuildDisplayName(name),
+                    MediaType = "image/png",
+                    ByteSize = content.LongLength,
+                    Sha256 = AttachmentRules.ComputeSha256(content),
+                    CreatedAt = createdAt,
+                    StoragePath = AttachmentRules.StoragePath(task, id),
+                },
+                content));
+        }
+
+        WriteWithRetry(_clock, () =>
+        {
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            if (!HasVmReceiptTable(database))
+            {
+                throw new FleetException(
+                    "the board needs the run-receipt schema upgrade before receipt ingress",
+                    "vm_receipt_upgrade_required");
+            }
+
+            var currentHead = RequireTask(database, task).HeadSha ?? string.Empty;
+            VmReceipt current = VerifyReceipt(snapshot, task, currentHead);
+            database.Attachments.AddRange(plans.Select(plan => plan.Entity));
+            foreach (AttachmentEntity attachment in plans.Select(plan => plan.Entity))
+            {
+                _ = database.Database.ExecuteSql(
+                    $"""
+                     INSERT INTO attachment_vm_receipts
+                         (attachment_id, task_id, artifact_name, head_sha, receipt, signature, selection)
+                     VALUES
+                         ({attachment.Id}, {task}, {attachment.OriginalFileName}, {current.HeadSha}, {receiptBytes}, {signatureBytes}, {selectionBytes})
+                     """);
+            }
+
+            database.LogEvent(
+                _clock,
+                task,
+                "vm_receipt_ingested",
+                actor,
+                new
+                {
+                    run_id = current.RunId,
+                    attachment_ids = plans.Select(plan => plan.Entity.Id).ToArray(),
+                });
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
+
+        var written = new List<AttachmentEntity>();
+        try
+        {
+            foreach (ReceiptIngressPlan plan in plans)
+            {
+                _attachmentWriter.Write(task, plan.Entity.Id, plan.Content);
+                written.Add(plan.Entity);
+            }
+        }
+        catch
+        {
+            RemoveReceiptIngress(task, plans, actor);
+            foreach (AttachmentEntity attachment in written)
+            {
+                _attachmentWriter.Remove(task, attachment.Id);
+            }
+
+            throw;
+        }
+
+        return plans.Select(plan => AttachmentMapping.ToDomain(plan.Entity)).ToArray();
+    }
+
+    private VmReceipt VerifyReceipt(IVmReceiptFiles files, string taskId, string head)
+    {
+        VmReceipt receipt = VmReceiptContract.Verify(files, _receiptPin.ReadPublicPem() ?? string.Empty);
+        if (!string.Equals(receipt.TaskId, taskId, StringComparison.Ordinal)
+            || !string.Equals(receipt.HeadSha, head, StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                "the receipt was signed for another task or head commit",
+                "vm_receipt_binding");
+        }
+
+        return receipt;
+    }
+
+    private static bool HasVmReceiptTable(FleetDbContext database)
+    {
+        var connection = database.Database.GetDbConnection();
+        using var command = connection.CreateCommand();
+        command.Transaction = database.Database.CurrentTransaction!.GetDbTransaction();
+        command.CommandText =
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts' LIMIT 1";
+        return command.ExecuteScalar() is not null;
+    }
+
+    private void RemoveReceiptIngress(string taskId, IReadOnlyList<ReceiptIngressPlan> plans, string actor)
+    {
+        WriteWithRetry(_clock, () =>
+        {
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            string[] ids = plans.Select(plan => plan.Entity.Id).ToArray();
+            var rows = database.Attachments
+                .Where(attachment => ids.Contains(attachment.Id))
+                .ToList();
+            database.Attachments.RemoveRange(rows);
+            foreach (var id in ids)
+            {
+                DeleteVmReceipt(database, id);
+            }
+
+            database.LogEvent(_clock, taskId, "vm_receipt_write_failed", actor, new { attachment_ids = ids });
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
     }
 
     /// <summary>
@@ -416,6 +576,28 @@ public sealed partial class FleetBoard
     }
 
     private sealed record AttachmentKey(string TaskId, string AttachmentId);
+
+    private sealed record ReceiptIngressPlan(AttachmentEntity Entity, byte[] Content);
+
+    private sealed class ReceiptSnapshot(IVmReceiptFiles source) : IVmReceiptFiles
+    {
+        private readonly Dictionary<string, byte[]> _files = new(StringComparer.Ordinal);
+        private IReadOnlyList<VmReceiptEntry>? _entries;
+
+        public IReadOnlyList<VmReceiptEntry> List() => _entries ??= source.List();
+
+        public byte[] Read(string path, int maxBytes)
+        {
+            if (_files.TryGetValue(path, out byte[]? cached))
+            {
+                return cached;
+            }
+
+            byte[] content = source.Read(path, maxBytes);
+            _files[path] = content;
+            return content;
+        }
+    }
 }
 
 internal static class AttachmentMapping

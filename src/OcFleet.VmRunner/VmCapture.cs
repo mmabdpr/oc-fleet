@@ -189,55 +189,6 @@ internal sealed class ReceiptStep(VmReceiptCapture? capture, string runDirectory
     }
 }
 
-/// <summary>Resolves symbolic links in every component so containment cannot be bypassed.</summary>
-internal static class CanonicalPath
-{
-    public static string Resolve(string path)
-    {
-        var full = Path.GetFullPath(path);
-        var current = Path.GetPathRoot(full)!;
-        foreach (var part in full[current.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-        {
-            current = Path.Combine(current, part);
-            // Only a link can be resolved: asking for the target of a missing path throws.
-            var info = new DirectoryInfo(current);
-            if (info.LinkTarget is not null)
-            {
-                current = Resolve(info.ResolveLinkTarget(returnFinalTarget: true)!.FullName);
-            }
-        }
-
-        return current;
-    }
-
-    // Case is ignored so a case-insensitive volume cannot smuggle a path past the check.
-    public static bool IsWithin(string path, string directory)
-    {
-        var parent = Path.TrimEndingDirectorySeparator(Resolve(directory));
-        var candidate = Resolve(path);
-        return string.Equals(candidate, parent, StringComparison.OrdinalIgnoreCase)
-            || candidate.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-    }
-}
-
-internal static class BoundedFile
-{
-    /// <summary>Reads a file of 1 to <paramref name="maxBytes"/> bytes; the length is checked before opening.</summary>
-    public static byte[] Read(string path, int maxBytes)
-    {
-        var length = new FileInfo(path).Length;
-        if (length <= 0 || length > maxBytes)
-        {
-            throw new FleetException($"'{path}' is empty or larger than {maxBytes} bytes", "vm_receipt_size");
-        }
-
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var content = new byte[length];
-        stream.ReadExactly(content);
-        return content;
-    }
-}
-
 /// <summary>Holds the runner-only P-256 private key.</summary>
 internal sealed class ReceiptSigner
 {
@@ -332,104 +283,26 @@ internal sealed class ReceiptSigner
         new("vm_receipt_key", $"the signing key named by {KeyVariable} {problem}");
 }
 
-/// <summary>Reads one receipt directory without following symbolic links.</summary>
-internal sealed class DirectoryReceiptFiles(string directory) : IVmReceiptFiles
-{
-    private const int MaxEntries = VmReceiptContract.MaxFiles + 8;
-
-    public IReadOnlyList<VmReceiptEntry> List() => Guarded(() =>
-    {
-        var root = new DirectoryInfo(directory);
-        if (root.LinkTarget is not null)
-        {
-            throw new FleetException("the receipt directory is a symbolic link", "vm_receipt_unsafe_entry");
-        }
-
-        List<VmReceiptEntry> entries = Scan(root, string.Empty);
-        if (entries.Exists(entry => entry is { Path: VmReceiptContract.FilesDirectoryName, Kind: VmReceiptEntryKind.Directory }))
-        {
-            entries.AddRange(Scan(
-                new DirectoryInfo(Path.Combine(directory, VmReceiptContract.FilesDirectoryName)),
-                VmReceiptContract.FilesDirectoryName + "/"));
-        }
-
-        return entries;
-    });
-
-    public byte[] Read(string path, int maxBytes) =>
-        Guarded(() => BoundedFile.Read(Path.Combine(directory, path), maxBytes));
-
-    private static List<VmReceiptEntry> Scan(DirectoryInfo source, string prefix)
-    {
-        List<VmReceiptEntry> entries = source.EnumerateFileSystemInfos()
-            .Take(MaxEntries + 1)
-            .Select(info => Describe(info, prefix + info.Name))
-            .ToList();
-        return entries.Count <= MaxEntries
-            ? entries
-            : throw new FleetException("the receipt directory has too many entries", "vm_receipt_unexpected");
-    }
-
-    private static VmReceiptEntry Describe(FileSystemInfo info, string path) => info switch
-    {
-        { LinkTarget: not null } => new VmReceiptEntry(path, VmReceiptEntryKind.Other, 0),
-        FileInfo file => new VmReceiptEntry(path, VmReceiptEntryKind.File, file.Length),
-        _ => new VmReceiptEntry(path, VmReceiptEntryKind.Directory, 0),
-    };
-
-    private static T Guarded<T>(Func<T> read)
-    {
-        try
-        {
-            return read();
-        }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-        {
-            throw new FleetException("the receipt directory or one of its files is missing", "vm_receipt_missing");
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new FleetException($"the receipt cannot be read: {exception.Message}", "vm_receipt_io");
-        }
-    }
-}
-
 /// <summary>
 /// The offline read path: it loads the pin and verifies a receipt directory. It starts no process,
 /// reads no policy, takes no lock, and writes nothing.
 /// </summary>
 internal static class ReceiptVerification
 {
-    private const int MaxPinBytes = 16 * 1024;
-
     public static VmReceipt Verify(string directory, string pinPath, string currentDirectory)
     {
         var receiptDirectory = Path.GetFullPath(directory, currentDirectory);
         var pin = Path.GetFullPath(pinPath, currentDirectory);
+        List<string> forbidden = [receiptDirectory];
+        var checkout = EnclosingCheckout(currentDirectory);
+        if (checkout is not null)
+        {
+            forbidden.Add(checkout);
+        }
+
         return VmReceiptContract.Verify(
             new DirectoryReceiptFiles(receiptDirectory),
-            ReadPin(pin, receiptDirectory, currentDirectory));
-    }
-
-    private static string ReadPin(string pin, string receiptDirectory, string currentDirectory)
-    {
-        try
-        {
-            var checkout = EnclosingCheckout(currentDirectory);
-            if (CanonicalPath.IsWithin(pin, receiptDirectory)
-                || (checkout is not null && CanonicalPath.IsWithin(pin, checkout)))
-            {
-                throw new FleetException(
-                    "the pin must be kept outside the receipt directory and the current checkout",
-                    "vm_receipt_pin");
-            }
-
-            return System.Text.Encoding.UTF8.GetString(BoundedFile.Read(pin, MaxPinBytes));
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new FleetException($"the pin cannot be read: {exception.Message}", "vm_receipt_pin");
-        }
+            new FileVmReceiptPin(pin, forbidden).ReadPublicPem()!);
     }
 
     private static string? EnclosingCheckout(string start)
