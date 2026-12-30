@@ -35,6 +35,28 @@ user-supplied filename is never used as a path. The board database records:
 Because storage is addressed by attachment id, two attachments may share the
 same original filename. Both references stay explicit and distinct.
 
+## Signed VM receipts
+
+An image attachment can carry the signed receipt of the VM run that produced it.
+The board database keeps at most one row per attachment in the
+`attachment_vm_receipts` table:
+
+| Field | Meaning |
+| --- | --- |
+| `attachment_id` | Attachment the receipt belongs to. |
+| `task_id` | Owning task, as named in the signed receipt. |
+| `artifact_name` | Name under which the receipt lists the image. |
+| `head_sha` | Head commit named in the signed receipt. |
+| `receipt` | Signed receipt document. |
+| `signature` | Signature over the receipt. |
+| `selection` | VM selection document whose digest the receipt signs. |
+
+The row is deleted in the same transaction as its attachment. Importing or
+restoring a backup verifies every row against a pinned public key before the
+target changes, and rejects a board that contains a view or a trigger. No
+shipped build configures that key yet, so saving a receipt and restoring a
+backup that contains one are both rejected.
+
 ## Board API
 
 `FleetBoard` exposes:

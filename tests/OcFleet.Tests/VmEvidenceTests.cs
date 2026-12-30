@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
@@ -33,6 +34,13 @@ public sealed class VmEvidenceTests : IDisposable
         ["receipt"] = "UPDATE attachment_vm_receipts SET receipt = 'text'",
         ["signature-type"] = "UPDATE attachment_vm_receipts SET signature = 'text'",
         ["selection"] = "UPDATE attachment_vm_receipts SET selection = 'text'",
+        ["renamed-case"] = "ALTER TABLE attachment_vm_receipts RENAME TO moved; "
+            + "ALTER TABLE moved RENAME TO Attachment_VM_Receipts; UPDATE Attachment_VM_Receipts SET head_sha = 'x'",
+        ["view"] = "ALTER TABLE attachment_vm_receipts RENAME TO hidden; "
+            + "CREATE VIEW attachment_vm_receipts AS SELECT * FROM hidden",
+        ["attachments-view"] = "ALTER TABLE attachments RENAME TO hidden; CREATE VIEW Attachments AS SELECT * FROM hidden",
+        ["trigger"] = "CREATE TRIGGER planted AFTER UPDATE ON meta BEGIN "
+            + "UPDATE attachment_vm_receipts SET head_sha = 'x'; END",
     };
 
     private readonly string _temp = Path.Combine(Path.GetTempPath(), "oc-fleet-evidence-" + Guid.NewGuid().ToString("N"));
@@ -130,6 +138,60 @@ public sealed class VmEvidenceTests : IDisposable
         // Assert
         Assert.NotNull(error);
         Assert.Equal((1L, 1L), ((long)Scalar(Rows)!, (long)Scalar("SELECT COUNT(*) FROM attachments")!));
+    }
+
+    [Fact]
+    public void AFailedCleanupKeepsTheOrphanedAttachmentAndItsReceipt()
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        Execute("DELETE FROM tasks");
+        Execute("CREATE TRIGGER keep BEFORE DELETE ON attachment_vm_receipts BEGIN SELECT RAISE(ABORT, 'kept'); END");
+
+        // Act
+        Exception? error = Record.Exception(() => _board.CleanupAttachments());
+
+        // Assert
+        Assert.NotNull(error);
+        Assert.Equal((1L, 1L), ((long)Scalar(Rows)!, (long)Scalar("SELECT COUNT(*) FROM attachments")!));
+    }
+
+    [Fact]
+    public void AFailedRollbackOfAByteWriteKeepsBothRows()
+    {
+        // Arrange
+        Execute("CREATE TRIGGER keep BEFORE DELETE ON attachment_vm_receipts BEGIN SELECT RAISE(ABORT, 'kept'); END");
+        var store = new FailingWrite(_root, id => Execute(
+            $"INSERT INTO attachment_vm_receipts VALUES ('{id}', 't', 'a', 'h', x'01', x'01', x'01')"));
+        FleetBoard board = TestBoards.Open(_root, store);
+
+        // Act
+        Exception? error = Record.Exception(() => board.AddAttachment(Image(_task.Id)));
+
+        // Assert
+        Assert.NotNull(error);
+        Assert.Equal((1L, 2L), ((long)Scalar(Rows)!, (long)Scalar("SELECT COUNT(*) FROM attachments")!));
+    }
+
+    [Fact]
+    public void ImportMigrationFiresNoForeignKeyAction()
+    {
+        // Arrange: the migration rewrites the schema value, which a cascading key would copy.
+        Execute(
+            """
+            INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', '0');
+            CREATE UNIQUE INDEX meta_values ON meta(value);
+            CREATE TABLE follower (value TEXT REFERENCES meta(value) ON UPDATE CASCADE);
+            INSERT INTO follower VALUES ('0')
+            """);
+        var archive = Export();
+        var target = NewTarget(replace: false);
+
+        // Act
+        _ = Import(archive, target, replace: false, _signer);
+
+        // Assert
+        Assert.Equal("0", Scalar("SELECT value FROM follower", target));
     }
 
     [Fact]
@@ -254,8 +316,8 @@ public sealed class VmEvidenceTests : IDisposable
     public void ASignedReceiptSurvivesExportAndImport(bool replace)
     {
         // Arrange
-        SaveVmReceiptRequest request = Request();
-        _board.SaveVmReceipt(request);
+        _board.SaveVmReceipt(Request());
+        var expected = RestorableState(_root);
         var archive = Export();
         var target = NewTarget(replace);
 
@@ -263,7 +325,7 @@ public sealed class VmEvidenceTests : IDisposable
         _ = Import(archive, target, replace, _signer);
 
         // Assert
-        Assert.Equal(Documents(request), StoredDocuments(target));
+        Assert.Equal(expected, RestorableState(target));
     }
 
     [Fact]
@@ -301,6 +363,10 @@ public sealed class VmEvidenceTests : IDisposable
             ("receipt", "invalid_backup_attachment"),
             ("signature-type", "invalid_backup_attachment"),
             ("selection", "invalid_backup_attachment"),
+            ("renamed-case", "vm_receipt_binding"),
+            ("view", "invalid_backup_board"),
+            ("attachments-view", "invalid_backup_board"),
+            ("trigger", "invalid_backup_board"),
         ];
         foreach ((string Fault, string Code) in faults)
         {
@@ -468,7 +534,8 @@ public sealed class VmEvidenceTests : IDisposable
         if (replace)
         {
             new FleetDbContextFactory(root, create: true).EnsureCreated();
-            _ = TestBoards.Open(root).AddTask(new AddTaskRequest { Title = "kept" });
+            FleetBoard board = TestBoards.Open(root);
+            _ = board.AddAttachment(Image(board.AddTask(new AddTaskRequest { Title = "kept" }).Id));
             SqliteConnection.ClearAllPools();
         }
 
@@ -519,16 +586,44 @@ public sealed class VmEvidenceTests : IDisposable
                     locks));
     }
 
-    /// <summary>The board's presence and task titles, which a rejected import must leave alone.</summary>
-    private static string Snapshot(string root)
+    /// <summary>Every column of each receipt row and its attachment row, plus the attached bytes.</summary>
+    private static string[] RestorableState(string root)
     {
-        if (!File.Exists(FleetRoot.BoardPath(root)))
-        {
-            return "no board";
-        }
+        using SqliteConnection connection = Connect(root);
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT r.attachment_id, r.task_id, r.artifact_name, r.head_sha, hex(r.receipt), hex(r.signature),
+                hex(r.selection), a.original_file_name, a.display_name, a.media_type, a.byte_size, a.sha256,
+                a.created_at, a.storage_path
+            FROM attachment_vm_receipts r JOIN attachments a ON a.id = r.attachment_id
+            """;
+        using SqliteDataReader reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        var values = Enumerable.Range(0, reader.FieldCount)
+            .Select(index => Convert.ToString(reader.GetValue(index), CultureInfo.InvariantCulture)!);
+        return [.. values, Convert.ToHexString(File.ReadAllBytes(Path.Combine(root, reader.GetString(13))))];
+    }
 
+    /// <summary>
+    /// The hash of the board database and of every attachment file, which a rejected import must
+    /// leave alone. It is empty for a root that has neither.
+    /// </summary>
+    private static string[] Snapshot(string root)
+    {
         SqliteConnection.ClearAllPools();
-        return Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(FleetRoot.BoardPath(root))));
+        var fleet = FleetRoot.FleetDirPath(root);
+        var attachments = Path.Combine(fleet, AttachmentRules.DirectoryName);
+        IEnumerable<string> files = Directory.Exists(attachments)
+            ? Directory.EnumerateFiles(attachments, "*", SearchOption.AllDirectories)
+            : [];
+        return
+        [
+            .. files.Append(FleetRoot.BoardPath(root))
+                .Where(File.Exists)
+                .Order(StringComparer.Ordinal)
+                .Select(path => $"{Path.GetRelativePath(root, path)} {Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))}"),
+        ];
     }
 
     private static AddAttachmentRequest Image(string taskId) => new()

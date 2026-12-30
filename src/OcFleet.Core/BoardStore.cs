@@ -891,15 +891,23 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         }
     }
 
+    // SQLite names ignore case, so the lookup does too. A view could stand in for a validated table
+    // and a trigger could change validated rows during the migration, so a board holds neither.
     private static HashSet<string> ReadTables(SqliteConnection connection)
     {
-        var tables = new HashSet<string>(StringComparer.Ordinal);
+        var tables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table'";
+        command.CommandText = "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger')";
         using SqliteDataReader reader = command.ExecuteReader();
         while (reader.Read())
         {
-            _ = tables.Add(reader.GetString(0));
+            var type = reader.GetString(0);
+            if (!string.Equals(type, "table", StringComparison.Ordinal))
+            {
+                throw InvalidBoard($"staged board must not contain the {type} {reader.GetString(1)}");
+            }
+
+            _ = tables.Add(reader.GetString(1));
         }
 
         return tables;
@@ -1288,6 +1296,8 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
             {
                 DataSource = boardPath,
                 Mode = SqliteOpenMode.ReadWrite,
+                // These writes follow validation, so no foreign key action may change a validated row.
+                ForeignKeys = false,
                 Pooling = false,
             }.ToString();
             using var connection = new SqliteConnection(connectionString);
