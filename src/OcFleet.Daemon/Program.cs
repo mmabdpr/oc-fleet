@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using OcFleet.Core;
 
 [assembly: InternalsVisibleTo("OcFleet.Tests")]
@@ -406,10 +407,12 @@ internal sealed partial class DaemonTickRunner(
     StopRequestState stop,
     IBoardStatusSource boards,
     IConfigLoader configs,
-    DaemonStore store) : ITickRunner
+    DaemonStore store,
+    IDaemonDiagnostics diagnostics) : ITickRunner
 {
     private const string AutomaticTickPrompt = "fleet tick";
     private const string ForcedTickPrompt = "fleet tick (forced)";
+    private const int OutputDrainMilliseconds = 10_000;
 
     [GeneratedRegex(@"\bses_[A-Za-z0-9]+\b", RegexOptions.CultureInvariant)]
     private static partial Regex SessionPatternValue();
@@ -555,9 +558,9 @@ internal sealed partial class DaemonTickRunner(
             // Every wait is bounded: a tick ends at most about 30 seconds after
             // its timeout (termination, exit, then output).
             process.WaitForExit(10_000);
-            if (!process.DrainOutput(10_000))
+            if (!process.DrainOutput(OutputDrainMilliseconds))
             {
-                store.Log(root, "tick output is still held open by a surviving child process; kept the text read so far");
+                TryEmitDiagnostic(root, DaemonDiagnostic.OutputHeldOpen(OutputDrainMilliseconds));
             }
 
             var tickStdout = process.Output.GetAwaiter().GetResult();
@@ -673,9 +676,13 @@ internal sealed partial class DaemonTickRunner(
         {
             return;
         }
-        catch (Exception exception) when (exception is Win32Exception or AggregateException)
+        catch (Win32Exception)
         {
-            store.Log(root, $"tick kill failed: {exception.Message}");
+            TryEmitDiagnostic(root, DaemonDiagnostic.KillFailed(DaemonKillFailure.Win32));
+        }
+        catch (AggregateException)
+        {
+            TryEmitDiagnostic(root, DaemonDiagnostic.KillFailed(DaemonKillFailure.Aggregate));
         }
 
         try
@@ -685,6 +692,19 @@ internal sealed partial class DaemonTickRunner(
         catch (InvalidOperationException)
         {
             // Already gone.
+        }
+    }
+
+    private void TryEmitDiagnostic(string root, DaemonDiagnostic diagnostic)
+    {
+        try
+        {
+            diagnostics.Emit(root, diagnostic);
+        }
+        catch (Exception exception)
+        {
+            // Diagnostics are best effort and never change the tick outcome or capture.
+            _ = exception;
         }
     }
 
@@ -812,19 +832,24 @@ internal sealed class DaemonStore(IDaemonFileSystem fileSystem, IClock clock)
     {
         try
         {
-            var path = DaemonPaths.LogPath(root);
-            fileSystem.CreateDirectory(DaemonPaths.LoopDirectory(root));
-            if (fileSystem.FileExists(path) && fileSystem.FileLength(path) > 5_000_000)
-            {
-                fileSystem.Move(path, path + ".1", overwrite: true);
-            }
-
-            fileSystem.AppendAllText(path, $"[{FleetTime.Format(clock.UtcNow)}] {message}\n");
+            AppendLine(root, $"[{FleetTime.Format(clock.UtcNow)}] {message}");
         }
         catch (IOException)
         {
             // Logging must never stop the heartbeat.
         }
+    }
+
+    public void AppendLine(string root, string line)
+    {
+        var path = DaemonPaths.LogPath(root);
+        fileSystem.CreateDirectory(DaemonPaths.LoopDirectory(root));
+        if (fileSystem.FileExists(path) && fileSystem.FileLength(path) > 5_000_000)
+        {
+            fileSystem.Move(path, path + ".1", overwrite: true);
+        }
+
+        fileSystem.AppendAllText(path, line + "\n");
     }
 
     public void TryDelete(string path)
@@ -838,6 +863,139 @@ internal sealed class DaemonStore(IDaemonFileSystem fileSystem, IClock clock)
             // Best effort.
         }
     }
+}
+
+internal enum DaemonKillFailure
+{
+    Win32,
+    Aggregate,
+}
+
+/// <summary>
+/// One structured daemon diagnostic. Event and error codes are stable tokens,
+/// and failure details are closed values instead of raw exception text.
+/// </summary>
+internal sealed record DaemonDiagnostic
+{
+    private DaemonDiagnostic(string @event, string level, string errorCode, int? waitMs, string? failure)
+    {
+        Event = @event;
+        Level = level;
+        ErrorCode = errorCode;
+        WaitMs = waitMs;
+        Failure = failure;
+    }
+
+    public string Event { get; }
+
+    public string Level { get; }
+
+    public string ErrorCode { get; }
+
+    public int? WaitMs { get; }
+
+    public string? Failure { get; }
+
+    public static DaemonDiagnostic OutputHeldOpen(int waitMilliseconds) =>
+        new("daemon.tick.output_held_open", "warn", "output_held_open", waitMilliseconds, null);
+
+    public static DaemonDiagnostic KillFailed(DaemonKillFailure failure) =>
+        new(
+            "daemon.tick.kill_failed",
+            "warn",
+            "kill_failed",
+            null,
+            failure == DaemonKillFailure.Win32 ? "win32_exception" : "aggregate_exception");
+}
+
+internal interface IDaemonDiagnostics
+{
+    void Emit(string root, DaemonDiagnostic diagnostic);
+}
+
+/// <summary>
+/// Bounded asynchronous daemon diagnostics adapter. Emission only enqueues a
+/// structured, redacted record into a bounded channel; a background pump writes
+/// to the daemon log and drops sink failures so tick outcomes never depend on
+/// logging I/O.
+/// </summary>
+internal sealed class DaemonDiagnostics : IDaemonDiagnostics
+{
+    private const int QueueCapacity = 64;
+
+    private readonly DaemonStore store;
+    private readonly IClock clock;
+    private readonly Lock gate = new();
+    private readonly Channel<PendingDiagnostic> queue = Channel.CreateBounded<PendingDiagnostic>(
+        new BoundedChannelOptions(QueueCapacity)
+        {
+            FullMode = BoundedChannelFullMode.DropWrite,
+            SingleReader = true,
+        });
+
+    private Task? pump;
+
+    public DaemonDiagnostics(DaemonStore store, IClock clock)
+    {
+        this.store = store;
+        this.clock = clock;
+    }
+
+    public void Emit(string root, DaemonDiagnostic diagnostic)
+    {
+        var fields = new Dictionary<string, object>
+        {
+            ["timestamp"] = FleetTime.Format(clock.UtcNow),
+            ["level"] = diagnostic.Level,
+            ["subsystem"] = "daemon",
+            ["event"] = diagnostic.Event,
+            ["error_code"] = diagnostic.ErrorCode,
+        };
+        if (diagnostic.WaitMs is { } waitMs)
+        {
+            fields["wait_ms"] = waitMs;
+        }
+
+        if (diagnostic.Failure is { } failure)
+        {
+            fields["failure"] = failure;
+        }
+
+        var line = JsonSerializer.Serialize(fields);
+        lock (gate)
+        {
+            pump ??= Task.Run(PumpAsync);
+        }
+
+        _ = queue.Writer.TryWrite(new PendingDiagnostic(root, line));
+    }
+
+    public Task DrainAsync()
+    {
+        _ = queue.Writer.TryComplete();
+        lock (gate)
+        {
+            return pump ?? Task.CompletedTask;
+        }
+    }
+
+    private async Task PumpAsync()
+    {
+        await foreach (PendingDiagnostic pending in queue.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            try
+            {
+                store.AppendLine(pending.Root, pending.Line);
+            }
+            catch (Exception exception)
+            {
+                // A sink failure is dropped and never reaches the tick path.
+                _ = exception;
+            }
+        }
+    }
+
+    private readonly record struct PendingDiagnostic(string Root, string Line);
 }
 
 internal static class DaemonPaths

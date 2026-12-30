@@ -49,11 +49,12 @@ public sealed class ActiveEntryDaemonProofTests
             // Act
             using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             daemon = Process.Start(info)!;
-            Task<string> output = daemon.StandardOutput.ReadToEndAsync();
+            Task<string> output = daemon.StandardOutput.ReadToEndAsync(bound.Token);
             await daemon.WaitForExitAsync(bound.Token);
+            string outputText = await output;
 
             // Assert
-            using var result = JsonDocument.Parse(await output);
+            using var result = JsonDocument.Parse(outputText);
             var log = result.RootElement.GetProperty("log").GetString()!;
             Assert.Contains("kept text", await File.ReadAllTextAsync(log), StringComparison.Ordinal);
         }

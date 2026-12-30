@@ -1164,9 +1164,17 @@ public sealed class DaemonTests
             "fresh output",
             harness.FileSystem.Files[Path.Combine(loop, "last_tick.stdout")]);
         Assert.False(harness.FileSystem.Files.ContainsKey(DaemonPaths.SessionPath("/root")));
-        Assert.Contains(
-            "tick kill failed",
-            harness.FileSystem.Files[DaemonPaths.LogPath("/root")], StringComparison.Ordinal);
+        DaemonDiagnostic diagnostic = Assert.Single(harness.Diagnostics.Records);
+        Assert.Equal("/root", harness.Diagnostics.Roots.Single());
+        Assert.Equal("daemon.tick.kill_failed", diagnostic.Event);
+        Assert.Equal("warn", diagnostic.Level);
+        Assert.Equal("kill_failed", diagnostic.ErrorCode);
+        Assert.Equal(aggregate ? "aggregate_exception" : "win32_exception", diagnostic.Failure);
+        Assert.Null(diagnostic.WaitMs);
+        Assert.DoesNotContain(
+            "kill refused",
+            JsonSerializer.Serialize(diagnostic),
+            StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test. The fake output completes only when drained,
@@ -1195,9 +1203,152 @@ public sealed class DaemonTests
         Assert.Contains(
             "\"output\": \"partial output\"",
             harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+        DaemonDiagnostic diagnostic = Assert.Single(harness.Diagnostics.Records);
+        Assert.Equal("daemon.tick.output_held_open", diagnostic.Event);
+        Assert.Equal("warn", diagnostic.Level);
+        Assert.Equal("output_held_open", diagnostic.ErrorCode);
+        Assert.Equal(10_000, diagnostic.WaitMs);
+        Assert.Null(diagnostic.Failure);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TickDiagnosticPortFailureNeverChangesStopOrCapture(bool aggregate)
+    {
+        // Arrange
+        var harness = new Harness();
+        SeedEarlierTickOutput(harness);
+        harness.Diagnostics.Failure = new UnauthorizedAccessException("denied");
+        using var handle = new FakeProcessHandle
+        {
+            KillFailure = aggregate
+                ? new AggregateException("kill refused")
+                : new Win32Exception("kill refused"),
+            Output = Task.FromResult("fresh output"),
+        };
+        harness.Processes.StartHandler = _ => handle;
+        harness.Stop.Request();
+
+        // Act
+        TickResult result = harness.Runner.Run("/root", new TickOptions());
+
+        // Assert
+        var loop = DaemonPaths.LoopDirectory("/root");
+        Assert.Equal(130, result.ExitCode);
+        Assert.Equal(
+            "fresh output",
+            harness.FileSystem.Files[Path.Combine(loop, "last_tick.stdout")]);
         Assert.Contains(
-            "still held open",
-            harness.FileSystem.Files[DaemonPaths.LogPath("/root")], StringComparison.Ordinal);
+            "\"output\": \"fresh output\"",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "ses_stale",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TickDiagnosticPortFailureNeverChangesTimeoutOrCapture()
+    {
+        // Arrange
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
+        harness.Diagnostics.Failure = new UnauthorizedAccessException("denied");
+        using var handle = new FakeProcessHandle();
+        handle.SetPartialOutput("partial output");
+        handle.WaitResults.Enqueue(false);
+        harness.Processes.StartHandler = _ => handle;
+        harness.Clock.Timer.Elapsed = TimeSpan.FromMinutes(1);
+
+        // Act
+        TickResult result = await Task
+            .Run(() => harness.Runner.Run("/root", new TickOptions { TimeoutMinutes = 0 }))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(124, result.ExitCode);
+        Assert.True(result.TimedOut);
+        Assert.Equal(
+            "partial output",
+            harness.FileSystem.Files[Path.Combine(DaemonPaths.LoopDirectory("/root"), "last_tick.stdout")]);
+        Assert.Contains(
+            "\"output\": \"partial output\"",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TickKillDiagnosticSinkFailureKeepsStopExitAndCapture()
+    {
+        // Arrange
+        var harness = new Harness();
+        SeedEarlierTickOutput(harness);
+        harness.FileSystem.AppendFailure = (_, contents) =>
+            contents.Contains("kill_failed", StringComparison.Ordinal)
+            || contents.Contains("tick kill failed", StringComparison.Ordinal)
+                ? new UnauthorizedAccessException("denied")
+                : null;
+        var diagnostics = new DaemonDiagnostics(harness.Store, harness.Clock);
+        var runner = harness.CreateRunner(diagnostics);
+        using var handle = new FakeProcessHandle
+        {
+            KillFailure = new Win32Exception("kill refused"),
+            Output = Task.FromResult("fresh output"),
+        };
+        harness.Processes.StartHandler = _ => handle;
+        harness.Stop.Request();
+
+        // Act
+        TickResult result = runner.Run("/root", new TickOptions());
+        await diagnostics.DrainAsync();
+
+        // Assert
+        var loop = DaemonPaths.LoopDirectory("/root");
+        Assert.Equal(130, result.ExitCode);
+        Assert.Equal(
+            "fresh output",
+            harness.FileSystem.Files[Path.Combine(loop, "last_tick.stdout")]);
+        Assert.Contains(
+            "\"output\": \"fresh output\"",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "ses_stale",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TickOpenPipeDiagnosticSinkFailureKeepsTimeoutAndCapture()
+    {
+        // Arrange
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
+        harness.FileSystem.AppendFailure = (_, contents) =>
+            contents.Contains("output_held_open", StringComparison.Ordinal)
+            || contents.Contains("still held open", StringComparison.Ordinal)
+                ? new UnauthorizedAccessException("denied")
+                : null;
+        var diagnostics = new DaemonDiagnostics(harness.Store, harness.Clock);
+        var runner = harness.CreateRunner(diagnostics);
+        using var handle = new FakeProcessHandle();
+        handle.SetPartialOutput("partial output");
+        handle.WaitResults.Enqueue(false);
+        harness.Processes.StartHandler = _ => handle;
+        harness.Clock.Timer.Elapsed = TimeSpan.FromMinutes(1);
+
+        // Act
+        TickResult result = await Task
+            .Run(() => runner.Run("/root", new TickOptions { TimeoutMinutes = 0 }))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        await diagnostics.DrainAsync();
+
+        // Assert
+        Assert.Equal(124, result.ExitCode);
+        Assert.True(result.TimedOut);
+        Assert.Equal(
+            "partial output",
+            harness.FileSystem.Files[Path.Combine(DaemonPaths.LoopDirectory("/root"), "last_tick.stdout")]);
+        Assert.Contains(
+            "\"output\": \"partial output\"",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test.
@@ -1608,6 +1759,83 @@ public sealed class DaemonTests
         harness.Store.Log("/root", "message");
 
         Assert.Empty(harness.FileSystem.Files);
+    }
+
+    [Fact]
+    public async Task DaemonDiagnosticsWritesStructuredRecordsToTheLog()
+    {
+        // Arrange
+        var fileSystem = new FakeFileSystem();
+        var clock = new FakeClock();
+        var diagnostics = new DaemonDiagnostics(new DaemonStore(fileSystem, clock), clock);
+
+        // Act
+        diagnostics.Emit("/root", DaemonDiagnostic.OutputHeldOpen(10_000));
+        diagnostics.Emit("/root", DaemonDiagnostic.KillFailed(DaemonKillFailure.Win32));
+        diagnostics.Emit("/root", DaemonDiagnostic.KillFailed(DaemonKillFailure.Aggregate));
+        await diagnostics.DrainAsync();
+
+        // Assert
+        var lines = fileSystem.Files[DaemonPaths.LogPath("/root")]
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+        using (JsonDocument held = JsonDocument.Parse(lines[0]))
+        {
+            Assert.Equal("2026-01-01T00:00:00Z", held.RootElement.GetProperty("timestamp").GetString());
+            Assert.Equal("warn", held.RootElement.GetProperty("level").GetString());
+            Assert.Equal("daemon", held.RootElement.GetProperty("subsystem").GetString());
+            Assert.Equal("daemon.tick.output_held_open", held.RootElement.GetProperty("event").GetString());
+            Assert.Equal("output_held_open", held.RootElement.GetProperty("error_code").GetString());
+            Assert.Equal(10_000, held.RootElement.GetProperty("wait_ms").GetInt32());
+            Assert.False(held.RootElement.TryGetProperty("failure", out _));
+        }
+
+        using (JsonDocument win32 = JsonDocument.Parse(lines[1]))
+        {
+            Assert.Equal("daemon.tick.kill_failed", win32.RootElement.GetProperty("event").GetString());
+            Assert.Equal("kill_failed", win32.RootElement.GetProperty("error_code").GetString());
+            Assert.Equal("win32_exception", win32.RootElement.GetProperty("failure").GetString());
+            Assert.False(win32.RootElement.TryGetProperty("wait_ms", out _));
+        }
+
+        using (JsonDocument aggregate = JsonDocument.Parse(lines[2]))
+        {
+            Assert.Equal("aggregate_exception", aggregate.RootElement.GetProperty("failure").GetString());
+        }
+
+        Assert.DoesNotContain("kill refused", fileSystem.Files[DaemonPaths.LogPath("/root")], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DaemonDiagnosticsSinkFailureIsDropped()
+    {
+        // Arrange
+        var fileSystem = new FakeFileSystem { AppendException = new UnauthorizedAccessException("denied") };
+        var clock = new FakeClock();
+        var diagnostics = new DaemonDiagnostics(new DaemonStore(fileSystem, clock), clock);
+        diagnostics.Emit("/root", DaemonDiagnostic.KillFailed(DaemonKillFailure.Aggregate));
+
+        // Act
+        Exception? failure = await Record.ExceptionAsync(diagnostics.DrainAsync);
+
+        // Assert
+        Assert.Null(failure);
+        Assert.Empty(fileSystem.Files);
+    }
+
+    [Fact]
+    public async Task DaemonDiagnosticsDrainWithoutEventsCompletes()
+    {
+        // Arrange
+        var fileSystem = new FakeFileSystem();
+        var clock = new FakeClock();
+        var diagnostics = new DaemonDiagnostics(new DaemonStore(fileSystem, clock), clock);
+
+        // Act
+        await diagnostics.DrainAsync();
+
+        // Assert
+        Assert.Empty(fileSystem.Files);
     }
 
     [Fact]
@@ -2126,15 +2354,8 @@ public sealed class DaemonTests
         public Harness()
         {
             Store = new DaemonStore(FileSystem, Clock);
-            Runner = new DaemonTickRunner(
-                FileSystem,
-                Processes,
-                Clock,
-                new FakeElapsedTimerFactory(Clock.Timer),
-                Stop,
-                Boards,
-                Configs,
-                Store);
+            Diagnostics = new RecordingDiagnostics();
+            Runner = CreateRunner(Diagnostics);
             Host = new DaemonHost(
                 Console,
                 Environment,
@@ -2187,11 +2408,25 @@ public sealed class DaemonTests
 
         public DaemonStore Store { get; }
 
+        public RecordingDiagnostics Diagnostics { get; }
+
         public DaemonHost Host { get; }
 
         public DaemonHost HostWithRealRunner { get; }
 
         public DaemonTickRunner Runner { get; }
+
+        public DaemonTickRunner CreateRunner(IDaemonDiagnostics diagnostics) =>
+            new(
+                FileSystem,
+                Processes,
+                Clock,
+                new FakeElapsedTimerFactory(Clock.Timer),
+                Stop,
+                Boards,
+                Configs,
+                Store,
+                diagnostics);
 
         public int Run(params string[] args) => Host.Run(args);
 
@@ -2260,6 +2495,8 @@ public sealed class DaemonTests
 
         public Exception? AppendException { get; set; }
 
+        public Func<string, string, Exception?>? AppendFailure { get; set; }
+
         public Exception? DeleteException { get; set; }
 
         public TrackingStream? LastLock { get; private set; }
@@ -2286,6 +2523,11 @@ public sealed class DaemonTests
             if (AppendException is { } exception)
             {
                 throw exception;
+            }
+
+            if (AppendFailure?.Invoke(path, contents) is { } failure)
+            {
+                throw failure;
             }
 
             AppendedPaths.Add(path);
@@ -2336,6 +2578,26 @@ public sealed class DaemonTests
 
             LastLock = new TrackingStream();
             return LastLock;
+        }
+    }
+
+    private sealed class RecordingDiagnostics : IDaemonDiagnostics
+    {
+        public List<string> Roots { get; } = [];
+
+        public List<DaemonDiagnostic> Records { get; } = [];
+
+        public Exception? Failure { get; set; }
+
+        public void Emit(string root, DaemonDiagnostic diagnostic)
+        {
+            if (Failure is { } failure)
+            {
+                throw failure;
+            }
+
+            Roots.Add(root);
+            Records.Add(diagnostic);
         }
     }
 
