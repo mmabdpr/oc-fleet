@@ -80,8 +80,10 @@ public sealed partial class FleetBoard
             {
                 using FleetDbContext database = _store.Create();
                 using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+                EnsureVmReceiptTable(database);
                 AttachmentEntity attachment = RequireAttachment(database, taskId, attachmentId);
                 database.Attachments.Remove(attachment);
+                DeleteVmReceipt(database, attachmentId);
                 database.LogEvent(_clock, taskId, "attachment_write_failed", request.Actor, new { attachment_id = attachmentId });
                 database.SaveChanges();
                 transaction.Commit();
@@ -92,6 +94,57 @@ public sealed partial class FleetBoard
 
         return GetAttachment(taskId, attachmentId);
     }
+
+    /// <summary>
+    /// Stores the signed receipt of an image attachment, replacing any previous one. The receipt
+    /// must verify against the pin and name this task, its current head commit, and these bytes.
+    /// </summary>
+    public void SaveVmReceipt(SaveVmReceiptRequest request)
+    {
+        var task = AttachmentRules.ValidateSegment(request.TaskId, "task id");
+        var id = AttachmentRules.ValidateSegment(request.AttachmentId, "attachment id");
+        WriteWithRetry(_clock, () =>
+        {
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            EnsureVmReceiptTable(database);
+            var head = RequireTask(database, task).HeadSha ?? string.Empty;
+            AttachmentEntity attachment = RequireAttachment(database, task, id);
+            EnsureStoredPath(attachment);
+            var row = new StoredVmReceipt(
+                id, task, request.ArtifactName, head, request.Receipt, request.Signature, request.Selection);
+            VmReceiptRows.Require(row, ReadVerifiedAttachment(_attachmentReader, attachment, task, id), _receiptPin);
+            _ = database.Database.ExecuteSql(
+                $"""
+                 INSERT INTO attachment_vm_receipts
+                     (attachment_id, task_id, artifact_name, head_sha, receipt, signature, selection)
+                 VALUES
+                     ({row.AttachmentId}, {row.TaskId}, {row.ArtifactName}, {row.HeadSha}, {row.Receipt}, {row.Signature}, {row.Selection})
+                 ON CONFLICT(attachment_id) DO UPDATE SET
+                     task_id = excluded.task_id,
+                     artifact_name = excluded.artifact_name,
+                     head_sha = excluded.head_sha,
+                     receipt = excluded.receipt,
+                     signature = excluded.signature,
+                     selection = excluded.selection
+                 """);
+            database.LogEvent(_clock, task, "vm_receipt_saved", request.Actor, new { attachment_id = id });
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
+    }
+
+    /// <summary>
+    /// Boards created before run receipts do not have the receipt table, and opening them must not
+    /// change the schema. Every write transaction that touches receipt rows creates the canonical
+    /// table first, so attachment removal, cleanup, rollback, and save also work on those boards.
+    /// </summary>
+    private static void EnsureVmReceiptTable(FleetDbContext database) =>
+        _ = database.Database.ExecuteSqlRaw(VmReceiptRows.CreateTableSql);
+
+    private static void DeleteVmReceipt(FleetDbContext database, string attachmentId) =>
+        _ = database.Database.ExecuteSql($"DELETE FROM attachment_vm_receipts WHERE attachment_id = {attachmentId}");
 
     public IReadOnlyList<FleetAttachment> ListAttachments(string taskId)
     {
@@ -181,8 +234,10 @@ public sealed partial class FleetBoard
         {
             using FleetDbContext database = _store.Create();
             using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            EnsureVmReceiptTable(database);
             AttachmentEntity attachment = RequireAttachment(database, task, id);
             database.Attachments.Remove(attachment);
+            DeleteVmReceipt(database, id);
             database.LogEvent(_clock, task, "attachment_removed", actor, new { attachment_id = id });
             database.SaveChanges();
             transaction.Commit();
@@ -229,21 +284,23 @@ public sealed partial class FleetBoard
         var activeKeys = active
             .Select(static record => (record.TaskId, record.AttachmentId))
             .ToHashSet();
-        var removedRecords = orphanRecords.Length == 0
-            ? 0
-            : WriteWithRetry(_clock, () =>
-            {
-                using FleetDbContext database = _store.Create();
-                using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-                var ids = orphanRecords.Select(static record => record.AttachmentId).ToArray();
-                var rows = database.Attachments
-                    .Where(attachment => ids.Contains(attachment.Id))
-                    .ToList();
-                database.Attachments.RemoveRange(rows);
-                database.SaveChanges();
-                transaction.Commit();
-                return rows.Count;
-            });
+        var removedRecords = WriteWithRetry(_clock, () =>
+        {
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            EnsureVmReceiptTable(database);
+            var ids = orphanRecords.Select(static record => record.AttachmentId).ToArray();
+            var rows = database.Attachments
+                .Where(attachment => ids.Contains(attachment.Id))
+                .ToList();
+            database.Attachments.RemoveRange(rows);
+            database.SaveChanges();
+            // Covers the rows removed above and any left behind without an attachment.
+            _ = database.Database.ExecuteSql(
+                $"DELETE FROM attachment_vm_receipts WHERE attachment_id NOT IN (SELECT id FROM attachments)");
+            transaction.Commit();
+            return rows.Count;
+        });
 
         var removedFiles = 0;
         foreach (AttachmentFileEntry file in _attachmentWriter.ListFiles())

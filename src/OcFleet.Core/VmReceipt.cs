@@ -59,7 +59,7 @@ public interface IVmReceiptFiles
 }
 
 /// <summary>
-/// Version 2 of the VM run receipt: its canonical encoding and its offline verification against a
+/// Version 2 of the run receipt: its canonical encoding and its offline verification against a
 /// pinned P-256 public key. Verification only reads through <see cref="IVmReceiptFiles"/>.
 /// </summary>
 public static class VmReceiptContract
@@ -130,6 +130,53 @@ public static class VmReceiptContract
         Dictionary<string, VmReceiptEntry> entries = Index(files.List());
         var receiptBytes = ReadEntry(files, entries, ReceiptFileName, MaxDocumentBytes);
         var signature = ReadEntry(files, entries, SignatureFileName, MaxSignatureBytes);
+        VmReceipt receipt = VerifySigned(
+            key,
+            receiptBytes,
+            signature,
+            () => ReadEntry(files, entries, SelectionFileName, MaxDocumentBytes));
+        RequireExactFiles(entries, receipt.Files);
+        foreach (VmReceiptFile file in receipt.Files)
+        {
+            RequireContent(files, entries, file);
+        }
+
+        return receipt;
+    }
+
+    /// <summary>
+    /// Verifies the three signed documents of a run without its directory. It proves nothing about
+    /// any artifact bytes until <see cref="RequireArtifact"/> matches them against the result.
+    /// </summary>
+    public static VmReceipt Verify(byte[] receipt, byte[] signature, byte[] selection, string publicPem)
+    {
+        using ECDsa key = ImportPin(publicPem);
+        RequireSize(ReceiptFileName, receipt.Length, MaxDocumentBytes);
+        RequireSize(SignatureFileName, signature.Length, MaxSignatureBytes);
+        RequireSize(SelectionFileName, selection.Length, MaxDocumentBytes);
+        VmReceipt verified = VerifySigned(key, receipt, signature, () => selection);
+        _ = RequireFileNames(verified.Files);
+        return verified;
+    }
+
+    /// <summary>
+    /// Requires <paramref name="content"/> to be the PNG artifact that a verified receipt lists
+    /// under <paramref name="name"/>.
+    /// </summary>
+    public static void RequireArtifact(VmReceipt receipt, string name, byte[] content)
+    {
+        VmReceiptFile file = receipt.Files.FirstOrDefault(
+                listed => string.Equals(listed.Name, name, StringComparison.Ordinal))
+            ?? throw Reject("vm_receipt_name", $"the receipt does not list '{name}'");
+        RequireBytes(file, content);
+    }
+
+    private static VmReceipt VerifySigned(
+        ECDsa key,
+        byte[] receiptBytes,
+        byte[] signature,
+        Func<byte[]> readSelection)
+    {
         if (!key.VerifyData(receiptBytes, signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence))
         {
             throw Reject("vm_receipt_signature", "the receipt signature does not match the pinned key");
@@ -138,7 +185,7 @@ public static class VmReceiptContract
         VmReceipt receipt = Decode<VmReceipt>(receiptBytes, ReceiptFileName);
         RequireSchema(receipt.Schema, ReceiptSchema, receipt.Version, ReceiptVersion);
         RequireBinding(receipt);
-        var selectionBytes = ReadEntry(files, entries, SelectionFileName, MaxDocumentBytes);
+        var selectionBytes = readSelection();
         if (!string.Equals(Digest(selectionBytes), receipt.SelectionSha256, StringComparison.Ordinal))
         {
             throw Reject("vm_receipt_selection", "the selection does not match its signed digest");
@@ -152,12 +199,6 @@ public static class VmReceiptContract
         }
 
         RequireConsistent(receipt, selection);
-        RequireExactFiles(entries, receipt.Files);
-        foreach (VmReceiptFile file in receipt.Files)
-        {
-            RequireContent(files, entries, file);
-        }
-
         return receipt;
     }
 
@@ -222,12 +263,16 @@ public static class VmReceiptContract
         }
 
         // An empty entry is rejected before it is opened: a named pipe also reports no length.
-        if (entry.Length <= 0 || entry.Length > maxBytes)
+        RequireSize(path, entry.Length, maxBytes);
+        return files.Read(path, maxBytes);
+    }
+
+    private static void RequireSize(string path, long length, int maxBytes)
+    {
+        if (length <= 0 || length > maxBytes)
         {
             throw Reject("vm_receipt_size", $"'{path}' is empty or larger than {maxBytes} bytes");
         }
-
-        return files.Read(path, maxBytes);
     }
 
     private static T Decode<T>(byte[] content, string name)
@@ -282,6 +327,17 @@ public static class VmReceiptContract
         Dictionary<string, VmReceiptEntry> entries,
         IReadOnlyList<VmReceiptFile> files)
     {
+        HashSet<string> expected = RequireFileNames(files);
+        var extra = entries.Keys.FirstOrDefault(path => !expected.Contains(path));
+        if (extra is not null)
+        {
+            throw Reject("vm_receipt_unexpected", $"'{extra}' is not listed in the receipt");
+        }
+    }
+
+    /// <summary>Returns every path a directory with these listed files may hold.</summary>
+    private static HashSet<string> RequireFileNames(IReadOnlyList<VmReceiptFile> files)
+    {
         if (files.Count is 0 or > MaxFiles)
         {
             throw Reject("vm_receipt_files", $"a receipt lists between 1 and {MaxFiles} files");
@@ -302,11 +358,7 @@ public static class VmReceiptContract
             }
         }
 
-        var extra = entries.Keys.FirstOrDefault(path => !expected.Contains(path));
-        if (extra is not null)
-        {
-            throw Reject("vm_receipt_unexpected", $"'{extra}' is not listed in the receipt");
-        }
+        return expected;
     }
 
     private static void RequireContent(
@@ -314,7 +366,11 @@ public static class VmReceiptContract
         Dictionary<string, VmReceiptEntry> entries,
         VmReceiptFile file)
     {
-        var content = ReadEntry(files, entries, $"{FilesDirectoryName}/{file.Name}", MaxFileBytes);
+        RequireBytes(file, ReadEntry(files, entries, $"{FilesDirectoryName}/{file.Name}", MaxFileBytes));
+    }
+
+    private static void RequireBytes(VmReceiptFile file, byte[] content)
+    {
         if (content.Length != file.Length || !string.Equals(Digest(content), file.Sha256, StringComparison.Ordinal))
         {
             throw Reject("vm_receipt_digest", $"'{file.Name}' does not match its signed length and digest");
