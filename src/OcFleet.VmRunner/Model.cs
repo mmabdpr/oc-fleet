@@ -27,7 +27,8 @@ internal sealed record ProcessRequest(
     int TimeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
     IReadOnlyDictionary<string, string>? Environment = null,
     byte[]? StandardInput = null,
-    string? AuditAction = null);
+    string? AuditAction = null,
+    bool ScrubGitEnvironment = false);
 
 internal sealed record ProcessResult(
     int ExitCode,
@@ -132,7 +133,8 @@ internal sealed record VmRunRequest(
     bool Keep,
     bool UpdateBaselines,
     string ReviewNote,
-    bool SkipSetup);
+    bool SkipSetup,
+    string? Commit = null);
 
 internal sealed record VmExecRequest(
     string Root,

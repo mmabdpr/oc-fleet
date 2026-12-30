@@ -1622,7 +1622,7 @@ public sealed class CliTests
 
         // Act
         var exit = fixture.Build(batchSource: new OnePanelSource())
-            .Run(["run"], fixture.Environment, fixture.Workspace.Root);
+            .Run(["run", "--commit", PinnedCommit], fixture.Environment, fixture.Workspace.Root);
 
         // Assert
         Assert.Equal(1, exit);
@@ -1639,10 +1639,11 @@ public sealed class CliTests
         using var keys = new TestWorkspace();
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         fixture.Environment["OC_FLEET_VM_SIGNING_KEY"] = WriteSigningKey(keys, key);
+        fixture.Process.RunHandler = request => CleanCheckout(fixture.Workspace, request);
 
         // Act
         var exit = fixture.Build(batchSource: new OnePanelSource())
-            .Run(["run"], fixture.Environment, fixture.Workspace.Root);
+            .Run(["run", "--commit", PinnedCommit], fixture.Environment, fixture.Workspace.Root);
 
         // Assert
         Assert.Equal(0, exit);
@@ -1666,6 +1667,168 @@ public sealed class CliTests
         // Assert
         Assert.Equal(0, exit);
         Assert.False(Directory.Exists(fixture.Workspace.PathFor("artifacts/ui-vm/run-cli/receipt")));
+    }
+
+    private const string PinnedCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private const string PinnedTree = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    private static ProcessResult CleanCheckout(TestWorkspace workspace, ProcessRequest request) => request switch
+    {
+        _ when request.Arguments.Contains("worktree") => TextResult($"worktree {workspace.Root}\n"),
+        _ when request.Arguments.Contains("--show-prefix") => TextResult("\n"),
+        _ when request.Arguments.Contains("status") || request.Arguments.Contains("ls-tree") => TextResult(string.Empty),
+        _ when request.Arguments.Contains("--is-shallow-repository") => TextResult("false\n"),
+        _ when request.Arguments.Contains("--short") => TextResult("abc1234\n"),
+        _ when request.Arguments.Contains("list-heads") => TextResult(PinnedCommit + " HEAD\n"),
+        _ when request.Arguments.Contains(PinnedCommit + "^{tree}") => TextResult(PinnedTree + "\n"),
+        _ => TextResult(PinnedCommit + "\n"),
+    };
+
+    private static string GuestStep(ExecCommand command) => command.Arguments switch
+    {
+        ["bash", "-c", GitGuestStaging.CheckoutScript, ..] => "checkout",
+        ["bash", "-c", GitGuestStaging.VerifyScript, ..] => "verify",
+        ["id", "-u"] when command.AsRoot => "channel",
+        _ => string.Empty,
+    };
+
+    // Test kind: collaboration test of the order between staging, verification, and the channel.
+    [Fact]
+    public void APinnedRunCopiesOnlyTheBundleAndVerifiesItBeforeTheChannelStarts()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        List<string> steps = [];
+        fixture.Process.RunHandler = request => CleanCheckout(fixture.Workspace, request);
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (GuestStep(command) is { Length: > 0 } step)
+            {
+                steps.Add($"{step}:copies={fixture.Driver.CopyIns.Count}");
+            }
+
+            return CliFixture.DefaultExecute(command);
+        };
+
+        // Act
+        var exit = fixture.Run(["run", "--commit", PinnedCommit]);
+
+        // Assert
+        var copy = Assert.Single(fixture.Driver.CopyIns).Split("->");
+        Assert.Equal(
+            (0, "checkout:copies=1,verify:copies=1,channel:copies=1", true, false),
+            (exit,
+                string.Join(',', steps),
+                copy[1].EndsWith("/run-cli/repo-bundle", StringComparison.Ordinal),
+                Directory.Exists(copy[0])));
+    }
+
+    // Test kind: contract test of the guest staging failure codes and teardown.
+    [Theory]
+    [InlineData("checkout", "vm_git_checkout")]
+    [InlineData("verify", "vm_git_mismatch")]
+    public void AFailedGuestStagingStepStopsTheRunBeforeCandidateCodeAndTearsDown(string failing, string code)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        List<string> steps = [];
+        fixture.Process.RunHandler = request => CleanCheckout(fixture.Workspace, request);
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            steps.Add(GuestStep(command));
+            return GuestStep(command) == failing
+                ? new ProcessResult(1, [], Encoding.UTF8.GetBytes("refused"))
+                : CliFixture.DefaultExecute(command);
+        };
+
+        // Act
+        var exit = fixture.Run(["run", "--commit", PinnedCommit]);
+
+        // Assert
+        Assert.Equal(
+            (1, true, false, false, 1, "stop"),
+            (exit,
+                fixture.Error.ToString().Contains(code, StringComparison.Ordinal),
+                steps.Contains("channel"),
+                fixture.Driver.Executes.Exists(command => command.Arguments.Contains("test:e2e")),
+                fixture.RunLock.Cleared,
+                fixture.Driver.Operations[^1]));
+    }
+
+    // Test kind: collaboration test: a receipt is refused without a pinned commit before boot.
+    [Fact]
+    public void ASigningKeyWithoutAPinnedCommitIsRefusedBeforeBoot()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        using var keys = new TestWorkspace();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        fixture.Environment["OC_FLEET_VM_SIGNING_KEY"] = WriteSigningKey(keys, key);
+
+        // Act
+        var exit = fixture.Build(batchSource: new OnePanelSource())
+            .Run(["run"], fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
+        Assert.Equal(
+            (1, true, 0),
+            (exit, fixture.Error.ToString().Contains("vm_git_commit", StringComparison.Ordinal), fixture.Driver.Operations.Count));
+    }
+
+    // Test kind: contract test of the commit option.
+    [Fact]
+    public void ACommitOptionWithoutAValueIsAUsageError()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["run", "--commit"]);
+
+        // Assert
+        Assert.Equal(
+            (2, true),
+            (exit, fixture.Error.ToString().Contains("'--commit' needs a value", StringComparison.Ordinal)));
+    }
+
+    // Test kind: contract test of the Git request made for the installed-panel commit stamp.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheInstalledPanelStampIgnoresAmbientGitVariablesOnlyForAPinnedRun(bool pinned)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Process.RunHandler = request => CleanCheckout(fixture.Workspace, request);
+        string[] commit = pinned ? ["--commit", PinnedCommit] : [];
+
+        // Act
+        _ = fixture.Run(["run", "--suite", "installed-panel", .. commit]);
+
+        // Assert
+        var stamp = Assert.Single(fixture.Process.Requests, request => request.Arguments.Contains("--short"));
+        Assert.Equal(pinned, stamp.ScrubGitEnvironment);
+    }
+
+    // Test kind: collaboration test between the CLI, the Git candidate source, and the VM driver port.
+    [Fact]
+    public void APinnedRunOfADirtyWorkspaceExitsOneAndNeverBoots()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Process.RunHandler = request => request.Arguments.Contains("status")
+            ? TextResult(" M source.txt\n")
+            : CleanCheckout(fixture.Workspace, request);
+
+        // Act
+        var exit = fixture.Run(["run", "--commit", PinnedCommit]);
+
+        // Assert
+        Assert.Equal(
+            (1, true, false),
+            (exit,
+                fixture.Error.ToString().Contains("vm_git_dirty", StringComparison.Ordinal),
+                fixture.Driver.Operations.Contains("start")));
     }
 
     private static ProcessResult WorktreeAndStampHandler(TestWorkspace workspace, ProcessRequest request)

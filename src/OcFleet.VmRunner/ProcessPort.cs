@@ -161,6 +161,11 @@ internal sealed class SystemProcessPort(
             startInfo.ArgumentList.Add(argument);
         }
 
+        if (request.ScrubGitEnvironment)
+        {
+            ScrubGit(startInfo.Environment);
+        }
+
         if (request.Environment is not null)
         {
             foreach (KeyValuePair<string, string> pair in request.Environment)
@@ -177,6 +182,19 @@ internal sealed class SystemProcessPort(
         {
             throw new ProcessUnavailableException($"cannot start process '{request.FileName}': {error.Message}");
         }
+    }
+
+    private static void ScrubGit(IDictionary<string, string?> environment)
+    {
+        foreach (var name in environment.Keys.Where(key => key.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray())
+        {
+            environment.Remove(name);
+        }
+
+        environment["GIT_CONFIG_NOSYSTEM"] = "1";
+        environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
+        environment["GIT_NO_REPLACE_OBJECTS"] = "1";
+        environment["GIT_TERMINAL_PROMPT"] = "0";
     }
 
     private sealed class CapturedBytes
