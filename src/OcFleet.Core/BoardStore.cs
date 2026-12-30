@@ -992,12 +992,12 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
             static entry => entry.Path,
             static entry => entry.Content,
             StringComparer.Ordinal);
-        using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = VmReceiptRows.SelectSql;
-        using SqliteDataReader reader = command.ExecuteReader();
-        while (reader.Read())
+        List<StoredVmReceipt> rows = ReadReceiptRows(connection);
+        using SqliteCommand ownerCommand = connection.CreateCommand();
+        ownerCommand.CommandText = "SELECT 1 FROM tasks WHERE id = $taskId COLLATE BINARY";
+        SqliteParameter taskId = ownerCommand.Parameters.Add("$taskId", SqliteType.Text);
+        foreach (StoredVmReceipt row in rows)
         {
-            StoredVmReceipt row = ReadReceiptRow(reader);
             if (!AttachmentRules.IsSafeSegment(row.TaskId)
                 || !AttachmentRules.IsSafeSegment(row.AttachmentId)
                 || !contents.TryGetValue(BackupPaths.AttachmentEntryPath(row.TaskId, row.AttachmentId), out var content))
@@ -1005,8 +1005,33 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                 throw InvalidAttachment("receipt row does not belong to an attachment of its task");
             }
 
+            if (!HasStagedTask(ownerCommand, taskId, row.TaskId))
+            {
+                throw InvalidAttachment("receipt row names a task that is missing from the staged board");
+            }
+
             VmReceiptRows.Require(row, content, receiptPin);
         }
+    }
+
+    private static List<StoredVmReceipt> ReadReceiptRows(SqliteConnection connection)
+    {
+        var rows = new List<StoredVmReceipt>();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = VmReceiptRows.SelectSql;
+        using SqliteDataReader reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            rows.Add(ReadReceiptRow(reader));
+        }
+
+        return rows;
+    }
+
+    private static bool HasStagedTask(SqliteCommand command, SqliteParameter taskId, string id)
+    {
+        taskId.Value = id;
+        return command.ExecuteScalar() is not null;
     }
 
     private static StoredVmReceipt ReadReceiptRow(SqliteDataReader reader) =>

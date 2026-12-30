@@ -52,10 +52,11 @@ The board database keeps at most one row per attachment in the
 | `selection` | VM selection document whose digest the receipt signs. |
 
 The row is deleted in the same transaction as its attachment. Importing or
-restoring a backup verifies every row against a pinned public key before the
-target changes, and rejects a board that contains a view or a trigger. No
-shipped build configures that key yet, so saving a receipt and restoring a
-backup that contains one are both rejected.
+restoring a backup verifies every row against a pinned public key and requires
+its attachment and owning task to exist in the staged board before the target
+changes; it also rejects a board that contains a view or a trigger. No shipped
+build configures that key yet, so saving a receipt and restoring a backup that
+contains one are both rejected.
 
 ## Board API
 

@@ -25,6 +25,7 @@ public sealed class VmEvidenceTests : IDisposable
         ["signature"] = "UPDATE attachment_vm_receipts SET signature = x'3006020101020101'",
         ["head"] = $"UPDATE attachment_vm_receipts SET head_sha = '{OtherHead}'",
         ["orphan"] = "UPDATE attachment_vm_receipts SET attachment_id = 'gone'",
+        ["missing-task"] = "DELETE FROM tasks",
         ["unsafe-task"] = "UPDATE attachment_vm_receipts SET task_id = '..'",
         ["unsafe-id"] = "UPDATE attachment_vm_receipts SET attachment_id = '..'",
         ["attachment_id"] = "UPDATE attachment_vm_receipts SET attachment_id = x'00'",
@@ -293,20 +294,45 @@ public sealed class VmEvidenceTests : IDisposable
     {
         // Arrange
         _board.SaveVmReceipt(Request());
+        var store = new RecordingAttachmentStore(new FileSystemAttachmentStore(_root));
+        FleetBoard board = Open(_root, _signer, store);
         using SqliteConnection observer = Connect(_root);
         var before = Version(observer);
         Action act = read switch
         {
-            "list" => () => _board.ListAttachments(_task.Id),
-            "get" => () => _board.GetAttachment(_task.Id, _attachment.Id),
-            "open" => () => _board.OpenAttachment(_task.Id, _attachment.Id),
-            _ => () => _board.ReadAllAttachmentEntries(),
+            "list" => () => board.ListAttachments(_task.Id),
+            "get" => () => board.GetAttachment(_task.Id, _attachment.Id),
+            "open" => () => board.OpenAttachment(_task.Id, _attachment.Id),
+            _ => () => board.ReadAllAttachmentEntries(),
         };
 
         // Act
         act();
 
         // Assert
+        Assert.Empty(store.WriterCalls);
+        Assert.Equal(before, Version(observer));
+    }
+
+    [Fact]
+    public void TheRecorderCatchesAWriterCallThatLeavesTheDatabaseVersionUnchanged()
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        var store = new RecordingAttachmentStore(new FileSystemAttachmentStore(_root));
+        store.OnRead = () =>
+        {
+            _ = store.ListFiles();
+        };
+        FleetBoard board = Open(_root, _signer, store);
+        using SqliteConnection observer = Connect(_root);
+        var before = Version(observer);
+
+        // Act
+        _ = board.OpenAttachment(_task.Id, _attachment.Id);
+
+        // Assert
+        Assert.Equal(["ListFiles"], store.WriterCalls);
         Assert.Equal(before, Version(observer));
     }
 
@@ -317,7 +343,7 @@ public sealed class VmEvidenceTests : IDisposable
     {
         // Arrange
         _board.SaveVmReceipt(Request());
-        var expected = RestorableState(_root);
+        string[][] source = RestorableState(_root);
         var archive = Export();
         var target = NewTarget(replace);
 
@@ -325,7 +351,8 @@ public sealed class VmEvidenceTests : IDisposable
         _ = Import(archive, target, replace, _signer);
 
         // Assert
-        Assert.Equal(expected, RestorableState(target));
+        string[][] restored = RestorableState(target);
+        Assert.Equal(Assert.Single(source), Assert.Single(restored));
     }
 
     [Fact]
@@ -354,6 +381,7 @@ public sealed class VmEvidenceTests : IDisposable
             ("head", "vm_receipt_binding"),
             ("pin", "vm_receipt_pin"),
             ("orphan", "invalid_backup_attachment"),
+            ("missing-task", "invalid_backup_attachment"),
             ("unsafe-task", "invalid_backup_attachment"),
             ("unsafe-id", "invalid_backup_attachment"),
             ("attachment_id", "invalid_backup_attachment"),
@@ -587,7 +615,7 @@ public sealed class VmEvidenceTests : IDisposable
     }
 
     /// <summary>Every column of each receipt row and its attachment row, plus the attached bytes.</summary>
-    private static string[] RestorableState(string root)
+    private static string[][] RestorableState(string root)
     {
         using SqliteConnection connection = Connect(root);
         using SqliteCommand command = connection.CreateCommand();
@@ -597,12 +625,20 @@ public sealed class VmEvidenceTests : IDisposable
                 hex(r.selection), a.original_file_name, a.display_name, a.media_type, a.byte_size, a.sha256,
                 a.created_at, a.storage_path
             FROM attachment_vm_receipts r JOIN attachments a ON a.id = r.attachment_id
+            ORDER BY r.attachment_id
             """;
         using SqliteDataReader reader = command.ExecuteReader();
-        Assert.True(reader.Read());
-        var values = Enumerable.Range(0, reader.FieldCount)
-            .Select(index => Convert.ToString(reader.GetValue(index), CultureInfo.InvariantCulture)!);
-        return [.. values, Convert.ToHexString(File.ReadAllBytes(Path.Combine(root, reader.GetString(13))))];
+        var rows = new List<string[]>();
+        while (reader.Read())
+        {
+            var values = Enumerable.Range(0, reader.FieldCount)
+                .Select(index => Convert.ToString(reader.GetValue(index), CultureInfo.InvariantCulture)!)
+                .ToList();
+            values.Add(Convert.ToHexString(File.ReadAllBytes(Path.Combine(root, reader.GetString(13)))));
+            rows.Add([.. values]);
+        }
+
+        return [.. rows];
     }
 
     /// <summary>
@@ -634,7 +670,7 @@ public sealed class VmEvidenceTests : IDisposable
         Content = Png,
     };
 
-    private static FleetBoard Open(string root, IVmReceiptPin pin)
+    private static FleetBoard Open(string root, IVmReceiptPin pin, IAttachmentFileStore? attachments = null)
     {
         IClock clock = TestClocks.Real();
         var processes = new SystemProcessRunner();
@@ -644,7 +680,7 @@ public sealed class VmEvidenceTests : IDisposable
             new SqliteBoardStore(root),
             clock,
             FleetConfig.Load(root, TestFiles.FileSystem),
-            new FileSystemAttachmentStore(root),
+            attachments ?? new FileSystemAttachmentStore(root),
             new SystemDeliveryProcess(processes, new SystemGitProbe()),
             processes,
             new DeliveryQueryHandler(deliveries),
@@ -742,5 +778,59 @@ public sealed class VmEvidenceTests : IDisposable
         public bool PruneEmptyTaskDirectory(string taskId) => _inner.PruneEmptyTaskDirectory(taskId);
 
         public int RemoveStaleTemporaryFiles(DateTimeOffset olderThan) => _inner.RemoveStaleTemporaryFiles(olderThan);
+    }
+
+    /// <summary>An attachment store that delegates to a real store and records every write-port call.</summary>
+    private sealed class RecordingAttachmentStore(IAttachmentFileStore inner) : IAttachmentFileStore
+    {
+        private readonly List<string> _writerCalls = [];
+
+        public Action? OnRead { get; set; }
+
+        public IReadOnlyList<string> WriterCalls => _writerCalls;
+
+        public byte[] Read(string taskId, string attachmentId)
+        {
+            OnRead?.Invoke();
+            return inner.Read(taskId, attachmentId);
+        }
+
+        public bool Exists(string taskId, string attachmentId) => inner.Exists(taskId, attachmentId);
+
+        public void Write(string taskId, string attachmentId, byte[] content)
+        {
+            _writerCalls.Add(nameof(Write));
+            inner.Write(taskId, attachmentId, content);
+        }
+
+        public void Remove(string taskId, string attachmentId)
+        {
+            _writerCalls.Add(nameof(Remove));
+            inner.Remove(taskId, attachmentId);
+        }
+
+        public IReadOnlyList<AttachmentFileEntry> ListFiles()
+        {
+            _writerCalls.Add(nameof(ListFiles));
+            return inner.ListFiles();
+        }
+
+        public IReadOnlyList<string> ListTaskDirectories()
+        {
+            _writerCalls.Add(nameof(ListTaskDirectories));
+            return inner.ListTaskDirectories();
+        }
+
+        public bool PruneEmptyTaskDirectory(string taskId)
+        {
+            _writerCalls.Add(nameof(PruneEmptyTaskDirectory));
+            return inner.PruneEmptyTaskDirectory(taskId);
+        }
+
+        public int RemoveStaleTemporaryFiles(DateTimeOffset olderThan)
+        {
+            _writerCalls.Add(nameof(RemoveStaleTemporaryFiles));
+            return inner.RemoveStaleTemporaryFiles(olderThan);
+        }
     }
 }
