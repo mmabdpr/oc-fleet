@@ -87,6 +87,44 @@ public sealed class InstalledPanelCheckTests
 
         public ProcessResult Cli { get; set; } = Success();
 
+        public bool MacOs { get; set; }
+
+        public ProcessResult MacVersion { get; set; } = ProcessText("26.6.2\n");
+
+        public ProcessResult MacArchitecture { get; set; } = ProcessText("arm64\n");
+
+        public ProcessResult BundleIdentifier { get; set; } = ProcessText("ai.opencode.desktop\n");
+
+        public ProcessResult BundleVersion { get; set; } = ProcessText("2.6.1\n");
+
+        public ProcessResult CliVersion { get; set; } = ProcessText("2.6.1\n");
+
+        public ProcessResult LauncherSlices { get; set; } = ProcessText("arm64\n");
+
+        public ProcessResult CliSlices { get; set; } = ProcessText("x86_64 arm64\n");
+
+        public ProcessResult Signature { get; set; } = Success();
+
+        public string? PidFileContent { get; set; }
+
+        public bool PidFileMissing { get; set; }
+
+        public bool PidFileDelayed { get; set; }
+
+        public bool ForeignChildParent { get; set; }
+
+        public bool SharedChildGroup { get; set; }
+
+        public bool ProfileProcessRemains { get; set; }
+
+        public List<(bool Ctrl, bool Command)> SelectAllModifiers { get; } = [];
+
+        public ProcessResult? CommandListing { get; set; }
+
+        private const int ChildOffset = 1000;
+
+        private readonly List<(string Path, int Pid)> _delayedPidFiles = [];
+
         public string? MissingTool { get; set; }
 
         public ProcessResult Chmod { get; set; } = Success();
@@ -156,6 +194,8 @@ public sealed class InstalledPanelCheckTests
         public bool PopupTitleSelected { get; set; }
 
         public bool PopupMissingDialog { get; set; }
+
+        public bool CompactPopup { get; set; }
 
         public bool PopupActionOnlyInDialog { get; set; }
 
@@ -320,13 +360,34 @@ public sealed class InstalledPanelCheckTests
                 {
                     StartServer(request);
                 }
-                else if (request.Arguments[1].Contains("dbus-run-session", StringComparison.Ordinal))
+                else if (request.Arguments[1].Contains("--server", StringComparison.Ordinal))
                 {
                     StartDesktop(request);
                 }
             }
 
+            if (MacOs)
+            {
+                WritePidFile(request.Arguments[^1], handle.Id + ChildOffset);
+            }
+
             return handle;
+        }
+
+        private void WritePidFile(string path, int pid)
+        {
+            if (PidFileMissing)
+            {
+                return;
+            }
+
+            if (PidFileDelayed)
+            {
+                _delayedPidFiles.Add((path, pid));
+                return;
+            }
+
+            File.WriteAllText(path, PidFileContent ?? $"{pid}\n");
         }
 
         private void StartServer(ProcessRequest request)
@@ -431,6 +492,12 @@ public sealed class InstalledPanelCheckTests
                 }
             }
 
+            foreach ((string path, int pid) in _delayedPidFiles)
+            {
+                File.WriteAllText(path, $"{pid}\n");
+            }
+
+            _delayedPidFiles.Clear();
             WriteDelayedLogs();
             RemoveProfileIfRequested();
         }
@@ -461,17 +528,38 @@ public sealed class InstalledPanelCheckTests
 
         private ProcessResult HandleRun(ProcessRequest request) => request.FileName switch
         {
-            "cat" => OsRelease,
+            "uname" => HandleUname(request),
+            "sw_vers" => MacVersion,
+            "plutil" => request.Arguments[1] == "CFBundleIdentifier" ? BundleIdentifier : BundleVersion,
+            "lipo" => request.Arguments[1].EndsWith("opencode-cli", StringComparison.Ordinal)
+                ? CliSlices
+                : LauncherSlices,
+            "codesign" => Signature,
+            "cat" => request.Arguments[0].EndsWith("opencode-cli.version", StringComparison.Ordinal)
+                ? CliVersion
+                : OsRelease,
             "dpkg" => Architecture,
             "dpkg-query" => Package,
             "chmod" => Chmod,
             "git" => HandleGit(request),
             "bash" => request.Arguments.Count > 1 && request.Arguments[1] == "--verify" ? Verify : Install,
             "dotnet" => HandleEngine(request),
-            "ps" => HandleProcessListing(request),
+            "ps" => request.Arguments[^1] == "pid=,command="
+                ? CommandListing ?? DefaultCommandListing()
+                : HandleProcessListing(request),
             "/bin/sh" => HandleShell(request),
             _ => Success(),
         };
+
+        private ProcessResult HandleUname(ProcessRequest request)
+        {
+            if (request.Arguments[0] != "-s")
+            {
+                return MacArchitecture;
+            }
+
+            return ProcessText(MacOs ? "Darwin\n" : "Linux\n");
+        }
 
         private ProcessResult HandleEngine(ProcessRequest request)
         {
@@ -511,7 +599,9 @@ public sealed class InstalledPanelCheckTests
             var script = request.Arguments[1];
             if (script.Contains("test -x", StringComparison.Ordinal))
             {
-                return request.Arguments[3] == "/usr/bin/opencode" ? Launcher : Cli;
+                return request.Arguments[3] is "/usr/bin/opencode" or "/Applications/OpenCode.app/Contents/MacOS/OpenCode"
+                    ? Launcher
+                    : Cli;
             }
 
             if (script.Contains("for tool", StringComparison.Ordinal))
@@ -572,6 +662,14 @@ public sealed class InstalledPanelCheckTests
             return ProcessText(string.Join('\n', lines) + "\n");
         }
 
+        private ProcessResult DefaultCommandListing()
+        {
+            string escaped = ProfileProcessRemains
+                ? $" 7777 helper --user-data-dir={ProfileRoot}/home\n"
+                : string.Empty;
+            return ProcessText("    1 /sbin/launchd\n" + escaped);
+        }
+
         private static bool IsTeardownListing(ProcessRequest request) =>
             request.Environment is not null && request.Environment.ContainsKey("OC_FLEET_PANEL_ROOT");
 
@@ -605,7 +703,11 @@ public sealed class InstalledPanelCheckTests
                     continue;
                 }
 
-                if (!teardown && index == 0 && WrongLaunchSession)
+                if (MacOs)
+                {
+                    AddChildLine(lines, handle, teardown);
+                }
+                else if (!teardown && index == 0 && WrongLaunchSession)
                 {
                     lines.Add($"{handle.Id} {handle.Id + 1000}");
                 }
@@ -614,6 +716,20 @@ public sealed class InstalledPanelCheckTests
                     lines.Add($"{handle.Id} {handle.Id}");
                 }
             }
+        }
+
+        private void AddChildLine(List<string> lines, PanelProcessHandle handle, bool teardown)
+        {
+            int child = handle.Id + ChildOffset;
+            if (teardown)
+            {
+                lines.Add($"{child} {child}");
+                return;
+            }
+
+            int parent = ForeignChildParent ? 1 : handle.Id;
+            int group = SharedChildGroup ? handle.Id : child;
+            lines.Add($"{child} {parent} {group}");
         }
 
         private ProcessResult HandleSignal(ProcessRequest request)
@@ -635,9 +751,11 @@ public sealed class InstalledPanelCheckTests
                 return Success();
             }
 
-            PanelProcessHandle? handle = Handles.Find(candidate => candidate.Id == pid);
+            PanelProcessHandle? handle = Handles.Find(
+                candidate => candidate.Id == (MacOs ? pid - ChildOffset : pid));
             if (handle is not null)
             {
+                pid = handle.Id;
                 _ = _signalCounts.TryGetValue(pid, out var count);
                 count++;
                 _signalCounts[pid] = count;
@@ -839,9 +957,15 @@ public sealed class InstalledPanelCheckTests
             }
         }
 
-        public void Press(string key, bool ctrl = false, bool shift = false)
+        public void Press(string key, bool ctrl = false, bool shift = false, bool command = false)
         {
-            if (key == "p" && ctrl && shift)
+            if (key == "a")
+            {
+                fixture.SelectAllModifiers.Add((ctrl, command));
+                return;
+            }
+
+            if (key == "p" && shift && IsShortcut(ctrl, command))
             {
                 _paletteOpen = true;
                 _query = string.Empty;
@@ -859,6 +983,9 @@ public sealed class InstalledPanelCheckTests
                 HandleEscape();
             }
         }
+
+        private bool IsShortcut(bool ctrl, bool command) =>
+            fixture.MacOs ? command && !ctrl : ctrl && !command;
 
         private void HandleEscape()
         {
@@ -1042,7 +1169,7 @@ public sealed class InstalledPanelCheckTests
 
         private void HandlePopupClick(UiNode node)
         {
-            if (node.Label == "Side panel")
+            if (node.Label == "Side panel" || (node.Label == "⤢" && node.Id == "fleet-switch-view"))
             {
                 _stage = Stage.Side;
             }
@@ -1152,7 +1279,7 @@ public sealed class InstalledPanelCheckTests
 
                     break;
                 case Stage.Popup:
-                    AddPopup(nodes, "Side panel", selfTitled: false);
+                    AddPopup(nodes, fixture.CompactPopup ? "⤢" : "Side panel", selfTitled: false);
                     break;
                 case Stage.Side:
                     AddSide(nodes);
@@ -1205,7 +1332,7 @@ public sealed class InstalledPanelCheckTests
 
                     break;
                 case Stage.SidebarPopup:
-                    AddPopup(nodes, "Side panel", selfTitled: true);
+                    AddPopup(nodes, fixture.CompactPopup ? "⤢" : "Side panel", selfTitled: true);
                     break;
                 case Stage.SidebarPopupClosed:
                     nodes.Add(Node("text", "Fleet board", "fleet-title"));
@@ -1469,6 +1596,225 @@ public sealed class InstalledPanelCheckTests
         }
     }
 
+    private const string MacLauncher = "/Applications/OpenCode.app/Contents/MacOS/OpenCode";
+    private const string MacCli = "/Applications/OpenCode.app/Contents/Resources/opencode-cli";
+
+    private static readonly IReadOnlyDictionary<string, FailureCase> MacProbeFailureMap =
+        new Dictionary<string, FailureCase>(StringComparer.Ordinal)
+        {
+            ["old-macos"] = new(
+                "installed-panel requires macOS 13 or later, found '12.7.6'",
+                fixture => fixture.MacVersion = ProcessText("12.7.6\n")),
+            ["unreadable-macos-version"] = new(
+                "installed-panel requires macOS 13 or later, found ''",
+                fixture => fixture.MacVersion = ProcessText("\n")),
+            ["wrong-arch"] = new(
+                "installed-panel requires an arm64 guest, found 'x86_64'",
+                fixture => fixture.MacArchitecture = ProcessText("x86_64\n")),
+            ["missing-bundle"] = new(
+                "read OpenCode Desktop bundle identifier failed with exit 1: no such file",
+                fixture => fixture.BundleIdentifier = Exit(1, string.Empty, "no such file")),
+            ["wrong-bundle"] = new(
+                "OpenCode Desktop bundle identifier must be 'ai.opencode.desktop', found 'example.other'",
+                fixture => fixture.BundleIdentifier = ProcessText("example.other\n")),
+            ["wrong-bundle-version"] = new(
+                "OpenCode Desktop bundle version must be '2.6.1', found '2.5.0'",
+                fixture => fixture.BundleVersion = ProcessText("2.5.0\n")),
+            ["wrong-cli-version"] = new(
+                "OpenCode CLI version must be '2.6.1', found '2.5.0'",
+                fixture => fixture.CliVersion = ProcessText("2.5.0\n")),
+            ["launcher-not-executable"] = new(
+                $"OpenCode Desktop launcher {MacLauncher} is not executable",
+                fixture => fixture.Launcher = Exit(1)),
+            ["cli-not-executable"] = new(
+                $"OpenCode CLI {MacCli} is not executable",
+                fixture => fixture.Cli = Exit(1)),
+            ["launcher-wrong-slice"] = new(
+                $"OpenCode Desktop launcher {MacLauncher} has no arm64 slice: 'x86_64'",
+                fixture => fixture.LauncherSlices = ProcessText("x86_64\n")),
+            ["cli-wrong-slice"] = new(
+                $"OpenCode CLI {MacCli} has no arm64 slice: 'x86_64'",
+                fixture => fixture.CliSlices = ProcessText("x86_64\n")),
+            ["bad-signature"] = new(
+                "verify OpenCode Desktop publisher signature failed with exit 3: code failed to satisfy",
+                fixture => fixture.Signature = Exit(3, string.Empty, "code failed to satisfy")),
+            ["tools-missing"] = new(
+                "missing desktop or build tool: dotnet",
+                fixture => fixture.MissingTool = "dotnet"),
+        };
+
+    public static TheoryData<string> MacProbeFailureCases() => new(MacProbeFailureMap.Keys);
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ProbeAcceptsThePinnedMacOsBundle()
+    {
+        using var fixture = new PanelFixture { MacOs = true };
+
+        var exit = fixture.CreateCheck().Probe();
+
+        Assert.Equal(0, exit);
+        Assert.Equal(
+            $"installed-panel: guest macos 26.6.2 arm64; opencode 2.6.1; launcher {MacLauncher}; desktop tools ready\n",
+            fixture.Output.ToString());
+        Assert.Empty(fixture.Handles);
+    }
+
+    // Test kind: contract test for the read-only macOS probe requests at the process port.
+    [Fact]
+    public void MacOsProbeUsesOnlyReadOnlyRequests()
+    {
+        using var fixture = new PanelFixture { MacOs = true };
+
+        _ = fixture.CreateCheck().Probe();
+
+        Assert.Equal(
+            ["uname", "sw_vers", "uname", "plutil", "plutil", "cat", "/bin/sh", "/bin/sh", "lipo", "lipo", "codesign", "/bin/sh"],
+            fixture.Process.Requests.Select(request => request.FileName));
+        ProcessRequest tools = fixture.Process.Requests[^1];
+        Assert.Equal(["git", "node", "npm", "dotnet", "zsh"], tools.Arguments.Skip(3));
+        ProcessRequest signature = fixture.Process.Requests[^2];
+        Assert.Equal(
+            [
+                "--verify",
+                "--deep",
+                "--strict",
+                "-R=anchor apple generic and certificate leaf[subject.OU] = \"5NZ4Q7NXJ4\"",
+                "/Applications/OpenCode.app",
+            ],
+            signature.Arguments);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [MemberData(nameof(MacProbeFailureCases))]
+    public void ProbeRejectsInvalidMacOsGuestEvidence(string scenario)
+    {
+        using var fixture = new PanelFixture { MacOs = true };
+        FailureCase failure = MacProbeFailureMap[scenario];
+        failure.Configure(fixture);
+
+        var error = Assert.Throws<InstalledPanelException>(() => fixture.CreateCheck().Probe());
+
+        Assert.Equal(failure.Expected, error.Message);
+        Assert.Empty(fixture.Handles);
+    }
+
+    // Test kind: collaboration test for the attestation guardrail.
+    [Fact]
+    public void DeniedMacOsAttestationReachesNoProcessRequest()
+    {
+        using var fixture = new PanelFixture { MacOs = true };
+        fixture.Guard.Result = new GuardResult(1, null, "host desktop refused");
+
+        _ = Assert.Throws<InstalledPanelException>(
+            () => fixture.CreateCheck().Run(fixture.Workspace.PathFor("evidence"), "abc1234"));
+
+        Assert.Empty(fixture.Process.Requests);
+    }
+
+    // Test kind: contract test for the macOS launch requests at the process port.
+    [Fact]
+    public void RunOnMacOsLaunchesBundledServerAndDesktopInOwnProcessGroups()
+    {
+        using var fixture = new PanelFixture { MacOs = true };
+
+        var exit = fixture.CreateCheck().Run(fixture.Workspace.PathFor("evidence"), "abc1234");
+
+        Assert.Equal(0, exit);
+        ProcessRequest[] launches = fixture.Process.Requests
+            .Where(request => request.FileName == "/bin/sh" && request.Arguments[1].Contains("set -m", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal([MacCli, MacLauncher], launches.Select(request => request.Arguments[3]));
+        Assert.All(
+            launches,
+            request =>
+            {
+                Assert.DoesNotContain("setsid", request.Arguments[1], StringComparison.Ordinal);
+                Assert.DoesNotContain("dbus", request.Arguments[1], StringComparison.Ordinal);
+                Assert.Equal(request.Environment!["HOME"], request.Environment["CFFIXED_USER_HOME"]);
+            });
+    }
+
+    // Test kind: collaboration test for teardown of owned macOS process groups.
+    [Fact]
+    public void RunOnMacOsSignalsOnlyOwnedGroupMembersAndRecordsTeardown()
+    {
+        using var fixture = new PanelFixture { MacOs = true, PidFileDelayed = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        Assert.Equal([5243, 5242], fixture.SignaledPids);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains("teardown_session=desktop session=5243 members=0\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("guest_os=macos 26.6.2\n", runLog, StringComparison.Ordinal);
+        Assert.Contains("installed-panel: teardown=verified", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for ambiguous ownership.
+    [Theory]
+    [InlineData("missing-pid-file")]
+    [InlineData("invalid-pid-file")]
+    [InlineData("foreign-parent")]
+    [InlineData("shared-group")]
+    public void RunOnMacOsWithUnverifiedOwnershipSignalsNothingAndWithholdsReceipt(string scenario)
+    {
+        using var fixture = new PanelFixture
+        {
+            MacOs = true,
+            PidFileMissing = scenario == "missing-pid-file",
+            PidFileContent = scenario == "invalid-pid-file" ? "0\n" : null,
+            ForeignChildParent = scenario == "foreign-parent",
+            SharedChildGroup = scenario == "shared-group",
+        };
+
+        var error = Assert.Throws<InstalledPanelException>(
+            () => fixture.CreateCheck().Run(fixture.Workspace.PathFor("evidence"), "abc1234"));
+
+        Assert.Contains("did not have a verified dedicated session", File.ReadAllText(
+            Path.Combine(fixture.Workspace.PathFor("evidence"), "run.log")), StringComparison.Ordinal);
+        Assert.NotEmpty(error.Message);
+        Assert.Empty(fixture.SignaledPids);
+        Assert.DoesNotContain("teardown=verified", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for a process that escaped its launch group.
+    [Theory]
+    [InlineData(false, "processes still reference the isolated profile: 7777")]
+    [InlineData(true, "list guest process commands failed with exit 1: ps failed")]
+    public void RunOnMacOsWithholdsReceiptWhenProfileProcessesCannotBeRuledOut(bool listingFails, string expected)
+    {
+        using var fixture = new PanelFixture
+        {
+            MacOs = true,
+            ProfileProcessRemains = !listingFails,
+            CommandListing = listingFails ? Exit(1, string.Empty, "ps failed") : null,
+        };
+
+        var error = Assert.Throws<InstalledPanelException>(
+            () => fixture.CreateCheck().Run(fixture.Workspace.PathFor("evidence"), "abc1234"));
+
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(7777, fixture.SignaledPids);
+        Assert.DoesNotContain("teardown=verified", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for the platform select-all shortcut.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunSelectsRenameTextWithThePlatformShortcut(bool macOs)
+    {
+        using var fixture = new PanelFixture { MacOs = macOs };
+
+        _ = fixture.CreateCheck().Run(fixture.Workspace.PathFor("evidence"), "abc1234");
+
+        Assert.NotEmpty(fixture.SelectAllModifiers);
+        Assert.All(fixture.SelectAllModifiers, modifiers => Assert.Equal((!macOs, macOs), modifiers));
+    }
+
     private sealed record FailureCase(string Expected, Action<PanelFixture> Configure);
 
     private static readonly IReadOnlyDictionary<string, FailureCase> ProbeFailureMap =
@@ -1542,7 +1888,7 @@ public sealed class InstalledPanelCheckTests
             "installed-panel: guest ubuntu 26.04 arm64; opencode 2.6.1; launcher /usr/bin/opencode; desktop tools ready\n",
             fixture.Output.ToString());
         Assert.Equal(
-            ["cat", "dpkg", "dpkg-query", "/bin/sh", "/bin/sh", "/bin/sh"],
+            ["uname", "cat", "dpkg", "dpkg-query", "/bin/sh", "/bin/sh", "/bin/sh"],
             fixture.Process.Requests.Select(request => request.FileName));
         Assert.Null(fixture.Guard.Surface);
         Assert.Empty(fixture.Handles);
@@ -3328,6 +3674,23 @@ public sealed class InstalledPanelCheckTests
             StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void RunReturnsToSidePanelThroughCompactPopupViewAction()
+    {
+        // Test kind: contract test. A compact popup shows the view switch as an icon.
+        using var fixture = new PanelFixture { CompactPopup = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains(
+            "observed=tabs-popup layout=Tabs route_source=selected-tab route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=⤢ focusable=true surface=fleet-board viewport=1600x1000",
+            runLog,
+            StringComparison.Ordinal);
+    }
+
     public static TheoryData<string> PopupScopeFailureCases() =>
         new()
         {
@@ -3838,6 +4201,24 @@ public sealed class InstalledPanelCheckTests
         Assert.Equal("p", press.GetProperty("key").GetString());
         Assert.True(press.GetProperty("modifiers").GetProperty("ctrl").GetBoolean());
         Assert.True(press.GetProperty("modifiers").GetProperty("shift").GetBoolean());
+    }
+
+    // Test kind: contract test for the OpenCode Drive Cmd modifier used on macOS.
+    [Fact]
+    public void DriveClientSendsTheCommandKeyAsSuper()
+    {
+        // Arrange
+        using var server = EchoServer();
+        using var client = new DriveClient(server.Endpoint);
+        client.Handshake();
+
+        // Act
+        client.Press("p", shift: true, command: true);
+
+        // Assert
+        JsonElement modifiers = Params(server.Requests[1]).GetProperty("modifiers");
+        Assert.True(modifiers.GetProperty("super").GetBoolean());
+        Assert.False(modifiers.GetProperty("ctrl").GetBoolean());
     }
 
     // Test kind: contract test for OpenCode Drive ui.click command shape.
