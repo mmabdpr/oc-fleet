@@ -371,7 +371,7 @@ describe("task agents on the installed host", () => {
         ["fleet-architect", "T-0001"],
         ["fleet-scout", "T-0001"],
     ])("places %s in the worktree of %s", (agent, id) => {
-        expect(childOf(agent).location?.directory).toBe(worktree(id))
+        expect(childOf(agent).location?.directory).toBe(realpathSync(worktree(id)))
     })
 
     it("runs the worker shell inside its worktree", () => {
