@@ -168,7 +168,7 @@ cleanup() {
         if [[ ! -f "$backup" ]]; then
           echo "LEFTOVER sudoers backup missing for $original"
           rollback_failed=1
-        elif mv -f "$backup" "$original"; then
+        elif cp -p "$backup" "$original"; then
           echo "restored $original"
         else
           echo "LEFTOVER could not restore $original"
@@ -208,13 +208,23 @@ cleanup() {
       rollback_failed=1
     fi
     if [[ -n "$console_uid" && -n "$console_user" ]]; then
+      local restored_sudo_works=0
       if as_console /usr/bin/sudo -n true >/dev/null 2>&1; then
-        echo "restored candidate passwordless sudo: yes"
-      elif (( baseline_sudo_works == 1 )); then
-        echo "LEFTOVER candidate passwordless sudo was not restored"
-        rollback_failed=1
+        restored_sudo_works=1
+      fi
+      if (( restored_sudo_works == baseline_sudo_works )); then
+        if (( restored_sudo_works == 1 )); then
+          echo "restored candidate passwordless sudo: yes"
+        else
+          echo "candidate passwordless sudo: no (same as baseline)"
+        fi
       else
-        echo "candidate passwordless sudo: no (same as baseline)"
+        if (( baseline_sudo_works == 1 )); then
+          echo "LEFTOVER candidate passwordless sudo was not restored"
+        else
+          echo "LEFTOVER candidate passwordless sudo unexpectedly granted after restore"
+        fi
+        rollback_failed=1
       fi
     fi
     if (( rollback_failed == 1 )); then
