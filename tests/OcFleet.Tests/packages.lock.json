@@ -262,7 +262,8 @@
       "ocfleet.vmrunner": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.Data.Sqlite": "[11.0.0, )"
+          "Microsoft.Data.Sqlite": "[11.0.0, )",
+          "OcFleet.Core": "[1.0.0, )"
         }
       },
       "Microsoft.Data.Sqlite": {
