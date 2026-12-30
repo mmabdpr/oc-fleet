@@ -1236,6 +1236,7 @@ public sealed class DaemonTests
         // Assert
         var loop = DaemonPaths.LoopDirectory("/root");
         Assert.Equal(130, result.ExitCode);
+        Assert.Equal(1, harness.Diagnostics.Attempts);
         Assert.Equal(
             "fresh output",
             harness.FileSystem.Files[Path.Combine(loop, "last_tick.stdout")]);
@@ -1268,6 +1269,7 @@ public sealed class DaemonTests
         // Assert
         Assert.Equal(124, result.ExitCode);
         Assert.True(result.TimedOut);
+        Assert.Equal(1, harness.Diagnostics.Attempts);
         Assert.Equal(
             "partial output",
             harness.FileSystem.Files[Path.Combine(DaemonPaths.LoopDirectory("/root"), "last_tick.stdout")]);
@@ -2589,8 +2591,11 @@ public sealed class DaemonTests
 
         public Exception? Failure { get; set; }
 
+        public int Attempts { get; private set; }
+
         public void Emit(string root, DaemonDiagnostic diagnostic)
         {
+            Attempts++;
             if (Failure is { } failure)
             {
                 throw failure;
