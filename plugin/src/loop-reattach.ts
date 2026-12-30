@@ -60,7 +60,6 @@ export interface LoopDiscoveryResult {
 
 export interface LoopReattachDeps extends Omit<LoopDiscoveryPorts, "candidates"> {
     readonly candidates: LoopCandidatePort
-    readonly clock: { now(): number }
     place(projectRoot: string, sessionID: string): Promise<{ readonly action?: string } | undefined>
     remember(projectRoot: string, sessionID: string): Promise<void>
     retireSession(projectRoot: string, sessionID: string): Promise<void>
@@ -85,6 +84,12 @@ export interface LoopReconcileInput {
      * state but never adopts or retires a Fleet loop that surfaces.
      */
     readonly target?: string | null
+    /**
+     * Pending create id an operator asked to release after restarting the
+     * OpenCode host. Reconciliation then only releases that reservation and
+     * changes nothing else.
+     */
+    readonly releasePending?: string
 }
 
 export interface LoopReconcileResult {
@@ -405,21 +410,36 @@ function ambiguousError(ids: readonly string[]): string {
     return `Several Fleet loops exist for this project (${ids.join(", ")}); archive the extra Fleet loops before retrying.`
 }
 
-function parentlessError(ids: readonly string[], pending?: string): string {
+function parentlessError(ids: readonly string[], all: readonly string[], pending?: string): string {
     const pendingGuidance = pending
         ? ` A previous Fleet loop create is still pending (${pending}); wait for it to finish or archive that Fleet loop before retrying.`
         : ""
+    if (all.length > 1) return `${ambiguousError(all)}${pendingGuidance}`
     return (
         `The Fleet loop must be a subagent of a foreground fleet agent session (${ids.join(", ")}).` +
         `${pendingGuidance} Archive that Fleet loop or open a foreground fleet agent session and run a tick.`
     )
 }
 
-function pendingCreateError(pending: string): string {
+export function pendingCreateError(pending: string): string {
     return (
-        `A previous Fleet loop create is still pending (${pending}); wait for that Fleet loop create to finish ` +
-        "or archive the Fleet loop before retrying. No second Fleet loop was created."
+        `A previous Fleet loop create is still pending (${pending}); no second Fleet loop was created. ` +
+        "A Fleet loop that the host creates late is adopted automatically. If none appears, restart the OpenCode host, " +
+        `then run fleet_loop_restart with release_pending_create "${pending}" and confirm_host_restarted true.`
     )
+}
+
+/**
+ * Why an operator-confirmed release of `pending` must not run. Only a complete,
+ * empty discovery that still shows exactly that reservation allows it.
+ */
+export function pendingReleaseRefusal(discovery: LoopDiscoveryResult, pending: string): string | undefined {
+    if (discovery.state === "pending" && discovery.pendingCreate === pending) return undefined
+    if (discovery.state === "pending") {
+        return `The pending Fleet loop create is ${String(discovery.pendingCreate)}, not ${pending}; nothing was released.`
+    }
+    if (discovery.error) return `${discovery.error} Nothing was released.`
+    return `A Fleet loop is live (${discovery.sessions.join(", ")}); nothing was released. Run fleet_tick to adopt it.`
 }
 
 function baseResult(snapshot: LoopCandidateSnapshot, extra: Partial<LoopDiscoveryResult>): LoopDiscoveryResult {
@@ -629,7 +649,7 @@ function classifyDiscovery(
             loopSessions: ids,
             unparented,
             tracked: [...tracked],
-            error: parentlessError(unparented, pendingCreate),
+            error: parentlessError(unparented, ids, pendingCreate),
         })
     for (const sessionID of tracked) {
         const entry = ctx.found.get(sessionID)
@@ -845,7 +865,8 @@ export function createLoopReattach(deps: LoopReattachDeps): LoopReattachPort {
                     kind: "return",
                     result: failedFrom(
                         initial,
-                        `The Fleet loop cannot verify fenced session ${sessionID}: ${message(error)}; no Fleet loop was changed.`,
+                        `The Fleet loop cannot verify fenced session ${sessionID}: ${message(error)}` +
+                            (retired.length === 0 ? "; no Fleet loop was changed." : "."),
                         retired,
                     ),
                 }
@@ -990,11 +1011,39 @@ export function createLoopReattach(deps: LoopReattachDeps): LoopReattachPort {
         return reconcileFrom(discovery, retiredOption(retired))
     }
 
+    const releasePendingCreate = async (projectRoot: string, pending: string): Promise<LoopReconcileResult> => {
+        const discovery = await observe(projectRoot)
+        if (discovery.state === "none") return reconcileFrom(discovery)
+        const refusal = pendingReleaseRefusal(discovery, pending)
+        if (refusal !== undefined) return failedFrom(discovery, refusal)
+        let reply: { action: string }
+        try {
+            reply = await deps.releaseCreate(projectRoot, { id: pending, generation: discovery.snapshot.generation })
+        } catch (error) {
+            return failedFrom(discovery, `The pending Fleet loop create ${pending} was not released: ${message(error)}`)
+        }
+        if (reply.action !== "released") {
+            return failedFrom(
+                discovery,
+                `The pending Fleet loop create ${pending} was not released (${reply.action}); retry the restart.`,
+            )
+        }
+        const next = await observe(projectRoot)
+        if (next.state === "none") return reconcileFrom(next)
+        const live = next.sessions.join(", ")
+        return failedFrom(
+            next,
+            `The pending Fleet loop create ${pending} was released, but the Fleet loop state is now ${next.state}` +
+                `${live ? ` (${live})` : ""}; resolve it before retrying.`,
+        )
+    }
+
     const reconcile = async (
         projectRoot: string,
         input: LoopReconcileInput = {},
         carried: readonly LoopRetiredEntry[] = [],
     ): Promise<LoopReconcileResult> => {
+        if (input.releasePending !== undefined) return await releasePendingCreate(projectRoot, input.releasePending)
         let discovery = await observe(projectRoot)
         if (discovery.state === "unknown" || discovery.state === "ambiguous") {
             return reconcileFrom(discovery, retiredOption(carried))

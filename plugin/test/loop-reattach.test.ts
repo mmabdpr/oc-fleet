@@ -109,7 +109,6 @@ function reattachFixture(options: DiscoveryOptions = {}, overrides: Partial<Loop
                 return { action: "cleared", generation: generation + 1 }
             },
         },
-        clock: { now: () => 1000 },
         place: async (_root, id) => {
             calls.place.push(id)
             calls.sequence.push(`place:${id}`)
@@ -292,7 +291,7 @@ test("discovery skips archived, foreign, and non-loop records and paginates with
     // Arrange
     const archived = info("ses_archived", { archived: 10 })
     const foreign = info("ses_foreign", { location: { directory: "/other" } })
-    const plain = info("ses_plain", { agent: "fleet", title: "Main fleet chat" })
+    const plain = info("ses_plain", { agent: "fleet", title: "Main fleet agent" })
     const orphan = info("ses_orphan")
     const listInputs: Array<{ directory: string; archived?: boolean; cursor?: string }> = []
     const deps = discoveryDeps({
@@ -977,76 +976,8 @@ test("reconcile blocks unknown discovery without writing", async () => {
 })
 
 // Test kind: collaboration (port-driven).
-test("reconcile keeps a pending create after two complete empty listings 120s apart", async () => {
+test("a Fleet loop listed after a pending observation is adopted", async () => {
     // Arrange
-    let now = 10_000
-    const releases: Array<{ id: string; generation: number }> = []
-    const { deps } = reattachFixture(
-        { readCandidate: async () => snap({ pending_create: "pending-1", generation: 6 }) },
-        {
-            clock: { now: () => now },
-            releaseCreate: async (_root, input) => {
-                releases.push(input)
-                return { action: "released", generation: 7 }
-            },
-        },
-    )
-    const port = createLoopReattach(deps)
-    const first = await port.reconcile(ROOT)
-    if (first.state !== "pending") throw new Error(`setup: expected pending, got ${first.state}`)
-    now = 10_000 + 119_000
-    const early = await port.reconcile(ROOT)
-    if (early.state !== "pending" || releases.length !== 0) {
-        throw new Error("setup: pending create was released before 120 seconds")
-    }
-    now = 10_000 + 120_000
-
-    // Act
-    const pending = await port.reconcile(ROOT)
-
-    // Assert
-    assert.equal(pending.state, "pending")
-    assert.equal(pending.pendingCreate, "pending-1")
-    assert.match(pending.error ?? "", /pending-1/)
-    assert.match(pending.error ?? "", /wait|archive/i)
-    assert.deepEqual(releases, [])
-})
-
-// Test kind: collaboration (port-driven).
-test("pending observation resets when the pending create id changes", async () => {
-    // Arrange
-    let now = 0
-    let pending: string | null = "pending-1"
-    const releases: string[] = []
-    const { deps } = reattachFixture(
-        { readCandidate: async () => snap({ pending_create: pending, generation: 2 }) },
-        {
-            clock: { now: () => now },
-            releaseCreate: async (_root, input) => {
-                releases.push(input.id)
-                pending = null
-                return { action: "released", generation: 3 }
-            },
-        },
-    )
-    const port = createLoopReattach(deps)
-    const primed = await port.reconcile(ROOT)
-    if (primed.state !== "pending") throw new Error(`setup: expected pending, got ${primed.state}`)
-    now = 200_000
-    pending = "pending-2"
-
-    // Act
-    const result = await port.reconcile(ROOT)
-
-    // Assert
-    assert.equal(result.state, "pending")
-    assert.deepEqual(releases, [])
-})
-
-// Test kind: collaboration (port-driven).
-test("pending observation resets when a nonempty listing appears", async () => {
-    // Arrange
-    let now = 0
     const pending = "pending-1"
     const listed: LoopSessionInfo[] = []
     const orphan = info("ses_orphan")
@@ -1058,7 +989,6 @@ test("pending observation resets when a nonempty listing appears", async () => {
             target: async (id) => (id === "ses_orphan" ? orphan : undefined),
         },
         {
-            clock: { now: () => now },
             releaseCreate: async (_root, input) => {
                 releases.push(input.id)
                 return { action: "released", generation: 3 }
@@ -1068,7 +998,6 @@ test("pending observation resets when a nonempty listing appears", async () => {
     const port = createLoopReattach(deps)
     const primed = await port.reconcile(ROOT)
     if (primed.state !== "pending") throw new Error(`setup: expected pending, got ${primed.state}`)
-    now = 200_000
     listed.push(orphan)
 
     // Act
@@ -1081,51 +1010,8 @@ test("pending observation resets when a nonempty listing appears", async () => {
 })
 
 // Test kind: collaboration (port-driven).
-test("reconcile adopts a delayed host create after empty listings without releasing the reservation", async () => {
-    // Arrange
-    let now = 0
-    let pending: string | null = "pending-1"
-    const late: LoopSessionInfo[] = []
-    const orphan = info("ses_orphan")
-    const { deps, calls } = reattachFixture(
-        {
-            readCandidate: async () => snap({ pending_create: pending, generation: 2 }),
-            pages: { "": { records: late } },
-            target: async (id) => (id === "ses_orphan" ? orphan : undefined),
-        },
-        {
-            clock: { now: () => now },
-            releaseCreate: async () => {
-                pending = null
-                return { action: "released", generation: 3 }
-            },
-        },
-    )
-    const port = createLoopReattach(deps)
-    const primed = await port.reconcile(ROOT)
-    if (primed.state !== "pending") throw new Error(`setup: expected pending, got ${primed.state}`)
-    now = 120_000
-    const stillPending = await port.reconcile(ROOT)
-    if (stillPending.state !== "pending" || calls.releaseCreate.length !== 0) {
-        throw new Error("setup: empty listings released the pending create")
-    }
-    late.push(orphan)
-
-    // Act
-    const result = await port.reconcile(ROOT)
-
-    // Assert
-    assert.equal(result.state, "found")
-    assert.equal(result.session, "ses_orphan")
-    assert.equal(result.adopted, true)
-    assert.deepEqual(calls.releaseCreate, [])
-    assert.deepEqual(calls.resolveCreate, [{ id: "pending-1", generation: 2, session: "ses_orphan" }])
-})
-
-// Test kind: collaboration (port-driven).
 test("pending create adopts a late loop without releasing its reservation", async () => {
     // Arrange
-    let now = 0
     const pending = "pending-1"
     const late: LoopSessionInfo[] = []
     const orphan = info("ses_orphan")
@@ -1136,7 +1022,6 @@ test("pending create adopts a late loop without releasing its reservation", asyn
             target: async (id) => (id === "ses_orphan" ? orphan : undefined),
         },
         {
-            clock: { now: () => now },
             releaseCreate: async () => {
                 late.push(orphan)
                 return { action: "released", generation: 3 }
@@ -1146,7 +1031,6 @@ test("pending create adopts a late loop without releasing its reservation", asyn
     const port = createLoopReattach(deps)
     const primed = await port.reconcile(ROOT)
     if (primed.state !== "pending") throw new Error(`setup: expected pending, got ${primed.state}`)
-    now = 120_000
     late.push(orphan)
 
     // Act
@@ -1158,40 +1042,6 @@ test("pending create adopts a late loop without releasing its reservation", asyn
     assert.equal(result.adopted, true)
     assert.deepEqual(calls.place, ["ses_orphan"])
     assert.deepEqual(calls.releaseCreate, [])
-})
-
-// Test kind: collaboration (port-driven).
-test("pending create stays pending across repeated empty listings without releasing", async () => {
-    // Arrange
-    let now = 0
-    let releases = 0
-    const { deps } = reattachFixture(
-        { readCandidate: async () => snap({ pending_create: "pending-1", generation: 2 }) },
-        {
-            clock: { now: () => now },
-            releaseCreate: async () => {
-                releases += 1
-                return { action: "released", generation: 3 }
-            },
-        },
-    )
-    const port = createLoopReattach(deps)
-    const primed = await port.reconcile(ROOT)
-    if (primed.state !== "pending") throw new Error(`setup: expected pending, got ${primed.state}`)
-    now = 120_000
-    const second = await port.reconcile(ROOT)
-    if (second.state !== "pending" || releases !== 0) {
-        throw new Error("setup: pending create was released after empty listings")
-    }
-    now = 240_000
-
-    // Act
-    const later = await port.reconcile(ROOT)
-
-    // Assert
-    assert.equal(later.state, "pending")
-    assert.equal(later.pendingCreate, "pending-1")
-    assert.equal(releases, 0)
 })
 
 // Test kind: collaboration (port-driven).
@@ -1757,100 +1607,6 @@ test("reconcile reports a retained candidate record when the adoption settle rer
 })
 
 // Test kind: collaboration (port-driven reconcile with mutable host and engine doubles).
-// Contract: host lookup and listing doubles match "session lookup contract" and
-// "session pagination contract" cases in loop-session.test.ts.
-test("pending create stays pending after an ambiguous discovery clears", async () => {
-    // Arrange
-    let now = 0
-    let pending: string | null = "pending-1"
-    const listed: LoopSessionInfo[] = []
-    const first = info("ses_first")
-    const second = info("ses_second")
-    const releases: string[] = []
-    const { deps } = reattachFixture(
-        {
-            readCandidate: async () => snap({ pending_create: pending, generation: 2 }),
-            pages: { "": { records: listed } },
-            target: async (id) => (id === "ses_first" ? first : id === "ses_second" ? second : undefined),
-        },
-        {
-            clock: { now: () => now },
-            releaseCreate: async (_root, input) => {
-                releases.push(input.id)
-                pending = null
-                return { action: "released", generation: 3 }
-            },
-        },
-    )
-    const port = createLoopReattach(deps)
-    const primed = await port.reconcile(ROOT)
-    if (primed.state !== "pending") throw new Error(`setup: expected pending, got ${primed.state}`)
-    now = 60_000
-    listed.push(first, second)
-    const ambiguous = await port.reconcile(ROOT)
-    if (ambiguous.state !== "ambiguous") throw new Error(`setup: expected ambiguous, got ${ambiguous.state}`)
-    listed.splice(0, listed.length)
-    now = 120_000
-    const fresh = await port.reconcile(ROOT)
-    if (fresh.state !== "pending") throw new Error(`setup: expected pending, got ${fresh.state}`)
-    now = 240_000
-
-    // Act
-    const result = await port.reconcile(ROOT)
-
-    // Assert
-    assert.equal(result.state, "pending")
-    assert.deepEqual(releases, [])
-})
-
-// Test kind: collaboration (port-driven reconcile with mutable host and engine doubles).
-test("pending create stays pending after a parentless discovery clears", async () => {
-    // Arrange
-    let now = 0
-    let pending: string | null = "pending-1"
-    const listed: LoopSessionInfo[] = []
-    const parentless = info("ses_parentless", { parentID: null })
-    const releases: string[] = []
-    const { deps } = reattachFixture(
-        {
-            readCandidate: async () => snap({ pending_create: pending, generation: 2 }),
-            pages: { "": { records: listed } },
-            target: async (id) => (id === "ses_parentless" ? parentless : undefined),
-        },
-        {
-            clock: { now: () => now },
-            resolveParent: async () => undefined,
-            releaseCreate: async (_root, input) => {
-                releases.push(input.id)
-                pending = null
-                return { action: "released", generation: 3 }
-            },
-        },
-    )
-    const port = createLoopReattach(deps)
-    const primed = await port.reconcile(ROOT)
-    if (primed.state !== "pending") throw new Error(`setup: expected pending, got ${primed.state}`)
-    now = 60_000
-    listed.push(parentless)
-    const parentlessResult = await port.reconcile(ROOT)
-    if (parentlessResult.state !== "parentless") {
-        throw new Error(`setup: expected parentless, got ${parentlessResult.state}`)
-    }
-    listed.splice(0, listed.length)
-    now = 120_000
-    const fresh = await port.reconcile(ROOT)
-    if (fresh.state !== "pending") throw new Error(`setup: expected pending, got ${fresh.state}`)
-    now = 240_000
-
-    // Act
-    const result = await port.reconcile(ROOT)
-
-    // Assert
-    assert.equal(result.state, "pending")
-    assert.deepEqual(releases, [])
-})
-
-// Test kind: collaboration (port-driven reconcile with mutable host and engine doubles).
 const pendingResetCases: Array<{
     name: string
     rediscover: (listed: LoopSessionInfo[], state: { diagnostic: string | null }) => void
@@ -1881,7 +1637,6 @@ const pendingResetCases: Array<{
 
 function pendingResetFixture(entry: (typeof pendingResetCases)[number]) {
     const state = {
-        now: 0,
         pending: "pending-1" as string | null,
         diagnostic: null as string | null,
         fenced: [] as string[],
@@ -1915,7 +1670,6 @@ function pendingResetFixture(entry: (typeof pendingResetCases)[number]) {
                           : undefined,
         },
         {
-            clock: { now: () => state.now },
             retireSession: async (_root, sessionID) => {
                 state.retired.push(sessionID)
                 state.fenced = []
@@ -1933,12 +1687,11 @@ function pendingResetFixture(entry: (typeof pendingResetCases)[number]) {
 }
 
 for (const entry of pendingResetCases) {
-    test(`pending observation resets when fenced retirement rediscovers ${entry.name}`, async () => {
+    test(`fenced retirement that rediscovers ${entry.name} keeps the pending create`, async () => {
         // Arrange
         const { port, state, fenced } = pendingResetFixture(entry)
         const primed = await port.reconcile(ROOT)
         if (primed.state !== "pending") throw new Error(`setup: expected pending, got ${primed.state}`)
-        state.now = 10_000
         state.fenced = ["ses_fenced"]
         state.listed.push(fenced)
 
@@ -1952,45 +1705,13 @@ for (const entry of pendingResetCases) {
     })
 }
 
-for (const entry of pendingResetCases) {
-    test(`pending create stays pending after fenced reset rediscovers ${entry.name}`, async () => {
-        // Arrange
-        const { port, state, fenced } = pendingResetFixture(entry)
-        const primed = await port.reconcile(ROOT)
-        if (primed.state !== "pending") throw new Error(`setup: expected pending, got ${primed.state}`)
-        state.now = 10_000
-        state.fenced = ["ses_fenced"]
-        state.listed.push(fenced)
-        const reset = await port.reconcile(ROOT)
-        if (reset.state !== entry.expected) throw new Error(`setup: expected ${entry.expected}, got ${reset.state}`)
-        state.diagnostic = null
-        state.fenced = []
-        state.listed.splice(0, state.listed.length)
-        state.now = 20_000
-        const fresh = await port.reconcile(ROOT)
-        if (fresh.state !== "pending") throw new Error(`setup: expected pending, got ${fresh.state}`)
-        state.now = 240_000
-
-        // Act
-        const pending = await port.reconcile(ROOT)
-
-        // Assert
-        assert.equal(pending.state, "pending")
-        assert.equal(pending.pendingCreate, "pending-1")
-        assert.deepEqual(state.releases, [])
-        assert.deepEqual(state.retired, ["ses_fenced"])
-    })
-}
-
 // Test kind: collaboration (port-driven reconcile with mutable host and engine doubles).
 test("pending create stays pending across repeated empty reconciles without releasing", async () => {
     // Arrange
-    let now = 0
     const releases: string[] = []
     const { deps } = reattachFixture(
         { readCandidate: async () => snap({ pending_create: "pending-1", generation: 2 }) },
         {
-            clock: { now: () => now },
             releaseCreate: async (_root, input) => {
                 releases.push(input.id)
                 return { action: "released", generation: 3 }
@@ -2000,12 +1721,10 @@ test("pending create stays pending across repeated empty reconciles without rele
     const port = createLoopReattach(deps)
     const primed = await port.reconcile(ROOT)
     if (primed.state !== "pending") throw new Error(`setup: expected pending, got ${primed.state}`)
-    now = 120_000
     const second = await port.reconcile(ROOT)
     if (second.state !== "pending" || releases.length !== 0) {
         throw new Error("setup: empty listings released the pending create")
     }
-    now = 240_000
 
     // Act
     const later = await port.reconcile(ROOT)
@@ -2705,4 +2424,232 @@ test("checkReplacement rejects an ambiguous live Fleet loop after retirement", a
     // Assert
     assert.equal(result.ok, false)
     assert.match(result.error ?? "", /Several Fleet loops exist.*ses_first, ses_second/)
+})
+
+// Engine double for the reservation: release is generation-fenced and clears
+// the pending create, as `loop_create_release` does.
+function pendingEngine(listed: () => LoopSessionInfo[] = () => [], options: DiscoveryOptions = {}) {
+    const state: { pending: string | null; generation: number } = { pending: "pending-1", generation: 6 }
+    const fixture = reattachFixture(
+        {
+            readCandidate: async () => snap({ pending_create: state.pending, generation: state.generation }),
+            list: async () => ({ records: listed() }),
+            ...options,
+        },
+        {
+            releaseCreate: async (_root, input) => {
+                fixture.calls.releaseCreate.push(input)
+                if (input.generation !== state.generation) return { action: "stale", generation: state.generation }
+                state.pending = null
+                state.generation += 1
+                return { action: "released", generation: state.generation }
+            },
+        },
+    )
+    return { ...fixture, state }
+}
+
+function assertNothingChanged(calls: ReattachCalls): void {
+    assert.deepEqual([...calls.releaseCreate, ...calls.retire, ...calls.place, ...calls.remember, ...calls.archive], [])
+}
+
+// Test kind: collaboration (port-driven).
+test("an explicit release clears a pending create the host never completed", async () => {
+    // Arrange
+    const { deps, calls, state } = pendingEngine()
+
+    // Act
+    const result = await createLoopReattach(deps).reconcile(ROOT, { releasePending: "pending-1" })
+
+    // Assert
+    assert.equal(result.state, "none")
+    assert.equal(state.pending, null)
+    assert.deepEqual(calls.releaseCreate, [{ id: "pending-1", generation: 6 }])
+    assert.deepEqual([...calls.retire, ...calls.place, ...calls.remember], [])
+})
+
+// Test kind: collaboration (port-driven).
+test("a repeated release finds nothing pending and writes nothing", async () => {
+    // Arrange
+    const { deps, calls } = pendingEngine()
+    const port = createLoopReattach(deps)
+    const first = await port.reconcile(ROOT, { releasePending: "pending-1" })
+    if (first.state !== "none") throw new Error(`setup: expected none, got ${first.state}`)
+
+    // Act
+    const result = await port.reconcile(ROOT, { releasePending: "pending-1" })
+
+    // Assert
+    assert.equal(result.state, "none")
+    assert.equal(calls.releaseCreate.length, 1)
+})
+
+// Test kind: state-based unit.
+test("a pending create with no Fleet loop names the pending id and the restart release remedy", async () => {
+    // Arrange
+    const { deps } = pendingEngine()
+
+    // Act
+    const result = await createLoopReattach(deps).reconcile(ROOT)
+
+    // Assert
+    assert.equal(result.state, "pending")
+    assert.match(
+        result.error ?? "",
+        /pending-1.*restart the OpenCode host.*fleet_loop_restart.*release_pending_create.*confirm_host_restarted/,
+    )
+})
+
+const refusedReleases: Array<{
+    name: string
+    release: string
+    listed: LoopSessionInfo[]
+    error: RegExp
+    options?: DiscoveryOptions
+}> = [
+    { name: "a different pending id", release: "pending-2", listed: [], error: /pending-1.*not pending-2/ },
+    { name: "a live Fleet loop", release: "pending-1", listed: [info("ses_late")], error: /ses_late/ },
+    {
+        name: "a parentless Fleet loop",
+        release: "pending-1",
+        listed: [info("ses_root", { parentID: undefined })],
+        error: /ses_root/,
+    },
+    {
+        name: "several Fleet loops",
+        release: "pending-1",
+        listed: [info("ses_a"), info("ses_b")],
+        error: /Several Fleet loops exist/,
+    },
+    {
+        name: "an unverifiable session listing",
+        release: "pending-1",
+        listed: [],
+        error: /list offline/,
+        options: {
+            list: async () => {
+                throw new Error("list offline")
+            },
+        },
+    },
+]
+
+for (const entry of refusedReleases) {
+    // Test kind: collaboration (port-driven).
+    test(`release is refused without any write for ${entry.name}`, async () => {
+        // Arrange
+        const { deps, calls } = pendingEngine(() => entry.listed, entry.options)
+
+        // Act
+        const result = await createLoopReattach(deps).reconcile(ROOT, { releasePending: entry.release })
+
+        // Assert
+        assert.equal(result.state, "failed")
+        assert.match(result.error ?? "", entry.error)
+        assertNothingChanged(calls)
+    })
+}
+
+const failedReleaseReplies: Array<{ name: string; release: LoopReattachDeps["releaseCreate"]; error: RegExp }> = [
+    {
+        name: "a stale generation",
+        release: async () => ({ action: "stale", generation: 9 }),
+        error: /not released \(stale\)/,
+    },
+    {
+        name: "an engine error",
+        release: async () => {
+            throw new Error("engine offline")
+        },
+        error: /engine offline/,
+    },
+]
+
+for (const entry of failedReleaseReplies) {
+    // Test kind: collaboration (port-driven).
+    test(`release fails closed on ${entry.name}`, async () => {
+        // Arrange
+        const { deps, calls } = reattachFixture(
+            { snapshot: snap({ pending_create: "pending-1" }) },
+            { releaseCreate: entry.release },
+        )
+
+        // Act
+        const result = await createLoopReattach(deps).reconcile(ROOT, { releasePending: "pending-1" })
+
+        // Assert
+        assert.equal(result.state, "failed")
+        assert.equal(result.pendingCreate, "pending-1")
+        assert.match(result.error ?? "", entry.error)
+        assert.deepEqual([...calls.retire, ...calls.place, ...calls.remember], [])
+    })
+}
+
+// Test kind: collaboration (port-driven).
+test("a delayed Fleet loop that appears during the release is reported and left untouched", async () => {
+    // Arrange
+    let listings = 0
+    const { deps, calls } = pendingEngine(() => (++listings === 1 ? [] : [info("ses_late")]))
+
+    // Act
+    const result = await createLoopReattach(deps).reconcile(ROOT, { releasePending: "pending-1" })
+
+    // Assert
+    assert.equal(result.state, "failed")
+    assert.match(result.error ?? "", /was released.*ses_late/)
+    assert.deepEqual([...calls.retire, ...calls.place, ...calls.remember], [])
+})
+
+// Test kind: collaboration (port-driven).
+test("a parentless tracked Fleet loop with a duplicate reports that several Fleet loops exist", async () => {
+    // Arrange
+    const tracked = info("ses_root", { parentID: undefined })
+    const { deps } = reattachFixture({
+        stored: "ses_root",
+        target: async () => tracked,
+        pages: { "": { records: [tracked, info("ses_other")] } },
+    })
+
+    // Act
+    const result = await createLoopReattach(deps).reconcile(ROOT)
+
+    // Assert
+    assert.match(result.error ?? "", /^Several Fleet loops exist.*ses_other.*ses_root/)
+})
+
+// Test kind: collaboration (port-driven).
+test("a fenced lookup failure after an earlier retirement does not claim nothing changed", async () => {
+    // Arrange
+    const { deps } = reattachFixture({
+        snapshot: snap({ fenced: ["ses_a", "ses_b"] }),
+        target: async (id) => {
+            if (id === "ses_b") throw new Error("lookup offline")
+            return info(id)
+        },
+    })
+
+    // Act
+    const result = await createLoopReattach(deps).reconcile(ROOT)
+
+    // Assert
+    assert.match(result.error ?? "", /lookup offline/)
+    assert.doesNotMatch(result.error ?? "", /no Fleet loop was changed/)
+})
+
+// Test kind: collaboration (port-driven).
+test("a release followed by an unverifiable listing reports that the release happened", async () => {
+    // Arrange
+    let listings = 0
+    const { deps } = pendingEngine(() => {
+        listings += 1
+        if (listings > 1) throw new Error("list offline")
+        return []
+    })
+
+    // Act
+    const result = await createLoopReattach(deps).reconcile(ROOT, { releasePending: "pending-1" })
+
+    // Assert
+    assert.equal(result.state, "failed")
+    assert.match(result.error ?? "", /was released, but the Fleet loop state is now unknown; resolve it/)
 })

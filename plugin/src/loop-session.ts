@@ -1,6 +1,6 @@
 import { NET_WHITESPACE, evaluateConfig, type AgentModelBinding } from "./config-acceptance.ts"
 import type { SessionModel } from "./ports.ts"
-import { LoopPlacementError, isLoopCreateRefusal } from "./loop-reattach.ts"
+import { LoopPlacementError, isLoopCreateRefusal, pendingCreateError, pendingReleaseRefusal } from "./loop-reattach.ts"
 import type {
     LoopDiscoveryPort,
     LoopDiscoveryResult,
@@ -1293,10 +1293,7 @@ function lastCurrentRetired(reconciled: LoopOutcomeObservation): LoopRetiredEntr
 function loopReconcileError(reconciled: LoopReconcileResult): string {
     if (reconciled.error) return reconciled.error
     if (reconciled.state === "pending" && reconciled.pendingCreate) {
-        return (
-            `A previous Fleet loop create is still pending (${reconciled.pendingCreate}); wait for that Fleet loop ` +
-            "create to finish or archive the Fleet loop before retrying. No second Fleet loop was created."
-        )
+        return pendingCreateError(reconciled.pendingCreate)
     }
     return `The Fleet loop could not be reconciled (${reconciled.state}).`
 }
@@ -1346,6 +1343,7 @@ function loopOutcomeSummary(reconciled: LoopOutcomeObservation): LoopOutcomeSumm
     const previous = lastCurrentRetired(reconciled)
     const live = observedLiveLoop(reconciled)
     const observedNone = reconciled.state === "none" && live === undefined && reconciled.sessions.length === 0
+    const anyRetired = (reconciled.retired ?? []).length > 0
     let prefix: string
     if (previous) {
         if (observedNone) {
@@ -1356,9 +1354,9 @@ function loopOutcomeSummary(reconciled: LoopOutcomeObservation): LoopOutcomeSumm
             prefix = `The previous Fleet loop ${previous.id} was retired; whether a replacement is live could not be confirmed; `
         }
     } else if (live) {
-        prefix = `The live Fleet loop ${live} was left unchanged; `
+        prefix = anyRetired ? `Fleet loop ${live} is live; ` : `The live Fleet loop ${live} was left unchanged; `
     } else if (observedNone) {
-        prefix = "No Fleet loop was changed; "
+        prefix = anyRetired ? "No Fleet loop is live; " : "No Fleet loop was changed; "
     } else {
         prefix = "The Fleet loop state could not be confirmed; "
     }
@@ -2171,8 +2169,21 @@ export interface LoopRestartPreflightContinue {
     readonly paused?: boolean
 }
 
+/** An operator's request to release one pending create after restarting the OpenCode host. */
+export interface LoopReleaseRequest {
+    readonly pendingCreate?: string
+    readonly hostRestarted?: boolean
+}
+
+export interface LoopRestartPreflightRelease {
+    readonly kind: "release"
+    readonly pendingCreate: string
+}
+
 export type LoopRestartPreflight =
-    { readonly kind: "result"; readonly result: LoopRestartResult } | LoopRestartPreflightContinue
+    | { readonly kind: "result"; readonly result: LoopRestartResult }
+    | LoopRestartPreflightContinue
+    | LoopRestartPreflightRelease
 
 export type LoopRestartPreflightDeps = Pick<LoopRestartDeps, "resolveRouting" | "reattach" | "planRestart">
 
@@ -2187,7 +2198,9 @@ export async function preflightLoopRestart(
     projectRoot: string,
     expectedSession: string | undefined,
     deps: LoopRestartPreflightDeps,
+    release: LoopReleaseRequest = {},
 ): Promise<LoopRestartPreflight> {
+    if (release.pendingCreate !== undefined) return await preflightPendingRelease(projectRoot, release, deps)
     const configuration = await resolveRestartConfiguration(projectRoot, deps)
     if (!configuration.ok) return { kind: "result", result: configuration.result }
     const configured = configuration.configured
@@ -2217,6 +2230,65 @@ export async function preflightLoopRestart(
 }
 
 /**
+ * Read-only check of a release request: without the host restart confirmation,
+ * or unless discovery still shows exactly that pending create and no Fleet
+ * loop, nothing is leased or written.
+ */
+async function preflightPendingRelease(
+    projectRoot: string,
+    release: LoopReleaseRequest,
+    deps: Pick<LoopRestartDeps, "reattach">,
+): Promise<LoopRestartPreflight> {
+    const pendingCreate = String(release.pendingCreate)
+    if (release.hostRestarted !== true) {
+        return {
+            kind: "result",
+            result: releaseRefused(
+                `Releasing the pending Fleet loop create ${pendingCreate} requires confirm_host_restarted true; nothing was released.`,
+            ),
+        }
+    }
+    const discovered = await deps.reattach.discover(projectRoot)
+    if (discovered.state === "none") return { kind: "result", result: releaseNotNeeded() }
+    const refusal = pendingReleaseRefusal(discovered, pendingCreate)
+    if (refusal !== undefined) return { kind: "result", result: releaseRefused(refusal) }
+    return { kind: "release", pendingCreate }
+}
+
+function releaseRefused(error: string): LoopRestartResult {
+    return {
+        ok: false,
+        action: "failed",
+        error,
+        next_step: "Restart the OpenCode host, then retry with the reported pending create id if it is still pending.",
+    }
+}
+
+function releaseNotNeeded(): LoopRestartResult {
+    return {
+        ok: true,
+        action: "no_session",
+        next_step: "No Fleet loop create is pending, so nothing was released; run fleet_tick to start a Fleet loop.",
+    }
+}
+
+async function releaseLeased(
+    projectRoot: string,
+    pendingCreate: string,
+    deps: Pick<LoopRestartDeps, "reattach">,
+): Promise<LoopRestartResult> {
+    const reconciled = await deps.reattach.reconcile(projectRoot, { releasePending: pendingCreate })
+    if (reconciled.state !== "none") return releaseRefused(String(reconciled.error))
+    return {
+        ok: true,
+        action: "no_session",
+        next_step:
+            `The pending Fleet loop create ${pendingCreate} was released and no Fleet loop is live; ` +
+            "run fleet_tick to start one with empty context.",
+    }
+}
+
+/**
  * Leased write phase of restart. The caller holds the maintenance lease (or
  * calls this directly in tests); this acquires the loop lease, re-discovers
  * and re-plans under it, and issues only target-bound commands.
@@ -2226,7 +2298,7 @@ export async function executeLoopRestart(
     parentSessionID: string | undefined,
     expectedSession: string | undefined,
     deps: LoopRestartDeps,
-    preflight: LoopRestartPreflightContinue,
+    preflight: LoopRestartPreflightContinue | LoopRestartPreflightRelease,
 ): Promise<LoopRestartResult> {
     return withLoopLease(
         projectRoot,
@@ -2239,16 +2311,18 @@ export async function executeLoopRestart(
                 "Another Fleet loop operation holds the loop lease; run fleet_models to check the result or retry fleet_loop_restart.",
         }),
         (handle) =>
-            restartLoopSessionLeased(
-                projectRoot,
-                parentSessionID,
-                expectedSession,
-                deps,
-                handle.owner,
-                preflight.configured,
-                preflight.preflightTargetID,
-                preflight.paused,
-            ),
+            preflight.kind === "release"
+                ? releaseLeased(projectRoot, preflight.pendingCreate, deps)
+                : restartLoopSessionLeased(
+                      projectRoot,
+                      parentSessionID,
+                      expectedSession,
+                      deps,
+                      handle.owner,
+                      preflight.configured,
+                      preflight.preflightTargetID,
+                      preflight.paused,
+                  ),
     )
 }
 
@@ -2257,8 +2331,9 @@ export async function restartLoopSession(
     parentSessionID: string | undefined,
     expectedSession: string | undefined,
     deps: LoopRestartDeps,
+    release: LoopReleaseRequest = {},
 ): Promise<LoopRestartResult> {
-    const preflight = await preflightLoopRestart(projectRoot, expectedSession, deps)
+    const preflight = await preflightLoopRestart(projectRoot, expectedSession, deps, release)
     if (preflight.kind === "result") return preflight.result
     return executeLoopRestart(projectRoot, parentSessionID, expectedSession, deps, preflight)
 }
@@ -2372,7 +2447,7 @@ function restartTargetMoved(targetID: string, paused: boolean): LoopRestartResul
 
 function restartLoopSurfaced(sessionID: string, reconciled?: LoopReconcileResult): LoopRestartResult {
     const summary = reconciled ? loopOutcomeSummary(reconciled) : undefined
-    const unchanged = summary?.previous ? "" : "no Fleet loop was changed and "
+    const unchanged = (reconciled?.retired ?? []).length > 0 ? "" : "no Fleet loop was changed and "
     return {
         ok: false,
         action: "failed",

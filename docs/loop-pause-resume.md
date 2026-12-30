@@ -377,6 +377,9 @@ with an empty context. Unlike `fleet_model_recover`, it replaces the loop
 even when its model already matches the configuration, which is useful when the
 loop context has grown stale or confused.
 
+A call that names `release_pending_create` does not restart anything: it only
+releases a stuck pending create (see "Releasing a stuck pending create").
+
 How it works:
 
 1. A read-only preflight runs before the restart joins any in-flight loop
@@ -416,8 +419,9 @@ How it works:
    generation observed by that reconciliation: a generation mismatch returns
    `stale` before any host archive or clear call. An unresolved pending create
    stays pending: empty listings are not proof that a delayed host create cannot
-   still commit, so reconciliation reports the pending create id and wait/archive
-   guidance without releasing it.
+   still commit, so reconciliation reports the pending create id and how to
+   release it (see "Releasing a stuck pending create" below) without releasing
+   it.
 5. Before retiring the old Fleet loop the plugin settles any retained
    replacement candidate, resolves an eligible host parent for the replacement,
    and rejects a duplicate Fleet loop. Replacement checks are strict: an
@@ -460,22 +464,55 @@ Guarantees:
   replacement are reconciled afterwards through the normal owner-liveness path.
 - The pause marker is read only and reported as `paused`; restarting never
   pauses or resumes the loop.
-- A pending create reservation is released only when the installed host returns
-  one of the explicit refusal allowlist errors (`InvalidRequestError`,
-  `SessionNotFoundError`, `UnauthorizedError`). Timeouts, transport failures,
-  unknown errors, and complete empty session listings keep the reservation
-  pending, because the host create is not idempotent and a delayed request can
-  still commit after an empty listing; no second Fleet loop is created. When
+- A pending create reservation is released automatically only when the
+  installed host returns one of the explicit refusal allowlist errors
+  (`InvalidRequestError`, `SessionNotFoundError`, `UnauthorizedError`).
+  Timeouts, transport failures, unknown errors, and complete empty session
+  listings keep the reservation pending, because the host create is not
+  idempotent and a delayed request can still commit after an empty listing. When
   the delayed host session appears, discovery resolves the pending create to
-  that session and adopts it.
+  that session and adopts it. The only other release is the explicit,
+  operator-confirmed one described below.
 - A successful model recovery, ensure, or rotation may leave the engine's
   committed replacement-candidate record in place until a later restart,
   rotation, or startup cleanup settles it; the record names the live Fleet
   loop and does not create a duplicate.
 
-If the process stops after the old session is archived but before a new one is
-tracked, the next tick creates a session; `fleet_model_recover` also repairs
-this state.
+If the process stops after the old session is archived and before the
+replacement's create is reserved, the next tick creates a Fleet loop;
+`fleet_model_recover` also repairs this state. If it stops after the create is
+reserved, the reservation stays pending: the next tick adopts the session if
+the host did create it, and otherwise refuses until the reservation is released.
+
+### Releasing a stuck pending create
+
+A crash between reserving a create and the host creating the session, or a
+failed create that the host did not explicitly refuse, can leave a pending
+create with no session behind it. Ticks, recovery, rotation, and a plain restart
+never release it. To release it:
+
+1. Restart the OpenCode host. This is required: it ends any create request that
+   is still in flight.
+2. Run `fleet_loop_restart` with `release_pending_create` set to the pending
+   create id named in the error, and `confirm_host_restarted` set to `true`.
+3. Run `fleet_tick` to start a new Fleet loop.
+
+The release creates no Fleet loop and retires nothing. It runs only when the
+confirmation is present, the id matches the pending create, and a complete
+session listing shows no Fleet loop for the project. A release without
+confirmation or with a different id is refused before any lease is taken. The
+release itself runs under the maintenance and loop leases, is rejected as stale
+if the loop lifecycle changed in the meantime, and lists sessions again
+afterwards. If nothing is pending, nothing is released.
+
+The plugin cannot verify that the host was restarted. If the confirmation is
+wrong and the old request still commits, a second Fleet loop can appear after
+the replacement is created. Discovery then either reports that several Fleet
+loops exist and refuses to adopt, retire, or rotate one, or keeps using the
+tracked Fleet loop and refuses to restart or replace it while the extra one is
+live. Archive the extra Fleet loop to resolve this.
+
+The restart RPC accepts the same two inputs.
 
 ### Fencing the retired Fleet loop
 

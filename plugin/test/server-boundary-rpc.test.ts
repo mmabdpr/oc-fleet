@@ -5198,7 +5198,7 @@ test("restart refuses to replace a loop the engine could not fence", async () =>
         // Assert
         assert.equal(result.ok, false)
         assert.equal(result.retirement_failed, true)
-        assert.match(String(result.error), /Loop session \S+ cannot be fenced.*fence offline/)
+        assert.match(String(result.error), /Fleet loop \S+ cannot be fenced.*fence offline/)
         assert.deepEqual(h.sessionCalls.create, [])
         assert.deepEqual(h.sessionCalls.interrupt, [])
     } finally {
@@ -5978,6 +5978,178 @@ test("fleet_tick records no tracking when strict loop placement is refused", asy
             h.engineCalls.some((call) => call.method === "loop_create_reserve"),
             false,
         )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration tests: a crash between the create reservation and the host
+// create leaves a pending create that only an explicit restart may release.
+async function pendingCreateHarness() {
+    const h = await loopModelHarness()
+    const state: { pending: string | null } = { pending: "pending-1" }
+    planByCompareAndSwap(h)
+    h.setEngine("loop_candidate_read", () => ({
+        candidate: null,
+        placement: null,
+        generation: 4,
+        quota_stop: null,
+        pending_create: state.pending,
+        fenced: [],
+        diagnostic: null,
+    }))
+    h.setEngine("loop_create_release", () => {
+        state.pending = null
+        return { action: "released", generation: 5 }
+    })
+    return { h, state }
+}
+
+function releaseCalls(h: LoopModelHarness) {
+    return h.engineCalls.filter((call) => call.method === "loop_create_release")
+}
+
+const releaseRequest = { release_pending_create: "pending-1", confirm_host_restarted: true }
+
+test("fleet_loop_restart releases a confirmed pending create without creating a Fleet loop", async () => {
+    // Arrange
+    const { h, state } = await pendingCreateHarness()
+    try {
+        // Act
+        const result = await restart(h, releaseRequest)
+
+        // Assert
+        assert.equal(result.ok, true)
+        assert.equal(result.action, "no_session")
+        assert.match(String(result.next_step), /pending-1 was released.*fleet_tick/)
+        assert.equal(state.pending, null)
+        assert.deepEqual(releaseCalls(h)[0]?.params, { id: "pending-1", generation: 4 })
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the restart RPC releases a confirmed pending create", async () => {
+    // Arrange
+    const { h, state } = await pendingCreateHarness()
+    try {
+        // Act
+        const result = (await h.handlers().restart_loop({ root: ROOT, ...releaseRequest })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.action, "no_session")
+        assert.equal(state.pending, null)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart refuses a release without host restart confirmation and writes nothing", async () => {
+    // Arrange
+    const { h, state } = await pendingCreateHarness()
+    try {
+        // Act
+        const result = await restart(h, { release_pending_create: "pending-1" })
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.match(String(result.error), /confirm_host_restarted/)
+        assert.equal(state.pending, "pending-1")
+        assert.equal(
+            h.engineCalls.some((call) => /^loop_(lease_|create_)/.test(call.method)),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart refuses to release a pending create it does not name", async () => {
+    // Arrange
+    const { h } = await pendingCreateHarness()
+    try {
+        // Act
+        const result = await restart(h, { ...releaseRequest, release_pending_create: "pending-9" })
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.match(String(result.error), /pending-1.*not pending-9/)
+        assert.equal(
+            h.engineCalls.some((call) => /^loop_(lease_|create_)/.test(call.method)),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart without a release request keeps the pending create", async () => {
+    // Arrange
+    const { h, state } = await pendingCreateHarness()
+    try {
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.match(String(result.error), /release_pending_create/)
+        assert.equal(state.pending, "pending-1")
+        assert.deepEqual(releaseCalls(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart reports nothing to release once no create is pending", async () => {
+    // Arrange
+    const { h, state } = await pendingCreateHarness()
+    try {
+        state.pending = null
+
+        // Act
+        const result = await restart(h, releaseRequest)
+
+        // Assert
+        assert.equal(result.action, "no_session")
+        assert.match(String(result.next_step), /nothing was released/)
+        assert.deepEqual(releaseCalls(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart reports a release the engine rejects as stale", async () => {
+    // Arrange
+    const { h } = await pendingCreateHarness()
+    try {
+        h.setEngine("loop_create_release", () => ({ action: "stale", generation: 8 }))
+
+        // Act
+        const result = await restart(h, releaseRequest)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, "failed")
+        assert.match(String(result.error), /not released \(stale\)/)
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart reports busy for a release while another operation holds the loop lease", async () => {
+    // Arrange
+    const { h, state } = await pendingCreateHarness()
+    try {
+        h.setEngine("loop_lease_acquire", () => ({ action: "held" }))
+
+        // Act
+        const result = await restart(h, releaseRequest)
+
+        // Assert
+        assert.equal(result.action, "busy")
+        assert.equal(state.pending, "pending-1")
     } finally {
         h.runCleanup()
     }

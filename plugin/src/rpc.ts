@@ -212,6 +212,8 @@ export const FleetRpc = Rpc.define({
                 properties: {
                     root: { type: "string" },
                     expected_session: { type: "string" },
+                    release_pending_create: { type: "string" },
+                    confirm_host_restarted: { type: "boolean" },
                     parent: { type: "string" },
                 },
                 additionalProperties: false,

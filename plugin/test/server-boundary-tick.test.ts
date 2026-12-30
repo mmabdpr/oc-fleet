@@ -3204,7 +3204,7 @@ test("tick rotation logs a failed fence without the raw id nested in the engine 
 
         // Assert
         assert.equal(result.started, false)
-        assert.match(String(result.reason), /Loop session \S+ cannot be fenced/)
+        assert.match(String(result.reason), /Fleet loop \S+ cannot be fenced/)
         const expected = sessionRef("ses_created")
         const warning = h.logs.warn.find((line) => line.includes("loop rotation failed")) ?? ""
         assert.ok(warning.includes(expected))
@@ -3848,7 +3848,7 @@ test("fleet_tick reports a pending create reconciliation error", async () => {
         // Assert
         assert.equal(result.action, "error")
         assert.match(String(result.reason), /pending-1/)
-        assert.match(String(result.reason), /wait|archive/i)
+        assert.match(String(result.reason), /release_pending_create/)
         assert.deepEqual(h.sessionCalls.create, [])
         assert.deepEqual(h.storage.sets, [])
     } finally {
@@ -4233,7 +4233,7 @@ test("tick keeps an unresolved pending create blocked after two complete empty l
         // Assert
         assert.equal(third.started, false)
         assert.match(String(third.reason), /pending-1/)
-        assert.match(String(third.reason), /wait|archive/i)
+        assert.match(String(third.reason), /restart the OpenCode host.*release_pending_create/)
         assert.deepEqual(releases, [])
         assert.deepEqual(h.sessionCalls.create, [])
         assert.equal(h.storage.values.get(loopSessionKey(ROOT)), undefined)

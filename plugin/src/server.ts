@@ -61,6 +61,7 @@ import {
     type LoopCandidateOutcome,
     type LoopCandidatePort,
     type LoopCandidateSnapshot,
+    type LoopModelStatus,
     type LoopRestartPlan,
     type LoopRestartResult,
     loopSessionKey,
@@ -70,6 +71,7 @@ import {
     recoverLoopModel,
     executeLoopRestart,
     preflightLoopRestart,
+    type LoopReleaseRequest,
     reattachLoopForTick,
     settleLoopCandidateOnStartup,
     createQuotaStopPort,
@@ -852,7 +854,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             await enginePort(projectRoot).call("loop_fence", { session: sessionID }, projectRoot)
         } catch (error) {
             throw new LoopRetirementError(
-                `Loop session ${sessionID} cannot be fenced; refusing to replace it: ${message(error)}.`,
+                `Fleet loop ${sessionID} cannot be fenced; refusing to replace it: ${message(error)}.`,
                 { fenced: false, interrupted: false, archiveUncertain: false },
                 error,
             )
@@ -1357,7 +1359,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         targetSession: targetSession,
         listPage: (input) => session.listPage(input),
         candidates: loopCandidates,
-        clock: deps.clock,
         place: placeLoopSession,
         remember: async (projectRoot, sessionID) => {
             await recordLoopSession(projectRoot, sessionID)
@@ -1566,13 +1567,18 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         projectRoot: string,
         parentSessionID?: string,
         expectedSession?: string,
+        release: LoopReleaseRequest = {},
     ): Promise<LoopRestartResult> => {
         const depsForRoot = loopRestartDeps(projectRoot)
-        const preflight = await preflightLoopRestart(projectRoot, expectedSession, depsForRoot)
+        const preflight = await preflightLoopRestart(projectRoot, expectedSession, depsForRoot, release)
         if (preflight.kind === "result") return preflight.result
         rememberRoot(projectRoot)
-        return await withLoopOperation(projectRoot, loopRestartBusy, () =>
-            executeLoopRestart(projectRoot, parentSessionID, expectedSession, depsForRoot, preflight),
+        // A release never joins an in-flight restart: that result would drop the request.
+        return await withLoopOperation(
+            projectRoot,
+            loopRestartBusy,
+            () => executeLoopRestart(projectRoot, parentSessionID, expectedSession, depsForRoot, preflight),
+            preflight.kind === "release" ? `release:${preflight.pendingCreate}` : "loop",
         )
     }
 
@@ -1645,33 +1651,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         // An unknown state with no config error is "nothing to compare";
         // a config error is surfaced so missing routing is never hidden.
         const includeModel = !(loopModel.matches || (loopModel.state === "unknown" && loopModel.error === undefined))
-        const includeDiscovery =
-            discovery.state !== "none" && !(discovery.state === "found" && discovery.source === "tracked")
-        if (!includeModel && !includeDiscovery) return content
-        return JSON.stringify({
-            ...parsed,
-            ...(includeModel
-                ? {
-                      loop_model: {
-                          state: loopModel.state,
-                          matches: false,
-                          next_step: loopModel.next_step,
-                          ...(loopModel.error === undefined ? {} : { error: loopModel.error }),
-                      },
-                  }
-                : {}),
-            ...(includeDiscovery
-                ? {
-                      loop_discovery: {
-                          state: discovery.state,
-                          sessions: discovery.sessions,
-                          ...(discovery.session ? { session: discovery.session } : {}),
-                          ...(discovery.source ? { source: discovery.source } : {}),
-                          ...(discovery.error === undefined ? {} : { error: discovery.error }),
-                      },
-                  }
-                : {}),
-        })
+        const notice = { ...(includeModel ? modelNotice(loopModel) : {}), ...discoveryNotice(discovery) }
+        return Object.keys(notice).length === 0 ? content : JSON.stringify({ ...parsed, ...notice })
     }
 
     // Routing is validated before any live loop is reused, so a missing or
@@ -2074,24 +2055,26 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return fields
     }
 
+    // An unknown discovery (for example a failed listing) still reports the
+    // tracked Fleet loop through a read-only lookup.
+    const loopInfoTarget = async (projectRoot: string, discovery: LoopDiscoveryResult) => {
+        const found = discovery.state === "found" || discovery.state === "parentless" ? discovery.session : undefined
+        if (found || discovery.state !== "unknown") return { sessionID: found, sessions: discovery.sessions }
+        const owned = await findLoopSession(projectRoot, {
+            liveSession: liveLoopSession,
+            readSessionKey: readLoopSessionKey,
+            sessionInfo: getSessionInfo,
+        }).catch(() => undefined)
+        if (!owned) return { sessionID: undefined, sessions: discovery.sessions }
+        return { sessionID: owned.id, sessions: [owned.id] }
+    }
+
     const loopInfo = async (projectRoot: string) => {
         const discovery = await loopDiscovery.discover(projectRoot)
         if (discovery.state === "unknown" && discovery.failure?.kind === "tracking") {
             throw new Error(String(discovery.error))
         }
-        let sessionID = discovery.state === "found" || discovery.state === "parentless" ? discovery.session : undefined
-        let sessions = discovery.sessions
-        if (!sessionID && discovery.state === "unknown") {
-            const owned = await findLoopSession(projectRoot, {
-                liveSession: liveLoopSession,
-                readSessionKey: readLoopSessionKey,
-                sessionInfo: getSessionInfo,
-            }).catch(() => undefined)
-            if (owned) {
-                sessionID = owned.id
-                sessions = [owned.id]
-            }
-        }
+        const { sessionID, sessions } = await loopInfoTarget(projectRoot, discovery)
         if (!sessionID) {
             return loopDefaults(projectRoot, await engineLoopStatus(projectRoot), {
                 state: discovery.state,
@@ -2334,7 +2317,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             loop: traceRpc("loop", false, async (_input, projectRoot) => await loopInfo(projectRoot)),
             restart_loop: traceRpc("restart_loop", false, async (input, projectRoot) => {
                 const { expected_session: expected, parent } = input as { expected_session?: string; parent?: string }
-                const result = await restartLoopFor(projectRoot, parent, expected)
+                const result = await restartLoopFor(projectRoot, parent, expected, releaseRequestOf(input))
                 // A replaced loop may have orphaned workers; reconcile them now.
                 const owners = result.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
                 return { ...result, ...owners }
@@ -2427,7 +2410,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         const content = JSON.stringify({
             action: "paused",
             paused,
-            ...(paused && typeof preflight?.paused_reason === "string" ? { reason: preflight.paused_reason } : {}),
+            ...(typeof preflight?.paused_reason === "string" ? { reason: preflight.paused_reason } : {}),
         })
         return { content }
     }
@@ -2455,7 +2438,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         params: JsonObject,
     ): Promise<{ content: string }> => {
         const expected = typeof params.expected_session === "string" ? params.expected_session : undefined
-        const result = await restartLoopFor(projectRoot, requestSession, expected)
+        const result = await restartLoopFor(projectRoot, requestSession, expected, releaseRequestOf(params))
         // A replaced loop may have orphaned workers; reconcile them now.
         const owners = result.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
         const content = JSON.stringify({ ...result, ...owners })
@@ -3073,8 +3056,12 @@ function fleetToolEntries(
         commandTool(commands.fleet_loop_restart, {
             name: "fleet_loop_restart",
             description:
-                "Stop the Fleet loop and start a fresh one with empty context, even when its model already matches. Board state, checkpoints, leases, workers, and the pause marker are untouched; pass expected_session to replace only that session.",
-            input: schema({ expected_session: { type: "string" } }),
+                "Stop the Fleet loop and start a fresh one with empty context, even when its model already matches. Board state, checkpoints, leases, workers, and the pause marker are untouched; pass expected_session to replace only that session. To release a create left pending with no Fleet loop, restart the OpenCode host first, then pass release_pending_create with the reported id and confirm_host_restarted true; this releases the reservation and creates nothing.",
+            input: schema({
+                expected_session: { type: "string" },
+                release_pending_create: { type: "string" },
+                confirm_host_restarted: { type: "boolean" },
+            }),
         }),
 
         commandTool(commands.fleet_tick, {
@@ -3882,6 +3869,40 @@ function registerFleetTools(editor: ToolEditor, handlers: FleetToolHandlers): vo
 
 function pausedMessage(reason?: string | null): string {
     return reason ? `fleet auto-ticks are paused: ${reason}` : "fleet auto-ticks are paused"
+}
+
+function releaseRequestOf(input: unknown): LoopReleaseRequest {
+    const { release_pending_create: pending, confirm_host_restarted: restarted } = input as JsonObject
+    return {
+        ...(typeof pending === "string" ? { pendingCreate: pending } : {}),
+        hostRestarted: restarted === true,
+    }
+}
+
+/** Loop-model drift as reported beside a status read. */
+function modelNotice(loopModel: LoopModelStatus): JsonObject {
+    return {
+        loop_model: {
+            state: loopModel.state,
+            matches: false,
+            next_step: loopModel.next_step,
+            ...(loopModel.error === undefined ? {} : { error: loopModel.error }),
+        },
+    }
+}
+
+/** Discovery beside a status read, omitted for an absent or normally tracked Fleet loop. */
+function discoveryNotice(discovery: LoopDiscoveryResult): JsonObject {
+    if (discovery.state === "none" || (discovery.state === "found" && discovery.source === "tracked")) return {}
+    return {
+        loop_discovery: {
+            state: discovery.state,
+            sessions: discovery.sessions,
+            ...(discovery.session ? { session: discovery.session } : {}),
+            ...(discovery.source ? { source: discovery.source } : {}),
+            ...(discovery.error === undefined ? {} : { error: discovery.error }),
+        },
+    }
 }
 
 function maintenanceBackoffMs(failures: number): number {

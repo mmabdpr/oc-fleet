@@ -51,7 +51,7 @@ export function sessionInfo(id: string, overrides: Partial<HostSessionInfo> = {}
         id,
         parentID: null,
         agent: "fleet",
-        title: "Main fleet chat",
+        title: "Main fleet agent",
         location: { directory: ROOT },
         time: {},
         ...overrides,

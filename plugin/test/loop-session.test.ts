@@ -100,7 +100,7 @@ test("leaves an already migrated loop session alone", async () => {
 test("never switches the orchestrator session named as the loop parent", async () => {
     const { calls, ops } = recorder()
     const result = await migrateLoopSession(
-        { id: "ses_parent", agent: "fleet", title: "Main fleet chat" },
+        { id: "ses_parent", agent: "fleet", title: "Main fleet agent" },
         "ses_parent",
         ops,
     )
@@ -166,7 +166,7 @@ test("skips a session bearing the Fleet loop title in favor of a real root foreg
     // a valid parent even before the agent filter or loop ids exclude it.
     const parent = selectLoopParent([
         { id: "ses_titled_loop", agent: "fleet", title: LOOP_TITLE, time: { updated: 100 } },
-        { id: "ses_root", agent: "fleet", title: "Main fleet chat", time: { updated: 10 } },
+        { id: "ses_root", agent: "fleet", title: "Main fleet agent", time: { updated: 10 } },
     ])
 
     assert.equal(parent, "ses_root")
@@ -184,8 +184,8 @@ test("returns no parent when only a session bearing the Fleet loop title exists"
 test("excludes a tracked loop id from the root orchestrator candidates", () => {
     const parent = selectLoopParent(
         [
-            { id: "ses_orphan", agent: "fleet", title: "Main fleet chat", time: { updated: 100 } },
-            { id: "ses_root", agent: "fleet", title: "Main fleet chat", time: { updated: 10 } },
+            { id: "ses_orphan", agent: "fleet", title: "Main fleet agent", time: { updated: 100 } },
+            { id: "ses_root", agent: "fleet", title: "Main fleet agent", time: { updated: 10 } },
         ],
         ["ses_orphan"],
     )
@@ -227,7 +227,7 @@ test("accepts a live root foreground fleet agent session in the project as a loo
         {
             id: "ses_root",
             agent: "fleet",
-            title: "Main fleet chat",
+            title: "Main fleet agent",
             location: { directory: "/repo" },
             time: { updated: 10 },
         },
@@ -247,7 +247,7 @@ test("rejects a child session as a loop parent", () => {
             id: "ses_worker",
             parentID: "ses_root",
             agent: "fleet",
-            title: "Main fleet chat",
+            title: "Main fleet agent",
             location: { directory: "/repo" },
         }),
         false,
@@ -259,7 +259,7 @@ test("rejects an archived root session as a loop parent", () => {
         isLoopParentEligible({
             id: "ses_root",
             agent: "fleet",
-            title: "Main fleet chat",
+            title: "Main fleet agent",
             location: { directory: "/repo" },
             time: { updated: 10, archived: 20 },
         }),
@@ -1135,7 +1135,7 @@ const ensureParentCases: Array<{
             kept.track("ses_parent", {
                 parentID: null,
                 agent: "fleet",
-                title: "Main fleet chat",
+                title: "Main fleet agent",
                 location: { directory: LOOP_ROOT },
             })
             return kept
@@ -6859,7 +6859,7 @@ test("ensure reports pending-create advice when reconciliation omits its error",
     const pending = ensureLoopSession(LOOP_ROOT, undefined, { ...fixture.deps, reattach })
 
     // Assert
-    await assert.rejects(pending, /pending-7.*wait.*archive/i)
+    await assert.rejects(pending, /pending-7.*restart the OpenCode host.*release_pending_create/)
 })
 
 // Test kind: collaboration (fake host, storage, and engine ports).
@@ -7125,3 +7125,54 @@ for (const entry of startupCleanupFailureCases) {
         assert.equal(lease.state.holder, undefined)
     })
 }
+
+// Test kind: state-based unit (result wording over a reconcile double).
+test("restart does not claim nothing changed after retiring a fenced leftover Fleet loop", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: "ses_leftover", current: false, info: restartSessionInfo("ses_leftover") }],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture),
+        reattach,
+        planRestart: async () => {
+            throw new Error("arbitration offline")
+        },
+    })
+
+    // Assert
+    assert.equal(result.previous_session, undefined)
+    assert.doesNotMatch(result.next_step, /unchanged|No Fleet loop was changed/i)
+})
+
+// Test kind: state-based unit (result wording over a reconcile double).
+test("restart names the live Fleet loop without calling it unchanged after a fenced leftover was retired", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const reattach: LoopReattachPort = {
+        ...fixture.deps.reattach,
+        discover: async () => restartDiscovery(),
+        reconcile: async () => ({
+            state: "ambiguous",
+            sessions: ["ses_a", "ses_b"],
+            loopSessions: ["ses_a", "ses_b"],
+            retired: [{ id: "ses_leftover", current: false, info: restartSessionInfo("ses_leftover") }],
+        }),
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, { ...restartDeps(fixture), reattach })
+
+    // Assert
+    assert.match(result.next_step, /^Fleet loop ses_a is live; /)
+})
