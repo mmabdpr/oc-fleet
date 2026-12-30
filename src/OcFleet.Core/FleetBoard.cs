@@ -16,6 +16,7 @@ public sealed partial class FleetBoard
     private readonly IAttachmentFileWriter _attachmentWriter;
     private readonly IFleetFileSystem _fileSystem;
     private readonly IVmReceiptPin _receiptPin;
+    private readonly IReceiptPreflightQuery _receiptPreflight;
     private readonly DeliveryQueryHandler _deliveryQueries;
     private readonly DeliveryStateCommandHandler _deliveryStateCommands;
     private CapacitySnapshot? _capacitySnapshot;
@@ -34,7 +35,8 @@ public sealed partial class FleetBoard
         DeliveryStateCommandHandler deliveryStateCommands,
         IGit git,
         IFleetFileSystem fileSystem,
-        IVmReceiptPin? receiptPin = null)
+        IVmReceiptPin? receiptPin = null,
+        IReceiptPreflightQuery? receiptPreflight = null)
         : this(
             root,
             store,
@@ -48,7 +50,8 @@ public sealed partial class FleetBoard
             deliveryStateCommands,
             git,
             fileSystem,
-            receiptPin ?? new AbsentVmReceiptPin())
+            receiptPin ?? new AbsentVmReceiptPin(),
+            receiptPreflight ?? new SqliteReceiptPreflightQuery(store.DatabasePath))
     {
     }
 
@@ -65,9 +68,11 @@ public sealed partial class FleetBoard
         DeliveryStateCommandHandler deliveryStateCommands,
         IGit git,
         IFleetFileSystem fileSystem,
-        IVmReceiptPin receiptPin)
+        IVmReceiptPin receiptPin,
+        IReceiptPreflightQuery receiptPreflight)
     {
         _receiptPin = receiptPin;
+        _receiptPreflight = receiptPreflight;
         Root = root;
         _store = store;
         _clock = clock;
