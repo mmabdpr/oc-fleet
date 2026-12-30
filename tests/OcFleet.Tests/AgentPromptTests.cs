@@ -33,15 +33,17 @@ public sealed partial class AgentPromptTests
     private static readonly string[] RunArtifactsRequiredPhrases =
         [
             "## Run artifacts",
-            "Never commit testing, verification, or review artifacts",
+            "Never commit testing, verification, review, or reference design artifacts",
             "interim screenshots",
             "before/after captures",
             "VM captures",
             "logs and evidence files",
-            "reference mockups",
-            "design inputs",
-            "Only intentional maintained fixtures read by maintained tests or builds may be committed",
-            "board task attachments",
+            "reference design inputs",
+            "reviewed HTML/CSS mockups or reference screenshots",
+            "Archive reviewed mockups and reference screenshots as board/task attachments or ignored artifact output, never committed to the product repository",
+            "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+            "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
+            "board/task attachments",
             "submission evidence",
             "ignored CI/VM artifact output",
         ];
@@ -2319,89 +2321,103 @@ public sealed partial class AgentPromptTests
         Assert.Empty(missingPhrases);
     }
 
-    // Contract kind: the testing and UI-design skills carry distinct short
-    // rules against committing run artifacts and keep evidence outside product
-    // history; the UI-design skill stays free of product-specific terms.
+    // Contract kind: the testing skill carries its own run-artifact rule
+    // against committing run artifacts and keeps evidence outside product
+    // history.
     [Fact]
-    public void FleetSkillsCarryDistinctRunArtifactCommitRules()
+    public void FleetTestingSkillCarriesRunArtifactCommitRule()
     {
         // Arrange
-        var root = RepositoryRoot();
         var testingSkill = NormalizeWhitespace(SkillBody(
-            File.ReadAllText(Path.Combine(root, "skills", "fleet-testing", "SKILL.md"))));
-        var uiDesignSkill = NormalizeWhitespace(SkillBody(
-            File.ReadAllText(Path.Combine(root, "skills", "fleet-ui-design", "SKILL.md"))));
-        var testingPhrases = new[]
+            File.ReadAllText(Path.Combine(RepositoryRoot(), "skills", "fleet-testing", "SKILL.md"))));
+        var requiredPhrases = new[]
         {
             "## Run artifacts",
             "Never commit interim testing, verification, or review artifacts",
             "logs and evidence files",
             "before/after visual captures",
             "VM captures",
-            "reference mockups and design inputs",
-            "Only intentional maintained fixtures read by maintained tests or builds may be committed",
+            "reference design inputs",
+            "reviewed mockups and reference screenshots",
+            "Archive reviewed mockups and reference screenshots as task attachments or ignored artifact output, never committed to the product repository",
+            "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+            "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
             "board task attachments",
             "submission evidence",
             "ignored CI/VM artifact output",
         };
-        var uiDesignPhrases = new[]
+
+        // Act
+        var missingPhrases = requiredPhrases
+            .Where(phrase => !testingSkill.Contains(phrase, StringComparison.Ordinal))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(missingPhrases);
+    }
+
+    // Contract kind: the UI-design skill carries its distinct run-artifact rule
+    // and stays free of product-specific terms.
+    [Fact]
+    public void FleetUiDesignSkillCarriesRunArtifactCommitRule()
+    {
+        // Arrange
+        var uiDesignSkill = NormalizeWhitespace(SkillBody(
+            File.ReadAllText(Path.Combine(RepositoryRoot(), "skills", "fleet-ui-design", "SKILL.md"))));
+        var requiredPhrases = new[]
         {
             "## Run artifacts",
-            "Never commit reference mockups or design inputs",
+            "Never commit reference mockups or reference screenshots",
             "interim screenshots",
             "before/after visual evidence",
             "VM captures",
             "logs and evidence files",
             "testing, verification, and review artifacts",
-            "Only intentional maintained fixtures read by maintained tests or builds may be committed",
+            "Archive reviewed HTML/CSS mockups or reference screenshots as task attachments or ignored artifact output, never committed to the product repository",
+            "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+            "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
             "task attachments",
             "ignored CI/VM artifact output",
         };
 
         // Act
-        var missingTesting = testingPhrases
-            .Where(phrase => !testingSkill.Contains(phrase, StringComparison.Ordinal))
-            .ToArray();
-        var missingUiDesign = uiDesignPhrases
+        var missingPhrases = requiredPhrases
             .Where(phrase => !uiDesignSkill.Contains(phrase, StringComparison.Ordinal))
             .ToArray();
 
         // Assert
-        Assert.Empty(missingTesting);
-        Assert.Empty(missingUiDesign);
-        Assert.Contains("Never commit interim testing, verification, or review artifacts", testingSkill, StringComparison.Ordinal);
-        Assert.Contains("Never commit reference mockups or design inputs", uiDesignSkill, StringComparison.Ordinal);
+        Assert.Empty(missingPhrases);
     }
 
-    // Contract kind: the design workflow keeps the existing tracked mockups,
-    // tells contributors to attach or link reference screenshots instead of
-    // committing them, and keeps evidence out of product history without
-    // changing the reviewed-design-input and guarded-VM rules.
+    // Contract kind: the design workflow archives reviewed design inputs as
+    // board/task attachments or ignored artifact output without committing
+    // them, allows intentional maintained test fixtures, and keeps evidence
+    // out of product history while preserving guarded-VM real-host evidence.
     [Fact]
-    public void DesignWorkflowKeepsTrackedMockupsAndAttachesOrLinksReferenceScreenshots()
+    public void DesignWorkflowArchivesDesignInputsWithoutCommittingThem()
     {
         // Arrange
         var workflow = NormalizeWhitespace(File.ReadAllText(
             Path.Combine(RepositoryRoot(), "docs", "design-workflow.md")));
         var requiredPhrases = new[]
         {
-            "existing tracked mockups under `docs/design/` stay tracked",
-            "Reference screenshots",
-            "from other sources are attached to the task or linked from the design discussion",
-            "do not commit them under `docs/design/`",
-            "Never commit interim screenshots, before/after captures, VM captures, logs, or other testing, verification, or review artifacts",
-            "Only intentional maintained fixtures read by maintained tests or builds may be committed",
-            "task attachments or in ignored CI/VM artifact output",
+            "reviewed HTML/CSS mockups or reference screenshots",
+            "archived as board/task attachments or ignored artifact output, never committed to the product repository",
+            "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+            "Never commit interim screenshots, before/after captures, VM captures, logs, or other testing, verification, review, or reference design artifacts",
+            "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
+            "board/task attachments, in submission evidence, or in ignored CI/VM artifact output",
             "guarded test VM runner",
         };
 
         // Act
-        var missing = requiredPhrases
+        var missingPhrases = requiredPhrases
             .Where(phrase => !workflow.Contains(phrase, StringComparison.Ordinal))
             .ToArray();
 
         // Assert
-        Assert.Empty(missing);
+        Assert.Empty(missingPhrases);
+        Assert.DoesNotContain("stay tracked", workflow, StringComparison.Ordinal);
         Assert.DoesNotContain("may be added under `docs/design/`", workflow, StringComparison.Ordinal);
     }
 
@@ -2420,7 +2436,10 @@ public sealed partial class AgentPromptTests
         Assert.Contains("Stage explicit paths only (`git add <path>`)", prompt, StringComparison.Ordinal);
         Assert.Contains("never with `git add -A` or `git add .`", prompt, StringComparison.Ordinal);
         Assert.Contains("check every commit on the task branch (`git log --name-status`)", prompt, StringComparison.Ordinal);
-        Assert.Contains("A committed testing, verification, or review artifact is S1", prompt, StringComparison.Ordinal);
+        Assert.Contains("A committed testing, verification, review, or mockup artifact is S1", prompt, StringComparison.Ordinal);
+        Assert.Contains("Remove it by rewriting only your own unpushed task commits", prompt, StringComparison.Ordinal);
+        Assert.Contains("If the branch or any affected commit was already pushed, do not rewrite it: block the task with the commit and paths instead of submitting", prompt, StringComparison.Ordinal);
+        Assert.Contains("Do not rewrite published history (amend, rebase, or force-push only your own unpushed task commits), and never push", prompt, StringComparison.Ordinal);
     }
 
     // Contract kind: the reviewer checks every commit's changed paths and lists
@@ -2441,13 +2460,13 @@ public sealed partial class AgentPromptTests
 
         // Assert
         Assert.Contains(
-            "check every commit's changed paths (`git log --name-status`) for committed testing, verification, review, or mockup artifacts",
+            "check every commit's changed paths (`git log --name-status`) for committed testing, verification, review, mockup, or reference design artifacts",
             prompt,
             StringComparison.Ordinal);
         Assert.Contains(
             s1Lines,
             line => line.Contains(
-                "a committed testing, verification, review, or mockup artifact",
+                "a committed testing, verification, review, mockup, or reference design artifact",
                 StringComparison.Ordinal));
     }
 
@@ -2464,9 +2483,10 @@ public sealed partial class AgentPromptTests
 
         // Assert
         Assert.Contains(
-            "FAIL if any commit on the task branch contains a testing, verification, review, or mockup artifact",
+            "FAIL if any commit on the task branch contains a testing, verification, review, or reference design artifact",
             prompt,
             StringComparison.Ordinal);
+        Assert.Contains("including mockups, screenshots, VM captures, logs, or evidence", prompt, StringComparison.Ordinal);
         Assert.Contains("inspect the branch with `git log --name-status`", prompt, StringComparison.Ordinal);
     }
 

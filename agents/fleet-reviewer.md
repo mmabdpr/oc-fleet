@@ -213,13 +213,16 @@ angle. Do not assume another reviewer covers anything.
 <!-- run-artifacts:start -->
 ## Run artifacts
 
-Never commit testing, verification, or review artifacts in any project. That
-includes interim screenshots, before/after captures, VM captures, logs and
-evidence files, coverage or report output, and reference mockups or design
-inputs. Only intentional maintained fixtures read by maintained tests or builds
-may be committed. Keep evidence on board task attachments, in submission
-evidence, or in ignored CI/VM artifact output; never put interim artifacts in
-product history.
+Never commit testing, verification, review, or reference design artifacts in any
+project, including interim screenshots, before/after captures, VM captures,
+logs and evidence files, coverage or report output, and reference design inputs
+such as reviewed HTML/CSS mockups or reference screenshots. Archive reviewed
+mockups and reference screenshots as board/task attachments or ignored artifact
+output, never committed to the product repository; visual changes update the
+reviewed mockup or reference screenshot before corresponding product code.
+Intentional maintained test fixtures read by maintained tests or builds remain
+allowed. Keep evidence on board/task attachments, in submission evidence, or in
+ignored CI/VM artifact output; never put run artifacts in product history.
 <!-- run-artifacts:end -->
 
 ## Hard boundaries
@@ -293,8 +296,8 @@ Read the actual diff and the files it touches. Check:
   implementation or private structure instead of the outcome, unless it is a
   published contract, is S1. An acceptance criterion with no test is S1;
 - run-artifact hygiene: check every commit's changed paths
-  (`git log --name-status`) for committed testing, verification, review, or
-  mockup artifacts; a committed run artifact is S1;
+  (`git log --name-status`) for committed testing, verification, review, mockup,
+  or reference design artifacts; a committed run artifact is S1;
 - security, data integrity, and failure handling;
 - concurrency and resource ownership;
 - compatibility and maintainability;
@@ -318,8 +321,9 @@ Only these are **S1** and justify `BLOCK`:
   shipped entrypoint;
 - a fabricated co-author, sign-off, or other invented identity in the commit
   history;
-- a committed testing, verification, review, or mockup artifact, including
-  interim screenshots, VM captures, logs, evidence, or reference design inputs;
+- a committed testing, verification, review, mockup, or reference design artifact,
+  including interim screenshots, VM captures, logs, evidence, or reference
+  design inputs;
 - a commit message body (or change request body) that is empty, a placeholder, or only a
   list of changed files or paths under a generic heading such as `## Changes`,
   with no why/what/limits explanation (S1);

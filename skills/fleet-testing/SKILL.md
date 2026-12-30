@@ -45,10 +45,13 @@ never mock unowned types.
 
 Never commit interim testing, verification, or review artifacts: logs and
 evidence files, coverage or report output, screenshots, before/after visual
-captures, VM captures, or reference mockups and design inputs. Only intentional
-maintained fixtures read by maintained tests or builds may be committed. Keep
-evidence on board task attachments, in submission evidence, or in ignored CI/VM
-artifact output.
+captures, VM captures, or reference design inputs such as reviewed mockups and
+reference screenshots. Archive reviewed mockups and reference screenshots as
+task attachments or ignored artifact output, never committed to the product
+repository; visual changes update the reviewed mockup or reference screenshot
+before corresponding product code. Intentional maintained test fixtures read by
+maintained tests or builds remain allowed. Keep evidence on board task
+attachments, in submission evidence, or in ignored CI/VM artifact output.
 
 ## Limits
 

@@ -93,11 +93,14 @@ states.
 
 ## Run artifacts
 
-Never commit reference mockups or design inputs, interim screenshots or
+Never commit reference mockups or reference screenshots, interim screenshots or
 before/after visual evidence, VM captures, logs and evidence files, or other
-testing, verification, and review artifacts. Only intentional maintained
-fixtures read by maintained tests or builds may be committed. Keep visual
-evidence on task attachments or in ignored CI/VM artifact output.
+testing, verification, and review artifacts. Archive reviewed HTML/CSS mockups
+or reference screenshots as task attachments or ignored artifact output, never
+committed to the product repository; visual changes update the reviewed mockup
+or reference screenshot before corresponding product code. Intentional
+maintained test fixtures read by maintained tests or builds remain allowed.
+Keep visual evidence on task attachments or in ignored CI/VM artifact output.
 
 ## Limits
 

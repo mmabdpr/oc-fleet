@@ -858,15 +858,17 @@ test("all seven agent prompts share an identical run-artifacts block outside mar
     const prompts = allAgentPromptFiles.map((name) => readPrompt(name))
     const requiredPhrases = [
         "## Run artifacts",
-        "Never commit testing, verification, or review artifacts",
+        "Never commit testing, verification, review, or reference design artifacts",
         "interim screenshots",
         "before/after captures",
         "VM captures",
         "logs and evidence files",
-        "reference mockups",
-        "design inputs",
-        "Only intentional maintained fixtures read by maintained tests or builds may be committed",
-        "board task attachments",
+        "reference design inputs",
+        "reviewed HTML/CSS mockups or reference screenshots",
+        "Archive reviewed mockups and reference screenshots as board/task attachments or ignored artifact output, never committed to the product repository",
+        "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+        "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
+        "board/task attachments",
         "submission evidence",
         "ignored CI/VM artifact output",
     ]
@@ -900,18 +902,21 @@ test("fleet-testing skill carries its run-artifact commit rule", () => {
         "logs and evidence files",
         "before/after visual captures",
         "VM captures",
-        "reference mockups and design inputs",
-        "Only intentional maintained fixtures read by maintained tests or builds may be committed",
+        "reference design inputs",
+        "reviewed mockups and reference screenshots",
+        "Archive reviewed mockups and reference screenshots as task attachments or ignored artifact output, never committed to the product repository",
+        "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+        "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
         "board task attachments",
         "submission evidence",
         "ignored CI/VM artifact output",
     ]
 
     // Act
-    const missing = requiredPhrases.filter((phrase) => !skill.includes(phrase))
+    const missingPhrases = requiredPhrases.filter((phrase) => !skill.includes(phrase))
 
     // Assert
-    assert.deepEqual(missing, [])
+    assert.deepEqual(missingPhrases, [])
 })
 
 test("fleet-ui-design skill carries its distinct run-artifact commit rule", () => {
@@ -919,46 +924,47 @@ test("fleet-ui-design skill carries its distinct run-artifact commit rule", () =
     const skill = readSkillBody("fleet-ui-design")
     const requiredPhrases = [
         "## Run artifacts",
-        "Never commit reference mockups or design inputs",
+        "Never commit reference mockups or reference screenshots",
         "interim screenshots",
         "before/after visual evidence",
         "VM captures",
         "logs and evidence files",
         "testing, verification, and review artifacts",
-        "Only intentional maintained fixtures read by maintained tests or builds may be committed",
+        "Archive reviewed HTML/CSS mockups or reference screenshots as task attachments or ignored artifact output, never committed to the product repository",
+        "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+        "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
         "task attachments",
         "ignored CI/VM artifact output",
     ]
 
     // Act
-    const missing = requiredPhrases.filter((phrase) => !skill.includes(phrase))
+    const missingPhrases = requiredPhrases.filter((phrase) => !skill.includes(phrase))
 
     // Assert
-    assert.deepEqual(missing, [])
+    assert.deepEqual(missingPhrases, [])
 })
 
-test("the design workflow keeps tracked mockups and attaches or links reference screenshots", () => {
+test("the design workflow archives reviewed design inputs without committing them", () => {
     // Arrange
     const workflow = normalizedText(
         readFileSync(fileURLToPath(new URL("../../docs/design-workflow.md", import.meta.url)), "utf8"),
     )
     const requiredPhrases = [
-        "existing tracked mockups under `docs/design/` stay tracked",
-        "Reference screenshots",
-        "from other sources are attached to the task or linked from the design discussion",
-        "do not commit them under `docs/design/`",
-        "Never commit interim screenshots, before/after captures, VM captures, logs, or other testing, verification, or review artifacts",
-        "Only intentional maintained fixtures read by maintained tests or builds may be committed",
-        "task attachments or in ignored CI/VM artifact output",
+        "reviewed HTML/CSS mockups or reference screenshots",
+        "archived as board/task attachments or ignored artifact output, never committed to the product repository",
+        "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+        "Never commit interim screenshots, before/after captures, VM captures, logs, or other testing, verification, review, or reference design artifacts",
+        "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
+        "board/task attachments, in submission evidence, or in ignored CI/VM artifact output",
         "guarded test VM runner",
     ]
 
     // Act
-    const missing = requiredPhrases.filter((phrase) => !workflow.includes(phrase))
-    const staleWording = workflow.includes("may be added under `docs/design/`")
+    const missingPhrases = requiredPhrases.filter((phrase) => !workflow.includes(phrase))
+    const staleWording = workflow.includes("stay tracked") || workflow.includes("may be added under `docs/design/`")
 
     // Assert
-    assert.deepEqual(missing, [])
+    assert.deepEqual(missingPhrases, [])
     assert.equal(staleWording, false)
 })
 
@@ -967,15 +973,18 @@ test("fleet-worker prompt stages explicit paths and checks branch commits for ar
     const prompt = normalizedText(readPrompt("fleet-worker.md"))
 
     // Act
-    const missing = [
+    const missingPhrases = [
         "Stage explicit paths only (`git add <path>`)",
         "never with `git add -A` or `git add .`",
         "check every commit on the task branch (`git log --name-status`)",
-        "A committed testing, verification, or review artifact is S1",
+        "A committed testing, verification, review, or mockup artifact is S1",
+        "Remove it by rewriting only your own unpushed task commits",
+        "If the branch or any affected commit was already pushed, do not rewrite it: block the task with the commit and paths instead of submitting",
+        "Do not rewrite published history (amend, rebase, or force-push only your own unpushed task commits), and never push",
     ].filter((phrase) => !prompt.includes(phrase))
 
     // Assert
-    assert.deepEqual(missing, [])
+    assert.deepEqual(missingPhrases, [])
 })
 
 test("fleet-reviewer prompt checks branch commits and blocks committed artifacts as S1", () => {
@@ -988,14 +997,14 @@ test("fleet-reviewer prompt checks branch commits and blocks committed artifacts
 
     // Act
     const prompt = normalizedText(raw)
-    const missing =
-        "check every commit's changed paths (`git log --name-status`) for committed testing, verification, review, or mockup artifacts"
+    const requiredCommitCheck =
+        "check every commit's changed paths (`git log --name-status`) for committed testing, verification, review, mockup, or reference design artifacts"
     const s1Listed = s1Lines.some((line) =>
-        line.includes("a committed testing, verification, review, or mockup artifact"),
+        line.includes("a committed testing, verification, review, mockup, or reference design artifact"),
     )
 
     // Assert
-    assert.ok(prompt.includes(missing))
+    assert.ok(prompt.includes(requiredCommitCheck))
     assert.equal(s1Listed, true)
 })
 
@@ -1004,13 +1013,14 @@ test("fleet-verifier prompt fails on committed artifacts using git log --name-st
     const prompt = normalizedText(readPrompt("fleet-verifier.md"))
 
     // Act
-    const missing = [
-        "FAIL if any commit on the task branch contains a testing, verification, review, or mockup artifact",
+    const missingPhrases = [
+        "FAIL if any commit on the task branch contains a testing, verification, review, or reference design artifact",
+        "including mockups, screenshots, VM captures, logs, or evidence",
         "inspect the branch with `git log --name-status`",
     ].filter((phrase) => !prompt.includes(phrase))
 
     // Assert
-    assert.deepEqual(missing, [])
+    assert.deepEqual(missingPhrases, [])
 })
 
 test("all seven agent prompts share the mandatory UI design direction block", () => {
