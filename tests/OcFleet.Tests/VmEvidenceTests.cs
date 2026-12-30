@@ -42,7 +42,61 @@ public sealed class VmEvidenceTests : IDisposable
         ["attachments-view"] = "ALTER TABLE attachments RENAME TO hidden; CREATE VIEW Attachments AS SELECT * FROM hidden",
         ["trigger"] = "CREATE TRIGGER planted AFTER UPDATE ON meta BEGIN "
             + "UPDATE attachment_vm_receipts SET head_sha = 'x'; END",
+        ["receipt-missing-column"] = "ALTER TABLE attachment_vm_receipts DROP COLUMN selection",
+        ["receipt-no-primary-key"] = RecreateReceiptTable(
+            "\"attachment_id\" TEXT NOT NULL",
+            "\"task_id\" TEXT NOT NULL",
+            "\"receipt\" BLOB NOT NULL",
+            string.Empty),
+        ["receipt-nullable"] = RecreateReceiptTable(
+            "\"attachment_id\" TEXT NOT NULL PRIMARY KEY",
+            "\"task_id\" TEXT",
+            "\"receipt\" BLOB NOT NULL",
+            string.Empty),
+        ["receipt-wrong-type"] = RecreateReceiptTable(
+            "\"attachment_id\" TEXT NOT NULL PRIMARY KEY",
+            "\"task_id\" INTEGER NOT NULL",
+            "\"receipt\" BLOB NOT NULL",
+            string.Empty),
+        ["receipt-wrong-key"] = RecreateReceiptTable(
+            "\"attachment_id\" TEXT NOT NULL",
+            "\"task_id\" TEXT NOT NULL PRIMARY KEY",
+            "\"receipt\" BLOB NOT NULL",
+            string.Empty),
+        ["receipt-composite-key"] = RecreateReceiptTable(
+            "\"attachment_id\" TEXT NOT NULL",
+            "\"task_id\" TEXT NOT NULL",
+            "\"receipt\" BLOB NOT NULL",
+            ", PRIMARY KEY (\"attachment_id\", \"task_id\")"),
+        ["receipt-extra-column"] = RecreateReceiptTable(
+            "\"attachment_id\" TEXT NOT NULL PRIMARY KEY",
+            "\"task_id\" TEXT NOT NULL",
+            "\"receipt\" BLOB NOT NULL",
+            ",\n    \"extra\" TEXT NOT NULL DEFAULT ''"),
     };
+
+    private static string RecreateReceiptTable(
+        string attachmentId,
+        string taskId,
+        string receipt,
+        string suffix) =>
+        $"""
+        CREATE TABLE receipt_copy (
+            {attachmentId},
+            {taskId},
+            "artifact_name" TEXT NOT NULL,
+            "head_sha" TEXT NOT NULL,
+            {receipt},
+            "signature" BLOB NOT NULL,
+            "selection" BLOB NOT NULL{suffix}
+        );
+        INSERT INTO receipt_copy
+            (attachment_id, task_id, artifact_name, head_sha, receipt, signature, selection)
+        SELECT attachment_id, task_id, artifact_name, head_sha, receipt, signature, selection
+        FROM attachment_vm_receipts;
+        DROP TABLE attachment_vm_receipts;
+        ALTER TABLE receipt_copy RENAME TO attachment_vm_receipts
+        """;
 
     private readonly string _temp = Path.Combine(Path.GetTempPath(), "oc-fleet-evidence-" + Guid.NewGuid().ToString("N"));
     private readonly string _root;
@@ -129,9 +183,11 @@ public sealed class VmEvidenceTests : IDisposable
     [Fact]
     public void AFailedRemovalKeepsTheAttachmentAndItsReceipt()
     {
-        // Arrange
+        // Arrange: fail the attachment delete after the receipt delete has already run.
         _board.SaveVmReceipt(Request());
-        Execute("CREATE TRIGGER keep BEFORE DELETE ON attachment_vm_receipts BEGIN SELECT RAISE(ABORT, 'kept'); END");
+        Execute("CREATE TRIGGER keep BEFORE DELETE ON attachments "
+            + "WHEN NOT EXISTS (SELECT 1 FROM attachment_vm_receipts WHERE attachment_id = OLD.id) "
+            + "BEGIN SELECT RAISE(ABORT, 'kept'); END");
 
         // Act
         Exception? error = Record.Exception(() => _board.RemoveAttachment(_task.Id, _attachment.Id));
@@ -160,8 +216,10 @@ public sealed class VmEvidenceTests : IDisposable
     [Fact]
     public void AFailedRollbackOfAByteWriteKeepsBothRows()
     {
-        // Arrange
-        Execute("CREATE TRIGGER keep BEFORE DELETE ON attachment_vm_receipts BEGIN SELECT RAISE(ABORT, 'kept'); END");
+        // Arrange: fail the attachment delete after the receipt delete has already run.
+        Execute("CREATE TRIGGER keep BEFORE DELETE ON attachments "
+            + "WHEN NOT EXISTS (SELECT 1 FROM attachment_vm_receipts WHERE attachment_id = OLD.id) "
+            + "BEGIN SELECT RAISE(ABORT, 'kept'); END");
         var store = new FailingWrite(_root, id => Execute(
             $"INSERT INTO attachment_vm_receipts VALUES ('{id}', 't', 'a', 'h', x'01', x'01', x'01')"));
         FleetBoard board = TestBoards.Open(_root, store);
@@ -355,19 +413,24 @@ public sealed class VmEvidenceTests : IDisposable
         Assert.Equal(Assert.Single(source), Assert.Single(restored));
     }
 
-    [Fact]
-    public void ABackupWithoutTheReceiptTableImports()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABackupWithoutTheReceiptTableIsRejectedBeforeTheTargetChanges(bool replace)
     {
         // Arrange
         Execute("DROP TABLE attachment_vm_receipts");
         var archive = Export();
-        var target = NewTarget(replace: false);
+        var target = NewTarget(replace);
+        var before = Snapshot(target);
 
         // Act
-        _ = Import(archive, target, replace: false, _signer);
+        FleetException error = Assert.Throws<FleetException>(
+            () => Import(archive, target, replace, _signer));
 
         // Assert
-        Assert.Equal(0L, Scalar(Rows, target));
+        Assert.Equal("invalid_backup_board", error.Code);
+        Assert.Equal(before, Snapshot(target));
     }
 
     public static TheoryData<string, string, bool> Tampering()
@@ -395,6 +458,13 @@ public sealed class VmEvidenceTests : IDisposable
             ("view", "invalid_backup_board"),
             ("attachments-view", "invalid_backup_board"),
             ("trigger", "invalid_backup_board"),
+            ("receipt-missing-column", "invalid_backup_board"),
+            ("receipt-no-primary-key", "invalid_backup_board"),
+            ("receipt-nullable", "invalid_backup_board"),
+            ("receipt-wrong-type", "invalid_backup_board"),
+            ("receipt-wrong-key", "invalid_backup_board"),
+            ("receipt-composite-key", "invalid_backup_board"),
+            ("receipt-extra-column", "invalid_backup_board"),
         ];
         foreach ((string Fault, string Code) in faults)
         {

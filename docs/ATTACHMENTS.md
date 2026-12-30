@@ -52,11 +52,14 @@ The board database keeps at most one row per attachment in the
 | `selection` | VM selection document whose digest the receipt signs. |
 
 The row is deleted in the same transaction as its attachment. Importing or
-restoring a backup verifies every row against a pinned public key and requires
-its attachment and owning task to exist in the staged board before the target
-changes; it also rejects a board that contains a view or a trigger. No shipped
-build configures that key yet, so saving a receipt and restoring a backup that
-contains one are both rejected.
+restoring a backup requires the table to exist with all seven columns above,
+their required types and nullability, and `attachment_id` as its only primary
+key; old layouts without the table and altered table definitions are rejected
+before the target changes. Every row is verified against a pinned public key,
+and its attachment and owning task must exist in the staged board. A board that
+contains a view or a trigger is also rejected. No shipped build configures that
+key yet, so saving a receipt and restoring a backup that contains one are both
+rejected.
 
 ## Board API
 

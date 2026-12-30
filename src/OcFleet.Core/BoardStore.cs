@@ -676,7 +676,7 @@ public sealed class FileBackupLock : IBackupLock
 public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidator
 {
     private static readonly string[] RequiredTables =
-        ["meta", "tasks", "deps", "events", "reviews", "verifications", "assumptions"];
+        ["meta", "tasks", "deps", "events", "reviews", "verifications", "assumptions", VmReceiptRows.Table];
 
     private static readonly (string Table, string[] Columns)[] RequiredColumns =
     [
@@ -745,6 +745,17 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         "sha256",
         "created_at",
         "storage_path",
+    ];
+
+    private static readonly (string Name, string Type, bool NotNull, long PrimaryKey)[] RequiredReceiptColumns =
+    [
+        ("attachment_id", "TEXT", true, 1),
+        ("task_id", "TEXT", true, 0),
+        ("artifact_name", "TEXT", true, 0),
+        ("head_sha", "TEXT", true, 0),
+        ("receipt", "BLOB", true, 0),
+        ("signature", "BLOB", true, 0),
+        ("selection", "BLOB", true, 0),
     ];
 
     private readonly IBackupFileSystem _files;
@@ -840,10 +851,8 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                 ValidateAttachmentRows(files, connection, stagingRoot, attachments);
             }
 
-            if (tables.Contains(VmReceiptRows.Table))
-            {
-                ValidateReceiptRows(connection, attachments, receiptPin);
-            }
+            ValidateRequiredReceiptColumns(connection);
+            ValidateReceiptRows(connection, attachments, receiptPin);
         }
         catch (SqliteException exception)
         {
@@ -875,6 +884,50 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         while (reader.Read())
         {
             _ = columns.Add(reader.GetString(1));
+        }
+
+        return columns;
+    }
+
+    private static void ValidateRequiredReceiptColumns(SqliteConnection connection)
+    {
+        Dictionary<string, (string Type, bool NotNull, long PrimaryKey)> columns =
+            ReadTableColumns(connection, VmReceiptRows.Table);
+        foreach ((string name, string type, bool notNull, long primaryKey) in RequiredReceiptColumns)
+        {
+            if (!columns.TryGetValue(name, out (string Type, bool NotNull, long PrimaryKey) actual))
+            {
+                throw InvalidBoard($"staged board table {VmReceiptRows.Table} is missing column {name}");
+            }
+
+            if (!string.Equals(actual.Type, type, StringComparison.OrdinalIgnoreCase)
+                || actual.NotNull != notNull
+                || actual.PrimaryKey != primaryKey)
+            {
+                throw InvalidBoard($"staged board table {VmReceiptRows.Table} has an invalid definition for column {name}");
+            }
+        }
+
+        if (columns.Count != RequiredReceiptColumns.Length)
+        {
+            throw InvalidBoard($"staged board table {VmReceiptRows.Table} has an unexpected column");
+        }
+    }
+
+    private static Dictionary<string, (string Type, bool NotNull, long PrimaryKey)> ReadTableColumns(
+        SqliteConnection connection,
+        string table)
+    {
+        var columns = new Dictionary<string, (string Type, bool NotNull, long PrimaryKey)>(StringComparer.Ordinal);
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = $"PRAGMA table_info(\"{table}\")";
+        using SqliteDataReader reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            columns[reader.GetString(1)] = (
+                reader.GetString(2),
+                reader.GetInt64(3) != 0,
+                reader.GetInt64(5));
         }
 
         return columns;
@@ -1330,7 +1383,6 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
             using SqliteTransaction transaction = connection.BeginTransaction();
             Execute(connection, transaction, CreateAttachmentsTableSql);
             Execute(connection, transaction, CreateAttachmentsIndexSql);
-            Execute(connection, transaction, VmReceiptRows.CreateTableSql);
             TaskTagsColumn.Ensure(connection, transaction);
             Execute(connection, transaction, ResetClaimsSql);
             Execute(
