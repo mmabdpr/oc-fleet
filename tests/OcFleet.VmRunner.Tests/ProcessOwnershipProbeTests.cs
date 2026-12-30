@@ -1,5 +1,5 @@
-using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using OcFleet.VmRunner.ReapProbe;
 using ProbeProgram = OcFleet.VmRunner.ReapProbe.Program;
@@ -23,7 +23,7 @@ public sealed class ProcessOwnershipProbeTests
     public void ClassifyEnvironmentUsesExactMarkerAndRejectsConflicts(string environment, string expected)
     {
         // Arrange
-        Assert.True(ProcessOwnershipProbe.TrySplitNul(Encoding.UTF8.GetBytes(environment), out List<string> entries));
+        string[] entries = environment.Split('\0', StringSplitOptions.RemoveEmptyEntries);
 
         // Act
         OwnershipState state = ProcessOwnershipProbe.ClassifyEnvironment(entries, Marker);
@@ -33,95 +33,87 @@ public sealed class ProcessOwnershipProbeTests
     }
 
     // Test kind: state-based unit test for NUL-delimited metadata parsing.
-    [Fact]
-    public void TrySplitNulRejectsMissingTerminatorAndSkipsEmptyEntries()
+    [Theory]
+    [InlineData("a\0\0bc\0", true, new[] { "a", "bc" })]
+    [InlineData("a\0bc", false, new string[0])]
+    [InlineData("", true, new string[0])]
+    public void TrySplitNulRequiresTerminatorAndSkipsEmptyEntries(string data, bool expectedValid, string[] expected)
     {
+        // Arrange
+        byte[] bytes = Encoding.UTF8.GetBytes(data);
+
         // Act
-        bool valid = ProcessOwnershipProbe.TrySplitNul(Encoding.UTF8.GetBytes("a\0\0bc\0"), out List<string> entries);
-        bool invalid = ProcessOwnershipProbe.TrySplitNul(Encoding.UTF8.GetBytes("a\0bc"), out List<string> malformed);
-        bool empty = ProcessOwnershipProbe.TrySplitNul([], out List<string> none);
+        bool valid = ProcessOwnershipProbe.TrySplitNul(bytes, out List<string> entries);
 
         // Assert
-        Assert.True(valid);
-        Assert.Equal(["a", "bc"], entries);
-        Assert.False(invalid);
-        Assert.Empty(malformed);
-        Assert.True(empty);
-        Assert.Empty(none);
+        Assert.Equal(expectedValid, valid);
+        Assert.Equal(expected, entries);
     }
 
     // Test kind: state-based unit test for metadata state propagation during classification.
-    [Fact]
-    public void ClassifyPropagatesGoneAndErrorMetadata()
+    [Theory]
+    [InlineData("gone", null, "Gone")]
+    [InlineData("error", null, "Error")]
+    [InlineData("unterminated", null, "Error")]
+    [InlineData("FOO=bar\0", "gone", "Gone")]
+    [InlineData("FOO=bar\0", "error", "Error")]
+    [InlineData("FOO=bar\0", "unterminated", "Error")]
+    public void ClassifyPropagatesGoneAndErrorMetadata(string environment, string? arguments, string expected)
     {
         // Arrange
         var metadata = new FakeMetadata();
-        metadata.Environments[1] = ProcessMetadataRead.Gone();
-        metadata.Environments[2] = ProcessMetadataRead.Error();
-        metadata.Environments[3] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("unterminated"));
-        metadata.Environments[4] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("FOO=bar\0"));
-        metadata.Arguments[4] = ProcessMetadataRead.Gone();
-        metadata.Environments[5] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("FOO=bar\0"));
-        metadata.Arguments[5] = ProcessMetadataRead.Error();
-        metadata.Environments[6] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("FOO=bar\0"));
-        metadata.Arguments[6] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("unterminated"));
-        var resolver = new FakePathResolver();
+        metadata.Environments[1] = Read(environment);
+        if (arguments is not null)
+        {
+            metadata.Arguments[1] = Read(arguments);
+        }
 
         // Act
-        OwnershipState[] states =
-        [
-            ProcessOwnershipProbe.Classify(1, Marker, TempPath, GuestPath, metadata, resolver),
-            ProcessOwnershipProbe.Classify(2, Marker, TempPath, GuestPath, metadata, resolver),
-            ProcessOwnershipProbe.Classify(3, Marker, TempPath, GuestPath, metadata, resolver),
-            ProcessOwnershipProbe.Classify(4, Marker, TempPath, GuestPath, metadata, resolver),
-            ProcessOwnershipProbe.Classify(5, Marker, TempPath, GuestPath, metadata, resolver),
-            ProcessOwnershipProbe.Classify(6, Marker, TempPath, GuestPath, metadata, resolver),
-        ];
+        OwnershipState state = ProcessOwnershipProbe.Classify(1, Marker, TempPath, GuestPath, metadata, new FakePathResolver());
 
         // Assert
-        Assert.Equal(
-            [
-                OwnershipState.Gone,
-                OwnershipState.Error,
-                OwnershipState.Error,
-                OwnershipState.Gone,
-                OwnershipState.Error,
-                OwnershipState.Error,
-            ],
-            states);
-        Assert.DoesNotContain(1, metadata.ArgumentReads);
+        Assert.Equal(expected, state.ToString());
     }
 
-    // Test kind: state-based unit test for marker ownership short-circuit and argv path fallback.
-    [Fact]
-    public void ClassifyUsesMarkerAndArgvPathOwnership()
+    // Test kind: state-based unit test for marker ownership and argv path fallback.
+    [Theory]
+    [InlineData("OC_FLEET_UI_ISOLATION_RUN=run-a\0", "node\0/tmp/other\0", "Own")]
+    [InlineData("OC_FLEET_UI_ISOLATION_RUN=run-b\0", "node\0/tmp/oc-fleet-ui-tmp-run-a\0", "Foreign")]
+    [InlineData("FOO=bar\0", "node\0/tmp/oc-fleet-ui-tmp-run-a/profile\0", "Path")]
+    [InlineData("FOO=bar\0", "node\0/tmp/other\0", "None")]
+    public void ClassifyUsesMarkerAndArgvPathOwnership(string environment, string arguments, string expected)
     {
         // Arrange
         var metadata = new FakeMetadata();
-        metadata.Environments[10] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("OC_FLEET_UI_ISOLATION_RUN=run-a\0"));
-        metadata.Environments[11] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("OC_FLEET_UI_ISOLATION_RUN=run-b\0"));
-        metadata.Environments[12] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("FOO=bar\0"));
-        metadata.Arguments[12] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes($"node\0{TempPath}/profile\0"));
-        metadata.Environments[13] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("FOO=bar\0"));
-        metadata.Arguments[13] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("node\0/tmp/other\0"));
-        var resolver = new FakePathResolver();
+        metadata.Environments[10] = Read(environment);
+        metadata.Arguments[10] = Read(arguments);
 
         // Act
-        OwnershipState[] states =
-        [
-            ProcessOwnershipProbe.Classify(10, Marker, TempPath, GuestPath, metadata, resolver),
-            ProcessOwnershipProbe.Classify(11, Marker, TempPath, GuestPath, metadata, resolver),
-            ProcessOwnershipProbe.Classify(12, Marker, TempPath, GuestPath, metadata, resolver),
-            ProcessOwnershipProbe.Classify(13, Marker, TempPath, GuestPath, metadata, resolver),
-        ];
+        OwnershipState state = ProcessOwnershipProbe.Classify(10, Marker, TempPath, GuestPath, metadata, new FakePathResolver());
 
         // Assert
-        Assert.Equal([OwnershipState.Own, OwnershipState.Foreign, OwnershipState.Path, OwnershipState.None], states);
-        Assert.DoesNotContain(10, metadata.ArgumentReads);
-        Assert.DoesNotContain(11, metadata.ArgumentReads);
+        Assert.Equal(expected, state.ToString());
     }
 
-    // Test kind: contract test for whole operands, validated options, delimiters, traversal, and aliases.
+    // Test kind: state-based unit test for the marker short-circuit before argument reads.
+    [Theory]
+    [InlineData("gone")]
+    [InlineData("OC_FLEET_UI_ISOLATION_RUN=run-a\0")]
+    [InlineData("OC_FLEET_UI_ISOLATION_RUN=run-b\0")]
+    public void ClassifySkipsArgumentsWhenTheEnvironmentDecides(string environment)
+    {
+        // Arrange
+        var metadata = new FakeMetadata();
+        metadata.Environments[10] = Read(environment);
+
+        // Act
+        ProcessOwnershipProbe.Classify(10, Marker, TempPath, GuestPath, metadata, new FakePathResolver());
+
+        // Assert
+        Assert.Empty(metadata.ArgumentReads);
+    }
+
+    // Test kind: contract test for whole operands, validated options, delimiters, and traversal.
     [Theory]
     [InlineData("/tmp/oc-fleet-ui-tmp-run-a", true)]
     [InlineData("/tmp/oc-fleet-ui-tmp-run-a/profile", true)]
@@ -130,12 +122,14 @@ public sealed class ProcessOwnershipProbeTests
     [InlineData("/tmp/oc-fleet-ui/run-a/repo", true)]
     [InlineData("--user-data-dir=/tmp/oc-fleet-ui-tmp-run-a/profile", true)]
     [InlineData("--user_data-dir2=/tmp/oc-fleet-ui/run-a", true)]
-    [InlineData("/private/tmp/oc-fleet-ui/run-a/repo", true)]
     [InlineData("/tmp/oc-fleet-ui-tmp-run-a backup", false)]
     [InlineData("/tmp/oc-fleet-ui-tmp-run-a2", false)]
     [InlineData("/tmp/oc-fleet-ui-tmp-run-a/../run-b/repo", false)]
     [InlineData("/tmp/oc-fleet-ui-tmp-run-a/./repo", false)]
     [InlineData("/tmp/oc-fleet-ui-tmp-run-a//repo", false)]
+    [InlineData("//tmp/oc-fleet-ui-tmp-run-a", false)]
+    [InlineData("/tmp/oc-fleet-ui-tmp-run-a\n", false)]
+    [InlineData("/", false)]
     [InlineData("relative/oc-fleet-ui-tmp-run-a", false)]
     [InlineData("note=/tmp/oc-fleet-ui-tmp-run-a", false)]
     [InlineData("note:/tmp/oc-fleet-ui-tmp-run-a", false)]
@@ -159,57 +153,62 @@ public sealed class ProcessOwnershipProbeTests
         Assert.Equal(expected, matched);
     }
 
-    // Test kind: contract test for option parsing after the argument terminator and run path validation.
-    [Fact]
-    public void MatchesArgumentsStopsOptionParsingAfterDoubleDashAndValidatesPaths()
+    // Test kind: contract test for option parsing after the argument terminator.
+    [Theory]
+    [InlineData("--user-data-dir=/tmp/oc-fleet-ui-tmp-run-a", false)]
+    [InlineData("/tmp/oc-fleet-ui-tmp-run-a/repo", true)]
+    public void MatchesArgumentsStopsOptionParsingAfterDoubleDash(string argument, bool expected)
     {
         // Arrange
         var resolver = new FakePathResolver();
 
         // Act
-        bool afterTerminator = ProcessOwnershipProbe.MatchesArguments(
-            ["--", "--user-data-dir=/tmp/oc-fleet-ui-tmp-run-a"], TempPath, GuestPath, resolver);
-        bool wholeOperandAfterTerminator = ProcessOwnershipProbe.MatchesArguments(
-            ["--", "/tmp/oc-fleet-ui-tmp-run-a/repo"], TempPath, GuestPath, resolver);
-        bool relativeRunPath = ProcessOwnershipProbe.MatchesArguments(
-            ["/tmp/oc-fleet-ui-tmp-run-a"], "relative", GuestPath, resolver);
-        bool onlyGuestMatches = ProcessOwnershipProbe.MatchesArguments(
-            ["/tmp/oc-fleet-ui/run-a/repo"], "relative", GuestPath, resolver);
-        bool noResolvedPaths = ProcessOwnershipProbe.MatchesArguments(
-            ["/tmp/oc-fleet-ui-tmp-run-a"], "relative", "also-relative", resolver);
+        bool matched = ProcessOwnershipProbe.MatchesArguments(["--", argument], TempPath, GuestPath, resolver);
 
         // Assert
-        Assert.False(afterTerminator);
-        Assert.True(wholeOperandAfterTerminator);
-        Assert.False(relativeRunPath);
-        Assert.True(onlyGuestMatches);
-        Assert.False(noResolvedPaths);
+        Assert.Equal(expected, matched);
     }
 
-    // Test kind: contract test for /private/tmp aliasing and path validation boundaries.
-    [Fact]
-    public void MatchesArgumentsPreservesPrivateTmpAliasingAndRejectsAmbiguousPaths()
+    // Test kind: contract test for run path validation.
+    [Theory]
+    [InlineData("/tmp/oc-fleet-ui-tmp-run-a", "relative", GuestPath, false)]
+    [InlineData("/tmp/oc-fleet-ui/run-a/repo", "relative", GuestPath, true)]
+    [InlineData("/tmp/oc-fleet-ui-tmp-run-a", "relative", "also-relative", false)]
+    public void MatchesArgumentsIgnoresInvalidRunPaths(string argument, string temp, string guest, bool expected)
     {
         // Arrange
-        var resolver = new SystemPathResolver();
+        var resolver = new FakePathResolver();
 
         // Act
-        bool alias = ProcessOwnershipProbe.MatchesArguments(
-            ["/private/tmp/oc-fleet-ui/run-a/repo"], "/private/tmp/oc-fleet-ui/run-a", "/tmp/other", resolver);
-        bool exactAliasRoot = ProcessOwnershipProbe.MatchesArguments(
-            ["/tmp/oc-fleet-ui"], "/private/tmp/oc-fleet-ui", "/tmp/other", resolver);
-        bool control = ProcessOwnershipProbe.MatchesArguments(
-            ["/tmp/oc-fleet-ui-tmp-run-a\n"], TempPath, GuestPath, resolver);
-        bool root = ProcessOwnershipProbe.MatchesArguments(["/"], TempPath, GuestPath, resolver);
-        bool doubledSlash = ProcessOwnershipProbe.MatchesArguments(
-            ["//tmp/oc-fleet-ui-tmp-run-a"], TempPath, GuestPath, resolver);
+        bool matched = ProcessOwnershipProbe.MatchesArguments([argument], temp, guest, resolver);
 
         // Assert
-        Assert.True(alias);
-        Assert.True(exactAliasRoot);
-        Assert.False(control);
-        Assert.False(root);
-        Assert.False(doubledSlash);
+        Assert.Equal(expected, matched);
+    }
+
+    // Test kind: contract test; /private/tmp and /tmp name the same directory only when /tmp links there.
+    [Theory]
+    [InlineData("/private/tmp", "/private/tmp/oc-fleet-ui/run-a/repo", GuestPath, true)]
+    [InlineData(null, "/private/tmp/oc-fleet-ui/run-a/repo", GuestPath, false)]
+    [InlineData("/private/tmp", "/tmp/oc-fleet-ui", "/private/tmp/oc-fleet-ui", true)]
+    [InlineData(null, "/tmp/oc-fleet-ui", "/private/tmp/oc-fleet-ui", false)]
+    [UnsupportedOSPlatform("windows")]
+    public void MatchesArgumentsAliasesPrivateTmpOnlyThroughTheTmpLink(
+        string? tmpTarget, string argument, string guest, bool expected)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var resolver = new SystemPathResolver(path => path == "/tmp" ? tmpTarget : null);
+
+        // Act
+        bool matched = ProcessOwnershipProbe.MatchesArguments([argument], "/tmp/other", guest, resolver);
+
+        // Assert
+        Assert.Equal(expected, matched);
     }
 
     // Test kind: state-based unit test for absolute path validation.
@@ -233,20 +232,6 @@ public sealed class ProcessOwnershipProbeTests
         Assert.Equal(expected, valid);
     }
 
-    // Test kind: state-based unit test for the exact macOS temporary path alias.
-    [Fact]
-    public void MatchesArgumentsRecognizesExactPrivateTmpAlias()
-    {
-        // Arrange
-        var resolver = new SystemPathResolver(_ => null);
-
-        // Act
-        bool matches = ProcessOwnershipProbe.MatchesArguments(["/private/tmp"], "/tmp", "/other", resolver);
-
-        // Assert
-        Assert.True(matches);
-    }
-
     // Test kind: state-based unit test for denied path resolution.
     [Fact]
     public void MatchesArgumentsRejectsUnreadableCandidatePath()
@@ -264,31 +249,29 @@ public sealed class ProcessOwnershipProbeTests
     }
 
     // Test kind: contract test for option value extraction boundaries.
-    [Fact]
-    public void TryExtractOptionValueParsesOnlyValidLongOptions()
+    [Theory]
+    [InlineData("--user-data-dir=/tmp/x", true, "/tmp/x")]
+    [InlineData("--=x", false, "")]
+    [InlineData("--bad.name=/tmp/x", false, "")]
+    [InlineData("---bad=/tmp/x", false, "")]
+    [InlineData("--user-data-dir", false, "")]
+    [InlineData("note=/tmp/x", false, "")]
+    public void TryExtractOptionValueParsesOnlyValidLongOptions(string argument, bool expected, string expectedValue)
     {
         // Act
-        bool valid = ProcessOwnershipProbe.TryExtractOptionValue("--user-data-dir=/tmp/x", out string value);
-        bool tooShort = ProcessOwnershipProbe.TryExtractOptionValue("--=x", out _);
-        bool invalidName = ProcessOwnershipProbe.TryExtractOptionValue("--bad.name=/tmp/x", out _);
-        bool invalidFirst = ProcessOwnershipProbe.TryExtractOptionValue("---bad=/tmp/x", out _);
-        bool noEquals = ProcessOwnershipProbe.TryExtractOptionValue("--user-data-dir", out _);
-        bool notOption = ProcessOwnershipProbe.TryExtractOptionValue("note=/tmp/x", out _);
+        bool extracted = ProcessOwnershipProbe.TryExtractOptionValue(argument, out string value);
 
         // Assert
-        Assert.True(valid);
-        Assert.Equal("/tmp/x", value);
-        Assert.False(tooShort);
-        Assert.False(invalidName);
-        Assert.False(invalidFirst);
-        Assert.False(noEquals);
-        Assert.False(notOption);
+        Assert.Equal(expected, extracted);
+        Assert.Equal(expectedValue, value);
     }
 
     // Test kind: true external-boundary integration test for symlink escape rejection.
-    [Fact]
-    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
-    public void MatchesArgumentsRejectsSymlinkEscapesOutsideTheRunDirectory()
+    [Theory]
+    [InlineData("escape", false)]
+    [InlineData("stay", true)]
+    [UnsupportedOSPlatform("windows")]
+    public void MatchesArgumentsRejectsSymlinkEscapesOutsideTheRunDirectory(string link, bool expected)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -307,20 +290,20 @@ public sealed class ProcessOwnershipProbeTests
         var resolver = new SystemPathResolver();
 
         // Act
-        bool escaped = ProcessOwnershipProbe.MatchesArguments(
-            ["node", Path.Combine(runA, "escape", "repo")], runA, "/tmp/other", resolver);
-        bool stayed = ProcessOwnershipProbe.MatchesArguments(
-            ["node", Path.Combine(runA, "stay", "repo")], runA, "/tmp/other", resolver);
+        bool matched = ProcessOwnershipProbe.MatchesArguments(
+            ["node", Path.Combine(runA, link, "repo")], runA, "/tmp/other", resolver);
 
         // Assert
-        Assert.False(escaped);
-        Assert.True(stayed);
+        Assert.Equal(expected, matched);
     }
 
-    // Test kind: state-based unit test for the path resolver's existing, missing, and symlink behavior.
-    [Fact]
-    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
-    public void SystemPathResolverResolvesSymlinksAndContinuesPastMissingSegments()
+    // Test kind: state-based unit test for the path resolver's symlink and missing-segment behavior.
+    [Theory]
+    [InlineData("link", "target")]
+    [InlineData("link/missing/child", "target/missing/child")]
+    [InlineData("absent", "absent")]
+    [UnsupportedOSPlatform("windows")]
+    public void SystemPathResolverResolvesSymlinksAndContinuesPastMissingSegments(string path, string equivalent)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -331,48 +314,43 @@ public sealed class ProcessOwnershipProbeTests
         using var workspace = new TestWorkspace();
         var target = workspace.PathFor("target");
         Directory.CreateDirectory(target);
-        var link = workspace.PathFor("link");
-        Directory.CreateSymbolicLink(link, target);
+        Directory.CreateSymbolicLink(workspace.PathFor("link"), target);
         var resolver = new SystemPathResolver();
+        var suffix = Path.Combine(Path.GetFileName(workspace.Root), equivalent);
 
         // Act
-        string? resolvedLink = resolver.Resolve(link);
-        string? missingChild = resolver.Resolve(Path.Combine(link, "missing", "child"));
-        string? missingPath = resolver.Resolve(workspace.PathFor("absent"));
+        string? resolved = resolver.Resolve(workspace.PathFor(path));
 
         // Assert
-        Assert.Equal(resolver.Resolve(target), resolvedLink);
-        Assert.Equal(resolver.Resolve(Path.Combine(target, "missing", "child")), missingChild);
-        Assert.Equal(resolver.Resolve(workspace.PathFor("absent")), missingPath);
+        Assert.EndsWith("/" + suffix, resolved, StringComparison.Ordinal);
     }
 
-    // Test kind: state-based unit test for resolver error and target handling.
-    [Fact]
-    public void SystemPathResolverHandlesMissingLinksAndPropagatesLookupFailures()
+    // Test kind: state-based unit test for resolver target handling and lookup failures.
+    [Theory]
+    [InlineData("target", "/tmp/link", "/tmp/target")]
+    [InlineData("file-not-found", "/tmp/link", "/tmp/link")]
+    [InlineData("directory-not-found", "/tmp/link", "/tmp/link")]
+    [InlineData("io", "/tmp/link", null)]
+    [InlineData("denied", "/tmp/link", null)]
+    [InlineData("loop", "/loop", null)]
+    public void SystemPathResolverHandlesMissingLinksAndPropagatesLookupFailures(string lookup, string path, string? expected)
     {
         // Arrange
-        var relativeTarget = new SystemPathResolver(path => path == "/tmp/link" ? "/tmp/target" : null);
-        var notFound = new SystemPathResolver(_ => throw new FileNotFoundException("missing"));
-        var directoryNotFound = new SystemPathResolver(_ => throw new DirectoryNotFoundException("missing"));
-        var ioFailure = new SystemPathResolver(_ => throw new IOException("io"));
-        var denied = new SystemPathResolver(_ => throw new UnauthorizedAccessException("denied"));
-        var looped = new SystemPathResolver(_ => "/loop");
+        var resolver = new SystemPathResolver(candidate => lookup switch
+        {
+            "target" => candidate == "/tmp/link" ? "/tmp/target" : null,
+            "file-not-found" => throw new FileNotFoundException("missing"),
+            "directory-not-found" => throw new DirectoryNotFoundException("missing"),
+            "io" => throw new IOException("io"),
+            "denied" => throw new UnauthorizedAccessException("denied"),
+            _ => "/loop",
+        });
 
         // Act
-        string? relative = relativeTarget.Resolve("/tmp/link");
-        string? missing = notFound.Resolve("/tmp/link");
-        string? missingDirectory = directoryNotFound.Resolve("/tmp/link");
-        string? failed = ioFailure.Resolve("/tmp/link");
-        string? unauthorized = denied.Resolve("/tmp/link");
-        string? loop = looped.Resolve("/loop");
+        string? resolved = resolver.Resolve(path);
 
         // Assert
-        Assert.Equal(Path.GetFullPath("/tmp/target"), relative);
-        Assert.Equal("/tmp/link", missing);
-        Assert.Equal("/tmp/link", missingDirectory);
-        Assert.Null(failed);
-        Assert.Null(unauthorized);
-        Assert.Null(loop);
+        Assert.Equal(expected is null ? null : Path.GetFullPath(expected), resolved);
     }
 
     // Test kind: state-based unit test for probe line protocol and input validation.
@@ -402,63 +380,77 @@ public sealed class ProcessOwnershipProbeTests
     }
 
     // Test kind: state-based unit test for probe validation and failure exits.
-    [Fact]
-    public void RunReturnsFailureForInvalidConfigurationInputMetadataAndOutput()
+    [Theory]
+    [InlineData(null, TempPath, GuestPath, "1\n", 2, "")]
+    [InlineData(Marker, null, GuestPath, "1\n", 2, "")]
+    [InlineData(Marker, TempPath, null, "1\n", 2, "")]
+    [InlineData(Marker, TempPath, GuestPath, " \n", 0, "")]
+    [InlineData(Marker, TempPath, GuestPath, "abc\n", 2, "")]
+    [InlineData(Marker, TempPath, GuestPath, "0\n", 2, "")]
+    [InlineData(Marker, TempPath, GuestPath, "1\n", 2, "")]
+    [InlineData(Marker, TempPath, GuestPath, "2\n", 0, "2 gone\n")]
+    public void RunValidatesConfigurationInputAndMetadata(
+        string? marker, string? temp, string? guest, string input, int expectedExit, string expectedOutput)
     {
         // Arrange
         var metadata = new FakeMetadata();
         metadata.Environments[1] = ProcessMetadataRead.Error();
         metadata.Environments[2] = ProcessMetadataRead.Gone();
         using var output = new StringWriter();
-        using var throwingOutput = new ThrowingWriter();
-        using var empty = new StringWriter();
 
         // Act
-        int missingMarker = ProcessOwnershipProbe.Run(new StringReader("1\n"), empty, null, TempPath, GuestPath, metadata);
-        int emptyTemp = ProcessOwnershipProbe.Run(new StringReader("1\n"), empty, Marker, null, GuestPath, metadata);
-        int emptyGuest = ProcessOwnershipProbe.Run(new StringReader("1\n"), empty, Marker, TempPath, null, metadata);
-        int blankInput = ProcessOwnershipProbe.Run(new StringReader(" \n"), empty, Marker, TempPath, GuestPath, metadata);
-        int invalidPid = ProcessOwnershipProbe.Run(new StringReader("abc\n"), empty, Marker, TempPath, GuestPath, metadata);
-        int zeroPid = ProcessOwnershipProbe.Run(new StringReader("0\n"), empty, Marker, TempPath, GuestPath, metadata);
-        int metadataError = ProcessOwnershipProbe.Run(new StringReader("1\n"), empty, Marker, TempPath, GuestPath, metadata);
-        int metadataGone = ProcessOwnershipProbe.Run(new StringReader("2\n"), output, Marker, TempPath, GuestPath, metadata);
-        int writerFailure = ProcessOwnershipProbe.Run(new StringReader("2\n"), throwingOutput, Marker, TempPath, GuestPath, metadata);
+        int exit = ProcessOwnershipProbe.Run(new StringReader(input), output, marker, temp, guest, metadata);
 
         // Assert
-        Assert.Equal(2, missingMarker);
-        Assert.Equal(2, emptyTemp);
-        Assert.Equal(2, emptyGuest);
-        Assert.Equal(0, blankInput);
-        Assert.Equal(2, invalidPid);
-        Assert.Equal(2, zeroPid);
-        Assert.Equal(2, metadataError);
-        Assert.Equal(0, metadataGone);
-        Assert.Equal("2 gone\n", output.ToString());
-        Assert.Equal(2, writerFailure);
+        Assert.Equal(expectedExit, exit);
+        Assert.Equal(expectedOutput, output.ToString());
+    }
+
+    // Test kind: state-based unit test for a failing result writer.
+    [Fact]
+    public void RunReturnsFailureWhenTheOutputCannotBeWritten()
+    {
+        // Arrange
+        var metadata = new FakeMetadata();
+        using var output = new ThrowingWriter();
+
+        // Act
+        int exit = ProcessOwnershipProbe.Run(new StringReader("2\n"), output, Marker, TempPath, GuestPath, metadata);
+
+        // Assert
+        Assert.Equal(2, exit);
     }
 
     // Test kind: state-based unit test for state names.
-    [Fact]
-    public void StateNameCoversEveryOwnershipState()
+    [Theory]
+    [InlineData("Own", "own")]
+    [InlineData("Path", "path")]
+    [InlineData("Foreign", "foreign")]
+    [InlineData("None", "none")]
+    [InlineData("Gone", "gone")]
+    [InlineData("Error", "error")]
+    public void StateNameCoversEveryOwnershipState(string state, string expected)
     {
+        // Arrange
+        OwnershipState value = Enum.Parse<OwnershipState>(state);
+
         // Act
-        string[] names =
-        [
-            ProcessOwnershipProbe.StateName(OwnershipState.Own),
-            ProcessOwnershipProbe.StateName(OwnershipState.Path),
-            ProcessOwnershipProbe.StateName(OwnershipState.Foreign),
-            ProcessOwnershipProbe.StateName(OwnershipState.None),
-            ProcessOwnershipProbe.StateName(OwnershipState.Gone),
-            ProcessOwnershipProbe.StateName(OwnershipState.Error),
-        ];
+        string name = ProcessOwnershipProbe.StateName(value);
 
         // Assert
-        Assert.Equal(["own", "path", "foreign", "none", "gone", "error"], names);
+        Assert.Equal(expected, name);
     }
 
     // Test kind: state-based unit test for Linux proc metadata adapter states.
-    [Fact]
-    public void LinuxProcMetadataReadsFilesAndDistinguishesGoneFromErrors()
+    [Theory]
+    [InlineData(10, false, "Available", "OC_FLEET_UI_ISOLATION_RUN=run-a\0")]
+    [InlineData(10, true, "Available", "node\0")]
+    [InlineData(11, true, "Error", null)]
+    [InlineData(12, false, "Gone", null)]
+    [InlineData(13, false, "Error", null)]
+    [InlineData(14, false, "Error", null)]
+    public void LinuxProcMetadataReadsFilesAndDistinguishesGoneFromErrors(
+        int pid, bool arguments, string expectedState, string? expectedData)
     {
         // Arrange
         var fileSystem = new FakeProcFileSystem();
@@ -467,33 +459,24 @@ public sealed class ProcessOwnershipProbeTests
         fileSystem.ExistingDirectories.Add("/proc/11");
         fileSystem.Files["/proc/10/environ"] = Encoding.UTF8.GetBytes("OC_FLEET_UI_ISOLATION_RUN=run-a\0");
         fileSystem.Files["/proc/10/cmdline"] = Encoding.UTF8.GetBytes("node\0");
-        fileSystem.Files["/proc/11/environ"] = Encoding.UTF8.GetBytes("FOO=bar\0");
         fileSystem.FileErrors["/proc/11/cmdline"] = new UnauthorizedAccessException("denied");
         fileSystem.DirectoryErrors["/proc/12"] = new DirectoryNotFoundException("gone");
         fileSystem.DirectoryErrors["/proc/13"] = new IOException("io");
         fileSystem.DirectoryErrors["/proc/14"] = new UnauthorizedAccessException("denied");
 
         // Act
-        ProcessMetadataRead environment = metadata.ReadEnvironment(10);
-        ProcessMetadataRead arguments = metadata.ReadArguments(10);
-        ProcessMetadataRead unreadable = metadata.ReadArguments(11);
-        ProcessMetadataRead gone = metadata.ReadEnvironment(12);
-        ProcessMetadataRead ioError = metadata.ReadEnvironment(13);
-        ProcessMetadataRead denied = metadata.ReadEnvironment(14);
+        ProcessMetadataRead read = arguments ? metadata.ReadArguments(pid) : metadata.ReadEnvironment(pid);
 
         // Assert
-        Assert.Equal(ProcessMetadataState.Available, environment.State);
-        Assert.Equal("OC_FLEET_UI_ISOLATION_RUN=run-a\0", Encoding.UTF8.GetString(environment.Data!));
-        Assert.Equal("node\0", Encoding.UTF8.GetString(arguments.Data!));
-        Assert.Equal(ProcessMetadataState.Error, unreadable.State);
-        Assert.Equal(ProcessMetadataState.Gone, gone.State);
-        Assert.Equal(ProcessMetadataState.Error, ioError.State);
-        Assert.Equal(ProcessMetadataState.Error, denied.State);
+        Assert.Equal(expectedState, read.State.ToString());
+        Assert.Equal(expectedData, read.Data is null ? null : Encoding.UTF8.GetString(read.Data));
     }
 
     // Test kind: contract test for Linux proc metadata after a racing process exit or directory loss.
-    [Fact]
-    public void LinuxProcMetadataRechecksDirectoryAfterReadFailure()
+    [Theory]
+    [InlineData(20, "Gone")]
+    [InlineData(21, "Error")]
+    public void LinuxProcMetadataRechecksDirectoryAfterReadFailure(int pid, string expected)
     {
         // Arrange
         var fileSystem = new FakeProcFileSystem();
@@ -506,17 +489,15 @@ public sealed class ProcessOwnershipProbeTests
         fileSystem.DirectoryErrorsAfterCount["/proc/21"] = new UnauthorizedAccessException("denied");
 
         // Act
-        ProcessMetadataRead gone = metadata.ReadEnvironment(20);
-        ProcessMetadataRead error = metadata.ReadEnvironment(21);
+        ProcessMetadataRead read = metadata.ReadEnvironment(pid);
 
         // Assert
-        Assert.Equal(ProcessMetadataState.Gone, gone.State);
-        Assert.Equal(ProcessMetadataState.Error, error.State);
+        Assert.Equal(expected, read.State.ToString());
     }
 
-    // Test kind: contract test for the real proc filesystem adapter.
+    // Test kind: contract test for reading a file through the real proc filesystem adapter.
     [Fact]
-    public void RealProcFileSystemVerifiesDirectoriesAndReadsFiles()
+    public void RealProcFileSystemReadsFiles()
     {
         // Arrange
         using var workspace = new TestWorkspace();
@@ -525,231 +506,231 @@ public sealed class ProcessOwnershipProbeTests
         var fileSystem = new RealProcFileSystem();
 
         // Act
-        fileSystem.VerifyDirectory(workspace.Root);
         byte[] bytes = fileSystem.ReadFile(file);
-        Exception missingDirectory = Record.Exception(() => fileSystem.VerifyDirectory(workspace.PathFor("missing")));
 
         // Assert
         Assert.Equal([1, 2, 3], bytes);
-        Assert.IsType<DirectoryNotFoundException>(missingDirectory);
+    }
+
+    // Test kind: contract test for directory verification through the real proc filesystem adapter.
+    [Theory]
+    [InlineData(".", null)]
+    [InlineData("missing", typeof(DirectoryNotFoundException))]
+    public void RealProcFileSystemVerifiesDirectories(string name, Type? expected)
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var fileSystem = new RealProcFileSystem();
+
+        // Act
+        Exception? failure = Record.Exception(() => fileSystem.VerifyDirectory(workspace.PathFor(name)));
+
+        // Assert
+        Assert.Equal(expected, failure?.GetType());
+    }
+
+    // Test kind: state-based unit test for rejected Darwin process-arguments buffers.
+    [Theory]
+    [InlineData(new byte[] { 1, 2 })]
+    [InlineData(new byte[] { 255, 255, 255, 255 })]
+    [InlineData(new byte[] { 1, 0, 0, 0, 65, 66 })]
+    [InlineData(new byte[] { 1, 0, 0, 0, 112, 0, 0, 97 })]
+    [InlineData(new byte[] { 1, 0, 0, 0, 112, 0, 0, 97, 0, 101 })]
+    public void DarwinParseRejectsTruncatedAndMalformedBuffers(byte[] buffer)
+    {
+        // Act
+        bool parsed = DarwinProcessMetadata.TryParseProcessArguments(buffer, out _, out _);
+
+        // Assert
+        Assert.False(parsed);
     }
 
     // Test kind: state-based unit test for Darwin process-arguments parsing.
     [Fact]
-    public void DarwinParseRejectsTruncatedAndMalformedBuffers()
+    public void DarwinParseSeparatesArgumentsFromEnvironment()
     {
+        // Arrange
+        byte[] buffer = BuildDarwinBuffer(1, ["node"], ["OC_FLEET_UI_ISOLATION_RUN=run-a"]);
+
         // Act
-        bool shortBuffer = DarwinProcessMetadata.TryParseProcessArguments([1, 2], out _, out _);
-        bool negativeArgc = DarwinProcessMetadata.TryParseProcessArguments(BitConverter.GetBytes(-1), out _, out _);
-        byte[] noExecTerminator = [1, 0, 0, 0, 65, 66];
-        bool missingExec = DarwinProcessMetadata.TryParseProcessArguments(noExecTerminator, out _, out _);
-        byte[] missingArg = [1, 0, 0, 0, (byte)'p', 0, 0, (byte)'a'];
-        bool missingArgument = DarwinProcessMetadata.TryParseProcessArguments(missingArg, out _, out _);
-        byte[] missingEnv = [1, 0, 0, 0, (byte)'p', 0, 0, (byte)'a', 0, (byte)'e'];
-        bool missingEnvironment = DarwinProcessMetadata.TryParseProcessArguments(missingEnv, out _, out _);
-        byte[] valid = BuildDarwinBuffer(1, ["node"], ["OC_FLEET_UI_ISOLATION_RUN=run-a"]);
-        bool parsed = DarwinProcessMetadata.TryParseProcessArguments(valid, out byte[] args, out byte[] env);
+        bool parsed = DarwinProcessMetadata.TryParseProcessArguments(buffer, out byte[] args, out byte[] env);
 
         // Assert
-        Assert.False(shortBuffer);
-        Assert.False(negativeArgc);
-        Assert.False(missingExec);
-        Assert.False(missingArgument);
-        Assert.False(missingEnvironment);
         Assert.True(parsed);
         Assert.Equal("node\0", Encoding.UTF8.GetString(args));
         Assert.Equal("OC_FLEET_UI_ISOLATION_RUN=run-a\0", Encoding.UTF8.GetString(env));
     }
 
-    // Test kind: contract test for Darwin metadata adapter success and syscall failure states.
-    [Fact]
-    public void DarwinMetadataReadsEnvironmentAndArgumentsAndFailsClosed()
+    // Test kind: contract test for Darwin metadata adapter reads.
+    [Theory]
+    [InlineData(false, "OC_FLEET_UI_ISOLATION_RUN=run-a\0")]
+    [InlineData(true, "node\0/tmp/run-a\0")]
+    public void DarwinMetadataReadsEnvironmentAndArguments(bool arguments, string expected)
     {
         // Arrange
         byte[] buffer = BuildDarwinBuffer(2, ["node", "/tmp/run-a"], ["OC_FLEET_UI_ISOLATION_RUN=run-a"]);
-        var success = new FakeSystemCalls();
-        success.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) =>
-        {
-            length = (IntPtr)buffer.Length;
-            return 0;
-        });
-        success.SysctlHandlers.Enqueue((IntPtr target, ref IntPtr length) =>
-        {
-            Marshal.Copy(buffer, 0, target, buffer.Length);
-            length = (IntPtr)buffer.Length;
-            return 0;
-        });
-        success.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) =>
-        {
-            length = (IntPtr)buffer.Length;
-            return 0;
-        });
-        success.SysctlHandlers.Enqueue((IntPtr target, ref IntPtr length) =>
-        {
-            Marshal.Copy(buffer, 0, target, buffer.Length);
-            length = (IntPtr)buffer.Length;
-            return 0;
-        });
-        var metadata = new DarwinProcessMetadata(success);
+        var system = new FakeSystemCalls();
+        system.SysctlHandlers.Enqueue(Size(buffer.Length));
+        system.SysctlHandlers.Enqueue(Copy(buffer));
+        var metadata = new DarwinProcessMetadata(system);
 
         // Act
-        ProcessMetadataRead environment = metadata.ReadEnvironment(10);
-        ProcessMetadataRead arguments = metadata.ReadArguments(10);
+        ProcessMetadataRead read = arguments ? metadata.ReadArguments(10) : metadata.ReadEnvironment(10);
 
         // Assert
-        Assert.Equal("OC_FLEET_UI_ISOLATION_RUN=run-a\0", Encoding.UTF8.GetString(environment.Data!));
-        Assert.Equal("node\0/tmp/run-a\0", Encoding.UTF8.GetString(arguments.Data!));
+        Assert.Equal(expected, Encoding.UTF8.GetString(read.Data!));
     }
 
     // Test kind: contract test for Darwin sysctl failures, malformed metadata, and process-existence checks.
-    [Fact]
-    public void DarwinMetadataFailsClosedForLookupErrorsAndMalformedBuffers()
+    [Theory]
+    [InlineData("lookup-failed-process-gone", 1, "Gone")]
+    [InlineData("lookup-failed-process-exists", 1, "Error")]
+    [InlineData("empty-size", 1, "Error")]
+    [InlineData("read-failed-process-exists", 1, "Error")]
+    [InlineData("grown-size-process-gone", 1, "Gone")]
+    [InlineData("malformed", 1, "Error")]
+    [InlineData("invalid-pid", 0, "Gone")]
+    public void DarwinMetadataFailsClosedForLookupErrorsAndMalformedBuffers(string scenario, int pid, string expected)
     {
         // Arrange
-        var gone = new FakeSystemCalls { KillResult = -1, LastErrorValue = 3 };
-        gone.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) => -1);
-        var existing = new FakeSystemCalls { KillResult = 0 };
-        existing.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) => -1);
-        var invalidSize = new FakeSystemCalls { KillResult = 0 };
-        invalidSize.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) =>
-        {
-            length = IntPtr.Zero;
-            return 0;
-        });
-        var secondFailure = new FakeSystemCalls { KillResult = -1, LastErrorValue = 1 };
-        secondFailure.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) =>
-        {
-            length = (IntPtr)8;
-            return 0;
-        });
-        secondFailure.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) => -1);
-        var invalidActual = new FakeSystemCalls { KillResult = -1, LastErrorValue = 3 };
-        invalidActual.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) =>
-        {
-            length = (IntPtr)8;
-            return 0;
-        });
-        invalidActual.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) =>
-        {
-            length = (IntPtr)16;
-            return 0;
-        });
-        var malformed = new FakeSystemCalls();
-        malformed.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) =>
-        {
-            length = (IntPtr)2;
-            return 0;
-        });
-        malformed.SysctlHandlers.Enqueue((IntPtr target, ref IntPtr length) =>
-        {
-            Marshal.Copy([1, 2], 0, target, 2);
-            length = (IntPtr)2;
-            return 0;
-        });
-        var zeroPid = new FakeSystemCalls();
-        zeroPid.SysctlHandlers.Enqueue((IntPtr oldp, ref IntPtr length) => -1);
+        var system = DarwinFailure(scenario);
+        var metadata = new DarwinProcessMetadata(system);
 
         // Act
-        ProcessMetadataRead goneState = new DarwinProcessMetadata(gone).ReadEnvironment(1);
-        ProcessMetadataRead existingState = new DarwinProcessMetadata(existing).ReadEnvironment(1);
-        ProcessMetadataRead invalidSizeState = new DarwinProcessMetadata(invalidSize).ReadEnvironment(1);
-        ProcessMetadataRead secondFailureState = new DarwinProcessMetadata(secondFailure).ReadEnvironment(1);
-        ProcessMetadataRead invalidActualState = new DarwinProcessMetadata(invalidActual).ReadEnvironment(1);
-        ProcessMetadataRead malformedState = new DarwinProcessMetadata(malformed).ReadEnvironment(1);
-        ProcessMetadataRead zeroState = new DarwinProcessMetadata(zeroPid).ReadEnvironment(0);
+        ProcessMetadataRead read = metadata.ReadEnvironment(pid);
 
         // Assert
-        Assert.Equal(ProcessMetadataState.Gone, goneState.State);
-        Assert.Equal(ProcessMetadataState.Error, existingState.State);
-        Assert.Equal(ProcessMetadataState.Error, invalidSizeState.State);
-        Assert.Equal(ProcessMetadataState.Error, secondFailureState.State);
-        Assert.Equal(ProcessMetadataState.Gone, invalidActualState.State);
-        Assert.Equal(ProcessMetadataState.Error, malformedState.State);
-        Assert.Equal(ProcessMetadataState.Gone, zeroState.State);
+        Assert.Equal(expected, read.State.ToString());
     }
 
-    // Test kind: state-based unit test for libc system call adapter delegates.
+    // Test kind: state-based unit test for the libc sysctl delegate.
     [Fact]
-    public void LibcSystemCallsDelegatesBehaviorAndCoversNativeEntryPoints()
+    public void LibcSystemCallsForwardsSysctlArguments()
     {
         // Arrange
         int[] seenMib = [];
         IntPtr seenLength = IntPtr.Zero;
+        IntPtr length = IntPtr.Zero;
         var calls = new LibcSystemCalls(
             (int[] name, uint namelen, IntPtr oldp, ref IntPtr oldlenp, IntPtr newp, IntPtr newlen) =>
             {
                 seenMib = name;
-                seenLength = oldlenp;
+                seenLength = (IntPtr)namelen;
                 oldlenp = (IntPtr)(namelen + 4);
                 return 7;
-            },
-            (pid, signal) => pid + signal,
-            () => 9);
-        var defaults = new LibcSystemCalls();
+            });
 
         // Act
-        int sysctl = calls.Sysctl([1, 49, 5], 3, IntPtr.Zero, ref seenLength, IntPtr.Zero, IntPtr.Zero);
-        int kill = calls.Kill(3, 4);
-        int lastError = calls.LastError();
-        int defaultKill = defaults.Kill(Environment.ProcessId, 0);
-        int defaultLastError = defaults.LastError();
+        int result = calls.Sysctl([1, 49, 5], 3, IntPtr.Zero, ref length, IntPtr.Zero, IntPtr.Zero);
 
         // Assert
-        Assert.Equal(7, sysctl);
+        Assert.Equal(7, result);
         Assert.Equal([1, 49, 5], seenMib);
-        Assert.Equal((IntPtr)7, seenLength);
-        Assert.Equal(7, kill);
-        Assert.Equal(9, lastError);
-        Assert.Equal(0, defaultKill);
-        Assert.Equal(0, defaultLastError);
+        Assert.Equal((IntPtr)3, seenLength);
+        Assert.Equal((IntPtr)7, length);
     }
 
-    // Test kind: state-based unit test for probe program adapter selection and entry point.
+    // Test kind: state-based unit test for the injected libc kill delegate.
     [Fact]
-    public void ProgramRunSelectsAdapterAndMainReturnsFailureWithoutMarker()
+    public void LibcSystemCallsForwardsKill()
+    {
+        // Arrange
+        var calls = new LibcSystemCalls(kill: (pid, signal) => pid + signal);
+
+        // Act
+        int result = calls.Kill(3, 4);
+
+        // Assert
+        Assert.Equal(7, result);
+    }
+
+    // Test kind: state-based unit test for the injected last-error delegate.
+    [Fact]
+    public void LibcSystemCallsForwardsLastError()
+    {
+        // Arrange
+        var calls = new LibcSystemCalls(lastError: () => 9);
+
+        // Act
+        int error = calls.LastError();
+
+        // Assert
+        Assert.Equal(9, error);
+    }
+
+    // Test kind: true external-boundary integration test for the native POSIX kill entry point.
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void LibcSystemCallsProbesTheCurrentProcessWithNativeKill()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var calls = new LibcSystemCalls();
+
+        // Act
+        int result = calls.Kill(Environment.ProcessId, 0);
+
+        // Assert
+        Assert.Equal(0, result);
+    }
+
+    // Test kind: state-based unit test for probe program use of an explicit adapter.
+    [Fact]
+    public void ProgramRunUsesTheSuppliedAdapter()
     {
         // Arrange
         var metadata = new FakeMetadata();
         metadata.Environments[5] = ProcessMetadataRead.Available(Encoding.UTF8.GetBytes("OC_FLEET_UI_ISOLATION_RUN=run-a\0"));
         using var output = new StringWriter();
-        using var linuxOutput = new StringWriter();
-        using var darwinOutput = new StringWriter();
-        using var osLinuxOutput = new StringWriter();
-        using var forcedOutput = new StringWriter();
 
         // Act
-        int explicitAdapter = ProbeProgram.Run(
-            new StringReader("5\n"), output, Marker, TempPath, GuestPath, "/proc", metadata);
-        int linux = ProbeProgram.Run(
-            new StringReader("\n"), linuxOutput, Marker, TempPath, GuestPath, "/custom-proc", linuxOverride: null, isLinux: () => false);
-        int darwin = ProbeProgram.Run(
-            new StringReader("\n"), darwinOutput, Marker, TempPath, GuestPath, "/proc", linuxOverride: null, isLinux: () => false);
-        int osLinux = ProbeProgram.Run(
-            new StringReader("\n"), osLinuxOutput, Marker, TempPath, GuestPath, "/proc", linuxOverride: null, isLinux: () => true);
-        int forced = ProbeProgram.Run(
-            new StringReader("\n"), forcedOutput, Marker, TempPath, GuestPath, "/proc", linuxOverride: true);
-        int main = RunMainWithoutMarker();
+        int exit = ProbeProgram.Run(new StringReader("5\n"), output, Marker, TempPath, GuestPath, "/proc", metadata);
 
         // Assert
-        Assert.Equal(0, explicitAdapter);
+        Assert.Equal(0, exit);
         Assert.Equal("5 own\n", output.ToString());
-        Assert.Equal(0, linux);
-        Assert.Equal(string.Empty, linuxOutput.ToString());
-        Assert.Equal(0, darwin);
-        Assert.Equal(string.Empty, darwinOutput.ToString());
-        Assert.Equal(0, osLinux);
-        Assert.Equal(0, forced);
-        Assert.Equal(2, main);
     }
 
-    // Test kind: state-based unit test for probe payload creation and validation.
+    // Test kind: state-based unit test for probe program adapter selection.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    [InlineData(true, false)]
+    public void ProgramRunSelectsAnAdapter(bool? linuxOverride, bool isLinux)
+    {
+        // Arrange
+        using var output = new StringWriter();
+
+        // Act
+        int exit = ProbeProgram.Run(
+            new StringReader("\n"), output, Marker, TempPath, GuestPath, "/proc", linuxOverride: linuxOverride, isLinux: () => isLinux);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(string.Empty, output.ToString());
+    }
+
+    // Test kind: state-based unit test for the probe entry point without a marker.
     [Fact]
-    public void GuestProbePayloadCreatesHashesAndRejectsEmptyFiles()
+    public void ProgramMainReturnsFailureWithoutMarker()
+    {
+        // Act
+        int exit = RunMainWithoutMarker();
+
+        // Assert
+        Assert.Equal(2, exit);
+    }
+
+    // Test kind: state-based unit test for probe payload creation.
+    [Fact]
+    public void GuestProbePayloadCreatesHashedFiles()
     {
         // Act
         GuestProbePayload payload = GuestProbePayload.Create([1, 2, 3], [4, 5]);
-        Exception emptyDll = Record.Exception(() => GuestProbePayload.CreateFile(GuestProbePayload.DllFileName, []));
-        Exception emptyRuntime = Record.Exception(() => GuestProbePayload.Create([1], []));
 
         // Assert
         Assert.Equal(GuestProbePayload.DllFileName, payload.Dll.Name);
@@ -757,13 +738,24 @@ public sealed class ProcessOwnershipProbeTests
         Assert.Equal([payload.Dll, payload.RuntimeConfig], payload.Files);
         Assert.Equal(64, payload.Dll.Sha256.Length);
         Assert.Equal(payload.Dll.Sha256.ToLowerInvariant(), payload.Dll.Sha256);
-        Assert.IsType<DriverUnavailableException>(emptyDll);
-        Assert.IsType<DriverUnavailableException>(emptyRuntime);
     }
 
-    // Test kind: contract test for loading the built probe payload and failing closed on missing or unreadable files.
+    // Test kind: state-based unit test for probe payload validation.
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 0)]
+    public void GuestProbePayloadRejectsEmptyFiles(int dllLength, int runtimeLength)
+    {
+        // Act
+        Exception? failure = Record.Exception(() => GuestProbePayload.Create(new byte[dllLength], new byte[runtimeLength]));
+
+        // Assert
+        Assert.IsType<DriverUnavailableException>(failure);
+    }
+
+    // Test kind: contract test for loading a probe payload from a directory.
     [Fact]
-    public void GuestProbePayloadLoadsBuiltFilesAndFailsClosedWhenMissingOrUnreadable()
+    public void GuestProbePayloadLoadsFiles()
     {
         // Arrange
         using var workspace = new TestWorkspace();
@@ -771,30 +763,97 @@ public sealed class ProcessOwnershipProbeTests
         Directory.CreateDirectory(payloadDirectory);
         File.WriteAllBytes(Path.Combine(payloadDirectory, GuestProbePayload.DllFileName), [9, 8]);
         File.WriteAllBytes(Path.Combine(payloadDirectory, GuestProbePayload.RuntimeConfigFileName), [7]);
-        var missingDirectory = workspace.PathFor("missing");
-        var emptyDirectory = workspace.PathFor("empty");
-        Directory.CreateDirectory(Path.Combine(emptyDirectory, GuestProbePayload.ProbeDirectoryName));
-        File.WriteAllBytes(Path.Combine(emptyDirectory, GuestProbePayload.ProbeDirectoryName, GuestProbePayload.DllFileName), []);
-        File.WriteAllBytes(Path.Combine(emptyDirectory, GuestProbePayload.ProbeDirectoryName, GuestProbePayload.RuntimeConfigFileName), [1]);
-        var unreadableDirectory = workspace.PathFor("unreadable");
-        Directory.CreateDirectory(Path.Combine(unreadableDirectory, GuestProbePayload.ProbeDirectoryName, GuestProbePayload.DllFileName));
-        File.WriteAllBytes(Path.Combine(unreadableDirectory, GuestProbePayload.ProbeDirectoryName, GuestProbePayload.RuntimeConfigFileName), [1]);
 
         // Act
         GuestProbePayload loaded = GuestProbePayload.Load(workspace.Root);
-        GuestProbePayload built = GuestProbePayload.Load();
-        Exception missing = Record.Exception(() => GuestProbePayload.Load(missingDirectory));
-        Exception empty = Record.Exception(() => GuestProbePayload.Load(emptyDirectory));
-        Exception unreadable = Record.Exception(() => GuestProbePayload.Load(unreadableDirectory));
 
         // Assert
         Assert.Equal([9, 8], loaded.Dll.Content);
         Assert.Equal([7], loaded.RuntimeConfig.Content);
+    }
+
+    // Test kind: contract test for loading the built probe payload.
+    [Fact]
+    public void GuestProbePayloadLoadsBuiltFiles()
+    {
+        // Act
+        GuestProbePayload built = GuestProbePayload.Load();
+
+        // Assert
         Assert.NotEmpty(built.Dll.Content);
         Assert.NotEmpty(built.RuntimeConfig.Content);
-        Assert.IsType<DriverUnavailableException>(missing);
-        Assert.IsType<DriverUnavailableException>(empty);
-        Assert.IsType<DriverUnavailableException>(unreadable);
+    }
+
+    // Test kind: contract test for failing closed on a missing, empty, or unreadable probe payload.
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("empty")]
+    [InlineData("unreadable")]
+    public void GuestProbePayloadFailsClosedForUnusableFiles(string scenario)
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var directory = Path.Combine(workspace.Root, GuestProbePayload.ProbeDirectoryName);
+        if (scenario == "empty")
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllBytes(Path.Combine(directory, GuestProbePayload.DllFileName), []);
+            File.WriteAllBytes(Path.Combine(directory, GuestProbePayload.RuntimeConfigFileName), [1]);
+        }
+        else if (scenario == "unreadable")
+        {
+            Directory.CreateDirectory(Path.Combine(directory, GuestProbePayload.DllFileName));
+            File.WriteAllBytes(Path.Combine(directory, GuestProbePayload.RuntimeConfigFileName), [1]);
+        }
+
+        // Act
+        Exception? failure = Record.Exception(() => GuestProbePayload.Load(workspace.Root));
+
+        // Assert
+        Assert.IsType<DriverUnavailableException>(failure);
+    }
+
+    private static ProcessMetadataRead Read(string value) => value switch
+    {
+        "gone" => ProcessMetadataRead.Gone(),
+        "error" => ProcessMetadataRead.Error(),
+        _ => ProcessMetadataRead.Available(Encoding.UTF8.GetBytes(value)),
+    };
+
+    private static FakeSystemCalls.SysctlHandler Size(int size) =>
+        (IntPtr oldp, ref IntPtr length) =>
+        {
+            length = size;
+            return 0;
+        };
+
+    private static FakeSystemCalls.SysctlHandler Copy(byte[] buffer) =>
+        (IntPtr target, ref IntPtr length) =>
+        {
+            Marshal.Copy(buffer, 0, target, buffer.Length);
+            length = buffer.Length;
+            return 0;
+        };
+
+    private static FakeSystemCalls DarwinFailure(string scenario)
+    {
+        FakeSystemCalls.SysctlHandler fail = (IntPtr oldp, ref IntPtr length) => -1;
+        var processGone = scenario.EndsWith("process-gone", StringComparison.Ordinal);
+        var system = new FakeSystemCalls { KillResult = processGone ? -1 : 0, LastErrorValue = processGone ? 3 : 0 };
+        FakeSystemCalls.SysctlHandler[] handlers = scenario switch
+        {
+            "empty-size" => [Size(0)],
+            "read-failed-process-exists" => [Size(8), fail],
+            "grown-size-process-gone" => [Size(8), Size(16)],
+            "malformed" => [Size(2), Copy([1, 2])],
+            _ => [fail],
+        };
+        foreach (FakeSystemCalls.SysctlHandler handler in handlers)
+        {
+            system.SysctlHandlers.Enqueue(handler);
+        }
+
+        return system;
     }
 
     private static int RunMainWithoutMarker()

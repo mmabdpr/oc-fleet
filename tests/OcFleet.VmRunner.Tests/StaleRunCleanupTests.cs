@@ -455,7 +455,7 @@ public sealed class StaleRunCleanupTests
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public async Task RemoveStaleRunReapsArgvOwnersUsingPrivatePrefixedTmpPaths()
     {
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() || new DirectoryInfo("/tmp").ResolveLinkTarget(returnFinalTarget: true)?.FullName != "/private/tmp")
         {
             return;
         }

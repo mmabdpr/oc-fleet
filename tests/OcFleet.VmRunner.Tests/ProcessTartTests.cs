@@ -243,6 +243,114 @@ public sealed class ProcessTartTests
         Assert.Same(process.Requests[1], process.Requests[2]);
     }
 
+    // Test kind: collaboration test for bounded retry of the idempotent probe staging removal.
+    [Fact]
+    public void CleanupRetriesTransientProbeStagingRemoval()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified(delay: _ => { });
+        using var cleanup = workspace;
+        process.Requests.Clear();
+        var removals = 0;
+        process.RunHandler = request => IsStagingRemoval(request) && ++removals == 1
+            ? ControlSocketFailure()
+            : new ProcessResult(0, [], []);
+
+        // Act
+        ProcessResult result = driver.ExecuteAsRoot(new ExecCommand(["true"], "/", Cleanup: true));
+
+        // Assert
+        Assert.True(result.Succeeded);
+        ProcessRequest[] attempts = [.. process.Requests.Where(IsStagingRemoval)];
+        Assert.Equal(2, attempts.Length);
+        Assert.Same(attempts[0], attempts[1]);
+    }
+
+    // Test kind: collaboration test for the retry bound and final failure of probe staging removal.
+    [Fact]
+    public void CleanupReportsStagingRemovalFailureAfterThreeAttempts()
+    {
+        // Arrange
+        (TartDriver driver, FakeProcessPort process, TestWorkspace workspace) = Verified(delay: _ => { });
+        using var cleanup = workspace;
+        process.Requests.Clear();
+        process.RunHandler = request => IsStagingRemoval(request)
+            ? ControlSocketFailure()
+            : new ProcessResult(0, [], []);
+
+        // Act
+        ProcessResult result = driver.ExecuteAsRoot(new ExecCommand(["true"], "/", Cleanup: true));
+
+        // Assert
+        Assert.False(result.Succeeded);
+        Assert.Equal(3, process.Requests.Count(IsStagingRemoval));
+    }
+
+    // Test kind: collaboration test with real service, driver, auditing adapter, and recovery audit; the primary audit rejects every guest cleanup record.
+    [Fact]
+    public void ServiceTeardownRecordsCleanupProbeInRecoveryAuditWhenPrimaryFails()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort
+        {
+            RunHandler = request => request.AuditAction switch
+            {
+                "check" => new ProcessResult(0, Encoding.UTF8.GetBytes("usage: tart-ui"), []),
+                "isolation" or "state" => StatusResult(),
+                "copy-in" => new ProcessResult(1, [], Encoding.UTF8.GetBytes("copy refused")),
+                "stop-verify" => StatusResult((Selected, "stopped")),
+                _ => new ProcessResult(0, [], []),
+            },
+        };
+        var tartHome = workspace.PathFor("tart");
+        WriteCloneIdentity(tartHome, Selected, "test-identity");
+        var recovery = new FakeAuditLog();
+        VmRunnerService service = CreateService(
+            process,
+            tartHome,
+            new FailingCleanupAuditLog(),
+            recovery,
+            new StringWriter(),
+            new StringWriter());
+
+        // Act
+        service.Run(RunRequest(workspace));
+
+        // Assert
+        ProcessRequest[] teardown = [.. process.Requests.Where(request => request.AuditAction is "run-cleanup" or "run-cleanup-probe")];
+        string[] expected =
+        [
+            "run-cleanup-probe", "run-cleanup-probe", "run-cleanup-probe", "run-cleanup-probe",
+            "run-cleanup", "run-cleanup-probe",
+        ];
+        Assert.Equal(expected, teardown.Select(request => request.AuditAction));
+        Assert.True(IsStagingRemoval(teardown[^1]));
+        Assert.Equal(
+            expected.SelectMany(action => new[] { $"intent:{action}", $"result:{action}" }),
+            recovery.Records
+                .Where(record => record.Action is "run-cleanup" or "run-cleanup-probe")
+                .Select(record => $"{record.Phase}:{record.Action}"));
+    }
+
+    private sealed class FailingCleanupAuditLog : IAuditLog
+    {
+        public void Append(AuditRecord record)
+        {
+            if (record.Action is "run-cleanup" or "run-cleanup-probe")
+            {
+                throw new AuditFailedException("cleanup audit unavailable");
+            }
+        }
+    }
+
+    private static bool IsStagingRemoval(ProcessRequest request) =>
+        request.Arguments[^1].Contains("rm -rf /var/run/oc-fleet-ui-reap-", StringComparison.Ordinal)
+        || request.Arguments[^1].Contains("rm -rf '\\''/var/run/oc-fleet-ui-reap-", StringComparison.Ordinal);
+
+    private static ProcessResult ControlSocketFailure() =>
+        new(1, [], Encoding.UTF8.GetBytes("Failed to connect to the VM using its control socket: unavailable, is the Tart Guest Agent running?"));
+
     // Test kind: collaboration test for refusing a non-root cleanup before dispatch.
     [Fact]
     public void CleanupRefusesNonRootDispatch()

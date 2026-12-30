@@ -71,8 +71,6 @@ internal sealed class SystemPathResolver(Func<string, string?>? resolveLink = nu
 internal static class ProcessOwnershipProbe
 {
     internal const string MarkerPrefix = "OC_FLEET_UI_ISOLATION_RUN=";
-    private const string PrivateTmp = "/private/tmp";
-    private const string Tmp = "/tmp";
 
     internal static int Run(
         TextReader input,
@@ -377,28 +375,7 @@ internal static class ProcessOwnershipProbe
             return null;
         }
 
-        string? resolved = pathResolver.Resolve(normalized);
-        if (resolved is null)
-        {
-            return null;
-        }
-
-        return ApplyTmpAlias(resolved);
-    }
-
-    private static string ApplyTmpAlias(string path)
-    {
-        if (path == PrivateTmp)
-        {
-            return Tmp;
-        }
-
-        if (path.StartsWith(PrivateTmp + "/", StringComparison.Ordinal))
-        {
-            return Tmp + path[PrivateTmp.Length..];
-        }
-
-        return path;
+        return pathResolver.Resolve(normalized);
     }
 
     private static bool MatchesResolvedPath(

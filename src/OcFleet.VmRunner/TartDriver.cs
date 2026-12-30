@@ -183,7 +183,6 @@ internal sealed partial class TartDriver(
 {
     private const int MaxProbeAttempts = 3;
     private const int CopyInChunkBytes = 4_194_304;
-    private const string CleanupProbeAction = "run-cleanup-probe";
     private const string ProbeStagingPrefix = "/var/run/oc-fleet-ui-reap-";
     private const string ReceiptPending = "pending";
     private const string ReceiptStarted = "started";
@@ -612,14 +611,14 @@ internal sealed partial class TartDriver(
     {
         var step = new ExecCommand(["sh", "-c", script], "/", AsRoot: true);
         var line = GuestCommandFormatter.Format(step);
-        return RunGuest(CleanupProbeAction, line, standardInput, command.TimeoutMilliseconds, command.RetryTransient);
+        return RunGuest(RecoveryActions.RunCleanupProbe, line, standardInput, command.TimeoutMilliseconds, command.RetryTransient);
     }
 
     private ProcessResult RemoveProbeStaging(string staging, int timeoutMilliseconds)
     {
         var step = new ExecCommand(["sh", "-c", $"rm -rf {ShellQuote.Quote(staging)}"], "/", AsRoot: true);
         var line = GuestCommandFormatter.Format(step);
-        return RunGuest(CleanupProbeAction, line, standardInput: null, timeoutMilliseconds, retryable: false);
+        return RunGuest(RecoveryActions.RunCleanupProbe, line, standardInput: null, timeoutMilliseconds, retryable: true);
     }
 
     private void TryRemoveProbeStaging(string staging, int timeoutMilliseconds)
