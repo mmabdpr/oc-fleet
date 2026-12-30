@@ -1,6 +1,12 @@
 import { NET_WHITESPACE, evaluateConfig, type AgentModelBinding } from "./config-acceptance.ts"
 import type { SessionModel } from "./ports.ts"
-import { LoopPlacementError, isLoopCreateRefusal, pendingCreateError, pendingReleaseRefusal } from "./loop-reattach.ts"
+import {
+    LoopCreateBlockedError,
+    LoopPlacementError,
+    isLoopCreateRefusal,
+    pendingCreateError,
+    pendingReleaseRefusal,
+} from "./loop-reattach.ts"
 import type {
     LoopDiscoveryPort,
     LoopDiscoveryResult,
@@ -176,6 +182,54 @@ export const redactSessionIds = (text: string, ...ids: readonly string[]): strin
 /** Replace every session id token in free text with its stable reference. */
 export const scrubSessionIds = (text: string): string =>
     text.replace(/(?<![A-Za-z0-9])ses_[A-Za-z0-9_-]+/g, (token) => sessionRef(token))
+
+/** End free text with exactly one period so appended guidance reads cleanly. */
+export const asSentence = (text: string): string => `${text.replace(/[\s.]+$/, "")}.`
+
+/** The only paths that start a missing Fleet loop. */
+const NEXT_START = "the next eligible automatic tick or /fleet run"
+
+/**
+ * The host refused or failed a loop create. The install step is named only when
+ * the host confirms that the loop agent is missing.
+ */
+export class LoopCreateFailedError extends Error {
+    constructor(cause: unknown) {
+        const missingAgent =
+            typeof cause === "object" && cause !== null && "_tag" in cause && cause._tag === "AgentNotFoundError"
+        super(
+            `The Fleet loop requires agent ${LOOP_AGENT} and a parent foreground fleet agent session: ` +
+                asSentence(describeError(cause)) +
+                (missingAgent ? " Install agents/fleet-loop.md and reload OpenCode." : ""),
+            { cause },
+        )
+    }
+}
+
+/** Last real timer-tick failure per project root, logged only when it changes. */
+export interface TickFailureRecord {
+    record(projectRoot: string, reason: string): void
+    clear(projectRoot: string): void
+    read(projectRoot: string): { readonly last_tick_error?: string }
+}
+
+export function createTickFailureRecord(logError: (line: string) => void): TickFailureRecord {
+    const failures = new Map<string, string>()
+    return {
+        record: (projectRoot, reason) => {
+            if (failures.get(projectRoot) === reason) return
+            failures.set(projectRoot, reason)
+            logError(`[oc-fleet] tick loop: ${scrubSessionIds(reason)}`)
+        },
+        clear: (projectRoot) => {
+            failures.delete(projectRoot)
+        },
+        read: (projectRoot) => {
+            const reason = failures.get(projectRoot)
+            return reason === undefined ? {} : { last_tick_error: reason }
+        },
+    }
+}
 
 /** Error text safe for log lines: any echoed raw session id is replaced by its reference. */
 const logText = (error: unknown, ...ids: readonly string[]): string => redactSessionIds(describeError(error), ...ids)
@@ -811,11 +865,8 @@ async function createLoopSessionLeased(
             owner,
         )
     } catch (error) {
-        throw new Error(
-            `The Fleet loop requires agent ${LOOP_AGENT} and a parent foreground fleet agent session: ${describeError(error)}. ` +
-                "Install agents/fleet-loop.md and reload OpenCode.",
-            { cause: error },
-        )
+        if (error instanceof LoopCreateBlockedError) throw error
+        throw new LoopCreateFailedError(error)
     }
     if (!created.parentID) {
         const error = await refuseParentlessLoopSession(created.id, {
@@ -1075,8 +1126,9 @@ export async function describeLoopModel(
             ...(discovery.error !== undefined ? { error: discovery.error } : {}),
             next_step:
                 discovery.error !== undefined
-                    ? "Run fleet_tick to reconcile the Fleet loop for this project, then run fleet_models again."
-                    : "No live Fleet loop is tracked; run fleet_tick to start one with the configured model.",
+                    ? `Resolve the blocker first: ${asSentence(discovery.error)} Then ${NEXT_START} reconciles the ` +
+                      "Fleet loop; run fleet_models again."
+                    : `No live Fleet loop is tracked; ${NEXT_START} starts one with the configured model.`,
         }
     }
     const applied = await deps.readAppliedModel(projectRoot).catch(() => undefined)
@@ -1506,8 +1558,8 @@ function recoveryNoLiveSession(
         ...(previous ? { previous_session: previous } : {}),
         next_step: withReload(
             previous
-                ? `The previous Fleet loop ${previous} was retired and no replacement is live; run fleet_tick to start one with the configured model.`
-                : "No live Fleet loop exists for this project. Run fleet_tick to start the loop with the configured model.",
+                ? `The previous Fleet loop ${previous} was retired and no replacement is live; ${NEXT_START} starts one with the configured model.`
+                : `No live Fleet loop exists for this project; ${NEXT_START} starts one with the configured model.`,
         ),
     }
 }
@@ -1715,9 +1767,9 @@ function recoveryNoLiveLoopResult(
         ...extra,
         next_step: withReload(
             retirementOutcomeNextStep(summary, {
-                none: "run fleet_tick to start one with the configured model.",
+                none: `${NEXT_START} starts one with the configured model.`,
                 live: "archive that Fleet loop manually before starting a replacement.",
-                unconfirmed: "resolve the Fleet loop state and run fleet_tick to start one with the configured model.",
+                unconfirmed: `resolve the Fleet loop state; then ${NEXT_START} starts one with the configured model.`,
             }),
         ),
     }
@@ -1905,7 +1957,7 @@ async function replaceRecoveryLoop(
             current_model: configured,
             error: describeError(prepareError),
             next_step: withReload(
-                `The loop now uses session ${created.id}; fix the session error and run fleet_tick so the ` +
+                `The loop now uses session ${created.id}; fix the session error, then ${NEXT_START} prepares ` +
                     "replacement is prepared for the loop agent.",
             ),
         }
@@ -2268,7 +2320,7 @@ function releaseNotNeeded(): LoopRestartResult {
     return {
         ok: true,
         action: "no_session",
-        next_step: "No Fleet loop create is pending, so nothing was released; run fleet_tick to start a Fleet loop.",
+        next_step: `No Fleet loop create is pending, so nothing was released; ${NEXT_START} starts a Fleet loop.`,
     }
 }
 
@@ -2284,7 +2336,7 @@ async function releaseLeased(
         action: "no_session",
         next_step:
             `The pending Fleet loop create ${pendingCreate} was released and no Fleet loop is live; ` +
-            "run fleet_tick to start one with empty context.",
+            `${NEXT_START} starts one with empty context.`,
     }
 }
 
@@ -2496,8 +2548,8 @@ function restartNoSession(paused: boolean, previous?: string): LoopRestartResult
         paused,
         ...(previous ? { previous_session: previous } : {}),
         next_step: previous
-            ? `The previous Fleet loop ${previous} was retired and no replacement is live; run fleet_tick to start one with empty context.`
-            : "There is no live Fleet loop; run fleet_tick to start one with empty context.",
+            ? `The previous Fleet loop ${previous} was retired and no replacement is live; ${NEXT_START} starts one with empty context.`
+            : `There is no live Fleet loop; ${NEXT_START} starts one with empty context.`,
     }
 }
 
@@ -2643,9 +2695,9 @@ function restartNoLiveLoopResult(
         ...(live ? { session: live } : {}),
         error,
         next_step: retirementOutcomeNextStep(summary, {
-            none: "run fleet_tick to start one with empty context.",
-            live: "archive that Fleet loop manually before running fleet_tick.",
-            unconfirmed: "resolve the Fleet loop state and run fleet_tick to start one with empty context.",
+            none: `${NEXT_START} starts one with empty context.`,
+            live: `archive that Fleet loop manually before ${NEXT_START}.`,
+            unconfirmed: `resolve the Fleet loop state; then ${NEXT_START} starts one with empty context.`,
         }),
     }
 }

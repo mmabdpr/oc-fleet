@@ -3463,6 +3463,7 @@ test("tick rotation keeps a scoped replacement tracking key when the exhausted a
         // Assert
         assert.equal(result.started, false)
         assert.match(String(result.reason), /live Fleet loop already exists.*ses_replacement/)
+        assert.doesNotMatch(String(result.reason), /Install agents|\.\./)
         assert.deepEqual(h.storage.removes, [])
         assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_replacement")
         assert.deepEqual(h.sessionCalls.create, [])
@@ -4274,3 +4275,38 @@ test("fleet_tick proceeds without reconciling while the maintenance lease is hel
         await flush()
     }
 })
+
+// Unit cases for typed create refusals through the public tick handler.
+const createRefusalCases = [
+    {
+        name: "a confirmed missing agent names the install step",
+        failure: Object.assign(new Error("Agent not found: fleet-loop."), { _tag: "AgentNotFoundError" }),
+        reason:
+            "The Fleet loop requires agent fleet-loop and a parent foreground fleet agent session: " +
+            "Agent not found: fleet-loop. Install agents/fleet-loop.md and reload OpenCode.",
+    },
+    {
+        name: "an unrelated refusal gives no install step",
+        failure: new Error("transport closed."),
+        reason: "The Fleet loop requires agent fleet-loop and a parent foreground fleet agent session: transport closed.",
+    },
+]
+
+for (const refusal of createRefusalCases) {
+    test(`tick create refusal: ${refusal.name}`, async () => {
+        // Arrange
+        const h = await harness()
+        h.behavior.create = async () => {
+            throw refusal.failure
+        }
+        try {
+            // Act
+            const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+            // Assert
+            assert.deepEqual(result, { started: false, reason: refusal.reason })
+        } finally {
+            h.runCleanup()
+        }
+    })
+}

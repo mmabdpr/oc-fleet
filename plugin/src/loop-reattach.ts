@@ -275,6 +275,9 @@ export async function placeThenTrackLoopSession(
     await deps.track(projectRoot, sessionID)
 }
 
+/** A create the Fleet refused itself; the message already names the blocker. */
+export class LoopCreateBlockedError extends Error {}
+
 export interface LoopCreateAdmissionDeps {
     discover(projectRoot: string): Promise<LoopDiscoveryResult>
 }
@@ -284,18 +287,18 @@ export async function admitLoopCreate(projectRoot: string, deps: LoopCreateAdmis
     const discovery = await deps.discover(projectRoot)
     if (discovery.state === "none") return discovery.snapshot.generation
     if (discovery.state === "found") {
-        throw new Error(
+        throw new LoopCreateBlockedError(
             `A live Fleet loop already exists for this project (${String(discovery.session)}); ` +
                 "archive it before creating another.",
         )
     }
     if (discovery.state === "pending") {
-        throw new Error(
+        throw new LoopCreateBlockedError(
             `A previous Fleet loop create is still unresolved (${String(discovery.pendingCreate)}); ` +
                 "no second Fleet loop was created.",
         )
     }
-    throw new Error(String(discovery.error))
+    throw new LoopCreateBlockedError(String(discovery.error))
 }
 
 export interface LoopCreateDeps {
@@ -333,10 +336,12 @@ export function createLoopCreate(deps: LoopCreateDeps): LoopCreatePort {
             const id = deps.newID()
             const reserved = await deps.reserveCreate(projectRoot, { id, owner, generation })
             if (reserved.action === "pending") {
-                throw new Error("A previous Fleet loop create is still unresolved; no second Fleet loop was created.")
+                throw new LoopCreateBlockedError(
+                    "A previous Fleet loop create is still unresolved; no second Fleet loop was created.",
+                )
             }
             if (reserved.action !== "reserved") {
-                throw new Error(
+                throw new LoopCreateBlockedError(
                     "The Fleet loop lease or lifecycle changed before the create reservation; no Fleet loop was created. " +
                         "Retry once the current loop operation finishes.",
                 )
@@ -358,7 +363,7 @@ export function createLoopCreate(deps: LoopCreateDeps): LoopCreatePort {
                     resolveCreate: (root, input) => deps.resolveCreate(root, input),
                 },
             )
-            if (!resolved.ok) throw new Error(resolved.error)
+            if (!resolved.ok) throw new LoopCreateBlockedError(resolved.error)
             return created
         },
     }
@@ -439,7 +444,7 @@ export function pendingReleaseRefusal(discovery: LoopDiscoveryResult, pending: s
         return `The pending Fleet loop create is ${String(discovery.pendingCreate)}, not ${pending}; nothing was released.`
     }
     if (discovery.error) return `${discovery.error} Nothing was released.`
-    return `A Fleet loop is live (${discovery.sessions.join(", ")}); nothing was released. Run fleet_tick to adopt it.`
+    return `A Fleet loop is live (${discovery.sessions.join(", ")}); nothing was released. The next eligible automatic tick or /fleet run adopts it.`
 }
 
 function baseResult(snapshot: LoopCandidateSnapshot, extra: Partial<LoopDiscoveryResult>): LoopDiscoveryResult {

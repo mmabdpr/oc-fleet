@@ -1094,8 +1094,8 @@ test("reports a session create failure with the loop agent requirement", async (
 
     assert.ok(error instanceof Error)
     assert.match(error.message, /The Fleet loop requires agent fleet-loop and a parent foreground fleet agent session/)
-    assert.match(error.message, /agent is unavailable/)
-    assert.match(error.message, /Install agents\/fleet-loop\.md/)
+    assert.match(error.message, /agent is unavailable\.$/)
+    assert.doesNotMatch(error.message, /Install agents/)
     assert.equal((error.cause as Error).message, "agent is unavailable")
 })
 
@@ -1314,7 +1314,7 @@ test("status reports a discovery failure as unknown with an actionable error", a
     assert.equal(status.ok, false)
     assert.equal(status.state, "unknown")
     assert.equal(status.error, "lookup offline")
-    assert.match(status.next_step, /Run fleet_tick to reconcile/)
+    assert.match(status.next_step, /next eligible automatic tick or \/fleet run reconciles/)
 })
 
 const recoveryReconcileFailureCases: Array<{
@@ -2254,7 +2254,7 @@ test("status reports no live loop session without inventing a model", async () =
     assert.equal(status.routing_matches, undefined)
     assert.equal(status.current_model, undefined)
     assert.deepEqual(status.configured_model, CONFIGURED_LOOP_MODEL)
-    assert.match(status.next_step, /run fleet_tick/)
+    assert.match(status.next_step, /next eligible automatic tick.*\/fleet run/)
 })
 
 for (const role of AGENT_MODEL_ROLES) {
@@ -2664,7 +2664,7 @@ test("recovery reports no live session and leaves creation to the next tick", as
     assert.equal(result.action, "no-live-session")
     assert.equal(result.matches, false)
     assert.deepEqual(result.configured_model, CONFIGURED_LOOP_MODEL)
-    assert.match(result.next_step, /Run fleet_tick/)
+    assert.match(result.next_step, /next eligible automatic tick.*\/fleet run/)
     assert.deepEqual(fixture.created, [])
 })
 
@@ -2923,7 +2923,7 @@ test("recovery reports a preparation failure after a successful replacement", as
     assert.equal(result.matches, true)
     assert.equal(result.retirement_failed, undefined)
     assert.match(result.error ?? "", /parent storage unavailable/)
-    assert.match(result.next_step, /run fleet_tick/)
+    assert.match(result.next_step, /next eligible automatic tick.*\/fleet run/)
     assert.ok(fixture.calls.includes("retire:ses_loop"))
     assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
     assert.ok(
@@ -5715,7 +5715,7 @@ test("recovery reports a verified empty project distinctly from a retired Fleet 
     assert.equal(result.action, "no-live-session")
     assert.equal(result.previous_session, undefined)
     assert.match(result.next_step, /no live Fleet loop exists/i)
-    assert.match(result.next_step, /Run fleet_tick/)
+    assert.match(result.next_step, /next eligible automatic tick.*\/fleet run/)
 })
 
 // Test kind: collaboration (fake host, storage, and engine ports).

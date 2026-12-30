@@ -41,6 +41,9 @@ import type {
 import {
     LOOP_AGENT,
     LOOP_TITLE,
+    LoopLeaseHeldError,
+    asSentence,
+    createTickFailureRecord,
     FORCE_TICK_PROMPT,
     TICK_PROMPT,
     FLEET_CONFIG_PATH,
@@ -835,7 +838,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             })
         } catch (error) {
             throw new Error(
-                `Loop session cannot use agent ${LOOP_AGENT}: ${message(error)}. ` +
+                `Loop session cannot use agent ${LOOP_AGENT}: ${asSentence(message(error))} ` +
                     "Install agents/fleet-loop.md and reload OpenCode.",
                 { cause: error },
             )
@@ -879,9 +882,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             const failure = loopSessionArchiveFailure(sessionID, error)
             throw new LoopRetirementError(failure.message, { fenced: true, interrupted, archiveUncertain: true }, error)
         }
-        // Only disconnect tracking that still points at the retired session. A
-        // replacement created before the old session is retired keeps its own
-        // tracking entry instead of being forgotten here.
+        // Only disconnect tracking that still points at the retired session, so
+        // an entry that already names another session is never forgotten here.
         if (loopSessions.get(projectRoot) === sessionID) {
             loopSessions.delete(projectRoot)
         }
@@ -929,10 +931,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         // The recovery applied this fingerprint, so a loop created later for
         // this root records it with the loop placement.
         appliedRoutingByRoot.set(routingRootKey(projectRoot), fingerprint)
-        // Persisting here only matters once a loop is tracked; an untracked root
-        // keeps query/command probes free of unrelated writes and records the
-        // applied fingerprint with the loop placement instead.
-        if (!(await hasTrackedLoop(projectRoot))) {
+        // An existing marker is refreshed even without a loop, or its drift could
+        // never be cleared. A root with neither records the fingerprint with the
+        // loop placement instead.
+        if (!(await hasTrackedLoop(projectRoot)) && (await readRoutingFingerprint(projectRoot)) === undefined) {
             return
         }
         await ctx.storage.set(loopRoutingMarkerKey(projectRoot), fingerprint)
@@ -1508,7 +1510,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         projectRoot: string,
         busy: () => T,
         run: () => Promise<T>,
-        kind = "loop",
+        kind: string,
     ): Promise<T> => {
         const running = loopOperationByRoot.get(projectRoot)
         if (running) {
@@ -1554,8 +1556,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // maintenance lease serializes separate plugin instances that serve the
     // same project root, so they cannot both create a replacement.
     const recoverModelsFor = (projectRoot: string, parentSessionID?: string): Promise<LoopModelRecoveryResult> =>
-        withLoopOperation(projectRoot, modelRecoveryBusy, () =>
-            recoverLoopModel(projectRoot, parentSessionID, loopModelRecoveryDeps),
+        withLoopOperation(
+            projectRoot,
+            modelRecoveryBusy,
+            () => recoverLoopModel(projectRoot, parentSessionID, loopModelRecoveryDeps),
+            "recover",
         )
     const loopRestartDeps = (projectRoot: string): LoopRestartDeps => ({
         ...loopModelRecoveryDeps,
@@ -1568,6 +1573,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         parentSessionID?: string,
         expectedSession?: string,
         release: LoopReleaseRequest = {},
+        operation: "restart" | "watchdog" = "restart",
     ): Promise<LoopRestartResult> => {
         const depsForRoot = loopRestartDeps(projectRoot)
         const preflight = await preflightLoopRestart(projectRoot, expectedSession, depsForRoot, release)
@@ -1578,7 +1584,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             projectRoot,
             loopRestartBusy,
             () => executeLoopRestart(projectRoot, parentSessionID, expectedSession, depsForRoot, preflight),
-            preflight.kind === "release" ? `release:${preflight.pendingCreate}` : "loop",
+            preflight.kind === "release"
+                ? `release:${preflight.pendingCreate}`
+                : `${operation}:${expectedSession ?? ""}`,
         )
     }
 
@@ -1598,7 +1606,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             enginePort(projectRoot).call<LoopStallVerdict>("loop_stall_observe", input, projectRoot),
         observeRefresh: (projectRoot, input) =>
             enginePort(projectRoot).call<LoopStallVerdict>("loop_refresh_observe", input, projectRoot),
-        restart: (projectRoot, expectedSession) => restartLoopFor(projectRoot, undefined, expectedSession),
+        restart: (projectRoot, expectedSession) =>
+            restartLoopFor(projectRoot, undefined, expectedSession, {}, "watchdog"),
         interrupt: (sessionID) => interruptLoop(sessionID),
         recordOutcome: async (projectRoot, sessionID, outcome) => {
             await enginePort(projectRoot).call("loop_stall_outcome", { session: sessionID, outcome }, projectRoot)
@@ -1608,7 +1617,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         },
     }
 
-    const loopModelStatusFor = (projectRoot: string) => describeLoopModel(projectRoot, loopModelStatusDeps)
+    const loopModelStatusFor = async (projectRoot: string) => ({
+        ...(await describeLoopModel(projectRoot, loopModelStatusDeps)),
+        ...tickFailures.read(projectRoot),
+    })
 
     // Query only: attach the effective model per role and every competing
     // OpenCode pin (with its source file) to the status. Fleet config always
@@ -1651,7 +1663,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         // An unknown state with no config error is "nothing to compare";
         // a config error is surfaced so missing routing is never hidden.
         const includeModel = !(loopModel.matches || (loopModel.state === "unknown" && loopModel.error === undefined))
-        const notice = { ...(includeModel ? modelNotice(loopModel) : {}), ...discoveryNotice(discovery) }
+        const notice = {
+            ...(includeModel ? modelNotice(loopModel) : {}),
+            ...discoveryNotice(discovery),
+            ...tickFailures.read(projectRoot),
+        }
         return Object.keys(notice).length === 0 ? content : JSON.stringify({ ...parsed, ...notice })
     }
 
@@ -1676,6 +1692,18 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
+    const tickFailures = createTickFailureRecord((line) => {
+        consoleOutput.error(line)
+    })
+    // Refusals that are expected scheduling outcomes, not timer failures.
+    const ordinarySkips = new WeakSet<TickFailure>()
+    const skipped = (outcome: TickFailure): TickFailure => {
+        ordinarySkips.add(outcome)
+        return outcome
+    }
+    const contended = (outcome: TickFailure, error: unknown): TickFailure =>
+        error instanceof LoopLeaseHeldError ? skipped(outcome) : outcome
+
     const admitTickPreflight = async (
         projectRoot: string,
         tickEngine: FleetEnginePort,
@@ -1689,7 +1717,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail(message(error))
         }
         if (!preflight?.initialized) {
-            return fail("fleet board is not initialized")
+            return skipped(fail("fleet board is not initialized"))
         }
         if (preflight.paused && !force) {
             try {
@@ -1699,7 +1727,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 // in-flight flag is cleared by fail() so later ticks still run.
                 consoleOutput.warn(`[oc-fleet] paused context maintenance failed: ${message(error)}`)
             }
-            return fail(pausedMessage(preflight.paused_reason))
+            return skipped(fail(pausedMessage(preflight.paused_reason)))
         }
         return undefined
     }
@@ -1741,7 +1769,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         // paused maintenance and other plugin instances.
         const releaseLease = acquireMaintenanceLease(projectRoot)
         if (!releaseLease) {
-            return { ok: false, failure: fail("the loop context is being compacted by another plugin instance") }
+            const failure = fail("the loop context is being compacted by another plugin instance")
+            return { ok: false, failure: skipped(failure) }
         }
         let compacted: boolean
         try {
@@ -1772,7 +1801,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return { ok: true, sessionID }
         } catch (error) {
             consoleOutput.warn(`[oc-fleet] loop rotation failed: ${message(error)}`)
-            return { ok: false, failure: fail(message(error)) }
+            return { ok: false, failure: contended(fail(message(error)), error) }
         }
     }
 
@@ -1810,7 +1839,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 continue
             }
             if (step.kind === "fail") {
-                return { ok: false, failure: fail(step.reason) }
+                const failure = fail(step.reason)
+                return { ok: false, failure: evaluated.decision.action === "wait" ? skipped(failure) : failure }
             }
             break
         }
@@ -1830,22 +1860,26 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail(message(error))
         }
         if (latest?.initialized === false) {
-            return fail("fleet board is not initialized")
+            return skipped(fail("fleet board is not initialized"))
         }
         if (latest?.paused && !force) {
-            return fail(pausedMessage(latest.paused_reason))
+            return skipped(fail(pausedMessage(latest.paused_reason)))
         }
         return undefined
     }
 
-    const runTick = async (projectRoot: string, force = false, parentSessionID?: string) => {
+    const runTick = async (
+        projectRoot: string,
+        force = false,
+        parentSessionID?: string,
+    ): Promise<TickFailure | { started: true; session: string }> => {
         if (disposed) {
             emit(projectRoot, "plugin.tick", { action: "skip" })
-            return { started: false, reason: "plugin is unloading" }
+            return skipped({ started: false, reason: "plugin is unloading" })
         }
         if (tickRunningByRoot.get(projectRoot)) {
             emit(projectRoot, "plugin.tick", { action: "skip" })
-            return { started: false, reason: "a fleet tick is already running" }
+            return skipped({ started: false, reason: "a fleet tick is already running" })
         }
 
         tickRunningByRoot.set(projectRoot, true)
@@ -1866,7 +1900,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         try {
             sessionID = await ensureLoopSessionFor(projectRoot, parentSessionID)
         } catch (error) {
-            return fail(message(error))
+            return contended(fail(message(error)), error)
         }
 
         const admitted = await admitLoopSession(projectRoot, tickEngine, force, parentSessionID, sessionID, fail)
@@ -1881,7 +1915,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
 
         if (retiredSessions.has(sessionID)) {
-            return fail("the Fleet loop was retired during admission")
+            return skipped(fail("the Fleet loop was retired during admission"))
         }
         tickSessionByRoot.set(projectRoot, sessionID)
         const started = await session
@@ -1955,6 +1989,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 }
             })
 
+        tickFailures.clear(projectRoot)
         return { started: true, session: sessionID }
     }
 
@@ -2019,6 +2054,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             ticks: status?.ticks ?? 0,
             state: discovery.state,
             sessions: discovery.sessions,
+            ...tickFailures.read(projectRoot),
         }
         if (typeof status?.paused_reason === "string") {
             result.paused_reason = status.paused_reason
@@ -2103,6 +2139,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             state: discovery.state,
             sessions,
             ...loopStatusFields(status),
+            ...tickFailures.read(projectRoot),
         }
         const parent = await loopParentFor(projectRoot, info)
         if (parent) {
@@ -2633,8 +2670,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         })
                         void settleCandidateOnce(projectRoot)
                             .then(() => runTick(projectRoot))
+                            .then((outcome) => {
+                                if (!outcome.started && !ordinarySkips.has(outcome)) {
+                                    tickFailures.record(projectRoot, outcome.reason)
+                                }
+                            })
                             .catch((error: unknown) => {
-                                consoleOutput.error(`[oc-fleet] tick loop: ${message(error)}`)
+                                tickFailures.record(projectRoot, message(error))
                             })
                         return
                     }

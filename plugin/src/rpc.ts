@@ -199,6 +199,7 @@ export const FleetRpc = Rpc.define({
                     waiting_for: { type: "string" },
                     next_tick_at: { type: "string" },
                     last_tick_at: { type: "string" },
+                    last_tick_error: { type: "string" },
                     state: { type: "string" },
                     sessions: { type: "array", items: { type: "string" } },
                 },
