@@ -20,8 +20,8 @@ the acceptance proof.
 In the reviewed design, all eight canonical lanes stay in one horizontal row,
 task detail is a modal overlay, and Refresh retries the read path without
 mutating the board. The current implementation in `apps/board-prototype/` is the
-active read-only client and exposes no write actions. It does not implement all
-reviewed tokens, targets, and states.
+active read-only client. It does not implement all reviewed tokens, targets, and
+states. It exposes no write actions.
 
 The [proposed priority action](design/README.md#proposed-task-action-change-priority)
 is awaiting review and is not implemented. It would add one write, with Refresh

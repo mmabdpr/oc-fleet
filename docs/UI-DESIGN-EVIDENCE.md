@@ -146,9 +146,9 @@ eight variants: `Default`, `Hover`, `Focus`, `Active`, `Disabled`, `Loading`,
 recovery action: `Retry` in the board/TUI surfaces; in the app surface,
 `Refresh` for read errors and, in the proposed priority action, for unconfirmed
 writes, and `Retry` for rejected writes. In the active GUI, collaboration tests
-through the owned view and host ports render default, disabled, loading,
-empty, and error states and observe their output, while guarded browser tests assert default, hover, active, and
-focus computed CSS. Detail Work, CI, Review, and Merge stages project the task
+through the owned view and host ports render default, disabled, loading, empty,
+and error states and observe their output, while guarded browser tests assert
+default, hover, active, and focus computed CSS. Detail Work, CI, Review, and Merge stages project the task
 status, delivery state, and approval summary. CI maps engine checks values
 success to success, failure to danger, pending to in-review, and none to
 neutral; review maps fleet_approved to success, fleet_blocked to danger, and

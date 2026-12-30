@@ -233,12 +233,13 @@ priority of other tasks that are not Done or Cancelled.
 
 The dialog stacks above task detail at `Elevation 2`. Focus starts on the
 priority field, stays trapped in the dialog (the confirmation step, which has no
-field, focuses Cancel), and returns to **Change priority** when the dialog
+input field, focuses Cancel), and returns to **Change priority** when the dialog
 closes. Escape closes only the top layer, leaving task detail open, and is
 ignored while a write is in flight.
 
 The enabled primary button has a 1 px `border-control` outline
 (`light-border-control` in the light theme), distinct from the 2 px focus ring.
+While pressed, the outline uses `border-strong` (`light-border-strong`).
 Its contrast against the accent fill has not been measured, so the outline is a
 design constraint rather than verified contrast evidence.
 
@@ -247,12 +248,12 @@ design constraint rather than verified contrast evidence.
 | Default, hover, focus, active | The accent marks only the primary action; focus uses a 2 px ring; controls are at least 40 px tall |
 | Confirm | Shows the old and new value, with the warning when it applies |
 | Disabled | A visible reason accompanies an archived task or an unchanged, blank, non-integer, or out-of-range entry |
-| Loading | Input and buttons are disabled; the dialog cannot be dismissed or submitted twice |
+| Loading | The confirmation stays open with its buttons disabled; the dialog cannot be dismissed or submitted twice |
 | Error, write rejected | Inline explanation, entry kept, Retry |
 | Error, outcome unconfirmed | Inline explanation, entry kept, Refresh; no Retry |
 | Stored value changed | If the stored priority no longer matches the old value, show it and require a new confirmation |
-| Success | The task and board are read again and show the stored value; nothing is updated optimistically |
-| Saved, read again failed | Says the priority was saved, marks the last-good board as stale, and offers Refresh, not Retry |
+| Success | The dialog closes; the task and board are read again and show the stored value; nothing is updated optimistically |
+| Saved, read again failed | The dialog closes; task detail says the priority was saved, marks the last-good board as stale, and offers Refresh, not Retry; **Change priority** stays enabled |
 | Empty | Not applicable: the action exists only on a selected task, which always has a priority |
 
 Recovery depends on what failed:
