@@ -52,21 +52,34 @@ most one row per attachment:
 | `selection` | VM selection document whose digest the receipt signs. |
 
 The row is deleted in the same transaction as its attachment. Opening an
-existing board leaves its schema unchanged. An attachment removal,
-failed-write rollback, cleanup, or receipt save on a board that predates the
-table creates the canonical table inside its own write transaction before
-touching receipt rows. Exporting a board whose snapshot lacks the table adds
-the empty table to the private export snapshot, never to the live board, so
-the archive matches the current backup format. Importing or
-restoring a backup still requires the snapshot to contain the table with the
-canonical definition: all seven columns above, their required types and
-nullability, `attachment_id` as its only primary key, and no extra check,
+existing board does not add the receipt table, although opening can still
+apply the attachments-table upgrade described under
+[Schema upgrade](#schema-upgrade). An attachment removal, failed-write
+rollback, cleanup, or receipt save on a board that predates the table creates
+the canonical table inside its own write transaction before touching receipt
+rows. Exporting a board whose snapshot lacks the table adds the empty table to
+the private export snapshot, never to the live board, so the archive matches
+the current backup format. The export snapshot copies receipt rows as they
+stand, including rows whose attachment or owning task is missing; running
+cleanup removes receipt rows that have no attachment, including rows left by
+deleting an orphaned attachment whose task is missing, and import rejects any
+invalid row still present.
+
+Importing or restoring a backup requires the snapshot to contain the table
+with the canonical definition: all seven columns above, their required types
+and nullability, `attachment_id` as its only primary key, and no extra check,
 unique, generated, or index constraint. Missing tables and altered definitions
-are rejected before the target changes. Every row is verified against a pinned
-public key, and its attachment and owning task must exist in the staged board.
-A board that contains a view or a trigger is also rejected. No shipped build
-configures that key yet, so saving a receipt and restoring a backup that
-contains one are both rejected.
+are rejected before the target changes. Every backup exported by a build that
+predates this table lacks the table and is therefore rejected by import and
+restore, even when it is otherwise valid; this fail-closed behavior is
+intentional. Re-export a board with the current build to produce a current
+archive. Every receipt row is verified against a pinned public key, and its
+attachment and owning task must exist in the staged board. A staged board that
+contains a view or a trigger is also rejected. No shipped build configures that
+key yet, so saving a receipt and restoring a backup that contains one are both
+rejected. Replace validation currently also runs with no pin configured;
+adding pin support must wire the same key into both import and replace
+validation.
 
 ## Board API
 
