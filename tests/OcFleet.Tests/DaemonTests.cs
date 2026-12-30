@@ -1151,11 +1151,19 @@ public sealed class DaemonTests
         TickResult result = harness.Runner.Run("/root", new TickOptions());
 
         // Assert
+        var loop = DaemonPaths.LoopDirectory("/root");
         Assert.Equal(130, result.ExitCode);
         Assert.Null(result.Session);
+        Assert.DoesNotContain(
+            "ses_stale",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
         Assert.Contains(
             "\"output\": \"fresh output\"",
             harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+        Assert.Equal(
+            "fresh output",
+            harness.FileSystem.Files[Path.Combine(loop, "last_tick.stdout")]);
+        Assert.False(harness.FileSystem.Files.ContainsKey(DaemonPaths.SessionPath("/root")));
         Assert.Contains(
             "tick kill failed",
             harness.FileSystem.Files[DaemonPaths.LogPath("/root")], StringComparison.Ordinal);
@@ -1187,6 +1195,9 @@ public sealed class DaemonTests
         Assert.Contains(
             "\"output\": \"partial output\"",
             harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+        Assert.Contains(
+            "still held open",
+            harness.FileSystem.Files[DaemonPaths.LogPath("/root")], StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test.
@@ -1202,10 +1213,19 @@ public sealed class DaemonTests
         TickResult result = harness.Runner.Run("/root", new TickOptions());
 
         // Assert
+        var loop = DaemonPaths.LoopDirectory("/root");
         Assert.Null(result.Session);
+        Assert.DoesNotContain(
+            "ses_stale",
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
         Assert.Contains(
             "\"output\": \"\\nboom\"",
             harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
+        Assert.Equal(
+            string.Empty,
+            harness.FileSystem.Files[Path.Combine(loop, "last_tick.stdout")]);
+        Assert.Equal("boom", harness.FileSystem.Files[Path.Combine(loop, "last_tick.stderr")]);
+        Assert.False(harness.FileSystem.Files.ContainsKey(DaemonPaths.SessionPath("/root")));
     }
 
     private static void SeedEarlierTickOutput(Harness harness)
