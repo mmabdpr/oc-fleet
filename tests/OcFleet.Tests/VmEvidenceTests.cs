@@ -8,8 +8,8 @@ using OcFleet.Core;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Contract tests of stored VM receipts over the real board database, attachment files, and backup
-/// archives, plus state-based unit tests of the single-artifact verification.
+/// Contract tests of stored run receipts over the real board database, attachment files, and
+/// backup archives, plus state-based unit tests of the single-artifact verification.
 /// </summary>
 public sealed class VmEvidenceTests : IDisposable
 {
@@ -73,6 +73,19 @@ public sealed class VmEvidenceTests : IDisposable
             "\"task_id\" TEXT NOT NULL",
             "\"receipt\" BLOB NOT NULL",
             ",\n    \"extra\" TEXT NOT NULL DEFAULT ''"),
+        ["receipt-check"] = RecreateReceiptTable(
+            "\"attachment_id\" TEXT NOT NULL PRIMARY KEY",
+            "\"task_id\" TEXT NOT NULL",
+            "\"receipt\" BLOB NOT NULL",
+            ",\n    CHECK (\"task_id\" <> 'forbidden')"),
+        ["receipt-unique"] = RecreateReceiptTable(
+            "\"attachment_id\" TEXT NOT NULL PRIMARY KEY",
+            "\"task_id\" TEXT NOT NULL",
+            "\"receipt\" BLOB NOT NULL",
+            ",\n    UNIQUE (\"task_id\")"),
+        ["receipt-index"] = "CREATE UNIQUE INDEX receipt_task ON attachment_vm_receipts(task_id)",
+        ["receipt-generated"] = "ALTER TABLE attachment_vm_receipts "
+            + "ADD COLUMN extra TEXT GENERATED ALWAYS AS (\"task_id\") VIRTUAL",
     };
 
     private static string RecreateReceiptTable(
@@ -254,7 +267,7 @@ public sealed class VmEvidenceTests : IDisposable
     }
 
     [Fact]
-    public void OpeningABoardWithoutTheTableAddsIt()
+    public void OpeningABoardWithoutTheReceiptTableLeavesItAbsent()
     {
         // Arrange
         Execute("DROP TABLE attachment_vm_receipts");
@@ -264,8 +277,24 @@ public sealed class VmEvidenceTests : IDisposable
 
         // Assert
         Assert.Equal(
+            0L,
+            Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts'"));
+    }
+
+    [Fact]
+    public void CreatingANewBoardIncludesTheReceiptTable()
+    {
+        // Arrange
+        var root = NewRoot("fresh");
+        var factory = new FleetDbContextFactory(root, create: true);
+
+        // Act
+        factory.EnsureCreated();
+
+        // Assert
+        Assert.Equal(
             "attachment_id,task_id,artifact_name,head_sha,receipt,signature,selection",
-            Scalar("SELECT group_concat(name) FROM pragma_table_info('attachment_vm_receipts')"));
+            Scalar("SELECT group_concat(name) FROM pragma_table_info('attachment_vm_receipts')", root));
     }
 
     [Fact]
@@ -322,7 +351,7 @@ public sealed class VmEvidenceTests : IDisposable
         _board.SaveVmReceipt(previous);
         SaveVmReceiptRequest request = fault switch
         {
-            "task" => Request(receipt => receipt with { TaskId = "T-0009" }),
+            "task" => Request(receipt => receipt with { TaskId = "T-9999" }),
             "stale-head" => Request(receipt => receipt with { HeadSha = OtherHead }),
             "bytes" => Request(receipt => receipt with { Files = [new VmReceiptFile(Artifact, 1, "00")] }),
             "artifact" => Request() with { ArtifactName = "before-panel.png" },
@@ -416,11 +445,39 @@ public sealed class VmEvidenceTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void FirstExportFromABoardWithoutTheReceiptTableRoundTrips(bool replace)
+    {
+        // Arrange: a board from before run receipts keeps its live schema; export fills the snapshot.
+        Execute("DROP TABLE attachment_vm_receipts");
+        SqliteConnection.ClearAllPools();
+        string[] source = Snapshot(_root);
+        var archive = Export();
+        var target = NewTarget(replace);
+
+        // Act
+        _ = Import(archive, target, replace, _signer);
+
+        // Assert
+        Assert.Equal(source, Snapshot(_root));
+        Assert.Equal(
+            0L,
+            Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts'"));
+        Assert.Equal(
+            1L,
+            Scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts'",
+                target));
+        Assert.Equal(0L, Scalar(Rows, target));
+        Assert.Equal(Png, File.ReadAllBytes(Path.Combine(target, _attachment.StoragePath)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ABackupWithoutTheReceiptTableIsRejectedBeforeTheTargetChanges(bool replace)
     {
-        // Arrange
-        Execute("DROP TABLE attachment_vm_receipts");
-        var archive = Export();
+        // Arrange: a hand-built archive whose snapshot lacks the receipt table.
+        var archive = ExportWithSnapshot(path => ExecuteDatabase(path, "DROP TABLE attachment_vm_receipts"));
         var target = NewTarget(replace);
         var before = Snapshot(target);
 
@@ -465,6 +522,10 @@ public sealed class VmEvidenceTests : IDisposable
             ("receipt-wrong-key", "invalid_backup_board"),
             ("receipt-composite-key", "invalid_backup_board"),
             ("receipt-extra-column", "invalid_backup_board"),
+            ("receipt-check", "invalid_backup_board"),
+            ("receipt-unique", "invalid_backup_board"),
+            ("receipt-index", "invalid_backup_board"),
+            ("receipt-generated", "invalid_backup_board"),
         ];
         foreach ((string Fault, string Code) in faults)
         {
@@ -608,7 +669,7 @@ public sealed class VmEvidenceTests : IDisposable
         }
         else if (fault == "task")
         {
-            SaveVmReceiptRequest other = Request(receipt => receipt with { TaskId = "T-0009" });
+            SaveVmReceiptRequest other = Request(receipt => receipt with { TaskId = "T-9999" });
             Execute(
                 "UPDATE attachment_vm_receipts SET receipt = $receipt, signature = $signature",
                 ("$receipt", other.Receipt),
@@ -649,6 +710,27 @@ public sealed class VmEvidenceTests : IDisposable
             new ExportFleetHandler(new FleetBackupSource(), new SqliteBoardSnapshotPort(), new SqliteBackupAttachmentReader()),
             new ZipBackupArchive());
         return archive;
+    }
+
+    /// <summary>Rewrites a real export after mutating its private board snapshot.</summary>
+    private string ExportWithSnapshot(Action<string> mutateBoard)
+    {
+        var archive = Export();
+        BackupArchiveContents contents = new ZipBackupArchiveReader().Read(archive);
+        BackupArchiveEntry board = contents.Entries.First(
+            entry => entry.Path == FleetBackupFormat.BoardSnapshotPath);
+        var snapshotPath = Path.Combine(_temp, "archive-board.sqlite3");
+        File.WriteAllBytes(snapshotPath, board.Content);
+        mutateBoard(snapshotPath);
+        BackupArchiveEntry[] entries = contents.Entries
+            .Select(entry => entry.Path == FleetBackupFormat.BoardSnapshotPath
+                ? entry with { Content = File.ReadAllBytes(snapshotPath) }
+                : entry)
+            .ToArray();
+        ExportFleetPlan plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
+        var rewritten = Path.Combine(_temp, "rewritten.zip");
+        new ZipBackupArchive().Write(rewritten, plan);
+        return rewritten;
     }
 
     private ImportFleetResult Import(string archive, string target, bool replace, IVmReceiptPin? pin)
@@ -782,6 +864,15 @@ public sealed class VmEvidenceTests : IDisposable
         var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(root)};Pooling=False");
         connection.Open();
         return connection;
+    }
+
+    private static void ExecuteDatabase(string path, string sql)
+    {
+        using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
+        connection.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = sql;
+        _ = command.ExecuteNonQuery();
     }
 
     private static object? Version(SqliteConnection connection)

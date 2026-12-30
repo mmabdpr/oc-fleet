@@ -408,6 +408,9 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
             Execute(connection, transaction, "UPDATE reviews SET session = NULL");
             Execute(connection, transaction, "UPDATE verifications SET session = NULL");
             SanitizeEvents(connection, transaction, sensitiveValues);
+            // Exporting a board that predates run receipts must still produce a current archive.
+            // The table is added only to this private snapshot, never to the live board.
+            Execute(connection, transaction, VmReceiptRows.CreateTableSql);
             transaction.Commit();
         }
 
@@ -912,7 +915,48 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         {
             throw InvalidBoard($"staged board table {VmReceiptRows.Table} has an unexpected column");
         }
+
+        ValidateReceiptTableDefinition(connection);
+        ValidateReceiptIndexes(connection);
     }
+
+    // PRAGMA table_info ignores CHECK, UNIQUE, and generated constraints, so the canonical
+    // CREATE TABLE text and index list are checked before a restored table replaces a board.
+    private static void ValidateReceiptTableDefinition(SqliteConnection connection)
+    {
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT coalesce(sql, '') FROM sqlite_master WHERE type = 'table' AND name = $table COLLATE NOCASE";
+        _ = command.Parameters.Add("$table", SqliteType.Text).Value = VmReceiptRows.Table;
+        var sql = (string)command.ExecuteScalar()!;
+        if (!string.Equals(
+                NormalizeSql(sql),
+                NormalizeSql(VmReceiptRows.CanonicalTableSql),
+                StringComparison.Ordinal))
+        {
+            throw InvalidBoard($"staged board table {VmReceiptRows.Table} has an unexpected definition");
+        }
+    }
+
+    private static void ValidateReceiptIndexes(SqliteConnection connection)
+    {
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = $"PRAGMA index_list(\"{VmReceiptRows.Table}\")";
+        using SqliteDataReader reader = command.ExecuteReader();
+        var indexes = 0;
+        while (reader.Read())
+        {
+            indexes++;
+        }
+
+        if (indexes != 1)
+        {
+            throw InvalidBoard($"staged board table {VmReceiptRows.Table} has an unexpected index");
+        }
+    }
+
+    private static string NormalizeSql(string sql) =>
+        string.Join(' ', sql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
 
     private static Dictionary<string, (string Type, bool NotNull, long PrimaryKey)> ReadTableColumns(
         SqliteConnection connection,
@@ -920,10 +964,15 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
     {
         var columns = new Dictionary<string, (string Type, bool NotNull, long PrimaryKey)>(StringComparer.Ordinal);
         using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = $"PRAGMA table_info(\"{table}\")";
+        command.CommandText = $"PRAGMA table_xinfo(\"{table}\")";
         using SqliteDataReader reader = command.ExecuteReader();
         while (reader.Read())
         {
+            if (reader.GetInt64(6) != 0)
+            {
+                throw InvalidBoard($"staged board table {table} has a hidden or generated column");
+            }
+
             columns[reader.GetString(1)] = (
                 reader.GetString(2),
                 reader.GetInt64(3) != 0,

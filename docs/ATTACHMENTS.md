@@ -35,11 +35,11 @@ user-supplied filename is never used as a path. The board database records:
 Because storage is addressed by attachment id, two attachments may share the
 same original filename. Both references stay explicit and distinct.
 
-## Signed VM receipts
+## Signed run receipts
 
-An image attachment can carry the signed receipt of the VM run that produced it.
-The board database keeps at most one row per attachment in the
-`attachment_vm_receipts` table:
+An image attachment can carry the signed run receipt of the VM run that produced
+it. A new board starts with the `attachment_vm_receipts` table, which keeps at
+most one row per attachment:
 
 | Field | Meaning |
 | --- | --- |
@@ -51,15 +51,19 @@ The board database keeps at most one row per attachment in the
 | `signature` | Signature over the receipt. |
 | `selection` | VM selection document whose digest the receipt signs. |
 
-The row is deleted in the same transaction as its attachment. Importing or
-restoring a backup requires the table to exist with all seven columns above,
-their required types and nullability, and `attachment_id` as its only primary
-key; old layouts without the table and altered table definitions are rejected
-before the target changes. Every row is verified against a pinned public key,
-and its attachment and owning task must exist in the staged board. A board that
-contains a view or a trigger is also rejected. No shipped build configures that
-key yet, so saving a receipt and restoring a backup that contains one are both
-rejected.
+The row is deleted in the same transaction as its attachment. Opening an
+existing board leaves its schema unchanged. Exporting a board whose snapshot
+lacks the table adds the empty table to the private export snapshot, never to
+the live board, so the archive matches the current backup format. Importing or
+restoring a backup still requires the snapshot to contain the table with the
+canonical definition: all seven columns above, their required types and
+nullability, `attachment_id` as its only primary key, and no extra check,
+unique, generated, or index constraint. Missing tables and altered definitions
+are rejected before the target changes. Every row is verified against a pinned
+public key, and its attachment and owning task must exist in the staged board.
+A board that contains a view or a trigger is also rejected. No shipped build
+configures that key yet, so saving a receipt and restoring a backup that
+contains one are both rejected.
 
 ## Board API
 

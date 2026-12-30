@@ -1,7 +1,7 @@
 namespace OcFleet.Core;
 
 /// <summary>
-/// The source of the pinned public key that stored VM receipts are checked against. The pin is
+/// The source of the pinned public key that stored run receipts are checked against. The pin is
 /// supplied by the composition root and is never read from the board or from a backup archive.
 /// </summary>
 public interface IVmReceiptPin
@@ -57,6 +57,10 @@ internal static class VmReceiptRows
             "selection" BLOB NOT NULL
         )
         """;
+
+    // SQLite drops IF NOT EXISTS from the stored schema text; staged restore validates against it.
+    internal static string CanonicalTableSql =>
+        CreateTableSql.Replace("IF NOT EXISTS ", string.Empty, StringComparison.Ordinal);
 
     internal const string SelectSql =
         """

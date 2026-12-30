@@ -389,13 +389,16 @@ public sealed class FleetDbContextFactory : IBoardStore
         }
 
         EnsureSchemaUpgraded();
+        // The receipt table is part of a new board's current schema; opening an existing
+        // board never creates it.
+        using FleetDbContext initialized = Create();
+        initialized.Database.ExecuteSqlRaw(VmReceiptRows.CreateTableSql);
     }
 
     private static void UpgradeSchema(FleetDbContext context)
     {
         context.Database.ExecuteSqlRaw(CreateAttachmentsTableSql);
         context.Database.ExecuteSqlRaw(CreateAttachmentsIndexSql);
-        context.Database.ExecuteSqlRaw(VmReceiptRows.CreateTableSql);
 
         var connection = (SqliteConnection)context.Database.GetDbConnection();
         connection.Open();

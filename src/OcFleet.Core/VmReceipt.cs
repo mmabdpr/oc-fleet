@@ -59,7 +59,7 @@ public interface IVmReceiptFiles
 }
 
 /// <summary>
-/// Version 2 of the VM run receipt: its canonical encoding and its offline verification against a
+/// Version 2 of the run receipt: its canonical encoding and its offline verification against a
 /// pinned P-256 public key. Verification only reads through <see cref="IVmReceiptFiles"/>.
 /// </summary>
 public static class VmReceiptContract
