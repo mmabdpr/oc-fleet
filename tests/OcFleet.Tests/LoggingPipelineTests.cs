@@ -1563,29 +1563,48 @@ public sealed class LoggingPipelineTests
         Assert.Equal(1, sinkFailures);
     }
 
+    // Test kind: collaboration. The drain deadline is manual, so it can only
+    // fire after the pump is already blocked inside the synchronous flush.
     [Fact]
     public async Task DisposeDoesNotWaitForASinkThatBlocksSynchronouslyInFlush()
     {
         // Arrange
         var sink = new SynchronousBlockingSink();
+        var drainClock = new ManualDrainTimeProvider();
         LogPipeline pipeline = CreatePipeline(
             sink,
-            options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
+            options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)) with
+            {
+                DrainTimeProvider = drainClock,
+            });
 
-        // Act
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        Task dispose = pipeline.DisposeAsync().AsTask();
+        // Releases the sink if dispose blocks the calling thread, so a
+        // regression fails the assertions instead of hanging the test run.
+        using var hangGuard = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using CancellationTokenRegistration release = hangGuard.Token.Register(sink.Gate.Set);
+        try
+        {
+            Task dispose = pipeline.DisposeAsync().AsTask();
+            var enteredFlush = sink.Entered.Wait(TimeSpan.FromSeconds(30));
 
-        var enteredFlush = sink.Entered.Wait(TimeSpan.FromSeconds(10));
-        await dispose.WaitAsync(TimeSpan.FromSeconds(10));
-        TimeSpan elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
-        var flushes = sink.Flushes;
-        sink.Gate.Set();
+            // Act
+            drainClock.FireAll();
+            await dispose.WaitAsync(TimeSpan.FromSeconds(30));
 
-        // Assert
-        Assert.True(enteredFlush);
-        Assert.True(elapsed < TimeSpan.FromSeconds(2));
-        Assert.Equal(1, flushes);
+            var releasedBeforeDisposeCompleted = sink.Gate.IsSet;
+            var flushes = sink.Flushes;
+            var sinkFailures = pipeline.Stats().SinkFailures;
+
+            // Assert
+            Assert.True(enteredFlush);
+            Assert.False(releasedBeforeDisposeCompleted);
+            Assert.Equal(1, flushes);
+            Assert.Equal(1, sinkFailures);
+        }
+        finally
+        {
+            sink.Gate.Set();
+        }
     }
 
     [Fact]
