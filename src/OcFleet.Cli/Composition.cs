@@ -18,10 +18,19 @@ internal static class Composition
         var delivery = new SystemDeliveryProcess(processes, git);
         var roots = new FleetRootLocator(git, fileSystem);
         var clock = new SystemClock();
-        var boards = new SqliteBoardSource(git, processes, delivery, fileSystem, clock);
+        var receiptIngress = VmReceiptIngressSource.FromEnvironment(
+            Environment.GetEnvironmentVariable,
+            Environment.CurrentDirectory);
+        var boards = new SqliteBoardSource(
+            git,
+            processes,
+            delivery,
+            fileSystem,
+            clock,
+            receiptPin: receiptIngress);
         var backupReader = new ZipBackupArchiveReader(fileSystem);
         var backupValidator = new BackupArchiveValidator();
-        var backupStagedBoards = new SqliteBackupStagedBoardValidator(fileSystem);
+        var backupStagedBoards = new SqliteBackupStagedBoardValidator(fileSystem, receiptIngress);
         var backupLocks = new FileBackupLock(fileSystem);
         var backupJournal = new FileBackupRestoreJournalStore(fileSystem);
         var boardConnectionPool = new SqliteBoardConnectionPool();
@@ -35,7 +44,7 @@ internal static class Composition
             console,
             environment,
             roots,
-            new FleetBoardSource(roots, boards, git, processes, fileSystem),
+            new FleetBoardSource(roots, boards, git, processes, fileSystem, receiptIngress),
             new FleetInitializerAdapter(git, fileSystem, clock),
             new FleetQuotaProbe(processes, clock, fileSystem),
             new SystemDoctorProbe(git, fileSystem, clock, new FileShellPermissionSource(fileSystem)),

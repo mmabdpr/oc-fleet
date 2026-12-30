@@ -34,7 +34,7 @@ internal sealed class CliHost(
         "risk", "priority", "iteration", "review", "verify", "body", "status", "limit",
         "format", "write", "owner", "session", "lease", "minutes", "note", "next",
         "summary", "head", "evidence", "test", "family", "model", "verdict",
-        "findings", "degraded-review", "task", "reason", "text", "why", "max-age", "for-review",
+        "findings", "degraded-review", "task", "reason", "text", "why", "max-age", "for-review", "receipt",
     ];
 
     private static readonly HashSet<string> FlagOptions =
@@ -74,6 +74,7 @@ internal sealed class CliHost(
                 "claim-next" => ClaimNext(parsed),
                 "claim" => Claim(parsed),
                 "attach" => Attach(parsed),
+                "attach-receipt" => AttachReceipt(parsed),
                 "heartbeat" => Heartbeat(parsed),
                 "checkpoint" => Checkpoint(parsed),
                 "handoff" => Handoff(parsed),
@@ -277,6 +278,21 @@ internal sealed class CliHost(
             parsed.Positional(0, "id"),
             parsed.Required("session"));
         Emit(parsed, task, $"attached {parsed.Required("session")} to {task.Id}");
+        return 0;
+    }
+
+    private int AttachReceipt(Parsed parsed)
+    {
+        IBoard board = OpenBoard(parsed);
+        var taskId = parsed.Positional(0, "id");
+        var receiptId = parsed.Required("receipt");
+        if (board is not IBoardReceiptIngress ingress)
+        {
+            throw new FleetException("receipt ingress is not configured", "vm_receipt_pin");
+        }
+
+        IReadOnlyList<FleetAttachment> attachments = ingress.AttachReceipt(taskId, receiptId);
+        Emit(parsed, attachments, $"attached {attachments.Count} receipt files to {taskId}");
         return 0;
     }
 
@@ -910,7 +926,7 @@ internal sealed class CliHost(
 
             commands:
               init add refine dep list show board
-              claim-next claim attach heartbeat checkpoint handoff submit
+              claim-next claim attach attach-receipt heartbeat checkpoint handoff submit
               review verify finish integrate gc block unblock retry recover
               assume stats quota status doctor export import
 
@@ -1023,7 +1039,8 @@ internal sealed class FleetBoardSource(
     OcFleet.Core.IBoardSource boards,
     IGit? git = null,
     IProcessRunner? processRunner = null,
-    IFleetFileSystem? files = null) : IBoardSource
+    IFleetFileSystem? files = null,
+    IVmReceiptIngressSource? receiptIngress = null) : IBoardSource
 {
     public IBoard Open(string? explicitRoot)
     {
@@ -1046,7 +1063,7 @@ internal sealed class FleetBoardSource(
                 activeEntryGate));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
         var metrics = new BoardMetricsQueryHandler(new FleetBoardMetricsReadAdapter(board));
-        return new FleetBoardAdapter(board, queries, commands, taskCommands, metrics);
+        return new FleetBoardAdapter(board, queries, commands, taskCommands, metrics, receiptIngress);
     }
 }
 
@@ -1298,6 +1315,14 @@ internal sealed class BoardTaskCommandHandler(IBoardTaskCommandPort write)
 
     public FleetTask AttachSession(string id, string session) => write.AttachSession(id, session);
 
+    public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+        string taskId,
+        IVmReceiptFiles files,
+        string actor = "fleet") =>
+        write is IReceiptAttachmentWritePort port
+            ? port.AddReceiptAttachments(taskId, files, actor)
+            : throw new FleetException("receipt ingress is not configured", "vm_receipt_pin");
+
     public FleetTask Heartbeat(string id, int? minutes) => write.Heartbeat(id, minutes);
 
     public FleetTask Checkpoint(string id, string note, string next, bool extendLease) =>
@@ -1343,11 +1368,22 @@ internal sealed class BoardTaskCommandHandler(IBoardTaskCommandPort write)
 /// methods. The board still owns the persistence details; this adapter exposes
 /// only the write half to command handlers.
 /// </summary>
-internal sealed class FleetBoardTaskCommandAdapter(FleetBoard board) : IBoardTaskCommandPort
+internal interface IBoardReceiptIngress
+{
+    IReadOnlyList<FleetAttachment> AttachReceipt(string taskId, string receiptId, string actor = "fleet");
+}
+
+internal sealed class FleetBoardTaskCommandAdapter(FleetBoard board) : IBoardTaskCommandPort, IReceiptAttachmentWritePort
 {
     public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
 
     public FleetTask AttachSession(string id, string session) => board.AttachSession(id, session);
+
+    public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+        string taskId,
+        IVmReceiptFiles files,
+        string actor = "fleet") =>
+        board.AddReceiptAttachments(taskId, files, actor);
 
     public FleetTask Heartbeat(string id, int? minutes) => board.Heartbeat(id, minutes);
 
@@ -1432,8 +1468,12 @@ internal sealed class FleetBoardAdapter(
     BoardQueryHandler queries,
     BoardCommandHandler commands,
     BoardTaskCommandHandler taskCommands,
-    BoardMetricsQueryHandler metrics) : IBoard
+    BoardMetricsQueryHandler metrics,
+    IVmReceiptIngressSource? receiptIngress = null) : IBoard, IBoardReceiptIngress
 {
+    private readonly IVmReceiptIngressSource _receiptIngress =
+        receiptIngress ?? new VmReceiptIngressSource(null, null);
+
     public string Root => board.Root;
 
     public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
@@ -1458,6 +1498,12 @@ internal sealed class FleetBoardAdapter(
         commands.Claim(id, owner, session, leaseMinutes);
 
     public FleetTask AttachSession(string id, string session) => taskCommands.AttachSession(id, session);
+
+    public IReadOnlyList<FleetAttachment> AttachReceipt(string taskId, string receiptId, string actor = "fleet")
+    {
+        IVmReceiptFiles files = _receiptIngress.OpenForTask(taskId, board.Root, board.WorktreePath, receiptId);
+        return taskCommands.AddReceiptAttachments(taskId, files, actor);
+    }
 
     public FleetTask Heartbeat(string id, int? minutes) => taskCommands.Heartbeat(id, minutes);
 

@@ -2561,12 +2561,29 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return undefined
     }
 
+    const validateReceiptInput = (params: JsonObject): void => {
+        if (!Object.prototype.hasOwnProperty.call(params, "receipt_id")) return
+        const keys = Object.keys(params)
+        if (keys.length !== 2 || !Object.prototype.hasOwnProperty.call(params, "id")) {
+            throw new Error("fleet_attach_file accepts exactly id and receipt_id when receipt_id is present")
+        }
+        if (
+            typeof params.id !== "string" ||
+            params.id.trim().length === 0 ||
+            typeof params.receipt_id !== "string" ||
+            params.receipt_id.trim().length === 0
+        ) {
+            throw new Error("fleet_attach_file requires non-empty string id and receipt_id")
+        }
+    }
+
     const genericToolResult = async (
         name: string,
         projectRoot: string,
         params: JsonObject,
         requestSession: string,
     ): Promise<{ content: string }> => {
+        if (name === "fleet_attach_file") validateReceiptInput(params)
         // An older engine would silently ignore tag inputs, so require the
         // advertised capability on the serving engine before forwarding them.
         if (usesTaskTags(name, params)) {
@@ -3743,7 +3760,7 @@ function fleetToolEntries(
         commandTool(commands.fleet_attach_file, {
             name: "fleet_attach_file",
             description:
-                "Attach a file to a task. Provide exactly one of path (a file inside the task worktree, absolute or worktree-relative; preferred for screenshots) or content (base64). file_name or label names the attachment; with path it defaults to the file name. Bytes are size-capped, hashed, stored locally in the board and never uploaded to a remote.",
+                "Attach a file to a task. Provide exactly one of path (a file inside the task worktree, absolute or worktree-relative; preferred for screenshots), content (base64), or receipt_id (the published identifier of a signed VM run receipt). file_name or label names a direct file attachment and with path defaults to the file name; media_type is required for content or path. With receipt_id only id and receipt_id are accepted; file_name, label, media_type, path, and content are rejected, and the engine reads the receipt files from its host-configured receipt root and pin. Bytes are size-capped, hashed, stored locally in the board and never uploaded to a remote.",
             input: schema(
                 {
                     id: { type: "string" },
@@ -3752,8 +3769,9 @@ function fleetToolEntries(
                     media_type: { type: "string" },
                     content: { type: "string" },
                     path: { type: "string" },
+                    receipt_id: { type: "string" },
                 },
-                ["id", "media_type"],
+                ["id"],
             ),
         }),
 

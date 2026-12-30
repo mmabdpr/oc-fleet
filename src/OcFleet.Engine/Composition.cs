@@ -24,6 +24,9 @@ internal static class Composition
         var capacity = new FleetCapacityProbe(git, fileSystem, clock);
         var logging = new EngineLoggingRuntime(LogStoreLayout.CreateDefault());
         var configs = new FleetConfigLoader(fileSystem, new EngineConfigReloadLog(logging));
+        var receiptIngress = VmReceiptIngressSource.FromEnvironment(
+            Environment.GetEnvironmentVariable,
+            Environment.CurrentDirectory);
         var gate = new RootGate(
             EngineHost.RootComparer(environment),
             RootGate.DefaultBusyWait);
@@ -39,7 +42,14 @@ internal static class Composition
                 capacity,
                 configs,
                 clock,
-                new SqliteBoardSource(git, processRunner, delivery, fileSystem, clock, configs.Load),
+                new SqliteBoardSource(
+                    git,
+                    processRunner,
+                    delivery,
+                    fileSystem,
+                    clock,
+                    configs.Load,
+                    receiptIngress),
                 new SqliteBoardStoreFactory(),
                 new SqliteBoardProbe(fileSystem),
                 git,
@@ -47,8 +57,9 @@ internal static class Composition
                 processRunner,
                 fileSystem,
                 root => FleetEngineFactory.CreateBackupPort(root, fileSystem),
-                root => FleetEngineFactory.CreateImportPort(root, fileSystem),
-                logging),
+                root => FleetEngineFactory.CreateImportPort(root, fileSystem, receiptIngress.PinFor(root)),
+                logging,
+                receiptIngress),
             logging,
             gate,
             ownedGate: gate);
