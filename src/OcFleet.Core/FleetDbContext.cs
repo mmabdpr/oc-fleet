@@ -395,6 +395,7 @@ public sealed class FleetDbContextFactory : IBoardStore
     {
         context.Database.ExecuteSqlRaw(CreateAttachmentsTableSql);
         context.Database.ExecuteSqlRaw(CreateAttachmentsIndexSql);
+        context.Database.ExecuteSqlRaw(VmReceiptRows.CreateTableSql);
 
         var connection = (SqliteConnection)context.Database.GetDbConnection();
         connection.Open();

@@ -15,6 +15,7 @@ public sealed partial class FleetBoard
     private readonly IAttachmentFileReader _attachmentReader;
     private readonly IAttachmentFileWriter _attachmentWriter;
     private readonly IFleetFileSystem _fileSystem;
+    private readonly IVmReceiptPin _receiptPin;
     private readonly DeliveryQueryHandler _deliveryQueries;
     private readonly DeliveryStateCommandHandler _deliveryStateCommands;
     private CapacitySnapshot? _capacitySnapshot;
@@ -32,7 +33,8 @@ public sealed partial class FleetBoard
         DeliveryQueryHandler deliveryQueries,
         DeliveryStateCommandHandler deliveryStateCommands,
         IGit git,
-        IFleetFileSystem fileSystem)
+        IFleetFileSystem fileSystem,
+        IVmReceiptPin? receiptPin = null)
         : this(
             root,
             store,
@@ -45,7 +47,8 @@ public sealed partial class FleetBoard
             deliveryQueries,
             deliveryStateCommands,
             git,
-            fileSystem)
+            fileSystem,
+            receiptPin ?? new AbsentVmReceiptPin())
     {
     }
 
@@ -61,8 +64,10 @@ public sealed partial class FleetBoard
         DeliveryQueryHandler deliveryQueries,
         DeliveryStateCommandHandler deliveryStateCommands,
         IGit git,
-        IFleetFileSystem fileSystem)
+        IFleetFileSystem fileSystem,
+        IVmReceiptPin receiptPin)
     {
+        _receiptPin = receiptPin;
         Root = root;
         _store = store;
         _clock = clock;

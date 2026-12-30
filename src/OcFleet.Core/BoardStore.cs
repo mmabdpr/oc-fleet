@@ -748,6 +748,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
     ];
 
     private readonly IBackupFileSystem _files;
+    private readonly IVmReceiptPin _receiptPin;
 
     public SqliteBackupStagedBoardValidator()
         : this(new SystemBackupFileSystem())
@@ -759,12 +760,30 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
     {
     }
 
-    internal SqliteBackupStagedBoardValidator(IBackupFileSystem files) => _files = files;
+    public SqliteBackupStagedBoardValidator(IFleetFileSystem files, IVmReceiptPin receiptPin)
+        : this(new SystemBackupFileSystem(files), receiptPin)
+    {
+    }
+
+    internal SqliteBackupStagedBoardValidator(IBackupFileSystem files)
+        : this(files, new AbsentVmReceiptPin())
+    {
+    }
+
+    private SqliteBackupStagedBoardValidator(IBackupFileSystem files, IVmReceiptPin receiptPin)
+    {
+        _files = files;
+        _receiptPin = receiptPin;
+    }
 
     public void Validate(string stagingRoot, BackupImportPlan plan) =>
-        ValidateTree(_files, stagingRoot, plan);
+        ValidateTree(_files, stagingRoot, plan, _receiptPin);
 
-    internal static void ValidateTree(IBackupFileSystem files, string stagingRoot, BackupImportPlan plan)
+    internal static void ValidateTree(
+        IBackupFileSystem files,
+        string stagingRoot,
+        BackupImportPlan plan,
+        IVmReceiptPin receiptPin)
     {
         if (string.IsNullOrWhiteSpace(stagingRoot))
         {
@@ -814,12 +833,17 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                 {
                     throw InvalidAttachment("archive contains attachments but the staged board has no attachments table");
                 }
-
-                return;
+            }
+            else
+            {
+                ValidateRequiredColumns(connection, "attachments", RequiredAttachmentColumns);
+                ValidateAttachmentRows(files, connection, stagingRoot, attachments);
             }
 
-            ValidateRequiredColumns(connection, "attachments", RequiredAttachmentColumns);
-            ValidateAttachmentRows(files, connection, stagingRoot, attachments);
+            if (tables.Contains(VmReceiptRows.Table))
+            {
+                ValidateReceiptRows(connection, attachments, receiptPin);
+            }
         }
         catch (SqliteException exception)
         {
@@ -948,6 +972,45 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         _ = seen.Add(archivePath);
         ValidateAttachmentContent(files, stagingRoot, taskId, id, archivePath, entry, byteSize, sha256);
     }
+
+    // Runs after the attachment rows are validated, so each archive entry holds the exact bytes of
+    // the attachment row it belongs to.
+    private static void ValidateReceiptRows(
+        SqliteConnection connection,
+        IReadOnlyList<BackupArchiveEntry> attachments,
+        IVmReceiptPin receiptPin)
+    {
+        Dictionary<string, byte[]> contents = attachments.ToDictionary(
+            static entry => entry.Path,
+            static entry => entry.Content,
+            StringComparer.Ordinal);
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = VmReceiptRows.SelectSql;
+        using SqliteDataReader reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            StoredVmReceipt row = ReadReceiptRow(reader);
+            if (!AttachmentRules.IsSafeSegment(row.TaskId)
+                || !AttachmentRules.IsSafeSegment(row.AttachmentId)
+                || !contents.TryGetValue(BackupPaths.AttachmentEntryPath(row.TaskId, row.AttachmentId), out var content))
+            {
+                throw InvalidAttachment("receipt row does not belong to an attachment of its task");
+            }
+
+            VmReceiptRows.Require(row, content, receiptPin);
+        }
+    }
+
+    private static StoredVmReceipt ReadReceiptRow(SqliteDataReader reader) =>
+        reader.GetValue(0) is string id
+        && reader.GetValue(1) is string taskId
+        && reader.GetValue(2) is string artifactName
+        && reader.GetValue(3) is string headSha
+        && reader.GetValue(4) is byte[] receipt
+        && reader.GetValue(5) is byte[] signature
+        && reader.GetValue(6) is byte[] selection
+            ? new StoredVmReceipt(id, taskId, artifactName, headSha, receipt, signature, selection)
+            : throw InvalidAttachment("receipt row has a missing or mistyped field");
 
     private static (string Id, string TaskId, long ByteSize, string Sha256, string StoragePath) ReadAttachmentRow(
         SqliteDataReader reader)
@@ -1232,6 +1295,7 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
             using SqliteTransaction transaction = connection.BeginTransaction();
             Execute(connection, transaction, CreateAttachmentsTableSql);
             Execute(connection, transaction, CreateAttachmentsIndexSql);
+            Execute(connection, transaction, VmReceiptRows.CreateTableSql);
             TaskTagsColumn.Ensure(connection, transaction);
             Execute(connection, transaction, ResetClaimsSql);
             Execute(
@@ -1752,7 +1816,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     private sealed class ReplaceStagedBoardValidator(IBackupFileSystem files) : IBackupStagedBoardValidator
     {
         public void Validate(string stagingRoot, BackupImportPlan plan) =>
-            SqliteBackupStagedBoardValidator.ValidateTree(files, stagingRoot, plan);
+            SqliteBackupStagedBoardValidator.ValidateTree(files, stagingRoot, plan, new AbsentVmReceiptPin());
     }
 
 }

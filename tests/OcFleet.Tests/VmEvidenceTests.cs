@@ -1,0 +1,651 @@
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using OcFleet.Core;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// Contract tests of stored VM receipts over the real board database, attachment files, and backup
+/// archives, plus state-based unit tests of the single-artifact verification.
+/// </summary>
+public sealed class VmEvidenceTests : IDisposable
+{
+    private const string Head = "0123456789abcdef0123456789abcdef01234567";
+    private const string OtherHead = "1123456789abcdef0123456789abcdef01234567";
+    private const string Artifact = "after-panel.png";
+    private const string Rows = "SELECT COUNT(*) FROM attachment_vm_receipts";
+
+    private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
+
+    private static readonly Dictionary<string, string> TamperingStatements = new(StringComparer.Ordinal)
+    {
+        ["signature"] = "UPDATE attachment_vm_receipts SET signature = x'3006020101020101'",
+        ["head"] = $"UPDATE attachment_vm_receipts SET head_sha = '{OtherHead}'",
+        ["orphan"] = "UPDATE attachment_vm_receipts SET attachment_id = 'gone'",
+        ["unsafe-task"] = "UPDATE attachment_vm_receipts SET task_id = '..'",
+        ["unsafe-id"] = "UPDATE attachment_vm_receipts SET attachment_id = '..'",
+        ["attachment_id"] = "UPDATE attachment_vm_receipts SET attachment_id = x'00'",
+        ["task_id"] = "UPDATE attachment_vm_receipts SET task_id = x'00'",
+        ["artifact_name"] = "UPDATE attachment_vm_receipts SET artifact_name = x'00'",
+        ["head_sha"] = "UPDATE attachment_vm_receipts SET head_sha = x'00'",
+        ["receipt"] = "UPDATE attachment_vm_receipts SET receipt = 'text'",
+        ["signature-type"] = "UPDATE attachment_vm_receipts SET signature = 'text'",
+        ["selection"] = "UPDATE attachment_vm_receipts SET selection = 'text'",
+    };
+
+    private readonly string _temp = Path.Combine(Path.GetTempPath(), "oc-fleet-evidence-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root;
+    private readonly Signer _signer = new();
+    private readonly FleetBoard _board;
+    private readonly FleetTask _task;
+    private readonly FleetAttachment _attachment;
+
+    public VmEvidenceTests()
+    {
+        _root = NewRoot("source");
+        new FleetDbContextFactory(_root, create: true).EnsureCreated();
+        _board = Open(_root, _signer);
+        _task = _board.AddTask(new AddTaskRequest { Title = "host" });
+        Execute($"UPDATE tasks SET head_sha = '{Head}'");
+        _attachment = _board.AddAttachment(Image(_task.Id));
+    }
+
+    public void Dispose()
+    {
+        _signer.Dispose();
+        SqliteConnection.ClearAllPools();
+        Directory.Delete(_temp, recursive: true);
+    }
+
+    [Fact]
+    public void RemovingAnAttachmentLeavesNoReceiptRow()
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+
+        // Act
+        _board.RemoveAttachment(_task.Id, _attachment.Id);
+
+        // Assert
+        Assert.Equal(0L, Scalar(Rows));
+    }
+
+    [Fact]
+    public void AFailedByteWriteLeavesNoReceiptRow()
+    {
+        // Arrange
+        var store = new FailingWrite(_root, id => Execute(
+            $"INSERT INTO attachment_vm_receipts VALUES ('{id}', 't', 'a', 'h', x'01', x'01', x'01')"));
+        FleetBoard board = TestBoards.Open(_root, store);
+
+        // Act
+        Exception? error = Record.Exception(() => board.AddAttachment(Image(_task.Id)));
+
+        // Assert
+        Assert.IsType<IOException>(error);
+        Assert.Equal(0L, Scalar(Rows));
+    }
+
+    [Fact]
+    public void CleanupDropsTheReceiptOfAnOrphanedAttachment()
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        Execute("DELETE FROM tasks");
+
+        // Act
+        AttachmentCleanupResult result = _board.CleanupAttachments();
+
+        // Assert
+        Assert.Equal(1, result.RemovedRecords);
+        Assert.Equal(0L, Scalar(Rows));
+    }
+
+    [Fact]
+    public void CleanupDropsAReceiptThatHasNoAttachment()
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        Execute("DELETE FROM attachments");
+
+        // Act
+        _ = _board.CleanupAttachments();
+
+        // Assert
+        Assert.Equal(0L, Scalar(Rows));
+    }
+
+    [Fact]
+    public void AFailedRemovalKeepsTheAttachmentAndItsReceipt()
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        Execute("CREATE TRIGGER keep BEFORE DELETE ON attachment_vm_receipts BEGIN SELECT RAISE(ABORT, 'kept'); END");
+
+        // Act
+        Exception? error = Record.Exception(() => _board.RemoveAttachment(_task.Id, _attachment.Id));
+
+        // Assert
+        Assert.NotNull(error);
+        Assert.Equal((1L, 1L), ((long)Scalar(Rows)!, (long)Scalar("SELECT COUNT(*) FROM attachments")!));
+    }
+
+    [Fact]
+    public void OpeningABoardWithoutTheTableAddsIt()
+    {
+        // Arrange
+        Execute("DROP TABLE attachment_vm_receipts");
+
+        // Act
+        _ = new SqliteBoardStore(_root);
+
+        // Assert
+        Assert.Equal(
+            "attachment_id,task_id,artifact_name,head_sha,receipt,signature,selection",
+            Scalar("SELECT group_concat(name) FROM pragma_table_info('attachment_vm_receipts')"));
+    }
+
+    [Fact]
+    public void TheReceiptTableIsNotPartOfTheCompiledModel()
+    {
+        // Arrange
+        using FleetDbContext database = new FleetDbContextFactory(_root).Create();
+
+        // Act
+        var tables = database.Model.GetEntityTypes().Select(entity => entity.GetTableName()).ToArray();
+
+        // Assert
+        Assert.DoesNotContain("attachment_vm_receipts", tables);
+    }
+
+    [Fact]
+    public void SavingStoresTheSignedDocumentsUnchanged()
+    {
+        // Arrange
+        SaveVmReceiptRequest request = Request();
+
+        // Act
+        _board.SaveVmReceipt(request);
+
+        // Assert
+        Assert.Equal(Documents(request), StoredDocuments(_root));
+    }
+
+    [Fact]
+    public void SavingAgainReplacesThePreviousReceipt()
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        SaveVmReceiptRequest replacement = Request();
+
+        // Act
+        _board.SaveVmReceipt(replacement);
+
+        // Assert
+        Assert.Equal(Documents(replacement), StoredDocuments(_root));
+    }
+
+    [Theory]
+    [InlineData("task", "vm_receipt_binding")]
+    [InlineData("stale-head", "vm_receipt_binding")]
+    [InlineData("bytes", "vm_receipt_digest")]
+    [InlineData("artifact", "vm_receipt_name")]
+    [InlineData("pin", "vm_receipt_pin")]
+    [InlineData("no-head", "vm_receipt_binding")]
+    public void ARejectedSaveKeepsThePreviousReceipt(string fault, string code)
+    {
+        // Arrange
+        SaveVmReceiptRequest previous = Request();
+        _board.SaveVmReceipt(previous);
+        SaveVmReceiptRequest request = fault switch
+        {
+            "task" => Request(receipt => receipt with { TaskId = "T-0009" }),
+            "stale-head" => Request(receipt => receipt with { HeadSha = OtherHead }),
+            "bytes" => Request(receipt => receipt with { Files = [new VmReceiptFile(Artifact, 1, "00")] }),
+            "artifact" => Request() with { ArtifactName = "before-panel.png" },
+            _ => Request(),
+        };
+        if (fault == "no-head")
+        {
+            Execute("UPDATE tasks SET head_sha = NULL");
+        }
+
+        FleetBoard board = fault == "pin" ? TestBoards.Open(_root) : _board;
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => board.SaveVmReceipt(request));
+
+        // Assert
+        Assert.Equal(code, error.Code);
+        Assert.Equal(Documents(previous), StoredDocuments(_root));
+    }
+
+    [Theory]
+    [InlineData("list")]
+    [InlineData("get")]
+    [InlineData("open")]
+    [InlineData("entries")]
+    public void ReadingAttachmentsNeverWrites(string read)
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        using SqliteConnection observer = Connect(_root);
+        var before = Version(observer);
+        Action act = read switch
+        {
+            "list" => () => _board.ListAttachments(_task.Id),
+            "get" => () => _board.GetAttachment(_task.Id, _attachment.Id),
+            "open" => () => _board.OpenAttachment(_task.Id, _attachment.Id),
+            _ => () => _board.ReadAllAttachmentEntries(),
+        };
+
+        // Act
+        act();
+
+        // Assert
+        Assert.Equal(before, Version(observer));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASignedReceiptSurvivesExportAndImport(bool replace)
+    {
+        // Arrange
+        SaveVmReceiptRequest request = Request();
+        _board.SaveVmReceipt(request);
+        var archive = Export();
+        var target = NewTarget(replace);
+
+        // Act
+        _ = Import(archive, target, replace, _signer);
+
+        // Assert
+        Assert.Equal(Documents(request), StoredDocuments(target));
+    }
+
+    [Fact]
+    public void ABackupWithoutTheReceiptTableImports()
+    {
+        // Arrange
+        Execute("DROP TABLE attachment_vm_receipts");
+        var archive = Export();
+        var target = NewTarget(replace: false);
+
+        // Act
+        _ = Import(archive, target, replace: false, _signer);
+
+        // Assert
+        Assert.Equal(0L, Scalar(Rows, target));
+    }
+
+    public static TheoryData<string, string, bool> Tampering()
+    {
+        var data = new TheoryData<string, string, bool>();
+        (string Fault, string Code)[] faults =
+        [
+            ("bytes", "vm_receipt_digest"),
+            ("signature", "vm_receipt_signature"),
+            ("task", "vm_receipt_binding"),
+            ("head", "vm_receipt_binding"),
+            ("pin", "vm_receipt_pin"),
+            ("orphan", "invalid_backup_attachment"),
+            ("unsafe-task", "invalid_backup_attachment"),
+            ("unsafe-id", "invalid_backup_attachment"),
+            ("attachment_id", "invalid_backup_attachment"),
+            ("task_id", "invalid_backup_attachment"),
+            ("artifact_name", "invalid_backup_attachment"),
+            ("head_sha", "invalid_backup_attachment"),
+            ("receipt", "invalid_backup_attachment"),
+            ("signature-type", "invalid_backup_attachment"),
+            ("selection", "invalid_backup_attachment"),
+        ];
+        foreach ((string Fault, string Code) in faults)
+        {
+            data.Add(Fault, Code, false);
+            data.Add(Fault, Code, true);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Tampering))]
+    public void ATamperedBackupIsRejectedBeforeTheTargetChanges(string fault, string code, bool replace)
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        Tamper(fault);
+        var archive = Export();
+        var target = NewTarget(replace);
+        var before = Snapshot(target);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => Import(archive, target, replace, fault == "pin" ? null : _signer));
+
+        // Assert
+        Assert.Equal(code, error.Code);
+        Assert.Equal(before, Snapshot(target));
+    }
+
+    [Fact]
+    public void AVerifiedReceiptNamesItsTaskHeadAndFiles()
+    {
+        // Arrange
+        SaveVmReceiptRequest request = Request();
+
+        // Act
+        VmReceipt receipt = VmReceiptContract.Verify(
+            request.Receipt, request.Signature, request.Selection, _signer.ReadPublicPem()!);
+
+        // Assert
+        Assert.Equal((_task.Id, Head, Artifact), (receipt.TaskId, receipt.HeadSha, Assert.Single(receipt.Files).Name));
+    }
+
+    [Theory]
+    [InlineData("signature", "vm_receipt_signature")]
+    [InlineData("selection", "vm_receipt_selection")]
+    [InlineData("schema", "vm_receipt_schema")]
+    [InlineData("pin", "vm_receipt_pin")]
+    [InlineData("files", "vm_receipt_files")]
+    [InlineData("name", "vm_receipt_name")]
+    [InlineData("oversize", "vm_receipt_size")]
+    [InlineData("empty", "vm_receipt_size")]
+    public void AnUnverifiableDocumentSetIsRejected(string fault, string code)
+    {
+        // Arrange
+        SaveVmReceiptRequest request = fault switch
+        {
+            "schema" => Request(receipt => receipt with { Version = 1 }),
+            "files" => Request(receipt => receipt with { Files = [] }),
+            "name" => Request(receipt => receipt with { Files = [new VmReceiptFile("../x.png", 1, "00")] }),
+            _ => Request(),
+        };
+        var signature = fault == "signature" ? Request().Receipt[..64] : request.Signature;
+        var selection = fault switch
+        {
+            "selection" => Encoding.UTF8.GetBytes("{}"),
+            "oversize" => new byte[VmReceiptContract.MaxDocumentBytes + 1],
+            "empty" => [],
+            _ => request.Selection,
+        };
+        var pin = fault == "pin" ? string.Empty : _signer.ReadPublicPem()!;
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => VmReceiptContract.Verify(request.Receipt, signature, selection, pin));
+
+        // Assert
+        Assert.Equal(code, error.Code);
+    }
+
+    [Fact]
+    public void AnArtifactThatIsNotAPngIsRejected()
+    {
+        // Arrange
+        byte[] content = [1, 2, 3];
+        SaveVmReceiptRequest request = Request(receipt => receipt with
+        {
+            Files = [new VmReceiptFile(Artifact, content.Length, VmReceiptContract.Digest(content))],
+        });
+        VmReceipt receipt = VmReceiptContract.Verify(
+            request.Receipt, request.Signature, request.Selection, _signer.ReadPublicPem()!);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => VmReceiptContract.RequireArtifact(receipt, Artifact, content));
+
+        // Assert
+        Assert.Equal("vm_receipt_content", error.Code);
+    }
+
+    private SaveVmReceiptRequest Request(Func<VmReceipt, VmReceipt>? change = null)
+    {
+        var selection = VmReceiptContract.Encode(new VmRunSelection(
+            VmReceiptContract.SelectionSchema, 1, "run-1", "tart", "ui-base", "selected-vm", ["selected-vm"]));
+        var receipt = new VmReceipt(
+            VmReceiptContract.ReceiptSchema,
+            VmReceiptContract.ReceiptVersion,
+            "run-1",
+            "e2e",
+            "selected-vm",
+            new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero),
+            true,
+            VmReceiptContract.Digest(selection),
+            [new VmReceiptFile(Artifact, Png.Length, VmReceiptContract.Digest(Png))],
+            _task.Id,
+            Head);
+        var encoded = VmReceiptContract.Encode(change is null ? receipt : change(receipt));
+        return new SaveVmReceiptRequest
+        {
+            TaskId = _task.Id,
+            AttachmentId = _attachment.Id,
+            ArtifactName = Artifact,
+            Receipt = encoded,
+            Signature = _signer.Sign(encoded),
+            Selection = selection,
+        };
+    }
+
+    private void Tamper(string fault)
+    {
+        if (TamperingStatements.TryGetValue(fault, out var statement))
+        {
+            Execute(statement);
+        }
+        else if (fault == "bytes")
+        {
+            byte[] altered = [.. Png[..^1], 2];
+            File.WriteAllBytes(Path.Combine(_root, _attachment.StoragePath), altered);
+            Execute($"UPDATE attachments SET sha256 = '{AttachmentRules.ComputeSha256(altered)}'");
+        }
+        else if (fault == "task")
+        {
+            SaveVmReceiptRequest other = Request(receipt => receipt with { TaskId = "T-0009" });
+            Execute(
+                "UPDATE attachment_vm_receipts SET receipt = $receipt, signature = $signature",
+                ("$receipt", other.Receipt),
+                ("$signature", other.Signature));
+        }
+
+        // A missing pin needs no change to the backup.
+    }
+
+    private string NewRoot(string name)
+    {
+        var root = Path.Combine(_temp, name);
+        Directory.CreateDirectory(root);
+        return root;
+    }
+
+    /// <summary>An empty root for an import, or a populated one for a replacement.</summary>
+    private string NewTarget(bool replace)
+    {
+        var root = NewRoot("target");
+        if (replace)
+        {
+            new FleetDbContextFactory(root, create: true).EnsureCreated();
+            _ = TestBoards.Open(root).AddTask(new AddTaskRequest { Title = "kept" });
+            SqliteConnection.ClearAllPools();
+        }
+
+        return root;
+    }
+
+    private string Export()
+    {
+        var archive = Path.Combine(_temp, "backup.zip");
+        _ = FleetBackupExport.Execute(
+            archive,
+            new ExportFleetQuery { Root = _root },
+            new ExportFleetHandler(new FleetBackupSource(), new SqliteBoardSnapshotPort(), new SqliteBackupAttachmentReader()),
+            new ZipBackupArchive());
+        return archive;
+    }
+
+    private ImportFleetResult Import(string archive, string target, bool replace, IVmReceiptPin? pin)
+    {
+        IFleetFileSystem files = TestFiles.FileSystem;
+        var staged = pin is null
+            ? new SqliteBackupStagedBoardValidator(files)
+            : new SqliteBackupStagedBoardValidator(files, pin);
+        var restoreDirectory = Path.Combine(_temp, "restore");
+        var replaceTarget = new SqliteBoardReplaceTarget(
+            files,
+            new FileBackupRestoreJournalStore(files, restoreDirectory, false),
+            staged,
+            restoreDirectory,
+            false,
+            new SqliteBoardConnectionPool(),
+            new SqliteBackupStagedBoardMigrator());
+        var reader = new ZipBackupArchiveReader(files);
+        var locks = new FileBackupLock(files);
+        return replace
+            ? FleetBackupRestore.Execute(
+                archive,
+                new RestoreFleetQuery { Root = target, Replace = true },
+                new RestoreFleetHandler(reader, new BackupArchiveValidator(), staged, replaceTarget, locks))
+            : FleetBackupImport.Execute(
+                archive,
+                new ImportFleetQuery { Root = target },
+                new ImportFleetHandler(
+                    reader,
+                    new BackupArchiveValidator(),
+                    staged,
+                    new SqliteBoardImportTarget(files, replaceTarget),
+                    locks));
+    }
+
+    /// <summary>The board's presence and task titles, which a rejected import must leave alone.</summary>
+    private static string Snapshot(string root)
+    {
+        if (!File.Exists(FleetRoot.BoardPath(root)))
+        {
+            return "no board";
+        }
+
+        SqliteConnection.ClearAllPools();
+        return Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(FleetRoot.BoardPath(root))));
+    }
+
+    private static AddAttachmentRequest Image(string taskId) => new()
+    {
+        TaskId = taskId,
+        FileName = Artifact,
+        MediaType = "image/png",
+        Content = Png,
+    };
+
+    private static FleetBoard Open(string root, IVmReceiptPin pin)
+    {
+        IClock clock = TestClocks.Real();
+        var processes = new SystemProcessRunner();
+        var deliveries = new FleetDeliveries(root, clock, TestFiles.FileSystem);
+        return new(
+            root,
+            new SqliteBoardStore(root),
+            clock,
+            FleetConfig.Load(root, TestFiles.FileSystem),
+            new FileSystemAttachmentStore(root),
+            new SystemDeliveryProcess(processes, new SystemGitProbe()),
+            processes,
+            new DeliveryQueryHandler(deliveries),
+            new DeliveryStateCommandHandler(deliveries),
+            new SystemGitProbe(),
+            TestFiles.FileSystem,
+            pin);
+    }
+
+    private static string[] Documents(SaveVmReceiptRequest request) =>
+    [
+        Convert.ToHexString(request.Receipt),
+        Convert.ToHexString(request.Signature),
+        Convert.ToHexString(request.Selection),
+    ];
+
+    private static string[] StoredDocuments(string root)
+    {
+        using SqliteConnection connection = Connect(root);
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT hex(receipt), hex(signature), hex(selection) FROM attachment_vm_receipts";
+        using SqliteDataReader reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        return [reader.GetString(0), reader.GetString(1), reader.GetString(2)];
+    }
+
+    private static SqliteConnection Connect(string root)
+    {
+        var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(root)};Pooling=False");
+        connection.Open();
+        return connection;
+    }
+
+    private static object? Version(SqliteConnection connection)
+    {
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "PRAGMA data_version";
+        return command.ExecuteScalar();
+    }
+
+    private void Execute(string sql, params (string Name, object Value)[] parameters)
+    {
+        using SqliteConnection connection = Connect(_root);
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach ((string Name, object Value) in parameters)
+        {
+            _ = command.Parameters.AddWithValue(Name, Value);
+        }
+
+        _ = command.ExecuteNonQuery();
+    }
+
+    private object? Scalar(string sql, string? root = null)
+    {
+        using SqliteConnection connection = Connect(root ?? _root);
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar();
+    }
+
+    private sealed class Signer : IVmReceiptPin, IDisposable
+    {
+        private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+        public string? ReadPublicPem() => _key.ExportSubjectPublicKeyInfoPem();
+
+        public byte[] Sign(byte[] content) =>
+            _key.SignData(content, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+
+        public void Dispose() => _key.Dispose();
+    }
+
+    /// <summary>An attachment store whose byte write fails after a caller-supplied step.</summary>
+    private sealed class FailingWrite(string root, Action<string> before) : IAttachmentFileStore
+    {
+        private readonly FileSystemAttachmentStore _inner = new(root);
+
+        public void Write(string taskId, string attachmentId, byte[] content)
+        {
+            before(attachmentId);
+            throw new IOException("write failed");
+        }
+
+        public byte[] Read(string taskId, string attachmentId) => _inner.Read(taskId, attachmentId);
+
+        public bool Exists(string taskId, string attachmentId) => _inner.Exists(taskId, attachmentId);
+
+        public void Remove(string taskId, string attachmentId) => _inner.Remove(taskId, attachmentId);
+
+        public IReadOnlyList<AttachmentFileEntry> ListFiles() => _inner.ListFiles();
+
+        public IReadOnlyList<string> ListTaskDirectories() => _inner.ListTaskDirectories();
+
+        public bool PruneEmptyTaskDirectory(string taskId) => _inner.PruneEmptyTaskDirectory(taskId);
+
+        public int RemoveStaleTemporaryFiles(DateTimeOffset olderThan) => _inner.RemoveStaleTemporaryFiles(olderThan);
+    }
+}
