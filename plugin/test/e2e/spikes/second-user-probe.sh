@@ -118,7 +118,7 @@ show who
 runner_user="${SUDO_USER:-}"
 echo "runner user: ${runner_user:-unknown}"
 show launchctl managername
-show ps -axo user=,pid=,comm= -c -U "${runner_user:-root}" -p "$(pgrep -d, -x 'WindowServer|loginwindow|Dock|Finder' || echo $$)"
+show pgrep -l -x "WindowServer|loginwindow|Dock|Finder"
 
 section "parent process chain of this probe"
 pid=$$
