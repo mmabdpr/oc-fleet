@@ -205,10 +205,11 @@ The standalone app contract covers four reference surfaces:
 | Read error | Board read failed because the board file is missing; last-good eight-lane board remains visible with inline explanation and Refresh recovery |
 | Components and states | OKLCH semantic roles, contrast and 60/30/10 constraints, grayscale hierarchy, type/grid/elevation, ranked information architecture, targets and navigation, component coverage, feedback banners, and eight-state interaction contract |
 
-The four reference surfaces above are strictly read-only: they have no write
-actions. Refresh retries the read path and never mutates the board; the detail
-modal is read-only with a pinned header, single scrolling body, and pinned
-footer. All eight lanes (Backlog, Ready, In progress, Review, Blocked, Done,
+The four reference surfaces above describe the shipped app, which is read-only:
+it has no write actions, Refresh retries the read path and never mutates the
+board, and the detail modal has a pinned header, single scrolling body, and
+pinned footer. The one write action proposed below is not implemented. All eight
+lanes (Backlog, Ready, In progress, Review, Blocked, Done,
 Cancelled, Archived) remain in one horizontal row and never wrap or stack. The
 app uses the same 51 semantic OKLCH roles and quantized Inter / JetBrains Mono
 scales as the board and TUI contracts.
@@ -217,7 +218,8 @@ scales as the board and TUI contracts.
 
 [`fleet-board-app-priority-action.html`](fleet-board-app-priority-action.html)
 is a repository-authored mockup that is awaiting review. It adds one write
-action to task detail. It is a design only: the shipped app is read-only, and
+action, **Change priority**, to the pinned footer of the task detail modal. It is
+a design only: the shipped app is read-only, and
 implementation follows the review. Like the other design inputs, it is not
 acceptance evidence.
 
@@ -229,17 +231,42 @@ The confirmation warns when the new value is higher than the old one, is 80 or
 above, and the task is not Done or Cancelled: the board may then lower the
 priority of other tasks that are not Done or Cancelled.
 
+The dialog stacks above task detail at `Elevation 2`. Focus starts on the
+priority field, stays trapped in the dialog (the confirmation step, which has no
+input field, focuses Cancel), and returns to **Change priority** when the dialog
+closes. Escape closes only the top layer, leaving task detail open, and is
+ignored while a write is in flight.
+
+The enabled primary button has a 1 px `border-control` outline
+(`light-border-control` in the light theme), distinct from the 2 px focus ring.
+While pressed, the outline uses `border-strong` (`light-border-strong`).
+Its contrast against the accent fill has not been measured, so the outline is a
+design constraint rather than verified contrast evidence.
+
 | State | Behavior |
 | --- | --- |
 | Default, hover, focus, active | The accent marks only the primary action; focus uses a 2 px ring; controls are at least 40 px tall |
 | Confirm | Shows the old and new value, with the warning when it applies |
 | Disabled | A visible reason accompanies an archived task or an unchanged, blank, non-integer, or out-of-range entry |
-| Loading | Input and buttons are disabled; the dialog cannot be dismissed or submitted twice |
+| Loading | The confirmation stays open with its buttons disabled; the dialog cannot be dismissed or submitted twice |
 | Error, write rejected | Inline explanation, entry kept, Retry |
-| Error, outcome unconfirmed | Inline explanation, entry kept, Refresh before any retry |
+| Error, outcome unconfirmed | Inline explanation, entry kept, Refresh; no Retry |
 | Stored value changed | If the stored priority no longer matches the old value, show it and require a new confirmation |
-| Success | The task and board are read again and show the stored value; nothing is updated optimistically |
+| Success | The dialog closes; the task and board are read again and show the stored value; nothing is updated optimistically |
+| Saved, read again failed | The dialog closes; task detail says the priority was saved, marks the last-good board as stale, and offers Refresh, not Retry; **Change priority** stays enabled |
 | Empty | Not applicable: the action exists only on a selected task, which always has a priority |
+
+Recovery depends on what failed:
+
+- Refresh is for read errors and unconfirmed writes. It only reads and never
+  resubmits.
+- Retry is for rejected writes only. It resubmits only the confirmed value;
+  editing the value returns to review and confirmation.
+- When Refresh succeeds after an unconfirmed write, the dialog closes and task
+  detail shows the stored priority. If it equals the confirmed value, it is shown
+  as current; otherwise the app says it differs, without claiming why. Any new
+  change needs review and confirmation.
+- When that Refresh fails, the change stays unconfirmed.
 
 The command path for an implementation is:
 
@@ -247,8 +274,8 @@ The command path for an implementation is:
    storage.
 2. An adapter for that port calls
    `BoardCommandHandler.Update(taskId, UpdateTaskRequest { Priority, Actor })`,
-   which writes through `FleetBoardWriteAdapter`. It uses `Update`, not
-   `Refine`.
+   with `Actor` set to `fleet-board-app`, which writes through
+   `FleetBoardWriteAdapter`. It uses `Update`, not `Refine`.
 3. The app composition root wires the handler and both adapters.
 4. A missing board file is rejected before SQLite is opened, so no empty
    database is created.
@@ -314,15 +341,18 @@ reviewed design constraints are unchanged. GUI copy uses canonical "Fleet loop".
 
 The reviewed design contract defines an interaction state contract with eight
 variants: `Default`, `Hover`, `Focus`, `Active`, `Disabled`, `Loading`, `Empty`,
-and `Error`. Error includes inline explanation and a recovery action (`Retry` on
-the board and TUI, `Refresh` on the app). The board contract covers buttons,
+and `Error`. Error includes inline explanation and a recovery action: `Retry` on
+the board and TUI; on the app, `Refresh` for read errors and, in the proposed
+priority action, for unconfirmed writes, and `Retry` for rejected writes. The
+board contract covers buttons,
 status/risk/severity/size/rule-severity badges, task cards, columns, shell
 header, toolbar, dialogs, stage rail, toast, lane tab, list row, detail drawer,
 search field, notice bar, and capacity load. The TUI contract covers dialog
 headers, feedback banners, inputs, key hints, lane headers, progress bars,
 status badges, task cards, terminal buttons, and the state contract. The board
 app contract covers app controls, feedback banners, lane and task surfaces,
-targets, read-only behavior, and the state contract.
+targets, the shipped read-only behavior, the proposed priority action, and the
+state contract.
 
 ## Verify on the real host
 
