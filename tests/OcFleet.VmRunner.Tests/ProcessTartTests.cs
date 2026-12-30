@@ -735,6 +735,74 @@ public sealed class ProcessTartTests
         }
     }
 
+    // Test kind: true external-boundary integration test for partial output that is still in the OS pipe when the deadline elapses.
+    [Theory]
+    [InlineData("stdout")]
+    [InlineData("stderr")]
+    public async Task SystemProcessPortKeepsBufferedOutputWhenReaderHasNotRunByDeadline(string streamName)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var port = new SystemProcessPort(wrapOutput: stream => new LateReaderStream(stream));
+        using var workspace = new TestWorkspace();
+        string pidFile = workspace.PathFor("descendant.pid");
+        string command = streamName == "stdout"
+            ? """printf stdout-part; sh -c 'echo $$ > "$OC_FLEET_TEST_PID_FILE"; exec sleep 30' 2>/dev/null & exit 0"""
+            : """printf stderr-part >&2; sh -c 'echo $$ > "$OC_FLEET_TEST_PID_FILE"; exec sleep 30' >/dev/null & exit 0""";
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", command],
+            workspace.Root,
+            TimeoutMilliseconds: 2_000,
+            Environment: new Dictionary<string, string> { ["OC_FLEET_TEST_PID_FILE"] = pidFile });
+
+        try
+        {
+            // Act
+            ProcessResult result = await Task.Run(() => port.Run(request)).WaitAsync(TimeSpan.FromSeconds(6));
+
+            // Assert
+            Assert.True(result.TimedOut);
+            Assert.Equal(streamName == "stdout" ? "stdout-part" : string.Empty, result.StdOut);
+            Assert.Equal(streamName == "stderr" ? "stderr-part" : string.Empty, result.StdErr);
+        }
+        finally
+        {
+            _ = SignalProcess("-9", pidFile);
+        }
+    }
+
+    // Test kind: collaboration test with the output-stream seam for a source that never runs out of data after the deadline.
+    [Fact]
+    public async Task SystemProcessPortCapsOutputSweptAfterDeadline()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        const int sweepByteLimit = 1024 * 1024;
+        var port = new SystemProcessPort(wrapOutput: stream => new LateReaderStream(stream, endless: true));
+        var request = new ProcessRequest(
+            "/bin/sh",
+            ["-c", "exec sleep 30"],
+            Directory.GetCurrentDirectory(),
+            TimeoutMilliseconds: 200);
+
+        // Act
+        ProcessResult result = await Task.Run(() => port.Run(request)).WaitAsync(TimeSpan.FromSeconds(6));
+
+        // Assert
+        Assert.True(result.TimedOut);
+        Assert.Equal(sweepByteLimit, result.StdOut.Length);
+        Assert.Equal(sweepByteLimit, result.StdErr.Length);
+    }
+
     // Test kind: contract test at the real OS process boundary for a child that exits while a descendant keeps only one output pipe open.
     [Theory]
     [InlineData("stdout")]
@@ -757,7 +825,7 @@ public sealed class ProcessTartTests
             "/bin/sh",
             ["-c", command],
             workspace.Root,
-            TimeoutMilliseconds: 1_000,
+            TimeoutMilliseconds: 2_000,
             Environment: new Dictionary<string, string> { ["OC_FLEET_TEST_PID_FILE"] = pidFile });
         var stopwatch = Stopwatch.StartNew();
 
@@ -765,7 +833,7 @@ public sealed class ProcessTartTests
         {
             // Act
             Task<ProcessResult> run = Task.Run(() => port.Run(request));
-            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(5));
+            ProcessResult result = await run.WaitAsync(TimeSpan.FromSeconds(6));
             stopwatch.Stop();
 
             // Assert
@@ -773,7 +841,7 @@ public sealed class ProcessTartTests
             Assert.Equal(124, result.ExitCode);
             Assert.Equal(streamName == "stdout" ? "stdout-part" : string.Empty, result.StdOut);
             Assert.Equal(streamName == "stderr" ? "stderr-part" : string.Empty, result.StdErr);
-            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"elapsed {stopwatch.Elapsed}");
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(4), $"elapsed {stopwatch.Elapsed}");
             Assert.True(run.IsCompleted);
             Assert.Equal(0, SignalProcess("-0", pidFile));
         }
@@ -4889,6 +4957,53 @@ public sealed class ProcessTartTests
 
             return token;
         }
+    }
+
+    // Holds the first read until it is cancelled, like a reader that is not scheduled before the deadline.
+    private sealed class LateReaderStream(Stream inner, bool endless = false) : Stream
+    {
+        private bool _held;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_held)
+            {
+                _held = true;
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            if (endless)
+            {
+                buffer.Span.Fill((byte)'x');
+                return buffer.Length;
+            }
+
+            return await inner.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class ConfigurableInputStream(Stream inner, string operation, Exception failure) : Stream

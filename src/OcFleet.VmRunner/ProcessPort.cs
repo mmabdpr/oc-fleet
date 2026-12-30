@@ -7,13 +7,16 @@ namespace OcFleet.VmRunner;
 
 internal sealed class SystemProcessPort(
     Func<Process, Stream>? openStandardInput = null,
-    Action<Process>? terminateProcessTree = null) : IProcessPort
+    Action<Process>? terminateProcessTree = null,
+    Func<Stream, Stream>? wrapOutput = null) : IProcessPort
 {
     private readonly Func<Process, Stream> _openStandardInput =
         openStandardInput ?? (process => process.StandardInput.BaseStream);
     private readonly Action<Process> _terminateProcessTree =
         terminateProcessTree ?? (process => process.Kill(entireProcessTree: true));
+    private readonly Func<Stream, Stream> _wrapOutput = wrapOutput ?? (stream => stream);
 
+    private const int SweepByteLimit = 1024 * 1024;
     private const int UnixBrokenPipeErrorCode = 32;
     private const int WindowsBrokenPipeHResult = unchecked((int)0x8007006D);
     private const int WindowsPipeClosedHResult = unchecked((int)0x800700E8);
@@ -25,8 +28,8 @@ internal sealed class SystemProcessPort(
         using var cancellation = new CancellationTokenSource();
         var stdoutBytes = new CapturedBytes();
         var stderrBytes = new CapturedBytes();
-        Task output = DrainAsync(process.StandardOutput.BaseStream, stdoutBytes, cancellation.Token);
-        Task error = DrainAsync(process.StandardError.BaseStream, stderrBytes, cancellation.Token);
+        Task output = DrainAsync(_wrapOutput(process.StandardOutput.BaseStream), stdoutBytes, cancellation.Token);
+        Task error = DrainAsync(_wrapOutput(process.StandardError.BaseStream), stderrBytes, cancellation.Token);
         Task exit = process.WaitForExitAsync(cancellation.Token);
         Task input = Task.CompletedTask;
         if (request.StandardInput is { } standardInput)
@@ -55,6 +58,8 @@ internal sealed class SystemProcessPort(
                 }
             }
 
+            // Each drain first collects what the pipe already holds; the bound covers a read that ignores cancellation.
+            _ = WaitForCompletion([output, error], 1_000);
             return new ProcessResult(
                 124,
                 stdoutBytes.Snapshot(),
@@ -108,7 +113,41 @@ internal sealed class SystemProcessPort(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The deadline elapsed; captured bytes remain available for the timeout snapshot.
+            // The deadline can elapse before this reader has consumed bytes that the process already wrote.
+            await SweepBufferedAsync(stream, captured, buffer).ConfigureAwait(false);
+        }
+    }
+
+    // Reads only what is available without waiting. The byte limit stops a process that keeps writing.
+    private static async Task SweepBufferedAsync(Stream stream, CapturedBytes captured, byte[] buffer)
+    {
+        using var cancellation = new CancellationTokenSource();
+        int remaining = SweepByteLimit;
+        while (remaining > 0)
+        {
+            ValueTask<int> pending = stream.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, remaining)), cancellation.Token);
+            if (!pending.IsCompleted)
+            {
+                await cancellation.CancelAsync().ConfigureAwait(false);
+            }
+
+            int read;
+            try
+            {
+                read = await pending.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                return;
+            }
+
+            captured.Write(buffer.AsSpan(0, read));
+            if (read == 0 || cancellation.IsCancellationRequested)
+            {
+                return;
+            }
+
+            remaining -= read;
         }
     }
 
