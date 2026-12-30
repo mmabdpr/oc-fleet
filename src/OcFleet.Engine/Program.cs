@@ -856,6 +856,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new FleetBoardReviewsPort(root, _clock, _fileSystem, new SqliteBoardTaskProbe(_fileSystem, _clock)),
                 new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
                 quotaPort,
+                new SpawnTarget(_boardGit, _fileSystem),
                 _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
                 _importPorts is null
                     ? CreateImportPort(root, _fileSystem, _receiptIngress?.PinFor(root))
@@ -874,8 +875,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
                     _boardGit,
                     _processRunner,
                     _receiptIngress),
-                new SqliteDependencyQuery(_fileSystem),
-                SpawnTargets: new SpawnTarget(_boardGit, _fileSystem)),
+                new SqliteDependencyQuery(_fileSystem)),
             new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()),
             _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)),
             _refreshes.GetOrAdd(root, _ => new LoopRefreshTracker(_clock)),
@@ -962,6 +962,7 @@ internal sealed record EnginePorts(
     IEngineBoardReviewsPort BoardReviews,
     IEngineInitializerPort Initializer,
     IEngineQuotaPort Quota,
+    ISpawnTargetResolver SpawnTargets,
     IEngineBackupPort? Backup = null,
     IEngineImportPort? Import = null,
     IEffortVariantSupport? EffortSupport = null,
@@ -971,8 +972,7 @@ internal sealed record EnginePorts(
     IEngineConfigWritePort? ConfigWriter = null,
     IModelCatalogPort? ModelCatalog = null,
     IEngineBoardSource? ReceiptBoards = null,
-    IDependencyQuery? Dependencies = null,
-    ISpawnTargetResolver? SpawnTargets = null);
+    IDependencyQuery? Dependencies = null);
 
 /// <summary>
 /// How a dispatch route relates to the board. Zero is deliberately
@@ -2341,7 +2341,7 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
     private object SpawnTargetQuery(JsonElement parameters)
     {
         FleetTask task = Board().GetTask(Required(parameters, "id"), includeReviews: false, includeAttachments: false);
-        SpawnTargetResult result = ports.SpawnTargets!.Resolve(_root, task, Required(parameters, "role"));
+        SpawnTargetResult result = ports.SpawnTargets.Resolve(_root, task, Required(parameters, "role"));
         return new
         {
             task = result.Task,

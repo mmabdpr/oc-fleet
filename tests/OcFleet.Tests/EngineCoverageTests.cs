@@ -639,6 +639,7 @@ public sealed partial class EngineCoverageTests
                     new SqliteBoardTaskProbe(TestFiles.FileSystem, clock)),
                 new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem, clock),
                 new FleetQuotaPort(TestProcesses.Runner(), clock, TestFiles.FileSystem),
+                new SpawnTarget(new SystemGitProbe(), TestFiles.FileSystem),
                 Backup,
                 Import);
             StallClock = new AdjustableClock(DateTimeOffset.UtcNow);

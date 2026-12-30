@@ -9384,6 +9384,7 @@ public sealed partial class EngineTests
                 BoardReviews,
                 Initializer,
                 Quota,
+                new SpawnTarget(new SystemGitProbe(), TestFiles.FileSystem),
                 EffortSupport: EffortSupport,
                 EffortLog: EffortLog,
                 Overrides: Overrides);
@@ -9409,6 +9410,7 @@ public sealed partial class EngineTests
                 BoardReviews,
                 Initializer,
                 Quota,
+                new SpawnTarget(new SystemGitProbe(), TestFiles.FileSystem),
                 EffortSupport: EffortSupport,
                 EffortLog: EffortLog,
                 Overrides: Overrides,

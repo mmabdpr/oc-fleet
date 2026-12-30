@@ -146,88 +146,79 @@ test("allows tool calls without a resolvable command", () => {
     assert.doesNotThrow(() => assertFleetToolAllowed({ agent: "build", tool: "bash", input: ["opencode"] }))
 })
 
-// Test kind: state-based unit. Raw subagent dispatch for task-bound roles is denied
-// for Fleet callers; only taskless scouts stay allowed.
-test("denies raw subagent for task-bound roles and task-naming scouts from Fleet callers", () => {
-    const blocked = [
-        { agent: "fleet-worker" },
-        { agent: "worker" },
-        { agent: "fleet-reviewer" },
-        { role: "reviewer" },
-        { subagent_type: "fleet-verifier" },
-        { agent: "fleet-architect" },
-        { agent: "fleet-scout", task: "T-1" },
-        { agent: "fleet-scout", task_id: "T-2" },
-        { agent: "fleet-scout", prompt: "Investigate task T-123 and report" },
-    ]
-    for (const agent of ["fleet", "fleet-loop", "fleet-worker"]) {
-        for (const input of blocked) {
-            assert.throws(
-                () => assertFleetToolAllowed({ agent, tool: "subagent", input }),
-                (error: unknown) => error instanceof Error && error.message === RAW_SUBAGENT_BAN,
-                `${agent} raw subagent should be blocked: ${JSON.stringify(input)}`,
-            )
-        }
-    }
-})
+// Test kind: state-based unit. Raw subagent dispatch for task-bound roles and raw
+// resumes are denied for Fleet callers; only taskless scouts stay allowed. Each
+// case is one Act.
+const guard = (agent: string, tool: string, input: unknown) => () => assertFleetToolAllowed({ agent, tool, input })
 
-test("allows taskless scouts, non-Fleet callers, and non-subagent tools", () => {
-    assert.doesNotThrow(() =>
-        assertFleetToolAllowed({
-            agent: "fleet",
-            tool: "subagent",
-            input: { agent: "fleet-scout", prompt: "Survey the repository layout" },
-        }),
-    )
-    assert.doesNotThrow(() =>
-        assertFleetToolAllowed({
-            agent: "fleet-loop",
-            tool: "subagent",
-            input: { agent: "fleet-scout", description: "read docs" },
-        }),
-    )
-    assert.doesNotThrow(() =>
-        assertFleetToolAllowed({
-            agent: "build",
-            tool: "subagent",
-            input: { agent: "fleet-worker", prompt: "T-1" },
-        }),
-    )
-    assert.doesNotThrow(() =>
-        assertFleetToolAllowed({
-            agent: "fleet",
-            tool: "read",
-            input: { agent: "fleet-worker", prompt: "T-1" },
-        }),
-    )
-})
+const DENIED_DISPATCHES: readonly Record<string, unknown>[] = [
+    { agent: "fleet-worker" },
+    { agent: "worker" },
+    { agent: "fleet-reviewer" },
+    { role: "reviewer" },
+    { subagent_type: "fleet-verifier" },
+    { agent: "fleet-architect" },
+    { agent: "fleet-scout", task: "T-1" },
+    { agent: "fleet-scout", task_id: "T-2" },
+    { agent: "fleet-scout", prompt: "Investigate task T-123 and report" },
+]
 
-test("denies raw subagent resume of Fleet agents", () => {
-    const resumes = [
-        { agent: "fleet", resume: "ses_existing" },
-        { agent: "fleet-loop", sessionID: "ses_existing" },
-        { agent: "fleet-worker", resume: true },
-        { agent: "fleet-reviewer", session_id: "ses_existing" },
-        { agent: "fleet-scout", resume: true },
-    ]
-    for (const input of resumes) {
-        assert.throws(
-            () => assertFleetToolAllowed({ agent: "fleet", tool: "subagent", input }),
-            (error: unknown) => error instanceof Error && error.message === FLEET_RESUME_BAN,
-            JSON.stringify(input),
-        )
-    }
-    assert.doesNotThrow(() =>
-        assertFleetToolAllowed({
-            agent: "fleet",
-            tool: "subagent",
-            input: { agent: "general", resume: true },
-        }),
-    )
-})
+for (const caller of ["fleet", "fleet-loop", "fleet-worker"]) {
+    for (const input of DENIED_DISPATCHES) {
+        test(`denies ${caller} the raw subagent ${JSON.stringify(input)}`, () => {
+            // Arrange
+            const call = guard(caller, "subagent", input)
 
-test("allows raw subagent inputs without a target or with non-object input", () => {
-    for (const input of [undefined, null, "text", 42, [], {}, { prompt: "hello" }, { agent: "   " }]) {
-        assert.doesNotThrow(() => assertFleetToolAllowed({ agent: "fleet", tool: "subagent", input }))
+            // Act and assert
+            assert.throws(call, { message: RAW_SUBAGENT_BAN })
+        })
     }
-})
+}
+
+const DENIED_RESUMES: readonly Record<string, unknown>[] = [
+    { agent: "fleet", resume: "ses_existing" },
+    { agent: "fleet-loop", sessionID: "ses_existing" },
+    { agent: "fleet-worker", resume: true },
+    { agent: "fleet-reviewer", session_id: "ses_existing" },
+    { agent: "fleet-scout", resume: true },
+    { resume: "ses_existing" },
+    { sessionID: "ses_existing", prompt: "continue" },
+    { agent: "  ", session: "ses_existing" },
+]
+
+for (const input of DENIED_RESUMES) {
+    test(`denies the raw resume ${JSON.stringify(input)}`, () => {
+        // Arrange
+        const call = guard("fleet", "subagent", input)
+
+        // Act and assert
+        assert.throws(call, { message: FLEET_RESUME_BAN })
+    })
+}
+
+const ALLOWED_CALLS: ReadonlyArray<readonly [string, string, unknown]> = [
+    ["fleet", "subagent", { agent: "fleet-scout", prompt: "Survey the repository layout" }],
+    ["fleet-loop", "subagent", { agent: "fleet-scout", description: "read docs" }],
+    ["build", "subagent", { agent: "fleet-worker", prompt: "T-1" }],
+    ["build", "subagent", { resume: "ses_existing" }],
+    ["fleet", "read", { agent: "fleet-worker", prompt: "T-1" }],
+    ["fleet", "subagent", { agent: "general", resume: true }],
+    ["fleet", "subagent", undefined],
+    ["fleet", "subagent", null],
+    ["fleet", "subagent", "text"],
+    ["fleet", "subagent", 42],
+    ["fleet", "subagent", []],
+    ["fleet", "subagent", {}],
+    ["fleet", "subagent", { prompt: "hello" }],
+    ["fleet", "subagent", { agent: "   " }],
+]
+
+for (const [caller, tool, input] of ALLOWED_CALLS) {
+    test(`allows ${caller} the ${tool} call ${JSON.stringify(input) ?? "without input"}`, () => {
+        // Arrange
+        const call = guard(caller, tool, input)
+
+        // Act and assert
+        assert.doesNotThrow(call)
+    })
+}

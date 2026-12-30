@@ -30,12 +30,22 @@ export interface SpawnTargetResult {
     readonly branch: string
 }
 
+export type SpawnStage = "authorize" | "target" | "create" | "move" | "readback" | "attach" | "prompt" | "reply"
+
+/** One broker outcome. It carries no brief, reply, or identifier. */
+export interface SpawnLogRecord {
+    readonly role: SpawnRole | "unknown"
+    readonly stage: SpawnStage
+    readonly outcome: "ok" | "error"
+}
+
 export interface SpawnTaskDeps {
     readonly caller: { readonly id: string; readonly agent: string }
     readonly session: SessionQuery & SessionCommand
     readonly spawnTarget: (input: { id: string; role: string }) => Promise<SpawnTargetResult>
     readonly attachWorker: (input: { id: string; session: string }) => Promise<void>
     readonly sleep: (milliseconds: number) => Promise<void>
+    readonly log: (record: SpawnLogRecord) => void
 }
 
 export interface SpawnTaskResult {
@@ -87,9 +97,17 @@ function validateCaller(agent: string): void {
     }
 }
 
-function mismatchReason(record: SessionRecord, directory: string, callerID: string, agent: string): string | undefined {
+type ExpectedChild = {
+    readonly id: string
+    readonly directory: string
+    readonly parentID: string
+    readonly agent: string
+}
+
+function mismatchReason(record: SessionRecord, { id, directory, parentID, agent }: ExpectedChild): string | undefined {
+    if (record.id !== id) return "session mismatch"
     if (record.location?.directory !== directory) return "directory mismatch"
-    if ((record.parentID ?? null) !== callerID) return "parent mismatch"
+    if ((record.parentID ?? null) !== parentID) return "parent mismatch"
     if (record.agent !== agent) return "role mismatch"
     if (record.time.archived !== undefined) return "session archived"
     return undefined
@@ -97,41 +115,34 @@ function mismatchReason(record: SessionRecord, directory: string, callerID: stri
 
 async function readBack(
     session: SessionQuery,
-    childID: string,
-    directory: string,
-    callerID: string,
-    agent: string,
+    expected: ExpectedChild,
     sleep: (milliseconds: number) => Promise<void>,
-): Promise<SessionRecord> {
-    let last = "no readback"
+): Promise<void> {
+    let last: string | undefined
     for (let attempt = 0; attempt < SPAWN_READBACK_ATTEMPTS; attempt += 1) {
-        const record = await session.get(childID)
-        const reason = mismatchReason(record, directory, callerID, agent)
-        if (reason === undefined) return record
-        last = reason
-        if (attempt < SPAWN_READBACK_ATTEMPTS - 1) {
-            await sleep(SPAWN_READBACK_DELAY_MS)
-        }
+        if (attempt > 0) await sleep(SPAWN_READBACK_DELAY_MS)
+        last = mismatchReason(await session.get(expected.id), expected)
+        if (last === undefined) return
     }
     throw new Error(`readback failed: ${last}`)
 }
 
-function replyFromContext(messages: readonly SessionMessage[]): string {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-        const message = messages[index]
-        if (message?.type === "assistant") return message.text
-    }
-    return ""
+/** The ordered text parts of one SDK-shaped assistant message. */
+export function messageText(message: SessionMessage): string {
+    return (message.content ?? [])
+        .flatMap((part) => (part.type === "text" && part.text !== undefined ? [part.text] : []))
+        .join("\n")
 }
 
-export async function spawnTask(deps: SpawnTaskDeps, input: SpawnTaskInput): Promise<SpawnTaskResult> {
-    validateCaller(deps.caller.agent)
-    const model = validateInput(input)
-    if (typeof deps.session.move !== "function") {
-        throw new Error("session host does not support move")
-    }
+function replyFromContext(messages: readonly SessionMessage[]): string {
+    const last = messages.findLast((message) => message.type === "assistant")
+    if (last?.error) throw new Error(`the agent ended with an error: ${last.error.message ?? "unknown error"}`)
+    const reply = last === undefined ? "" : messageText(last)
+    if (reply.length === 0) throw new Error("the agent returned no reply")
+    return reply
+}
 
-    const target = await deps.spawnTarget({ id: input.id, role: input.role })
+function checkedTarget(target: SpawnTargetResult, input: SpawnTaskInput): SpawnTargetResult {
     if (
         target.task !== input.id ||
         target.role !== input.role ||
@@ -140,53 +151,85 @@ export async function spawnTask(deps: SpawnTaskDeps, input: SpawnTaskInput): Pro
     ) {
         throw new Error(`spawn_target returned a mismatched target for ${input.id}/${input.role}`)
     }
+    return target
+}
 
+async function removeAfterFailure(session: SessionCommand, childID: string, failure: unknown): Promise<void> {
+    try {
+        await session.remove(childID)
+    } catch (removeError) {
+        throw new Error(
+            `fleet_spawn failed (${messageOf(failure)}) and failed to remove child ${childID} (${messageOf(removeError)})`,
+            { cause: removeError },
+        )
+    }
+}
+
+async function runSpawn(
+    deps: SpawnTaskDeps,
+    input: SpawnTaskInput,
+    enter: (stage: SpawnStage) => void,
+): Promise<SpawnTaskResult> {
+    validateCaller(deps.caller.agent)
+    const model = validateInput(input)
+    if (!deps.session.canMove()) {
+        throw new Error("session host does not support move")
+    }
+
+    enter("target")
+    const target = checkedTarget(await deps.spawnTarget({ id: input.id, role: input.role }), input)
+
+    enter("create")
     const agent = ROLE_AGENTS[input.role]
-    const createInput = {
+    const child = await deps.session.create({
         title: `Fleet ${input.role} ${input.slot} ${input.id}`,
         agent,
         parentID: deps.caller.id,
         ...(model === undefined ? {} : { model }),
-    }
-    const child = await deps.session.create(createInput)
-    const childID = child.id
+    })
 
-    let failure: unknown
+    // Until the prompt is accepted a failure removes the child, so no agent is
+    // left running outside its worktree or without its brief.
     try {
-        const moved = await deps.session.move(childID, target.directory)
-        if (!moved) throw new Error(`session move was rejected for ${childID}`)
-        await readBack(deps.session, childID, target.directory, deps.caller.id, agent, deps.sleep)
+        enter("move")
+        await deps.session.move(child.id, target.directory)
+        enter("readback")
+        const expected = { id: child.id, directory: target.directory, parentID: deps.caller.id, agent }
+        await readBack(deps.session, expected, deps.sleep)
         if (input.role === "worker") {
-            await deps.attachWorker({ id: input.id, session: childID })
+            enter("attach")
+            await deps.attachWorker({ id: input.id, session: child.id })
         }
-        await deps.session.prompt({ sessionID: childID, text: input.brief, delivery: "queue" })
+        enter("prompt")
+        await deps.session.prompt({ sessionID: child.id, text: input.brief, delivery: "queue" })
     } catch (error) {
-        failure = error
-    }
-    if (failure !== undefined) {
-        try {
-            await deps.session.remove(childID)
-        } catch (removeError) {
-            throw new Error(
-                `fleet_spawn failed (${messageOf(failure)}) and failed to remove child ${childID} (${messageOf(removeError)})`,
-                { cause: removeError },
-            )
-        }
-        throw failure instanceof Error ? failure : new Error(messageOf(failure))
+        await removeAfterFailure(deps.session, child.id, error)
+        throw error
     }
 
+    enter("reply")
     try {
-        await deps.session.wait(childID)
-        const messages = await deps.session.context(childID)
-        return {
-            session: childID,
-            role: input.role,
-            directory: target.directory,
-            reply: replyFromContext(messages),
-        }
+        await deps.session.wait(child.id)
+        const reply = replyFromContext(await deps.session.context(child.id))
+        return { session: child.id, role: input.role, directory: target.directory, reply }
     } catch (error) {
-        throw new Error(`fleet_spawn session ${childID} failed after prompt: ${messageOf(error)}`, {
+        throw new Error(`fleet_spawn session ${child.id} failed after prompt: ${messageOf(error)}`, {
             cause: error,
         })
+    }
+}
+
+export async function spawnTask(deps: SpawnTaskDeps, input: SpawnTaskInput): Promise<SpawnTaskResult> {
+    const role = SPAWN_ROLES.includes(input.role) ? input.role : "unknown"
+    let stage: SpawnStage = "authorize"
+    try {
+        const result = await runSpawn(deps, input, (next) => {
+            stage = next
+        })
+        deps.log({ role, stage, outcome: "ok" })
+        return result
+    } catch (error) {
+        deps.log({ role, stage, outcome: "error" })
+        throw error
     }
 }

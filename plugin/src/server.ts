@@ -986,7 +986,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             return {
                 type: last.type,
-                text: last.type === "user" ? last.text.slice(0, 200) : null,
+                text: last.type === "user" ? (last.text?.slice(0, 200) ?? null) : null,
             }
         } catch (error) {
             consoleOutput.warn(`[oc-fleet] could not read loop messages: ${logMessage(error, sessionID)}`)
@@ -2548,9 +2548,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         if (params.model !== undefined && typeof params.model !== "string") {
             throw new Error("fleet_spawn model must be a string")
         }
-        if (typeof ctx.session.move !== "function") {
-            throw new Error("session host does not support move")
-        }
         const input: SpawnTaskInput = {
             id: typeof params.id === "string" ? params.id : "",
             role: (typeof params.role === "string" ? params.role : "") as SpawnTaskInput["role"],
@@ -2581,6 +2578,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 },
                 sleep: async (milliseconds) => {
                     await new Promise<void>((resolveSleep) => setTimeout(resolveSleep, milliseconds))
+                },
+                log: ({ role, stage, outcome }) => {
+                    emit(
+                        projectRoot,
+                        "plugin.rpc.call",
+                        { method: pluginLogToken(`spawn.${role}.${stage}`, "unknown") },
+                        { outcome },
+                    )
                 },
             },
             input,

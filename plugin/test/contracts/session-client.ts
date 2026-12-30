@@ -28,6 +28,7 @@ type IsAny<T> = 0 extends 1 & T ? true : false
 type RealUserFiles = NonNullable<
     Extract<Awaited<ReturnType<RealSessionHost["context"]>>[number], { type: "user" }>["files"]
 >
+type RealAssistantMessage = Extract<Awaited<ReturnType<RealSessionHost["context"]>>[number], { type: "assistant" }>
 type AdapterFiles = NonNullable<SessionMessage["files"]>
 type RealListInput = NonNullable<Parameters<RealSessionHost["list"]>[0]>
 type RealListResult = Awaited<ReturnType<RealSessionHost["list"]>>
@@ -42,9 +43,8 @@ type AdapterMoveInput = NonNullable<Parameters<NonNullable<SessionHost["move"]>>
  * fail `npm run typecheck` if the real session surface stops satisfying the
  * narrow `SessionHost` methods the adapter calls.
  *
- * `context` is excluded on purpose: the SDK returns a richer message union in
- * which `text` is optional, while the server's observation path treats `text`
- * as present inside a try/catch. Only the shared input shape is asserted.
+ * The `context` result is the SDK message union, so only its input shape, user
+ * files, and assistant messages are asserted.
  */
 export type SessionSdkConformance = {
     realHostIsTyped: Assert<IsAny<RealSessionHost> extends false ? true : false>
@@ -77,6 +77,8 @@ export type SessionSdkConformance = {
     contextInput: Assert<
         Parameters<SessionHost["context"]>[0] extends Parameters<RealSessionHost["context"]>[0] ? true : false
     >
+    contextAssistant: Assert<RealAssistantMessage extends SessionMessage ? true : false>
+    contextAssistantContent: Assert<"content" extends keyof RealAssistantMessage ? true : false>
     contextUserFiles: Assert<RealUserFiles[number] extends AdapterFiles[number] ? true : false>
     forms: Assert<RealSessionHost["form"]["list"] extends SessionHost["form"]["list"] ? true : false>
     compact: Assert<RealSessionHost["compact"] extends SessionHost["compact"] ? true : false>
@@ -132,7 +134,10 @@ const LOOP_SESSION = sessionRecord("ses_loop", {
 const CREATE_INPUT = { title: "Fleet loop", agent: "fleet-loop", parentID: "ses_parent" } as const
 const CREATED_SESSION = sessionRecord("ses_created", CREATE_INPUT)
 const SEEDED_SESSIONS = [ROOT_SESSION, CHILD_SESSION, ARCHIVED_SESSION, OTHER_DIRECTORY_SESSION, LOOP_SESSION]
-const CONTEXT_MESSAGES: readonly SessionMessage[] = [{ type: "assistant", text: "working", tokens: { input: 7 } }]
+// Shaped like the SDK: an assistant message carries its text in content parts.
+const CONTEXT_MESSAGES: readonly SessionMessage[] = [
+    { type: "assistant", content: [{ type: "text", text: "working" }], tokens: { input: 7 } },
+]
 const FORM_LIST: readonly SessionForm[] = [{ title: "Approval" }]
 
 type SessionListInput = Parameters<SessionClient["list"]>[0]
@@ -364,10 +369,10 @@ export function memorySessionClient(): SessionContractSubject {
             calls.push({ method: "remove", input: { sessionID } })
             store.remove(sessionID)
         },
+        canMove: () => true,
         move: async (sessionID, directory) => {
             calls.push({ method: "move", input: { sessionID, directory } })
             store.move(sessionID, directory)
-            return true
         },
         compact: async (sessionID) => {
             calls.push({ method: "compact", input: { sessionID } })
@@ -419,6 +424,37 @@ export function deniedSessionHost(): SessionHost {
         interrupt: deny,
         prompt: deny,
     }
+}
+
+export type SessionFailurePoint = "create" | "move" | "get" | "remove" | "prompt" | "wait" | "context"
+
+/**
+ * Failure-only double: the named calls reject exactly as the adapter does over
+ * the denied host, and every other call keeps the base behavior.
+ */
+export function crashingSessionClient(base: SessionClient, ...points: readonly SessionFailurePoint[]): SessionClient {
+    const denied = createSessionClient(deniedSessionHost())
+    return { ...base, ...Object.fromEntries(points.map((point) => [point, denied[point]])) }
+}
+
+/** Failure double: the host accepts a move and leaves the session where it was. */
+export function ignoredMoveSessionClient(base: SessionClient): SessionClient {
+    return { ...base, move: async () => undefined }
+}
+
+/** Failure double: every read reports the given fields instead of the stored ones. */
+export function misreportingSessionClient(base: SessionClient, reported: Partial<SessionRecord>): SessionClient {
+    return { ...base, get: async (sessionID) => ({ ...(await base.get(sessionID)), ...reported }) }
+}
+
+/** Double for a child whose context holds the given SDK-shaped messages. */
+export function replyingSessionClient(base: SessionClient, messages: readonly SessionMessage[]): SessionClient {
+    return { ...base, context: async () => messages }
+}
+
+/** Failure-only double for the worker bind. */
+export async function deniedAttach(): Promise<never> {
+    throw new Error("attach denied")
 }
 
 function sessionIDs(records: readonly SessionRecord[]): string[] {
@@ -664,10 +700,10 @@ const commandCases: readonly ContractCase<SessionContractSubject>[] = [
         name: "move forwards the session and directory",
         async run(_t, subject) {
             // Act
-            const moved = await subject.client.move(LOOP_SESSION.id, "/moved")
+            await subject.client.move(LOOP_SESSION.id, "/moved")
 
             // Assert
-            assert.equal(moved, true)
+            assert.equal(subject.client.canMove(), true)
             assert.deepEqual(subject.calls, [
                 { method: "move", input: { sessionID: LOOP_SESSION.id, directory: "/moved" } },
             ])
@@ -803,17 +839,68 @@ const failureInvocations: readonly FailureInvocation[] = [
 ]
 
 function defineAbsentCapabilityContracts(): void {
-    test("session client contract [absent host]: move reports unsupported when the host has no move", async () => {
+    const withoutMove = () => createSessionClient({ ...sessionHostFixture().host, move: undefined })
+
+    test("session client contract [absent host]: a host without move reports it cannot move", () => {
         // Arrange
-        const { host } = sessionHostFixture()
-        const withoutMove: SessionHost = { ...host, move: undefined }
-        const client = createSessionClient(withoutMove)
+        const client = withoutMove()
 
         // Act
-        const moved = await client.move(LOOP_SESSION.id, "/moved")
+        const supported = client.canMove()
 
         // Assert
-        assert.equal(moved, false)
+        assert.equal(supported, false)
+    })
+
+    test("session client contract [absent host]: move rejects when the host has no move", async () => {
+        // Arrange
+        const client = withoutMove()
+
+        // Act
+        const attempt = client.move(LOOP_SESSION.id, "/moved")
+
+        // Assert
+        await assert.rejects(attempt, /does not support move/)
+    })
+}
+
+function defineFailureDoubleContracts(): void {
+    const points = ["create", "move", "get", "remove", "prompt", "wait", "context"] as const
+    for (const point of points) {
+        const invocation = failureInvocations.find((entry) => entry.name === point)
+        test(`session client contract [failure double]: ${point} rejects like the denied host`, async () => {
+            // Arrange
+            const client = crashingSessionClient(memorySessionClient().client, point)
+
+            // Act
+            const attempt = invocation!.run(client)
+
+            // Assert
+            await assert.rejects(attempt, /host denied/)
+        })
+    }
+
+    test("session client contract [failure double]: an ignored move leaves the directory unchanged", async () => {
+        // Arrange
+        const client = ignoredMoveSessionClient(memorySessionClient().client)
+        await client.move(LOOP_SESSION.id, "/moved")
+
+        // Act
+        const record = await client.get(LOOP_SESSION.id)
+
+        // Assert
+        assert.equal(record.location?.directory, "/repo")
+    })
+
+    test("session client contract [failure double]: a misreporting read overrides the stored fields", async () => {
+        // Arrange
+        const client = misreportingSessionClient(memorySessionClient().client, { parentID: "ses_other" })
+
+        // Act
+        const record = await client.get(LOOP_SESSION.id)
+
+        // Assert
+        assert.deepEqual(record, { ...LOOP_SESSION, parentID: "ses_other" })
     })
 }
 
@@ -841,4 +928,5 @@ export function defineSessionClientContracts(): void {
     defineContractSuite("session command", implementations, commandCases)
     defineAbsentCapabilityContracts()
     defineFailureContracts()
+    defineFailureDoubleContracts()
 }

@@ -33,13 +33,15 @@ const OPTIONS_WITH_VALUE = new Set(["-u", "-g", "-p", "-C", "-h", "-r", "-t", "-
 
 export const MANUAL_SESSION_BAN =
     "Manual session creation and the opencode CLI are forbidden for Fleet sessions. " +
-    "Use Fleet tools and the `subagent` tool. Top-level sessions bypass Fleet parentage."
+    "Use `fleet_spawn` for task-bound agents and the `subagent` tool only for scouts without a task. " +
+    "Top-level sessions bypass Fleet parentage."
 
 export const RAW_SUBAGENT_BAN =
     "Raw subagent calls for task-bound Fleet roles are forbidden. " +
     "Use fleet_spawn to start task agents in their assigned worktree."
 
-export const FLEET_RESUME_BAN = "Resuming a Fleet agent through raw subagent is forbidden. Use Fleet tools."
+export const FLEET_RESUME_BAN =
+    "Resuming a Fleet agent, or a session with no named agent, through raw subagent is forbidden. Use Fleet tools."
 
 export interface ToolGuardEvent {
     agent: string
@@ -91,7 +93,8 @@ function assertRawSubagentAllowed(input: unknown): void {
     const record = inputObject(input)
     const target = normalizedTarget(subagentTarget(record))
     const resuming = namesSession(record)
-    if (resuming && target !== undefined && FLEET_AGENT_TARGETS.has(target)) {
+    // A resume that names no agent could reopen a task-bound Fleet session.
+    if (resuming && (target === undefined || FLEET_AGENT_TARGETS.has(target))) {
         throw new Error(FLEET_RESUME_BAN)
     }
     if (target === undefined) return
@@ -131,6 +134,11 @@ function namesSession(record: Record<string, unknown>): boolean {
     return false
 }
 
+/**
+ * Heuristic: a scout call names a task when it has a task or id field, or its
+ * free text contains a `T-<digits>` identifier. A task described without its
+ * identifier is not detected.
+ */
 function namesTask(record: Record<string, unknown>): boolean {
     for (const key of ["task", "task_id", "id"]) {
         const value = record[key]

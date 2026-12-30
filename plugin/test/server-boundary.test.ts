@@ -737,7 +737,7 @@ for (const name of COMMAND_TOOLS) {
                 }
                 return sessionInfo(sessionID)
             }
-            h.behavior.context = async () => [{ type: "assistant", text: "spawn reply" }]
+            h.behavior.context = async () => [{ type: "assistant", content: [{ type: "text", text: "spawn reply" }] }]
         }
         const input =
             name === "fleet_pause"

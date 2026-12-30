@@ -288,37 +288,57 @@ public sealed class SpawnTargetTests
     // Test kind: real-git integration. Hermetic repository with explicit main branch,
     // disabled signing, a linked worktree, a wrong-branch checkout, and a symlink to main.
     [Fact]
-    public void ResolveValidatesRealGitLinkedCheckoutAndRejectsMainAlias()
+    public void ResolveAcceptsRealGitLinkedCheckout()
     {
         // Arrange
         using var repo = new TempGitRepo();
         string linked = repo.AddWorktree("fleet/T-1");
-        string wrong = repo.AddWorktree("other");
+        var target = new SpawnTarget(new SystemGitProbe(), TestFiles.FileSystem);
+
+        // Act
+        SpawnTargetResult result = target.Resolve(repo.RepoRoot, Task(worktree: linked), "worker");
+
+        // Assert
+        Assert.Equal(GitRunner.Out(linked, ["rev-parse", "--show-toplevel"])!.Trim(), result.Directory);
+    }
+
+    [Fact]
+    public void ResolveRejectsRealSymlinkToMainCheckout()
+    {
+        // Arrange
+        using var repo = new TempGitRepo();
         string symlink = Path.Combine(repo.RepoRoot, "main-link");
         File.CreateSymbolicLink(symlink, repo.RepoRoot);
+        var target = new SpawnTarget(new SystemGitProbe(), TestFiles.FileSystem);
         try
         {
-            var target = new SpawnTarget(new SystemGitProbe(), TestFiles.FileSystem);
-
             // Act
-            SpawnTargetResult linkedResult = target.Resolve(repo.RepoRoot, Task(worktree: linked), "worker");
-            FleetException symlinkError = Assert.Throws<FleetException>(
+            FleetException error = Assert.Throws<FleetException>(
                 () => target.Resolve(repo.RepoRoot, Task(worktree: symlink), "worker"));
-            FleetException wrongError = Assert.Throws<FleetException>(
-                () => target.Resolve(repo.RepoRoot, Task(worktree: wrong), "worker"));
 
             // Assert
-            Assert.Equal(GitRunner.Out(linked, ["rev-parse", "--show-toplevel"])!.Trim(), linkedResult.Directory);
-            Assert.Equal("worktree_main", symlinkError.Code);
-            Assert.Equal("branch_mismatch", wrongError.Code);
+            Assert.Equal("worktree_main", error.Code);
         }
         finally
         {
-            if (File.Exists(symlink) || Directory.Exists(symlink))
-            {
-                File.Delete(symlink);
-            }
+            File.Delete(symlink);
         }
+    }
+
+    [Fact]
+    public void ResolveRejectsRealCheckoutOnAnotherBranch()
+    {
+        // Arrange
+        using var repo = new TempGitRepo();
+        string wrong = repo.AddWorktree("other");
+        var target = new SpawnTarget(new SystemGitProbe(), TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => target.Resolve(repo.RepoRoot, Task(worktree: wrong), "worker"));
+
+        // Assert
+        Assert.Equal("branch_mismatch", error.Code);
     }
 
     // Test kind: real external-boundary integration through the engine read

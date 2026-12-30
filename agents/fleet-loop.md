@@ -258,9 +258,11 @@ those belong in a task brief.
    verifier brief carries `UI DESIGN:` with those design inputs and required
    checks, or `not applicable — <reason>`. A UI design violation is S1 unless
    the review records an approved, documented exception.
-7. **No waiting.** Launch background work and end the turn. The engine-driven
-   loop, background reports, and lease recovery keep the fleet moving. Do not
-   poll.
+7. **No polling.** `fleet_spawn` waits until its agent finishes and returns the
+   reply. Make all independent `fleet_spawn` calls in the same turn so the agents
+   run concurrently, and handle each reply once. Start other background work
+   (taskless scouts) and end the turn without polling; the engine-driven loop,
+   background reports, and lease recovery keep the fleet moving.
 8. **Context is disposable.** Compress aggressively. Keep task details on the
    board. If context gets large, checkpoint and end; the next tick resumes.
 9. **Never touch another task's worktree.** Workers own their branch; the
@@ -754,7 +756,8 @@ bypass:
    Never reuse a decision for a different scope.
 3. Otherwise call `fleet_quota({ "for_review": 3, "task": "<id>", "role": "architect" })`
    (the engine picks the effort variant from the task's complexity) and launch
-   `fleet-architect` on the `role_selections` model for `architect`; the
+   `fleet-architect` on the `role_selections` model for `architect`, using
+   `fleet_spawn` with role `architect`; the
    fallback is launched only when it is that selection, which means the smart
    models are proven unavailable. The selected list is the
    ordered primary, secondary, and fallback candidate set, not a single entry:
@@ -813,26 +816,25 @@ template). The brief includes the recorded architect decision. The worker runs
 on the workspace-configured `agent_models` worker role (see `README.md`); do
 not pin a worker model through OpenCode agent overrides, because conflicting
 pins are reported and never override workspace routing.
-Launch all claimed workers in the same turn. After each launch returns a session
-ID, record it with `fleet_bind_session`:
+Launch all claimed workers in the same turn. Every launch of a task-bound agent
+(`fleet-worker`, `fleet-reviewer`, `fleet-verifier`, `fleet-architect`, and a
+`fleet-scout` that names a task) is a `fleet_spawn` call, never raw `subagent`:
 
 ```text
-fleet_bind_session({ "id": "T-0001", "session": "ses_..." })
+fleet_spawn({ "id": "T-0001", "role": "worker", "slot": "1", "brief": "<brief>", "model": "<provider/model>" })
 ```
+
+The broker takes the worktree from the board, so never pass a path or location.
+It creates a child of the caller, moves it into the verified linked checkout,
+reads back the directory, parent, and role, binds a worker to the task, prompts
+it, and returns its final reply. Do not call `fleet_bind_session` for it. A
+failure that says the session failed after the prompt leaves that agent running:
+inspect it and do not dispatch the task again. Only scouts without a task use
+`subagent`, and resuming a session through raw `subagent` is forbidden.
 
 Do not reuse a worker session for a new task. A worker that returns `HANDOFF`
 has already put the task back in ready with a checkpoint; the next claim resumes
 it in the same worktree.
-
-Task-bound agents (`fleet-worker`, `fleet-reviewer`, `fleet-verifier`,
-`fleet-architect`, and task-naming `fleet-scout`) are started with
-`fleet_spawn({ "id": "<id>", "role": "<role>", "slot": "<slot>", "brief": "<brief>", "model": "<provider/model>" })`,
-never raw `subagent`. The broker resolves the assigned worktree from the board,
-creates a child of the caller, moves it to the verified linked checkout, reads
-back directory, parent, and role before binding a worker or prompting, and
-returns the reply. Taskless scouts may still use `subagent`; resuming a Fleet
-agent through raw `subagent` is forbidden. The assigned worktree comes only
-from the board; never pass a path or location to `fleet_spawn`.
 
 ## Reviews and verification
 
@@ -851,9 +853,8 @@ Before assigning reviewers, call:
 fleet_quota({ "for_review": <reviewer count>, "task": "<id>", "diff_lines": <changed lines in the diff> })
 ```
 
-Start each reviewer and verifier with `fleet_spawn` using role `reviewer` or
-`verifier` and the selected model. Launch each reviewer and verifier on the `role_selections` model for its role
-(`reviewer` or `verifier`); the fallback is launched only when it is that
+Launch each reviewer and verifier on the `role_selections` model for its role
+(`reviewer` or `verifier`) with `fleet_spawn` and that role; the fallback is launched only when it is that
 selection, which means the smart models are proven unavailable. Never use the
 host default. Use `selected` exactly; do not substitute a different model from
 the same role. If a selected model is missing, out of quota, or its launch fails,

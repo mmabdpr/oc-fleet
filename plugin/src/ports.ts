@@ -143,7 +143,10 @@ export interface SessionRecord {
 /** Structural session message the loop reads for context and observation. */
 export interface SessionMessage {
     readonly type: string
-    readonly text: string
+    /** Present on user messages; assistant messages carry `content` parts instead. */
+    readonly text?: string
+    readonly content?: readonly { readonly type: string; readonly text?: string }[]
+    readonly error?: { readonly message?: string }
     readonly files?: readonly AttachmentSourceEntry[]
     readonly tokens?: {
         readonly input?: number
@@ -200,11 +203,12 @@ export interface SessionCommand {
     update(sessionID: string, changes: { title?: string; archived?: boolean }): Promise<void>
     remove(sessionID: string): Promise<void>
     /**
-     * Move a live session to another directory. Returns `false` when the host
-     * exposes no move capability, so callers fail closed before binding or
-     * prompting the child.
+     * Whether the host can move a session. Callers check this before creating a
+     * child that would have to be moved.
      */
-    move(sessionID: string, directory: string): Promise<boolean>
+    canMove(): boolean
+    /** Move a live session to another directory. Rejects when the host cannot move. */
+    move(sessionID: string, directory: string): Promise<void>
     compact(sessionID: string): Promise<void>
     wait(sessionID: string): Promise<void>
     create(input: { title: string; agent: string; parentID: string; model?: SessionModel }): Promise<SessionRecord>
@@ -360,13 +364,12 @@ export function createSessionClient(host: SessionHost): SessionClient {
         switchAgent: (sessionID, agent) => host.switchAgent({ sessionID, agent }),
         update: (sessionID, changes) => host.update({ sessionID, ...changes }),
         remove: (sessionID) => host.remove({ sessionID }),
+        canMove: () => typeof host.move === "function",
         move: async (sessionID, directory) => {
-            const move = host.move
-            if (typeof move !== "function") {
-                return false
+            if (typeof host.move !== "function") {
+                throw new Error("session host does not support move")
             }
-            await move({ sessionID, directory })
-            return true
+            await host.move({ sessionID, directory })
         },
         compact: async (sessionID) => {
             await host.compact({ sessionID })
