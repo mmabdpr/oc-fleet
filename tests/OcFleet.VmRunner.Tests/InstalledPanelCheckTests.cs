@@ -756,8 +756,7 @@ public sealed class InstalledPanelCheckTests
             if (handle is not null)
             {
                 pid = handle.Id;
-                _ = _signalCounts
-.TryGetValue(pid, out var count);
+                _ = _signalCounts.TryGetValue(pid, out var count);
                 count++;
                 _signalCounts[pid] = count;
                 if (count >= SignalsBeforeExit)

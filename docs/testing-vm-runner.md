@@ -159,7 +159,9 @@ Every probe is audited as a provision step with a satisfied or missing outcome.
 
 ## Installed-panel suite
 
-`run --suite installed-panel` verifies the installed Desktop host in the guest and requires an Ubuntu 26.04 arm64 guest. The reserved `ui-test-base` base image is not documented as Ubuntu, and no Ubuntu Tart base or live installed-panel pass has been proven; the installed-panel suite is not ported to or verified on the maintained clone workflow and must never run against the host. A live pass must also capture the guest DMI value for the isolation guard: the `Apple Virtualization Generic Platform` DMI signal is unverified in a live guest, and a mismatch still needs a hypervisor file or CPU flag or the runner guard refuses.
+`run --suite installed-panel` verifies the installed Desktop host in the guest and must never run against the host. It requires an arm64 guest running either macOS 13 or later with OpenCode Desktop 2.6.1, or Ubuntu 26.04 with the packaged Desktop. For the maintained macOS clone, install the app first by following [macOS guest provisioning](testing-tui-harness.md#macos-guest-provisioning).
+
+The full suite has passed live on a macOS 26.6.2 arm64 guest with OpenCode Desktop 2.6.1. The standalone `installed-panel probe` command has no live run of its own; the suite performs the same checks before it starts. No live pass has been recorded on an Ubuntu guest. A Linux guest also depends on the isolation guard accepting its DMI value: the `Apple Virtualization Generic Platform` DMI signal is unverified in a live Linux guest, and a mismatch still needs a hypervisor file or CPU flag or the runner guard refuses.
 
 ## Run receipts
 
@@ -216,7 +218,7 @@ The receipt is published after teardown succeeds and before the VM stops. It is 
 - The parent directory is not flushed after the rename, so a power loss can lose a just-published receipt. A killed process can leave a temporary `.receipt-*` directory, which is never a valid published receipt.
 - The receipt says nothing about whether the VM stopped afterwards, and `run.log` is not signed.
 - Any process running as the same user can read the signing key.
-- The runner builds against the core library, including its database packages. A guest build of the runner, as the installed-panel suite performs, must restore them; this has not been verified in a live guest.
+- The runner builds against the core library, including its database packages. A guest build of the runner, as the installed-panel suite performs, must restore them; this has succeeded in a live macOS guest and is unverified in a Linux guest.
 
 ### Trying the verifier
 

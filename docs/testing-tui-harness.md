@@ -176,10 +176,17 @@ runner's `exec` command; the check never installs or updates it.
    copy the verified bundle there with `ditto`, verify it again, and remove the
    scratch directory. The clone's base image stays unchanged.
 
-The read-only probe checks the guest and the installed bundle without writing:
+Do not execute the bundled CLI, including `--version`; the probe reads its
+`.version` file.
+
+The read-only probe checks the guest and the installed bundle without writing
+to either. Run it inside the guest through the runner's guarded `exec` command,
+with `--cwd` naming a checkout of this repository that already exists in the
+guest (building the runner there writes its build output):
 
 ```sh
-dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release -- installed-panel probe
+bash scripts/oc-fleet-vm.sh exec --cwd GUEST_CHECKOUT -- \
+  dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release -- installed-panel probe
 ```
 
 It requires the bundle identifier `ai.opencode.desktop`, version 2.6.1 for both
