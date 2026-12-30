@@ -195,6 +195,8 @@ public sealed class InstalledPanelCheckTests
 
         public bool PopupMissingDialog { get; set; }
 
+        public bool CompactPopup { get; set; }
+
         public bool PopupActionOnlyInDialog { get; set; }
 
         public bool PopupTitleOnlyInDialog { get; set; }
@@ -1168,7 +1170,7 @@ public sealed class InstalledPanelCheckTests
 
         private void HandlePopupClick(UiNode node)
         {
-            if (node.Label == "Side panel")
+            if (node.Label == "Side panel" || (node.Label == "⤢" && node.Id == "fleet-switch-view"))
             {
                 _stage = Stage.Side;
             }
@@ -1278,7 +1280,7 @@ public sealed class InstalledPanelCheckTests
 
                     break;
                 case Stage.Popup:
-                    AddPopup(nodes, "Side panel", selfTitled: false);
+                    AddPopup(nodes, fixture.CompactPopup ? "⤢" : "Side panel", selfTitled: false);
                     break;
                 case Stage.Side:
                     AddSide(nodes);
@@ -1331,7 +1333,7 @@ public sealed class InstalledPanelCheckTests
 
                     break;
                 case Stage.SidebarPopup:
-                    AddPopup(nodes, "Side panel", selfTitled: true);
+                    AddPopup(nodes, fixture.CompactPopup ? "⤢" : "Side panel", selfTitled: true);
                     break;
                 case Stage.SidebarPopupClosed:
                     nodes.Add(Node("text", "Fleet board", "fleet-title"));
@@ -3669,6 +3671,23 @@ public sealed class InstalledPanelCheckTests
             StringComparison.Ordinal);
         Assert.Contains(
             "observed=sidebar-popup layout=Sidebar route_source=selected-sidebar-entry route_before=Greeting popup_route=Greeting route_after=Greeting view=popup action=Side panel focusable=true surface=fleet-board viewport=1600x1000",
+            runLog,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunReturnsToSidePanelThroughCompactPopupViewAction()
+    {
+        // Test kind: contract test. A compact popup shows the view switch as an icon.
+        using var fixture = new PanelFixture { CompactPopup = true };
+        var evidence = fixture.Workspace.PathFor("evidence");
+
+        var exit = fixture.CreateCheck().Run(evidence, "abc1234");
+
+        Assert.Equal(0, exit);
+        var runLog = File.ReadAllText(Path.Combine(evidence, "run.log"));
+        Assert.Contains(
+            "observed=tabs-popup layout=Tabs route_source=selected-tab route_before=Greeting popup_route=hidden route_after=Greeting view=popup action=⤢ focusable=true surface=fleet-board viewport=1600x1000",
             runLog,
             StringComparison.Ordinal);
     }

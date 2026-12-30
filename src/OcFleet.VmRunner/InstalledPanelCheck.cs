@@ -1862,7 +1862,7 @@ internal sealed class InstalledPanelCheck(
                     continue;
                 }
 
-                if (node.Role == "button" && LabelIs(node, actionLabel))
+                if (IsPopupAction(node, actionLabel))
                 {
                     action = node;
                 }
@@ -1881,6 +1881,12 @@ internal sealed class InstalledPanelCheck(
 
         return null;
     }
+
+    // A compact popup shows its view switch as an icon, so that control is also matched by id.
+    private static bool IsPopupAction(UiNode node, string actionLabel) =>
+        node.Role == "button"
+        && (LabelIs(node, actionLabel)
+            || (actionLabel == "Side panel" && node.Id == "fleet-switch-view" && LabelIs(node, "⤢")));
 
     private static string ReadPopupRoute(UiSnapshot snapshot, string sessionTitle, string caseName)
     {
