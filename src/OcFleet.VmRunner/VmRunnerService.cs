@@ -47,7 +47,8 @@ internal sealed partial class VmRunnerService(
     TextWriter error,
     int readyAttempts = 300,
     int channelAttempts = 60,
-    string installedPanelBuildStamp = "")
+    string installedPanelBuildStamp = "",
+    VmReceiptCapture? receipts = null)
 {
     private const int ErrorTailCharacters = 600;
     private const string InstallDependenciesLabel = "install dependencies";
@@ -667,6 +668,7 @@ internal sealed partial class VmRunnerService(
         var launchOutcomeKnown = false;
         var holdArmed = false;
         var suiteState = new SuiteExecutionState();
+        var receipt = new ReceiptStep(receipts, runDirectory, runId, request.Suite, policy);
         var logLines = new List<string>
         {
             $"run_id={runId}",
@@ -730,6 +732,8 @@ internal sealed partial class VmRunnerService(
                 driver.CopyOut($"{repo}/{BaselinesRelativePath}", Path.Combine(workspace, BaselinesRelativePath), workspace);
                 logLines.Add("baselines=updated");
             }
+
+            receipt.Capture(primaryError);
         }
         catch (VmRunnerException exception)
         {
@@ -765,6 +769,7 @@ internal sealed partial class VmRunnerService(
                 ref ownCleared,
                 ref collectError,
                 ref teardownError,
+                receipt,
                 logLines);
         }
 
@@ -775,6 +780,7 @@ internal sealed partial class VmRunnerService(
             primaryError,
             teardownError,
             collectError,
+            receipt.Error,
             output,
             error);
     }
@@ -786,6 +792,7 @@ internal sealed partial class VmRunnerService(
         string? primaryError,
         string? teardownError,
         string? collectError,
+        string? receiptError,
         TextWriter output,
         TextWriter error)
     {
@@ -800,7 +807,12 @@ internal sealed partial class VmRunnerService(
             logLines.Add($"collect_error={collectError}");
         }
 
-        var finalError = primaryError ?? teardownError ?? collectError;
+        if (receiptError is not null)
+        {
+            logLines.Add($"receipt_error={receiptError}");
+        }
+
+        var finalError = primaryError ?? teardownError ?? collectError ?? receiptError;
         try
         {
             WriteEvidence(logLines, runDirectory);
@@ -842,6 +854,7 @@ internal sealed partial class VmRunnerService(
         ref bool ownCleared,
         ref string? collectError,
         ref string? teardownError,
+        ReceiptStep receipt,
         List<string> logLines)
     {
         try
@@ -854,6 +867,7 @@ internal sealed partial class VmRunnerService(
                 verified,
                 started,
                 logLines);
+            receipt.Collected = collectError is null;
         }
         finally
         {
@@ -874,6 +888,7 @@ internal sealed partial class VmRunnerService(
                 retainGuestState,
                 ref ownCleared,
                 ref teardownError,
+                receipt,
                 logLines);
         }
     }
@@ -924,6 +939,7 @@ internal sealed partial class VmRunnerService(
         bool retainGuestState,
         ref bool ownCleared,
         ref string? teardownError,
+        ReceiptStep receipt,
         List<string> logLines)
     {
         try
@@ -942,6 +958,7 @@ internal sealed partial class VmRunnerService(
                 ref ownCleared,
                 ref teardownError,
                 logLines);
+            receipt.Publish(verified && ownCleared && teardownError is null, logLines);
         }
         finally
         {

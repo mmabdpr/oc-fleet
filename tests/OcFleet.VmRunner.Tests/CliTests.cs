@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using OcFleet.Core;
 
 namespace OcFleet.VmRunner.Tests;
 
@@ -44,7 +46,7 @@ public sealed class CliTests
 
         public GuestGuard Guard() => new(Facts, Client, Probe, Nonces, Paths);
 
-        public CliApplication Build(Func<VmPolicy, IVmDriver>? driverFactory = null) => new(
+        public CliApplication Build(Func<VmPolicy, IVmDriver>? driverFactory = null, IVmBatchSource? batchSource = null) => new(
             Process,
             Clock,
             RunIds,
@@ -54,7 +56,8 @@ public sealed class CliTests
             Guard(),
             driverFactory ?? (_ => Driver),
             Output,
-            Error);
+            Error,
+            batchSource);
 
         public int Run(string[] args, Func<VmPolicy, IVmDriver>? driverFactory = null) =>
             Build(driverFactory).Run(args, Environment, Workspace.Root);
@@ -1385,6 +1388,284 @@ public sealed class CliTests
         Assert.Contains("--update-baselines cannot be combined with --suite installed-panel", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Empty(fixture.Driver.Operations);
         Assert.Empty(fixture.Process.Requests);
+    }
+
+    // Test kind: true external-boundary integration test (real filesystem and signature).
+    // The fixture is signed independently of the production codec.
+    [Fact]
+    public void ReceiptVerifyAcceptsASignedReceiptAgainstThePin()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var receipt = WriteSignedReceipt(fixture.Workspace, key);
+        var pin = fixture.Workspace.PathFor("pin.pem");
+        File.WriteAllText(pin, key.ExportSubjectPublicKeyInfoPem());
+
+        // Act
+        var exit = fixture.Run(["receipt", "verify", receipt, "--pin", pin]);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("receipt ok: run run-cli", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    private static string WriteSignedReceipt(TestWorkspace workspace, ECDsa key)
+    {
+        var directory = workspace.PathFor("evidence/receipt");
+        Directory.CreateDirectory(Path.Combine(directory, "files"));
+        byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
+        File.WriteAllBytes(Path.Combine(directory, "files", "panel.png"), png);
+        var selection = Encoding.UTF8.GetBytes(
+            """{"schema":"oc-fleet.vm-selection","version":1,"runId":"run-cli","driver":"tart","base":"ui-test-base","selected":"selected-vm","allowed":["selected-vm"]}""");
+        File.WriteAllBytes(Path.Combine(directory, "selection.json"), selection);
+        var receipt = Encoding.UTF8.GetBytes(
+            $$"""{"schema":"oc-fleet.vm-receipt","version":1,"runId":"run-cli","suite":"e2e","vm":"selected-vm","completedAtUtc":"2026-01-01T12:00:00.0000000+00:00","teardownVerified":true,"selectionSha256":"{{Digest(selection)}}","files":[{"name":"panel.png","length":{{png.Length}},"sha256":"{{Digest(png)}}"}]}""");
+        File.WriteAllBytes(Path.Combine(directory, "receipt.json"), receipt);
+        File.WriteAllBytes(
+            Path.Combine(directory, "receipt.sig"),
+            key.SignData(receipt, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+        return directory;
+    }
+
+    private static string Digest(byte[] content) => Convert.ToHexStringLower(SHA256.HashData(content));
+
+    private sealed class OnePanelSource : IVmBatchSource
+    {
+        public IReadOnlyList<VmCapturedFile> Capture(string runId) =>
+            [new VmCapturedFile("panel.png", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1])];
+    }
+
+    private static string WritePin(TestWorkspace workspace, string relative, ECDsa key)
+    {
+        var path = workspace.PathFor(relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, key.ExportSubjectPublicKeyInfoPem());
+        return path;
+    }
+
+    private static string WriteSigningKey(TestWorkspace keys, ECDsa key)
+    {
+        var path = keys.PathFor("signing.pem");
+        File.WriteAllText(path, key.ExportPkcs8PrivateKeyPem());
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        return path;
+    }
+
+    private static string[] Snapshot(string directory) => Directory
+        .GetFileSystemEntries(directory, "*", SearchOption.AllDirectories)
+        .Order(StringComparer.Ordinal)
+        .Select(path => $"{path}|{File.GetLastWriteTimeUtc(path):O}|{(File.Exists(path) ? Digest(File.ReadAllBytes(path)) : "dir")}")
+        .ToArray();
+
+    // Test kind: collaboration guardrail: the read path must not reach any VM, process, or write port.
+    [Fact]
+    public void ReceiptVerifyReachesNoVmPortAndChangesNothing()
+    {
+        // Arrange
+        using var fixture = new CliFixture
+        {
+            PolicyStore = new FakePolicyStore(PolicyResult.Denied("the read path must not load a policy")),
+        };
+        fixture.Process.RunHandler = _ => throw new InvalidOperationException("no process on the read path");
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var receipt = WriteSignedReceipt(fixture.Workspace, key);
+        var pin = WritePin(fixture.Workspace, "pin.pem", key);
+        var before = Snapshot(fixture.Workspace.Root);
+
+        // Act
+        var exit = fixture.Run(
+            ["receipt", "verify", "evidence/receipt", "--pin", pin],
+            _ => throw new InvalidOperationException("no driver on the read path"));
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Empty(fixture.Process.Requests);
+        Assert.Equal(0, fixture.RunLock.Acquired);
+        Assert.Empty(fixture.RunLock.PowerGateVmIds);
+        Assert.Equal(before, Snapshot(fixture.Workspace.Root));
+        Assert.True(Directory.Exists(receipt));
+    }
+
+    // Test kind: state-based unit test of command usage.
+    [Theory]
+    [InlineData("receipt")]
+    [InlineData("receipt show dir --pin file")]
+    [InlineData("receipt verify dir")]
+    [InlineData("receipt verify dir --key file")]
+    [InlineData("receipt verify dir --pin file extra")]
+    public void AMalformedReceiptCommandIsAUsageError(string commandLine)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(commandLine.Split(' '));
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("usage: receipt verify DIR --pin FILE", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test of command usage.
+    [Theory]
+    [InlineData(" ", "file")]
+    [InlineData("dir", " ")]
+    public void ABlankReceiptArgumentIsAUsageError(string directory, string pin)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["receipt", "verify", directory, "--pin", pin]);
+
+        // Assert
+        Assert.Equal(2, exit);
+    }
+
+    // Test kind: true external-boundary integration test of the stable rejection codes.
+    [Theory]
+    [InlineData("tampered", "vm_receipt_digest")]
+    [InlineData("wrong-pin", "vm_receipt_signature")]
+    [InlineData("absent-directory", "vm_receipt_missing")]
+    [InlineData("absent-pin", "vm_receipt_pin")]
+    [InlineData("pin-inside-receipt", "vm_receipt_pin")]
+    public void ReceiptVerifyReportsAStableCode(string defect, string code)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var receipt = WriteSignedReceipt(fixture.Workspace, key);
+        var pin = WritePin(fixture.Workspace, "pin.pem", defect == "wrong-pin" ? other : key);
+        if (defect == "tampered")
+        {
+            File.AppendAllText(Path.Combine(receipt, "files", "panel.png"), "x");
+        }
+
+        var directory = defect == "absent-directory" ? fixture.Workspace.PathFor("absent") : receipt;
+        var pinPath = defect switch
+        {
+            "absent-pin" => fixture.Workspace.PathFor("absent.pem"),
+            "pin-inside-receipt" => WritePin(fixture.Workspace, "evidence/receipt/pin.pem", key),
+            _ => pin,
+        };
+
+        // Act
+        var exit = fixture.Run(["receipt", "verify", directory, "--pin", pinPath]);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.StartsWith($"oc-fleet-vm: {code}:", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary integration test of pin placement.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APinInsideTheCurrentCheckoutIsRefused(bool markerIsDirectory)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var receipt = WriteSignedReceipt(fixture.Workspace, key);
+        var pin = WritePin(fixture.Workspace, "pin.pem", key);
+        var marker = fixture.Workspace.PathFor(".git");
+        if (markerIsDirectory)
+        {
+            Directory.CreateDirectory(marker);
+        }
+        else
+        {
+            File.WriteAllText(marker, "gitdir: elsewhere");
+        }
+
+        // Act
+        var exit = fixture.Run(["receipt", "verify", receipt, "--pin", pin]);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("vm_receipt_pin", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test of the opt-in: a key without a batch source is refused.
+    [Theory]
+    [InlineData("run")]
+    [InlineData("run --dry-run")]
+    public void ASigningKeyWithoutABatchSourceRefusesBeforeBoot(string commandLine)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Environment["OC_FLEET_VM_SIGNING_KEY"] = "/keys/signing.pem";
+
+        // Act
+        var exit = fixture.Run(commandLine.Split(' '));
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("no artifact batch source", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test: the key is checked before the VM boots.
+    [Fact]
+    public void ASigningKeyInsideTheProjectIsRefusedBeforeBoot()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        fixture.Environment["OC_FLEET_VM_SIGNING_KEY"] = WriteSigningKey(fixture.Workspace, key);
+
+        // Act
+        var exit = fixture.Build(batchSource: new OnePanelSource())
+            .Run(["run"], fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("must be outside", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test through the composition of runner, publisher, and reader.
+    [Fact]
+    public void ARunWithAKeyAndASourcePublishesAVerifiableReceipt()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        using var keys = new TestWorkspace();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        fixture.Environment["OC_FLEET_VM_SIGNING_KEY"] = WriteSigningKey(keys, key);
+
+        // Act
+        var exit = fixture.Build(batchSource: new OnePanelSource())
+            .Run(["run"], fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        var published = fixture.Workspace.PathFor("artifacts/ui-vm/run-cli/receipt");
+        Assert.Equal(
+            "run-cli",
+            VmReceiptContract.Verify(new DirectoryReceiptFiles(published), key.ExportSubjectPublicKeyInfoPem()).RunId);
+    }
+
+    // Test kind: collaboration test of the opt-in: without a key nothing is captured or published.
+    [Fact]
+    public void ARunWithoutAKeyPublishesNoReceipt()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Build(batchSource: new OnePanelSource())
+            .Run(["run"], fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.False(Directory.Exists(fixture.Workspace.PathFor("artifacts/ui-vm/run-cli/receipt")));
     }
 
     private static ProcessResult WorktreeAndStampHandler(TestWorkspace workspace, ProcessRequest request)

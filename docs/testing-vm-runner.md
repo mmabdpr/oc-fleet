@@ -48,6 +48,7 @@ oc-fleet-vm coverage [DIR]
 oc-fleet-vm trx-count DIR
 oc-fleet-vm board launch-check|measure|package ...
 oc-fleet-vm installed-panel probe|run ...
+oc-fleet-vm receipt verify DIR --pin FILE
 ```
 
 - `--help`, `-h`, and `help` print usage and exit 0.
@@ -123,6 +124,83 @@ Every probe is audited as a provision step with a satisfied or missing outcome.
 ## Installed-panel suite
 
 `run --suite installed-panel` verifies the installed Desktop host in the guest and requires an Ubuntu 26.04 arm64 guest. The reserved `ui-test-base` base image is not documented as Ubuntu, and no Ubuntu Tart base or live installed-panel pass has been proven; the installed-panel suite is not ported to or verified on the maintained clone workflow and must never run against the host. A live pass must also capture the guest DMI value for the isolation guard: the `Apple Virtualization Generic Platform` DMI signal is unverified in a live guest, and a mismatch still needs a hypervisor file or CPU flag or the runner guard refuses.
+
+## Run receipts
+
+A run receipt is a signed statement that a run's suites passed, its artifacts were collected, and its guest state was removed. `receipt verify` checks one offline, without a virtual machine, a policy file, or git.
+
+### Current state
+
+Publishing is opt-in and not yet usable from the shipped runner: it has no source of screenshot artifacts. Setting `OC_FLEET_VM_SIGNING_KEY` therefore makes `run` refuse with an error before anything boots; leave it unset. The publisher and the verifier are complete, so receipts can be verified as soon as a source is added.
+
+### Verifying
+
+```text
+oc-fleet-vm receipt verify DIR --pin FILE
+```
+
+`DIR` is the `receipt` directory of a run (`<artifacts>/<run-id>/receipt`) or a copy of it. `FILE` is the trusted PEM P-256 public key. Keep it outside `DIR` and outside the checkout you run the command from; a pin in either place is refused. `scripts/oc-fleet-vm.sh` changes to the repository root first, so pass absolute paths through it.
+
+A valid receipt exits 0 and prints the run, suite, VM, and file count. A rejected receipt exits 1 with one of these codes, and a malformed command exits 2.
+
+| Code | Meaning |
+| --- | --- |
+| `vm_receipt_pin` | The pin is missing, unreadable, misplaced, or not a P-256 public key. |
+| `vm_receipt_missing` | The directory or a required file is missing. |
+| `vm_receipt_io` | A file exists but cannot be read. |
+| `vm_receipt_unsafe_entry` | An entry is a symbolic link or has the wrong type. |
+| `vm_receipt_size` | A file is empty or over its size limit (64 KiB per JSON document, 16 MiB per artifact). |
+| `vm_receipt_signature` | The signature does not match the pin. |
+| `vm_receipt_schema` | Unknown schema or version, or an unknown, repeated, missing, null, or mistyped field. |
+| `vm_receipt_selection` | The selection file differs from the signed digest. |
+| `vm_receipt_teardown` | The receipt does not state a verified teardown. |
+| `vm_receipt_mismatch` | The receipt and selection name different runs or VMs. |
+| `vm_receipt_files`, `vm_receipt_name` | The file list is empty, longer than 32, or has an unsafe or repeated name. |
+| `vm_receipt_unexpected` | The directory holds something the receipt does not list. |
+| `vm_receipt_digest` | An artifact differs from its signed length or digest. |
+| `vm_receipt_content` | An artifact is not a PNG image. |
+
+### Format (version 1)
+
+A receipt directory holds exactly:
+
+- `receipt.json`: `schema` (`oc-fleet.vm-receipt`), `version`, `runId`, `suite`, `vm`, `completedAtUtc`, `teardownVerified`, `selectionSha256`, and `files` (each with `name`, `length`, `sha256`).
+- `receipt.sig`: a DER ECDSA P-256 signature with SHA-256 over the exact bytes of `receipt.json`.
+- `selection.json`: `schema` (`oc-fleet.vm-selection`), `version`, `runId`, `driver`, `base`, `selected`, and `allowed`.
+- `files/`: the listed artifacts. Names use lowercase letters, digits, and inner hyphens, and end in `.png`.
+
+### Signing
+
+`OC_FLEET_VM_SIGNING_KEY` names an unencrypted PEM P-256 private key. The path must be absolute, must not be a symbolic link, must resolve outside the project and the workspace, and on macOS and Linux must be accessible to its owner only (`chmod 600`). The key is checked before the VM boots.
+
+The receipt is published after teardown succeeds and before the VM stops. It is written to a temporary sibling, verified, and renamed into place; an existing receipt is never overwritten. A run that fails, or cannot publish, exits nonzero and publishes no receipt.
+
+### Limits
+
+- The parent directory is not flushed after the rename, so a power loss can lose a just-published receipt. A killed process can leave a temporary `.receipt-*` directory, which is never a valid published receipt.
+- The receipt says nothing about whether the VM stopped afterwards, and `run.log` is not signed.
+- Any process running as the same user can read the signing key.
+- The runner builds against the core library, including its database packages. A guest build of the runner, as the installed-panel suite performs, must restore them; this has not been verified in a live guest.
+
+### Trying the verifier
+
+This builds a receipt by hand with `openssl` and verifies it. Run it from the repository root.
+
+```sh
+demo="$(mktemp -d)"
+mkdir -p "$demo/receipt/files"
+openssl ecparam -name prime256v1 -genkey -noout -out "$demo/key.pem"
+openssl ec -in "$demo/key.pem" -pubout -out "$demo/pin.pem"
+printf '\211PNG\r\n\032\n\001' > "$demo/receipt/files/panel.png"
+sha() { openssl dgst -sha256 -r "$1" | cut -d' ' -f1; }
+printf '{"schema":"oc-fleet.vm-selection","version":1,"runId":"demo","driver":"tart","base":"ui-test-base","selected":"demo-vm","allowed":["demo-vm"]}' \
+  > "$demo/receipt/selection.json"
+printf '{"schema":"oc-fleet.vm-receipt","version":1,"runId":"demo","suite":"e2e","vm":"demo-vm","completedAtUtc":"2026-01-01T12:00:00+00:00","teardownVerified":true,"selectionSha256":"%s","files":[{"name":"panel.png","length":9,"sha256":"%s"}]}' \
+  "$(sha "$demo/receipt/selection.json")" "$(sha "$demo/receipt/files/panel.png")" \
+  > "$demo/receipt/receipt.json"
+openssl dgst -sha256 -sign "$demo/key.pem" -out "$demo/receipt/receipt.sig" "$demo/receipt/receipt.json"
+bash scripts/oc-fleet-vm.sh receipt verify "$demo/receipt" --pin "$demo/pin.pem"
+```
 
 ## Concurrency, recovery, and audit
 

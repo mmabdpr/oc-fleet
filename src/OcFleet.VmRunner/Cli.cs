@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Globalization;
+using OcFleet.Core;
 
 namespace OcFleet.VmRunner;
 
@@ -15,7 +16,8 @@ internal sealed class CliApplication(
     GuestGuard guestGuard,
     Func<VmPolicy, IVmDriver>? driverFactory,
     TextWriter output,
-    TextWriter error)
+    TextWriter error,
+    IVmBatchSource? batchSource = null)
 {
     private static readonly string[] ForbiddenOptions =
     [
@@ -36,9 +38,10 @@ internal sealed class CliApplication(
 
     private const string UsageText =
         "usage: oc-fleet-vm <command> [options]\n"
-        + "commands: check, run, recover, exec, provision, guard, coverage, trx-count, board, installed-panel\n"
+        + "commands: check, run, recover, exec, provision, guard, coverage, trx-count, board, installed-panel, receipt\n"
         + "run: [--workspace DIR] [--suite NAME] [--artifacts DIR] [--guest-root DIR] [--review-note TEXT] [--keep] [--update-baselines] [--skip-setup] [--dry-run]\n"
         + "provision: [--plan|--dry-run] (read-only probes against the running selected clone)\n"
+        + "receipt: verify DIR --pin FILE (offline check of a published run receipt)\n"
         + "help: --help, -h, help";
 
     public int Run(
@@ -57,7 +60,7 @@ internal sealed class CliApplication(
             RejectForbiddenOptions(args);
             if (args.Length == 0)
             {
-                throw new UsageException("expected a command: check, run, recover, exec, provision, guard, coverage, trx-count, board, or installed-panel");
+                throw new UsageException("expected a command: check, run, recover, exec, provision, guard, coverage, trx-count, board, installed-panel, or receipt");
             }
 
             return Dispatch(args, environment, currentDirectory);
@@ -66,6 +69,11 @@ internal sealed class CliApplication(
         {
             error.WriteLine($"oc-fleet-vm: {exception.Message}");
             return exception.Code is "usage" or "policy_denied" or "command_denied" ? 2 : 1;
+        }
+        catch (FleetException exception)
+        {
+            error.WriteLine($"oc-fleet-vm: {exception.Code}: {exception.Message}");
+            return 1;
         }
     }
 
@@ -86,6 +94,7 @@ internal sealed class CliApplication(
             "trx-count" => RunTrxCount(args.Skip(1).ToArray()),
             "board" => RunBoard(args.Skip(1).ToArray(), environment, currentDirectory),
             "installed-panel" => RunInstalledPanel(args.Skip(1).ToArray(), environment, currentDirectory),
+            "receipt" => RunReceipt(args.Skip(1).ToArray(), currentDirectory),
             _ => throw new UsageException($"unknown command '{args[0]}'"),
         };
     }
@@ -115,6 +124,8 @@ internal sealed class CliApplication(
         RunVmOptions options = ParseRunVmOptions(args, currentDirectory);
         ValidateBaselineUpdate(options);
         var root = ResolveRoot(currentDirectory);
+        var fullWorkspace = Path.GetFullPath(options.Workspace);
+        VmReceiptCapture? receipts = ReceiptCaptureFor(environment, root, fullWorkspace);
         if (options.DryRun)
         {
             VmPolicy policy = new PolicyGuard(policyStore).Require(root);
@@ -122,7 +133,6 @@ internal sealed class CliApplication(
             return 0;
         }
 
-        var fullWorkspace = Path.GetFullPath(options.Workspace);
         var buildStamp = options.Suite == "installed-panel" ? ResolveBuildStamp(fullWorkspace) : string.Empty;
         var request = new VmRunRequest(
             root,
@@ -134,7 +144,44 @@ internal sealed class CliApplication(
             options.UpdateBaselines,
             options.ReviewNote,
             options.SkipSetup);
-        return VmService(environment, currentDirectory, buildStamp).Run(request);
+        return VmService(environment, currentDirectory, buildStamp, receipts).Run(request);
+    }
+
+    private VmReceiptCapture? ReceiptCaptureFor(
+        IReadOnlyDictionary<string, string?> environment,
+        string root,
+        string workspace)
+    {
+        var keyPath = environment.GetValueOrDefault(ReceiptSigner.KeyVariable);
+        if (string.IsNullOrEmpty(keyPath))
+        {
+            return null;
+        }
+
+        if (batchSource is null)
+        {
+            throw new ReceiptException(
+                "vm_receipt_unavailable",
+                $"{ReceiptSigner.KeyVariable} is set but this build has no artifact batch source to sign; unset it");
+        }
+
+        var signer = ReceiptSigner.Load(keyPath, [root, workspace]);
+        return new VmReceiptCapture(batchSource, new AtomicRunRecordPublisher(signer, new FileReceiptStore(), clock));
+    }
+
+    private int RunReceipt(string[] args, string currentDirectory)
+    {
+        if (args is not ["verify", var directory, "--pin", var pin]
+            || string.IsNullOrWhiteSpace(directory)
+            || string.IsNullOrWhiteSpace(pin))
+        {
+            throw new UsageException("usage: receipt verify DIR --pin FILE");
+        }
+
+        VmReceipt receipt = ReceiptVerification.Verify(directory, pin, currentDirectory);
+        output.WriteLine(
+            $"receipt ok: run {receipt.RunId} suite {receipt.Suite} vm {receipt.Vm}, {receipt.Files.Count} file(s)");
+        return 0;
     }
 
     private string ResolveBuildStamp(string root)
@@ -611,7 +658,8 @@ internal sealed class CliApplication(
     private VmRunnerService VmService(
         IReadOnlyDictionary<string, string?> environment,
         string currentDirectory,
-        string installedPanelBuildStamp = "") =>
+        string installedPanelBuildStamp = "",
+        VmReceiptCapture? receipts = null) =>
         new(
             new PolicyGuard(policyStore),
             driverFactory is null
@@ -628,7 +676,8 @@ internal sealed class CliApplication(
             waiter,
             output,
             error,
-            installedPanelBuildStamp: installedPanelBuildStamp);
+            installedPanelBuildStamp: installedPanelBuildStamp,
+            receipts: receipts);
 
     private string ResolveRoot(string currentDirectory) =>
         new MainRootLocator(process).Find(currentDirectory);

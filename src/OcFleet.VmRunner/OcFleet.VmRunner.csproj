@@ -13,6 +13,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\OcFleet.Core\OcFleet.Core.csproj" />
     <ProjectReference Include="..\OcFleet.VmRunner.ReapProbe\OcFleet.VmRunner.ReapProbe.csproj" ReferenceOutputAssembly="false" />
     <Content Include="$(ReapProbeOutputDirectory)OcFleet.VmRunner.ReapProbe.dll;$(ReapProbeOutputDirectory)OcFleet.VmRunner.ReapProbe.runtimeconfig.json"
              Link="reapprobe\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

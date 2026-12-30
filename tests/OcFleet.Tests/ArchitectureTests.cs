@@ -82,6 +82,7 @@ public sealed class ArchitectureTests
         "src/OcFleet.Diagnostics/LogStorage/LogRefHasher.cs",
         "src/OcFleet.VmRunner/Audit.cs",
         "src/OcFleet.VmRunner/RunLockFiles.cs",
+        "src/OcFleet.VmRunner/VmCapture.cs",
     ];
 
     private static readonly string[] DirectFilesystemMutationTokens =
@@ -92,15 +93,16 @@ public sealed class ArchitectureTests
         "new FileStream(",
     ];
 
-    // The engine wires the diagnostics composition root; the VM runner builds
-    // the guest probe as a sidecar without referencing its assembly at runtime.
+    // The engine wires the diagnostics composition root; the VM runner shares the
+    // receipt contract with Core and builds the guest probe as a sidecar without
+    // referencing its assembly at runtime.
     private static readonly IReadOnlyDictionary<string, string[]> EntryPointReferences =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
             ["OcFleet.Cli"] = ["OcFleet.Core.csproj"],
             ["OcFleet.Daemon"] = ["OcFleet.Core.csproj"],
             ["OcFleet.Engine"] = ["OcFleet.Core.csproj", "OcFleet.Diagnostics.csproj"],
-            ["OcFleet.VmRunner"] = ["OcFleet.VmRunner.ReapProbe.csproj"],
+            ["OcFleet.VmRunner"] = ["OcFleet.Core.csproj", "OcFleet.VmRunner.ReapProbe.csproj"],
             ["OcFleet.VmRunner.ReapProbe"] = [],
         };
 
@@ -148,7 +150,8 @@ public sealed class ArchitectureTests
         var references = XDocument.Load(projectPath).Descendants("ProjectReference").ToArray();
 
         // Assert
-        var probe = Assert.Single(references);
+        var probe = Assert.Single(references, reference =>
+            ((string?)reference.Attribute("Include"))!.EndsWith("ReapProbe.csproj", StringComparison.Ordinal));
         Assert.Equal("false", (string?)probe.Attribute("ReferenceOutputAssembly"));
     }
 
