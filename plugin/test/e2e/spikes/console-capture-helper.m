@@ -4,7 +4,7 @@
 //   --list-windows <pid>
 //   --capture-window <pid> <png-path>
 //   --serve <socket> <nonce> <log> <expected-uid> <max-connections>
-//           [socket-mode] [timeout-seconds]
+//           <socket-mode> [timeout-seconds]
 //   --connect <socket> <nonce>
 //   --version
 //
