@@ -9,9 +9,10 @@ import {
 } from "./ports.ts"
 
 type EngineResponse =
-    { id: string | null; result: unknown } | { id: string | null; error: { message: string; code?: string } }
+    | { id: string | null | undefined; result: unknown }
+    | { id: string | null | undefined; error: { message: string; code?: string } }
 
-type Pending = {
+interface Pending {
     method: string
     startedAt: number
     resolve: (value: unknown) => void
@@ -19,13 +20,13 @@ type Pending = {
     timer: ReturnType<typeof setTimeout>
 }
 
-type StderrBuffer = {
+interface StderrBuffer {
     line: string
     discarding: boolean
     tail: string
 }
 
-export type EngineCommand = {
+export interface EngineCommand {
     command: string
     args: string[]
     label: string
@@ -33,11 +34,11 @@ export type EngineCommand = {
 
 export type EngineStat = (path: string) => { mtimeMs: number } | null
 
-export type EngineLogSink = {
+export interface EngineLogSink {
     enqueue(origin: PluginLogOrigin, record: unknown, root: string): boolean
 }
 
-export type EngineClientOptions = {
+export interface EngineClientOptions {
     dotnet?: string
     logging?: boolean
     pluginLog?: EngineLogSink
@@ -57,14 +58,14 @@ export type EngineClientOptions = {
     readRetryDelaysMs?: readonly number[]
 }
 
-export type EngineForOptions = {
+export interface EngineForOptions {
     ports: EnginePorts
     engineCommand?: () => EngineCommand | null
     statMtime?: EngineStat
     pluginLog?: EngineLogSink
 }
 
-export type EngineResolveOptions = {
+export interface EngineResolveOptions {
     environment: EngineEnvironment
 }
 
@@ -93,8 +94,7 @@ export function engineFor(root: string, options: EngineForOptions): EngineClient
 
     const existing = registry.__ocFleetEngine
     if (
-        existing &&
-        existing.clientProtocol === ENGINE_PROTOCOL &&
+        existing?.clientProtocol === ENGINE_PROTOCOL &&
         existing.clientVersion === ENGINE_VERSION &&
         existing.buildId === buildId
     ) {
@@ -242,7 +242,10 @@ export function isReadMethod(method: string): boolean {
 }
 
 /** The long request an engine was busy with when a short request gave up. */
-export type EngineBusyHolder = { method: string; ageMs: number }
+export interface EngineBusyHolder {
+    method: string
+    ageMs: number
+}
 
 /** A bounded engine request that expired; the child is stopped so a retry respawns it. */
 export class EngineTimeoutError extends Error {
@@ -266,12 +269,12 @@ export class EngineTimeoutError extends Error {
 }
 
 function formatAge(ageMs: number): string {
-    return ageMs >= 60_000 ? `${Math.round(ageMs / 60_000)}m` : `${Math.round(ageMs / 1_000)}s`
+    return ageMs >= 60_000 ? `${String(Math.round(ageMs / 60_000))}m` : `${String(Math.round(ageMs / 1_000))}s`
 }
 
 export type EngineErrorClass = "timeout" | "busy" | "transport" | "engine"
 
-export type EngineFailure = {
+export interface EngineFailure {
     errorClass: EngineErrorClass
     busyMethod?: string
     busyAgeMs?: number
@@ -312,10 +315,10 @@ export function describeEngineFailure(error: unknown): string {
 }
 
 function formatDeadline(timeoutMs: number): string {
-    return timeoutMs >= 1_000 ? `${Math.round(timeoutMs / 1_000)}s` : `${timeoutMs}ms`
+    return timeoutMs >= 1_000 ? `${String(Math.round(timeoutMs / 1_000))}s` : `${String(timeoutMs)}ms`
 }
 
-export type EnginePing = {
+export interface EnginePing {
     ok: boolean
     root: string
     initialized: boolean
@@ -333,8 +336,8 @@ export type EngineIngestResult =
     | { stored: false; reason: PluginLogDropReason }
 
 export class EngineClient {
-    readonly clientProtocol = ENGINE_PROTOCOL
-    readonly clientVersion = ENGINE_VERSION
+    readonly clientProtocol: number = ENGINE_PROTOCOL
+    readonly clientVersion: string = ENGINE_VERSION
     readonly buildId: string
     private readonly root: string
     private readonly dotnet: string
@@ -408,12 +411,12 @@ export class EngineClient {
     private async callReadWithRetry<T>(method: string, params: Record<string, unknown>, root: string): Promise<T> {
         const started = this.clock.now()
         let attempt = 0
-        while (true) {
+        for (;;) {
             attempt += 1
             try {
                 return await this.attempt<T>(method, params, root, attempt)
             } catch (error) {
-                const delay = this.readRetryDelaysMs[attempt - 1]
+                const delay = this.readRetryDelaysMs.at(attempt - 1)
                 const failure = classifyEngineError(error)
                 const transient = failure.errorClass === "timeout" || failure.errorClass === "busy"
                 if (!transient || delay === undefined || this.clock.now() - started + delay > this.readRetryBudgetMs) {
@@ -488,20 +491,20 @@ export class EngineClient {
 
     private async callOnce<T = unknown>(method: string, params: Record<string, unknown>, root: string): Promise<T> {
         this.lastRoot = root
-        await this.ensureStarted(root)
+        this.ensureStarted(root)
         this.scheduleIdleStop()
         const child = this.child
-        if (!child || !child.stdin.writable) {
+        if (!child?.stdin.writable) {
             throw new Error(this.lastError ?? "oc-fleet engine is not running")
         }
 
-        const id = `req-${++this.sequence}`
+        const id = `req-${String(++this.sequence)}`
         const concurrent = isReadMethod(method) && this.capabilities?.has("concurrent_requests") === true
         const payload = `${JSON.stringify({ id, method, params: { ...params, root }, ...(concurrent ? { concurrent: true } : {}) })}\n`
         const timeoutMs = this.deadlineFor(method)
         return await new Promise<T>((resolve, reject) => {
             const timer = setTimeout(() => {
-                const item = this.pending.get(id) as Pending
+                const item = this.pending.get(id)
                 // A long request already in flight explains the wait; keep it
                 // alive instead of killing work that may be about to finish.
                 const holder = this.pendingLongHolder(item)
@@ -518,7 +521,9 @@ export class EngineClient {
             this.pending.set(id, {
                 method,
                 startedAt: this.clock.now(),
-                resolve: (value) => resolve(value as T),
+                resolve: (value) => {
+                    resolve(value as T)
+                },
                 reject,
                 timer,
             })
@@ -581,7 +586,7 @@ export class EngineClient {
 
         this.ingestInFlight = true
         try {
-            const id = `req-${++this.sequence}`
+            const id = `req-${String(++this.sequence)}`
             const payload = `${JSON.stringify({
                 id,
                 method: "log_ingest",
@@ -650,7 +655,10 @@ export class EngineClient {
         // target on disk was rebuilt after that child started; replace that build too.
         const staleBuild = initialMismatch === null && this.buildIsStale()
         let restarted = false
-        if (initialMismatch !== null || staleBuild) {
+        let finalInfo: EnginePing
+        if (info && initialMismatch === null && !staleBuild) {
+            finalInfo = info
+        } else {
             // Never replace the engine while it is doing long git, network, or
             // tool work: a transient ping timeout is not a reason to kill an
             // operation that may still be writing a merge or worktree.
@@ -666,7 +674,7 @@ export class EngineClient {
             this.stop(initialMismatch ?? "stale_build")
             restarted = true
             try {
-                info = await this.ping(root)
+                finalInfo = await this.ping(root)
             } catch (error) {
                 throw new Error(`oc-fleet engine is not available after restart for ${root}: ${errorMessage(error)}`, {
                     cause: error,
@@ -674,8 +682,6 @@ export class EngineClient {
             }
         }
 
-        // If no engine was pingable above, the restart branch either produced one or threw.
-        const finalInfo = info as EnginePing
         const reason = mismatch(finalInfo)
         if (reason) {
             throw new Error(`oc-fleet engine ${reason}; rebuild the engine or update the plugin so they match`)
@@ -747,7 +753,7 @@ export class EngineClient {
         return engineBuildId(this.engineCommand(), this.statMtime) !== spawnedBuildId
     }
 
-    private async ensureStarted(root: string): Promise<void> {
+    private ensureStarted(root: string): void {
         if (this.child && !this.child.killed) {
             return
         }
@@ -783,8 +789,12 @@ export class EngineClient {
         const stderr: StderrBuffer = { line: "", discarding: false, tail: "" }
         child.stdout.setEncoding("utf8")
         child.stderr.setEncoding("utf8")
-        child.stdout.on("data", (chunk: string) => this.onStdout(chunk))
-        child.stderr.on("data", (chunk: string) => this.onStderr(stderr, chunk))
+        child.stdout.on("data", (chunk: string) => {
+            this.onStdout(chunk)
+        })
+        child.stderr.on("data", (chunk: string) => {
+            this.onStderr(stderr, chunk)
+        })
         child.on("error", (error) => {
             this.lastError = `${command.label}: ${error.message}`
             this.failAll(new Error(this.lastError))
@@ -805,7 +815,7 @@ export class EngineClient {
             }
             this.flushStderrLine(stderr)
             const detail = stderr.tail.trim()
-            const message = `oc-fleet engine exited (${code ?? signal ?? "unknown"})${detail ? `: ${detail}` : ""}`
+            const message = `oc-fleet engine exited (${String(code ?? signal ?? "unknown")})${detail ? `: ${detail}` : ""}`
             this.lastError = message
             this.logLifecycle("exit", root)
             this.failAll(new Error(message))
@@ -917,7 +927,7 @@ export function engineBuildId(command: EngineCommand | null, statMtime: EngineSt
         return "no-engine"
     }
     const info = statMtime(target)
-    return info ? `${target}@${info.mtimeMs}` : target
+    return info ? `${target}@${String(info.mtimeMs)}` : target
 }
 
 export function resolveEngine(options: EngineResolveOptions): EngineCommand | null {
@@ -950,12 +960,12 @@ export function resolveEngine(options: EngineResolveOptions): EngineCommand | nu
     return null
 }
 
-function mismatch(info: EnginePing): string | null {
+function mismatch(info: { ok: boolean; protocol?: number | null; version?: string | null }): string | null {
     if (!info.ok) {
         return "reported not ok"
     }
     if (info.protocol !== ENGINE_PROTOCOL) {
-        return `protocol mismatch (expected ${ENGINE_PROTOCOL}, got ${info.protocol ?? "legacy"})`
+        return `protocol mismatch (expected ${String(ENGINE_PROTOCOL)}, got ${String(info.protocol ?? "legacy")})`
     }
     if (info.version !== ENGINE_VERSION) {
         return `version mismatch (expected ${ENGINE_VERSION}, got ${info.version ?? "unknown"})`

@@ -238,7 +238,7 @@ export const FleetRpc = Rpc.define({
     },
 })
 
-export type FleetCallInput = {
+export interface FleetCallInput {
     method: string
     params?: Record<string, unknown>
 }

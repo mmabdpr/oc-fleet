@@ -18,19 +18,19 @@ import { fileURLToPath } from "node:url"
 import type { AttachmentSource, AttachmentSourceEntry } from "./attachment-capture.ts"
 
 /** Narrow readable stream the engine client consumes. */
-export type EngineProcessStream = {
+export interface EngineProcessStream {
     setEncoding(encoding: string): void
     on(event: "data", listener: (chunk: string) => void): void
 }
 
 /** Narrow writable stream the engine client sends requests through. */
-export type EngineProcessStdin = {
+export interface EngineProcessStdin {
     readonly writable: boolean
     write(data: string, callback?: (error?: Error | null) => void): boolean
 }
 
 /** Narrow process handle the engine client owns after spawning. */
-export type EngineProcess = {
+export interface EngineProcess {
     readonly pid?: number
     readonly killed: boolean
     readonly stdin: EngineProcessStdin
@@ -41,7 +41,7 @@ export type EngineProcess = {
     kill(signal: "SIGTERM"): boolean
 }
 
-export type EngineSpawnOptions = {
+export interface EngineSpawnOptions {
     cwd: string
     env: Record<string, string | undefined>
     stdio: ["pipe", "pipe", "pipe"]
@@ -51,12 +51,12 @@ export type EngineSpawnOptions = {
 export type EngineSpawn = (command: string, args: readonly string[], options: EngineSpawnOptions) => EngineProcess
 
 /** Narrow clock port for timestamps and durations. */
-export type EngineClock = {
+export interface EngineClock {
     now(): number
 }
 
 /** Narrow identity port for unique owner tokens. */
-export type PluginIds = {
+export interface PluginIds {
     uuid(): string
 }
 
@@ -64,14 +64,14 @@ export type PluginIds = {
  * Narrow environment port for ambient variables, the user home directory,
  * host path composition, module-directory resolution, and file metadata reads.
  */
-export type EngineEnvironment = {
+export interface EngineEnvironment {
     variable(name: string): string | undefined
     variables(overrides: Record<string, string>): Record<string, string | undefined>
     home(): string
     join(...segments: string[]): string
     moduleDirectory(moduleUrl: string): string
     exists(path: string): boolean
-    statMtime(path: string): { mtimeMs: number } | null
+    statMtime: (path: string) => { mtimeMs: number } | null
 }
 
 /**
@@ -79,7 +79,7 @@ export type EngineEnvironment = {
  * the file-backed loop maintenance lease. It exposes only the operations those
  * adapters need, not the whole Node fs API.
  */
-export type PluginFilesystem = {
+export interface PluginFilesystem {
     resolve(...segments: string[]): string
     join(...segments: string[]): string
     dirname(path: string): string
@@ -111,14 +111,14 @@ export type PluginFilesystem = {
  * provider and model identifiers are supplied by local configuration; this
  * module only carries the resolved reference.
  */
-export type SessionModel = {
+export interface SessionModel {
     readonly id: string
     readonly providerID: string
     readonly variant?: string
 }
 
 /** Structural session record the server reads from the OpenCode host. */
-export type SessionRecord = {
+export interface SessionRecord {
     readonly id: string
     readonly parentID?: string | null
     readonly agent?: string | null
@@ -139,7 +139,7 @@ export type SessionRecord = {
 }
 
 /** Structural session message the loop reads for context and observation. */
-export type SessionMessage = {
+export interface SessionMessage {
     readonly type: string
     readonly text: string
     readonly files?: readonly AttachmentSourceEntry[]
@@ -152,18 +152,18 @@ export type SessionMessage = {
 }
 
 /** Structural session form summary the loop observation reports. */
-export type SessionForm = {
+export interface SessionForm {
     readonly title?: string | null
 }
 
 /** One page of session records and the opaque continuation token for the next page. */
-export type SessionListPage = {
+export interface SessionListPage {
     readonly records: readonly SessionRecord[]
     /** Opaque host continuation; undefined means the host reported exhaustion. */
     readonly continuation?: string
 }
 
-export type SessionListPageInput = {
+export interface SessionListPageInput {
     directory: string
     archived?: boolean
     cursor?: string
@@ -174,7 +174,7 @@ export type SessionListPageInput = {
  * Read-only session queries. The server reads host state through this port and
  * must not mutate it; every method returns a read model.
  */
-export type SessionQuery = {
+export interface SessionQuery {
     get(sessionID: string): Promise<SessionRecord>
     list(input: { directory: string; parentID?: null; archived?: boolean }): Promise<readonly SessionRecord[]>
     /**
@@ -193,7 +193,7 @@ export type SessionQuery = {
  * returns no read model, so it belongs with the command view rather than the
  * query view.
  */
-export type SessionCommand = {
+export interface SessionCommand {
     switchAgent(sessionID: string, agent: string): Promise<void>
     update(sessionID: string, changes: { title?: string; archived?: boolean }): Promise<void>
     remove(sessionID: string): Promise<void>
@@ -226,7 +226,7 @@ export type SessionClient = SessionQuery & SessionCommand
  * shape. The session-client contract test checks that shape against the
  * installed `@opencode/plugin` SDK at typecheck time.
  */
-export type SessionHostListInput = {
+export interface SessionHostListInput {
     directory: string
     parentID?: null
     archived?: boolean
@@ -234,14 +234,14 @@ export type SessionHostListInput = {
     cursor?: string
 }
 
-export type SessionHostListPage = {
+export interface SessionHostListPage {
     data: SessionRecord[]
     cursor?: {
         next?: string | null
     }
 }
 
-export type SessionHost = {
+export interface SessionHost {
     get(input: { sessionID: string }): Promise<SessionRecord>
     list(input: SessionHostListInput): Promise<SessionHostListPage>
     switchAgent(input: { sessionID: string; agent: string }): Promise<void>
@@ -259,11 +259,11 @@ export type SessionHost = {
      * not expose it leave this member undefined, and the adapter reports that
      * the operation is unsupported rather than silently keeping the old model.
      */
-    setModel?(input: { sessionID: string; model: SessionModel }): Promise<unknown>
+    setModel?: (input: { sessionID: string; model: SessionModel }) => Promise<unknown>
 }
 
 /** Collaborators the engine client needs from the host. */
-export type EnginePorts = {
+export interface EnginePorts {
     spawn: EngineSpawn
     clock: EngineClock
     environment: EngineEnvironment
@@ -305,13 +305,27 @@ export const nodeFilesystem: PluginFilesystem = {
     },
     read: (path) => readFileSync(path, "utf8"),
     readBytes: (path) => readFileSync(path),
-    append: (path, data) => appendFileSync(path, data, { encoding: "utf8", flag: "a" }),
-    writeNew: (path, data) => writeFileSync(path, data, { flag: "wx" }),
-    mkdir: (path) => mkdirSync(path, { recursive: true }),
-    rename: (from, to) => renameSync(from, to),
-    link: (from, to) => linkSync(from, to),
-    unlink: (path) => unlinkSync(path),
-    remove: (path) => rmSync(path, { force: true }),
+    append: (path, data) => {
+        appendFileSync(path, data, { encoding: "utf8", flag: "a" })
+    },
+    writeNew: (path, data) => {
+        writeFileSync(path, data, { flag: "wx" })
+    },
+    mkdir: (path) => {
+        mkdirSync(path, { recursive: true })
+    },
+    rename: (from, to) => {
+        renameSync(from, to)
+    },
+    link: (from, to) => {
+        linkSync(from, to)
+    },
+    unlink: (path) => {
+        unlinkSync(path)
+    },
+    remove: (path) => {
+        rmSync(path, { force: true })
+    },
 }
 
 /** Adapt the OpenCode session host to the server's narrow session-client port. */

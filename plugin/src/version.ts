@@ -1,6 +1,6 @@
 import type { PluginFilesystem } from "./ports.ts"
 
-type PackageMetadata = {
+interface PackageMetadata {
     version?: unknown
 }
 
