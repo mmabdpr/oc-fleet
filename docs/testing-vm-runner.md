@@ -39,7 +39,7 @@ oc-fleet-vm --help
 oc-fleet-vm check
 oc-fleet-vm run [--workspace DIR] [--suite e2e|visual|coverage|all|board|installed-panel]
                 [--artifacts DIR] [--guest-root DIR] [--review-note TEXT]
-                [--keep] [--update-baselines] [--skip-setup] [--dry-run]
+                [--keep] [--update-baselines] [--skip-setup] [--dry-run] [--commit SHA]
 oc-fleet-vm recover
 oc-fleet-vm exec [--cwd DIR] [--as-root] -- <command...>
 oc-fleet-vm provision [--plan|--dry-run]
@@ -96,6 +96,42 @@ tart-ui exec -i SELECTED zsh -lc COMMAND
 - Archive payloads are never written to audit output. Copy-in and copy-out audit records keep exit status, duration, and stderr diagnostics only.
 - The runner never marks arbitrary suite commands as retryable. Read-only probes and explicitly idempotent guest run-state commands (agent stop, stale cleanup, cleanup hold arm/release) use bounded transient retry of the identical request: up to three attempts after the observed Tart control-socket connection failure (`Failed to connect to the VM using its control socket: ..., is the Tart Guest Agent running?`) on a nonzero exit without timeout. Other failures, timeouts, and arbitrary exits fail closed without retry.
 
+## Pinned commit runs
+
+By default `run` copies the workspace files into the guest without Git history. `run --commit SHA` instead stages that one commit as a real Git checkout, so the code the suites run is exactly the committed tree. There is no fallback to the file copy.
+
+```sh
+bash scripts/oc-fleet-vm.sh run --workspace "$PWD" --commit "$(git rev-parse HEAD)" --suite e2e
+```
+
+On the host, before any run record is written or the VM is touched:
+
+- `SHA` must be the full lowercase hexadecimal name of a commit, and the workspace `HEAD`.
+- The workspace must be the top directory of its checkout, with no staged, unstaged, or untracked changes.
+- Shallow repositories and commits that contain submodules are refused.
+- The commit and its history are written to a Git bundle in a private temporary directory, which is removed when the run ends.
+
+In the guest, only the bundle is copied in. It is cloned into a new directory, the commit is checked out detached, and `git fsck --full`, the `HEAD` commit, its tree, and a clean status are all verified before any repository code runs. The two guest steps are not retried.
+
+Git runs on both sides without inherited `GIT_*` variables, system or global configuration, replace refs, hooks, or a file system monitor. `--dry-run` does not check the commit.
+
+| Code | Meaning |
+| --- | --- |
+| `vm_git_commit` | The commit name is incomplete, unknown, or not `HEAD`, or a signed receipt was requested without `--commit`. |
+| `vm_git_dirty` | The workspace has uncommitted paths, which the message lists, or its status cannot be read. |
+| `vm_git_unsupported` | Not the top of a Git checkout, a shallow repository, or a commit with submodules. |
+| `vm_git_bundle` | The bundle cannot be created or does not hold the requested commit. |
+| `vm_git_checkout` | The guest cannot clone or check out the bundle. |
+| `vm_git_mismatch` | The guest checkout failed verification. |
+
+Limits:
+
+- Global Git configuration is ignored, so files hidden only by a global ignore file count as untracked. Repository ignore rules still apply, and ignored files are not staged.
+- The host status check honors the configuration of the workspace repository, including content filters that run commands. Use it only on workspaces you trust.
+- Git LFS content is not staged; the guest sees the committed pointer files.
+- The bundle carries the full history of the commit and is held in memory while it is copied, so very large repositories may fail to transfer.
+- A version 1 run receipt does not record the commit.
+
 ## Isolation guard
 
 Guest commands that run project suites must verify disposable-VM isolation:
@@ -131,7 +167,7 @@ A run receipt is a signed statement that a run's suites passed, its artifacts we
 
 ### Current state
 
-Publishing is opt-in and not yet usable from the shipped runner: it has no source of screenshot artifacts. Setting `OC_FLEET_VM_SIGNING_KEY` therefore makes `run` refuse with an error before anything boots; leave it unset. The publisher and the verifier are complete, so receipts can be verified as soon as a source is added.
+Publishing is opt-in and not yet usable from the shipped runner: it has no source of screenshot artifacts. Setting `OC_FLEET_VM_SIGNING_KEY` therefore makes `run` refuse with an error before anything boots; leave it unset. A build that does have a source also requires `--commit`. The publisher and the verifier are complete, so receipts can be verified as soon as a source is added.
 
 ### Verifying
 

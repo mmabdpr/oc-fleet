@@ -39,7 +39,7 @@ internal sealed class CliApplication(
     private const string UsageText =
         "usage: oc-fleet-vm <command> [options]\n"
         + "commands: check, run, recover, exec, provision, guard, coverage, trx-count, board, installed-panel, receipt\n"
-        + "run: [--workspace DIR] [--suite NAME] [--artifacts DIR] [--guest-root DIR] [--review-note TEXT] [--keep] [--update-baselines] [--skip-setup] [--dry-run]\n"
+        + "run: [--workspace DIR] [--suite NAME] [--artifacts DIR] [--guest-root DIR] [--review-note TEXT] [--keep] [--update-baselines] [--skip-setup] [--dry-run] [--commit SHA]\n"
         + "provision: [--plan|--dry-run] (read-only probes against the running selected clone)\n"
         + "receipt: verify DIR --pin FILE (offline check of a published run receipt)\n"
         + "help: --help, -h, help";
@@ -125,7 +125,7 @@ internal sealed class CliApplication(
         ValidateBaselineUpdate(options);
         var root = ResolveRoot(currentDirectory);
         var fullWorkspace = Path.GetFullPath(options.Workspace);
-        VmReceiptCapture? receipts = ReceiptCaptureFor(environment, root, fullWorkspace);
+        VmReceiptCapture? receipts = ReceiptCaptureFor(environment, root, fullWorkspace, options.Commit);
         if (options.DryRun)
         {
             VmPolicy policy = new PolicyGuard(policyStore).Require(root);
@@ -133,7 +133,7 @@ internal sealed class CliApplication(
             return 0;
         }
 
-        var buildStamp = options.Suite == "installed-panel" ? ResolveBuildStamp(fullWorkspace) : string.Empty;
+        var buildStamp = options.Suite == "installed-panel" ? ResolveBuildStamp(fullWorkspace, options.Commit) : string.Empty;
         var request = new VmRunRequest(
             root,
             fullWorkspace,
@@ -143,14 +143,16 @@ internal sealed class CliApplication(
             options.Keep,
             options.UpdateBaselines,
             options.ReviewNote,
-            options.SkipSetup);
+            options.SkipSetup,
+            options.Commit);
         return VmService(environment, currentDirectory, buildStamp, receipts).Run(request);
     }
 
     private VmReceiptCapture? ReceiptCaptureFor(
         IReadOnlyDictionary<string, string?> environment,
         string root,
-        string workspace)
+        string workspace,
+        string? commit)
     {
         var keyPath = environment.GetValueOrDefault(ReceiptSigner.KeyVariable);
         if (string.IsNullOrEmpty(keyPath))
@@ -163,6 +165,11 @@ internal sealed class CliApplication(
             throw new ReceiptException(
                 "vm_receipt_unavailable",
                 $"{ReceiptSigner.KeyVariable} is set but this build has no artifact batch source to sign; unset it");
+        }
+
+        if (commit is null)
+        {
+            throw new GitStagingException("vm_git_commit", "a run receipt needs a pinned commit; pass --commit SHA");
         }
 
         var signer = ReceiptSigner.Load(keyPath, [root, workspace]);
@@ -184,13 +191,14 @@ internal sealed class CliApplication(
         return 0;
     }
 
-    private string ResolveBuildStamp(string root)
+    private string ResolveBuildStamp(string root, string? commit)
     {
         ProcessResult result = process.Run(new ProcessRequest(
             "git",
             ["rev-parse", "--short", "HEAD"],
             root,
-            ProcessTimeouts.ProbeMilliseconds));
+            ProcessTimeouts.ProbeMilliseconds,
+            ScrubGitEnvironment: commit is not null));
         if (!result.Succeeded)
         {
             throw new PolicyDeniedException("cannot determine the short commit stamp for the installed-panel suite");
@@ -255,6 +263,12 @@ internal sealed class CliApplication(
         if (flag == "--guest-root")
         {
             options.GuestRoot = TakeValue(args, ref index, flag);
+            return true;
+        }
+
+        if (flag == "--commit")
+        {
+            options.Commit = TakeValue(args, ref index, flag);
             return true;
         }
 
@@ -325,6 +339,7 @@ internal sealed class CliApplication(
         public bool SkipSetup { get; set; }
         public bool DryRun { get; set; }
         public string ReviewNote { get; set; } = string.Empty;
+        public string? Commit { get; set; }
     }
 
     private int RunExec(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
@@ -677,7 +692,8 @@ internal sealed class CliApplication(
             output,
             error,
             installedPanelBuildStamp: installedPanelBuildStamp,
-            receipts: receipts);
+            receipts: receipts,
+            candidateSource: new GitCandidateSource(process));
 
     private string ResolveRoot(string currentDirectory) =>
         new MainRootLocator(process).Find(currentDirectory);

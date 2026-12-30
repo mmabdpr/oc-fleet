@@ -47,6 +47,12 @@ internal interface IProcessPort
     IProcessHandle Start(ProcessRequest request);
 }
 
+/// <summary>Exports one pinned commit of a clean workspace checkout for guest staging.</summary>
+internal interface IGitCandidateSource
+{
+    GitCandidate Export(string workspace, string commit);
+}
+
 internal interface IVmDriver
 {
     void Check();

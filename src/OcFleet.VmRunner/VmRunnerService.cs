@@ -48,7 +48,8 @@ internal sealed partial class VmRunnerService(
     int readyAttempts = 300,
     int channelAttempts = 60,
     string installedPanelBuildStamp = "",
-    VmReceiptCapture? receipts = null)
+    VmReceiptCapture? receipts = null,
+    IGitCandidateSource? candidateSource = null)
 {
     private const int ErrorTailCharacters = 600;
     private const string InstallDependenciesLabel = "install dependencies";
@@ -635,13 +636,14 @@ internal sealed partial class VmRunnerService(
             throw new EvidenceException($"evidence directory already exists: {runDirectory}");
         }
 
+        var workspace = Path.GetFullPath(request.Workspace);
+        using GitCandidate? candidate = ExportCandidate(workspace, request.Commit);
         using IRunLease lease = runLock.Acquire(policy.Selected, runId, guestRoot);
         IAuditLog primaryAudit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
         IAuditLog recoveryAudit = auditFactory(Path.Combine(runDirectory, "recovery-audit.jsonl"));
         var runAudit = new RecoveryAuditLog(primaryAudit, recoveryAudit);
         IVmDriver driver = driverFactory(policy, request.Root, runId, runAudit);
 
-        var workspace = Path.GetFullPath(request.Workspace);
         var repo = $"{guestRoot}/{runId}/repo";
         Dictionary<string, string> guestEnvironment = GuestEnvironment(runId);
         if (request.Suite == "installed-panel")
@@ -701,7 +703,7 @@ internal sealed partial class VmRunnerService(
             WaitForReady(driver);
             guestTouched = true;
             CleanStaleRuns(driver, policy, runLock, runAudit, runId, logLines, output, error);
-            driver.CopyIn(workspace, repo, CopyExcludes);
+            StageWorkspace(driver, workspace, repo, candidate, logLines);
             StartChannel(
                 driver,
                 repo,
@@ -783,6 +785,36 @@ internal sealed partial class VmRunnerService(
             receipt.Error,
             output,
             error);
+    }
+
+    private GitCandidate? ExportCandidate(string workspace, string? commit)
+    {
+        if (commit is null)
+        {
+            return null;
+        }
+
+        return candidateSource is null
+            ? throw new GitStagingException("vm_git_commit", "this runner cannot stage a pinned commit")
+            : candidateSource.Export(workspace, commit);
+    }
+
+    private static void StageWorkspace(
+        IVmDriver driver,
+        string workspace,
+        string repo,
+        GitCandidate? candidate,
+        List<string> logLines)
+    {
+        if (candidate is null)
+        {
+            driver.CopyIn(workspace, repo, CopyExcludes);
+            return;
+        }
+
+        GitGuestStaging.Stage(driver, candidate, repo);
+        logLines.Add($"commit={candidate.Commit}");
+        logLines.Add($"tree={candidate.Tree}");
     }
 
     private static int CompleteRun(
