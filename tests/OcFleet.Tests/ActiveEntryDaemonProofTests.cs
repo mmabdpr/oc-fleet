@@ -43,13 +43,13 @@ public sealed class ActiveEntryDaemonProofTests
             info.ArgumentList.Add(argument);
         }
 
-        using Process daemon = Process.Start(info)!;
+        Process? daemon = null;
         try
         {
-            Task<string> output = daemon.StandardOutput.ReadToEndAsync();
-            using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-
             // Act
+            using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            daemon = Process.Start(info)!;
+            Task<string> output = daemon.StandardOutput.ReadToEndAsync();
             await daemon.WaitForExitAsync(bound.Token);
 
             // Assert
@@ -59,7 +59,7 @@ public sealed class ActiveEntryDaemonProofTests
         }
         finally
         {
-            daemon.Kill(entireProcessTree: true);
+            daemon?.Kill(entireProcessTree: true);
             if (File.Exists(pidPath))
             {
                 var pid = int.Parse(await File.ReadAllTextAsync(pidPath), CultureInfo.InvariantCulture);
