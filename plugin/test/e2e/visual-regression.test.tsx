@@ -13,7 +13,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { createBoardDataPort, type WorkflowBoardSnapshot } from "./harness/board-data.ts"
-import { launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
+import { closeAll, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { diffDesignTokens, GUI_DESIGN_TOKEN_EXPRESSION, type DesignTokenBaseline } from "./harness/design-tokens.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
 import { launchTuiHost, supportsRealTerminalHost, type TuiHostScenario } from "./harness/terminal-host.ts"
@@ -269,13 +269,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     }, HOOK_TIMEOUT_MS)
 
     afterAll(async () => {
-        if (wideHost) await wideHost.close()
-        if (narrowHost) await narrowHost.close()
-        if (populatedServer) await populatedServer.close()
-        if (emptyServer) await emptyServer.close()
-        if (blockedServer) await blockedServer.close()
-        if (tokenServer) await tokenServer.close()
-        if (longServer) await longServer.close()
+        await closeAll([wideHost, narrowHost, populatedServer, emptyServer, blockedServer, tokenServer, longServer])
     }, HOOK_TIMEOUT_MS)
 
     it(
