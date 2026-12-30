@@ -4423,6 +4423,74 @@ test("the poll replaces a stalled loop once, interrupts its turn, and records th
     }
 })
 
+test("the poll reports current activity while a spawn waits on a busy child", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    const waiting = deferred<undefined>()
+    const loopID = "ses_spawn_wait_loop"
+    const childID = "ses_spawn_wait_child"
+    const spawnDirectory = "/repo/.fleet/worktrees/T-1"
+    let spawn: Promise<{ content: string }> | undefined
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), loopID)
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === loopID) {
+                return loopInfo(loopID, {
+                    model: CONFIGURED_LOOP_MODEL,
+                    time: { busy: 10, updated: 20 },
+                })
+            }
+            if (sessionID === childID) {
+                return {
+                    id: childID,
+                    parentID: loopID,
+                    agent: "fleet-worker",
+                    title: "Fleet worker slot-1 T-1",
+                    location: { directory: spawnDirectory },
+                    time: { busy: 30 },
+                }
+            }
+            return sessionInfo(sessionID)
+        }
+        h.behavior.create = async (input) => ({
+            id: childID,
+            parentID: input.parentID,
+            agent: input.agent,
+            title: input.title,
+            location: { directory: ROOT },
+            time: {},
+        })
+        h.behavior.move = async () => undefined
+        h.behavior.wait = () => waiting.promise
+        h.behavior.context = async () => [{ type: "assistant", content: [{ type: "text", text: "done" }] }]
+        h.setEngine("spawn_target", () => ({
+            task: "T-1",
+            role: "worker",
+            directory: spawnDirectory,
+            branch: "fleet/T-1",
+        }))
+        h.setEngine("loop_stall_observe", () => ({ restart: false, state: "watching" }))
+        spawn = h
+            .tool("fleet_spawn")
+            .execute({ id: "T-1", role: "worker", slot: "slot-1", brief: "implement" }, { sessionID: loopID })
+        for (let turn = 0; turn < 20 && h.sessionCalls.wait.length === 0; turn += 1) await flush()
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        const observed = h.engineCalls.find((call) => call.method === "loop_stall_observe")
+        assert.equal(observed?.params.session, loopID)
+        assert.equal(observed?.params.last_activity_ms, h.deps.clock.now())
+    } finally {
+        waiting.resolve(undefined)
+        await spawn?.catch(() => undefined)
+        h.runCleanup()
+        await flush()
+    }
+})
+
 test("the poll falls back to the tracked session when discovery fails and records the failed restart", async () => {
     // Arrange
     const h = await loopModelHarness()

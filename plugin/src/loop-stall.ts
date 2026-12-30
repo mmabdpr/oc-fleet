@@ -1,4 +1,5 @@
 import type { SessionMessage, SessionQuery, SessionRecord } from "./ports.ts"
+import type { HeldSpawn, SpawnActivity, SpawnActivitySnapshot } from "./spawn-activity.ts"
 
 /**
  * What the host reports about the loop session at one poll. `null` means the
@@ -28,15 +29,39 @@ const UNKNOWN_ACTIVITY: LoopActivity = {
 /** Narrow read-only host query: the loop's busy state, last activity, and open forms. */
 export type LoopActivityQuery = Pick<SessionQuery, "get" | "forms" | "context">
 
+const NO_SPAWNS: SpawnActivitySnapshot = { holds: [], lastReleasedAt: null }
+
+function maxTimestamp(...values: readonly (number | null)[]): number | null {
+    const known = values.filter((value): value is number => value !== null)
+    return known.length === 0 ? null : Math.max(...known)
+}
+
+async function heldChildActivity(query: LoopActivityQuery, hold: HeldSpawn, nowMs: number | null): Promise<number> {
+    let child: SessionRecord
+    try {
+        child = await query.get(hold.child)
+    } catch {
+        return nowMs ?? hold.startedAt
+    }
+    const busyAt = child.time.busy ?? null
+    const idleAt = child.time.idle ?? null
+    const busy = busyAt !== null && (idleAt === null || busyAt > idleAt)
+    if (busy) return nowMs ?? hold.startedAt
+    return Math.max(hold.startedAt, idleAt ?? hold.startedAt)
+}
+
 /**
  * Read the loop session's activity through the query port. A failed lookup is
  * unknown. An unreadable form list counts as one pending form so the engine
- * never restarts a loop that may be waiting on a person.
+ * never restarts a loop that may be waiting on a person. A held spawn keeps
+ * the parent active while its child is busy or unreadable, and ages out with
+ * an idle child or a released hold.
  */
 export async function readLoopActivity(
     query: LoopActivityQuery,
     sessionID: string,
     nowMs: number | null = null,
+    spawnActivity?: SpawnActivity,
 ): Promise<LoopActivity> {
     let record: SessionRecord
     try {
@@ -47,7 +72,11 @@ export async function readLoopActivity(
     const busyAt = record.time.busy ?? null
     const idleAt = record.time.idle ?? null
     const busy = busyAt !== null && (idleAt === null || busyAt > idleAt)
-    const lastActivityMs = record.time.updated ?? busyAt
+    const snapshot = spawnActivity?.read(sessionID) ?? NO_SPAWNS
+    let lastActivityMs = maxTimestamp(record.time.updated ?? busyAt, snapshot.lastReleasedAt)
+    for (const hold of snapshot.holds) {
+        lastActivityMs = maxTimestamp(lastActivityMs, await heldChildActivity(query, hold, nowMs))
+    }
     const pendingForms = await query.forms(sessionID).then(
         (forms) => forms.length,
         () => 1,

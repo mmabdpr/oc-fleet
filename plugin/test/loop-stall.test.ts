@@ -9,6 +9,7 @@ import {
     type LoopStallDeps,
     type LoopStallVerdict,
 } from "../src/loop-stall.ts"
+import { createSpawnActivity } from "../src/spawn-activity.ts"
 import type { SessionMessage, SessionRecord } from "../src/ports.ts"
 
 // State-based unit tests: the poll talks only to narrow ports, so each case
@@ -183,6 +184,194 @@ test("an unreadable context leaves the size unknown", async () => {
 
     // Assert
     assert.equal(activity.contextTokens, null)
+})
+
+const sessionQuery = (records: Readonly<Record<string, Time | Error>>) => ({
+    get: async (id: string): Promise<SessionRecord> => {
+        if (!(id in records)) throw new Error(`missing session ${id}`)
+        const time = records[id]
+        if (time instanceof Error) throw time
+        return { id, time }
+    },
+    context: async (): Promise<readonly SessionMessage[]> => [],
+    forms: async () => [],
+})
+
+test("a held busy child keeps the parent active at the current poll time", async () => {
+    // Arrange
+    const clock = { current: 600 }
+    const activity = createSpawnActivity({ now: () => clock.current })
+    activity.hold("ses", "ses_child")
+    clock.current = 1000
+    const port = sessionQuery({
+        ses: { busy: 20, idle: 10, updated: 30 },
+        ses_child: { busy: 500 },
+    })
+
+    // Act
+    const result = await readLoopActivity(port, "ses", 1000, activity)
+
+    // Assert
+    assert.equal(result.lastActivityMs, 1000)
+})
+
+test("a held busy child without a clock falls back to the hold start", async () => {
+    // Arrange
+    const clock = { current: 600 }
+    const activity = createSpawnActivity({ now: () => clock.current })
+    activity.hold("ses", "ses_child")
+    const port = sessionQuery({
+        ses: { busy: 20, idle: 10, updated: 30 },
+        ses_child: { busy: 500 },
+    })
+
+    // Act
+    const result = await readLoopActivity(port, "ses", null, activity)
+
+    // Assert
+    assert.equal(result.lastActivityMs, 600)
+})
+
+test("releasing a hold grants a fresh activity window", async () => {
+    // Arrange
+    const clock = { current: 100 }
+    const activity = createSpawnActivity({ now: () => clock.current })
+    const release = activity.hold("ses", "ses_child")
+    clock.current = 400
+    release()
+    clock.current = 500
+    const port = sessionQuery({
+        ses: { busy: 20, idle: 10, updated: 30 },
+        ses_child: { busy: 300 },
+    })
+
+    // Act
+    const result = await readLoopActivity(port, "ses", 500, activity)
+
+    // Assert
+    assert.equal(result.lastActivityMs, 400)
+})
+
+test("an idle held child ages out to its last idle time", async () => {
+    // Arrange
+    const clock = { current: 400 }
+    const activity = createSpawnActivity({ now: () => clock.current })
+    activity.hold("ses", "ses_child")
+    const port = sessionQuery({
+        ses: { busy: 20, idle: 10, updated: 30 },
+        ses_child: { busy: 100, idle: 450 },
+    })
+
+    // Act
+    const result = await readLoopActivity(port, "ses", 5000, activity)
+
+    // Assert
+    assert.equal(result.lastActivityMs, 450)
+})
+
+test("an idle held child without an idle stamp ages out from the hold start", async () => {
+    // Arrange
+    const clock = { current: 400 }
+    const activity = createSpawnActivity({ now: () => clock.current })
+    activity.hold("ses", "ses_child")
+    const port = sessionQuery({
+        ses: { busy: 20, idle: 10, updated: 30 },
+        ses_child: { busy: null, idle: null },
+    })
+
+    // Act
+    const result = await readLoopActivity(port, "ses", 5000, activity)
+
+    // Assert
+    assert.equal(result.lastActivityMs, 400)
+})
+
+test("an unreadable held child reports the current poll time", async () => {
+    // Arrange
+    const clock = { current: 600 }
+    const activity = createSpawnActivity({ now: () => clock.current })
+    activity.hold("ses", "ses_child")
+    const port = sessionQuery({
+        ses: { busy: 20, idle: 10, updated: 30 },
+        ses_child: new Error("child offline"),
+    })
+
+    // Act
+    const result = await readLoopActivity(port, "ses", 1000, activity)
+
+    // Assert
+    assert.equal(result.lastActivityMs, 1000)
+})
+
+test("an unreadable held child without a clock falls back to the hold start", async () => {
+    // Arrange
+    const clock = { current: 600 }
+    const activity = createSpawnActivity({ now: () => clock.current })
+    activity.hold("ses", "ses_child")
+    const port = sessionQuery({
+        ses: { busy: 20, idle: 10, updated: 30 },
+        ses_child: new Error("child offline"),
+    })
+
+    // Act
+    const result = await readLoopActivity(port, "ses", null, activity)
+
+    // Assert
+    assert.equal(result.lastActivityMs, 600)
+})
+
+test("an unreadable parent is unknown even with an active hold", async () => {
+    // Arrange
+    const activity = createSpawnActivity({ now: () => 600 })
+    activity.hold("ses", "ses_child")
+    const port = sessionQuery({ ses: new Error("parent offline"), ses_child: { busy: 500 } })
+
+    // Act
+    const result = await readLoopActivity(port, "ses", 1000, activity)
+
+    // Assert
+    assert.deepEqual(result, {
+        busy: null,
+        lastActivityMs: null,
+        pendingForms: 0,
+        toolInFlight: null,
+        contextAgeMs: null,
+        contextTokens: null,
+    })
+})
+
+test("guardrail: an activity read writes nothing and never stamps the hold", async () => {
+    // Arrange
+    const activity = createSpawnActivity({ now: () => 600 })
+    activity.hold("ses", "ses_child")
+    const base = sessionQuery({
+        ses: { busy: 20, idle: 10, updated: 30 },
+        ses_child: { busy: 500 },
+    })
+    const writes: string[] = []
+    const guarded = new Proxy(base, {
+        get(target, property, receiver) {
+            if (
+                typeof property === "string" &&
+                ["create", "move", "remove", "prompt", "wait", "attach", "canMove"].includes(property)
+            ) {
+                writes.push(property)
+                throw new Error(`activity read touched write port ${property}`)
+            }
+            return Reflect.get(target, property, receiver)
+        },
+    })
+
+    // Act
+    const result = await readLoopActivity(guarded, "ses", 1000, activity)
+
+    // Assert
+    assert.equal(result.lastActivityMs, 1000)
+    assert.deepEqual(writes, [])
+    assert.deepEqual(activity.read("ses"), {
+        holds: [{ child: "ses_child", startedAt: 600 }],
+        lastReleasedAt: null,
+    })
 })
 
 const known: LoopActivity = {

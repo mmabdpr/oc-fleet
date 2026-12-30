@@ -1,4 +1,5 @@
 import type { SessionCommand, SessionMessage, SessionModel, SessionQuery, SessionRecord } from "./ports.ts"
+import type { SpawnActivity } from "./spawn-activity.ts"
 
 export const SPAWN_READBACK_ATTEMPTS = 20
 export const SPAWN_READBACK_DELAY_MS = 100
@@ -42,6 +43,7 @@ export interface SpawnLogRecord {
 export interface SpawnTaskDeps {
     readonly caller: { readonly id: string; readonly agent: string }
     readonly session: SessionQuery & SessionCommand
+    readonly spawnActivity: SpawnActivity
     readonly spawnTarget: (input: { id: string; role: string }) => Promise<SpawnTargetResult>
     readonly attachWorker: (input: { id: string; session: string }) => Promise<void>
     readonly sleep: (milliseconds: number) => Promise<void>
@@ -188,34 +190,39 @@ async function runSpawn(
         ...(model === undefined ? {} : { model }),
     })
 
-    // Until the prompt is accepted a failure removes the child, so no agent is
-    // left running outside its worktree or without its brief.
+    const release = deps.spawnActivity.hold(deps.caller.id, child.id)
     try {
-        enter("move")
-        await deps.session.move(child.id, target.directory)
-        enter("readback")
-        const expected = { id: child.id, directory: target.directory, parentID: deps.caller.id, agent }
-        await readBack(deps.session, expected, deps.sleep)
-        if (input.role === "worker") {
-            enter("attach")
-            await deps.attachWorker({ id: input.id, session: child.id })
+        // Until the prompt is accepted a failure removes the child, so no agent is
+        // left running outside its worktree or without its brief.
+        try {
+            enter("move")
+            await deps.session.move(child.id, target.directory)
+            enter("readback")
+            const expected = { id: child.id, directory: target.directory, parentID: deps.caller.id, agent }
+            await readBack(deps.session, expected, deps.sleep)
+            if (input.role === "worker") {
+                enter("attach")
+                await deps.attachWorker({ id: input.id, session: child.id })
+            }
+            enter("prompt")
+            await deps.session.prompt({ sessionID: child.id, text: input.brief, delivery: "queue" })
+        } catch (error) {
+            await removeAfterFailure(deps.session, child.id, error)
+            throw error
         }
-        enter("prompt")
-        await deps.session.prompt({ sessionID: child.id, text: input.brief, delivery: "queue" })
-    } catch (error) {
-        await removeAfterFailure(deps.session, child.id, error)
-        throw error
-    }
 
-    enter("reply")
-    try {
-        await deps.session.wait(child.id)
-        const reply = replyFromContext(await deps.session.context(child.id))
-        return { session: child.id, role: input.role, directory: target.directory, reply }
-    } catch (error) {
-        throw new Error(`fleet_spawn session ${child.id} failed after prompt: ${messageOf(error)}`, {
-            cause: error,
-        })
+        enter("reply")
+        try {
+            await deps.session.wait(child.id)
+            const reply = replyFromContext(await deps.session.context(child.id))
+            return { session: child.id, role: input.role, directory: target.directory, reply }
+        } catch (error) {
+            throw new Error(`fleet_spawn session ${child.id} failed after prompt: ${messageOf(error)}`, {
+                cause: error,
+            })
+        }
+    } finally {
+        release()
     }
 }
 

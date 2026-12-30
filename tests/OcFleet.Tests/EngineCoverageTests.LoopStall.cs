@@ -27,6 +27,60 @@ public sealed partial class EngineCoverageTests
         harness.StallClock.Now = harness.StallClock.Now.AddMinutes(11);
     }
 
+    private static void AddReviewTask(Harness harness)
+    {
+        TddGateSwitch.Off(harness.Root);
+        FleetBoard board = TestBoards.Open(harness.Root);
+        FleetTask task = board.AddTask(
+            new AddTaskRequest
+            {
+                Title = "work",
+                Acceptance = "done",
+                Size = TaskSize.Xs,
+                Ready = true,
+                Touches = ["a"],
+            });
+        FleetTask claimed = board.ClaimTask(task.Id, "fleet-worker", "ses_a", null);
+        _ = board.Submit(claimed.Id, "summary", null, "evidence", ["test => ok"]);
+    }
+
+    // Test kind: collaboration test of the observe command with a review task
+    // and no in-progress task; fresh child activity keeps the loop alive.
+    [Fact]
+    public void LoopStallObserveDoesNotRestartAReviewWaitWithFreshActivity()
+    {
+        // Arrange
+        using var harness = new Harness();
+        AddReviewTask(harness);
+        AgePastTheThreshold(harness);
+        long freshActivity = harness.StallClock.Now.ToUnixTimeMilliseconds();
+
+        // Act
+        JsonElement result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", freshActivity)));
+
+        // Assert
+        Assert.False(result.GetProperty("restart").GetBoolean());
+        Assert.Equal("watching", result.GetProperty("state").GetString());
+    }
+
+    // Test kind: collaboration test; stale activity still restarts a review wait
+    // with no in-progress task.
+    [Fact]
+    public void LoopStallObserveRestartsAReviewWaitWithStaleActivity()
+    {
+        // Arrange
+        using var harness = new Harness();
+        AddReviewTask(harness);
+        AgePastTheThreshold(harness);
+
+        // Act
+        JsonElement result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs())));
+
+        // Assert
+        Assert.True(result.GetProperty("restart").GetBoolean());
+        Assert.Equal("stalled", result.GetProperty("state").GetString());
+    }
+
     // Test kind: collaboration test of the observe command with the board and config ports.
     [Fact]
     public void LoopStallObserveRequestsARestartForASilentBusyLoopWithWaitingWork()

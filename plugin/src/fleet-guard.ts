@@ -1,3 +1,8 @@
+// The Fleet permission hook covers the orchestrator sessions and the worker
+// role. Task child roles (reviewer, verifier, architect, scout) rely on their
+// own host agent permissions instead: they are restricted to read-only tools
+// and are not offered the delegation or shell-write tools. The wrapper still
+// rejects task-bound targets named by any Fleet caller.
 const FLEET_AGENT_IDS = new Set(["fleet", "fleet-loop", "fleet-worker"])
 
 const SHELL_TOOLS = new Set([

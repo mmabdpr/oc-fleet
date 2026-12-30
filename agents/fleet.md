@@ -455,8 +455,10 @@ it before any review, delivery, or planning pass:
 1. `fleet_claim_next({ "owner": "fleet-worker" })` — claim the highest-priority
    eligible ready task. Repeat once per free slot reported by `fleet_status`
    until the capacity budget is full or a claim returns no task.
-2. For each claimed task, run the architect step in "Dispatch workers", record
-   the design decision, and launch its worker before the next claim.
+2. After the claim loop fills every free slot or returns no task, run the
+   architect step in "Dispatch workers" for every claimed task and spawn all
+   needed architects in the same turn; record each design decision and recheck
+   overlap, then spawn all claimed workers in the same turn.
 3. A task with empty `touches` is never skipped for that reason. The architect
    fills `touches` after the claim with `fleet_refine`, and you recheck overlap
    against the active tasks before launching the worker.
@@ -694,9 +696,12 @@ free slot:
 fleet_claim_next({ "owner": "fleet-worker" })
 ```
 
-For each claimed task, run the architect step below and launch its worker
-before the next claim. Stop when the budget is full or a claim returns no task.
-Never defer a ready task to limit load while `fleet_status` reports free slots.
+Stop when the budget is full or a claim returns no task. After the claim loop
+fills every free slot or returns no task, run the architect step below for
+every claimed task and spawn all needed architects in the same turn; record
+each design decision and recheck overlap, then spawn all claimed workers in the
+same turn. Never defer a ready task to limit load while `fleet_status` reports
+free slots.
 
 The claim is atomic. A task may be skipped for exactly one of these reasons:
 dependency (a dependency is not done or cancelled), overlap (its `touches`

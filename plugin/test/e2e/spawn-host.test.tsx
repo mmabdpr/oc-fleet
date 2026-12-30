@@ -259,13 +259,18 @@ function barrier(parties: number) {
     }
 }
 
+type SessionTimes = { created: number; updated: number; busy?: number; idle?: number }
+type SpawnObservation = { active: string[]; parent: SessionTimes; child: SessionTimes }
+
 let model: ScriptedModel
 let host: HostProfile
 let parentID: string
 let activeDuringHold: string[] = []
+let overlappingRequests = false
+let duringSpawn: SpawnObservation | undefined
 let children: Array<{ id: string; agent?: string; parentID?: string | null; location?: { directory: string } }> = []
 
-const together = barrier(2)
+let together: () => Promise<void> = async () => {}
 
 const PARENT_TURNS: ReadonlyArray<readonly ScriptedCall[]> = [
     [{ name: "fleet_init", arguments: {} }],
@@ -290,7 +295,19 @@ const scripts: Record<string, Script> = {
     "child-worker": async (step) => {
         if (step === 0) return { calls: [shell("pwd -P > spawn-proof.txt")] }
         await together()
+        overlappingRequests = true
         activeDuringHold = Object.keys(await host.client.session.active())
+        const parent = await host.client.session.get({ sessionID: parentID })
+        const worker = (await host.client.session.list({ parentID })).data.find(
+            (entry) => entry.agent === "fleet-worker",
+        )
+        if (!worker) throw new Error("no fleet-worker child during hold")
+        const child = await host.client.session.get({ sessionID: worker.id })
+        duringSpawn = {
+            active: activeDuringHold,
+            parent: { ...parent.time },
+            child: { ...child.time },
+        }
         await new Promise((done) => setTimeout(done, HOLD_MS))
         return { text: "reply from the worker" }
     },
@@ -326,17 +343,6 @@ const childOf = (agent: string) => {
 beforeAll(async () => {
     model = await startScriptedModel(scripts)
     host = await startHost(model.url)
-    const parent = await host.client.session.create({
-        agent: "fleet",
-        location: { directory: host.workspace },
-    })
-    parentID = parent.id
-    await host.client.session.prompt({ sessionID: parentID, text: "SCRIPT:parent" })
-    const deadline = Date.now() + HOLD_MS + 300_000
-    while ((model.requests.get("parent")?.length ?? 0) <= PARENT_TURNS.length && Date.now() < deadline) {
-        await new Promise((done) => setTimeout(done, 500))
-    }
-    children = [...(await host.client.session.list({ parentID })).data]
 }, SCENARIO_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -351,73 +357,77 @@ afterAll(async () => {
 })
 
 describe("task agents on the installed host", () => {
-    it("finishes every scripted orchestrator turn", () => {
-        expect(model.requests.get("parent")).toHaveLength(PARENT_TURNS.length + 1)
-    })
+    it(
+        "spawns every role in its worktree, returns replies, and keeps waiting activity visible",
+        async () => {
+            // Arrange: a fresh barrier and parent session on the installed host.
+            together = barrier(2)
+            overlappingRequests = false
+            activeDuringHold = []
+            const parent = await host.client.session.create({
+                agent: "fleet",
+                location: { directory: host.workspace },
+            })
+            parentID = parent.id
 
-    it("creates one child of the caller per accepted spawn and none for a rejected one", () => {
-        expect(children.map((child) => [child.agent, child.parentID]).sort()).toEqual(
-            ["fleet-architect", "fleet-reviewer", "fleet-scout", "fleet-verifier", "fleet-worker"].map((agent) => [
-                agent,
-                parentID,
-            ]),
-        )
-    })
+            // Act: drive the scripted orchestrator scenario through the host.
+            await host.client.session.prompt({ sessionID: parentID, text: "SCRIPT:parent" })
+            const deadline = Date.now() + HOLD_MS + 300_000
+            while ((model.requests.get("parent")?.length ?? 0) <= PARENT_TURNS.length && Date.now() < deadline) {
+                await new Promise((done) => setTimeout(done, 500))
+            }
+            children = [...(await host.client.session.list({ parentID })).data]
 
-    it.each([
-        ["fleet-worker", "T-0001"],
-        ["fleet-reviewer", "T-0002"],
-        ["fleet-verifier", "T-0001"],
-        ["fleet-architect", "T-0001"],
-        ["fleet-scout", "T-0001"],
-    ])("places %s in the worktree of %s", (agent, id) => {
-        expect(childOf(agent).location?.directory).toBe(realpathSync(worktree(id)))
-    })
-
-    it("runs the worker shell inside its worktree", () => {
-        expect(readFileSync(join(worktree("T-0001"), "spawn-proof.txt"), "utf8").trim()).toBe(
-            realpathSync(worktree("T-0001")),
-        )
-    })
-
-    it("keeps the reviewer role permissions on a child of an unrestricted caller", () => {
-        expect(existsSync(join(worktree("T-0002"), "reviewer-proof.txt"))).toBe(false)
-    })
-
-    it.each(["child-worker", "child-reviewer"])("offers %s no delegation tool", (name) => {
-        expect(toolNames(name)).not.toContain("subagent")
-    })
-
-    it("returns each child reply to the caller", () => {
-        const results = parentResults().join("\n")
-        for (const role of ["worker", "reviewer", "verifier", "architect", "scout"]) {
-            expect(results).toContain(`reply from the ${role}`)
-        }
-    })
-
-    it("reports the worker as active while its caller waits", () => {
-        expect(activeDuringHold).toContain(childOf("fleet-worker").id)
-    })
-
-    it("binds the worker session to its task", () => {
-        expect(parentResults().at(-1)).toContain(childOf("fleet-worker").id)
-    })
-
-    it("rejects a spawn for an unclaimed task", () => {
-        expect(parentResults().join("\n")).toMatch(/not eligible for role worker|target_status_rejected/)
-    })
-
-    it("denies a raw task-agent subagent", () => {
-        expect(parentResults().join("\n")).toContain("Raw subagent calls for task-bound Fleet roles are forbidden")
-    })
-
-    it("guards every session-naming input of the host subagent tool", () => {
-        const subagent = firstRequest("parent").tools?.find((tool) => tool.function.name === "subagent")
-        const naming = Object.keys(subagent?.function.parameters?.properties ?? {}).filter((key) =>
-            /session|resume|task/i.test(key),
-        )
-        expect(["resume", "session", "sessionID", "session_id", "resume_session"]).toEqual(
-            expect.arrayContaining(naming),
-        )
-    })
+            // Assert: every accepted spawn finishes with its own placed child and reply.
+            expect(model.requests.get("parent")).toHaveLength(PARENT_TURNS.length + 1)
+            expect(children.map((child) => [child.agent, child.parentID]).sort()).toEqual(
+                ["fleet-architect", "fleet-reviewer", "fleet-scout", "fleet-verifier", "fleet-worker"].map((agent) => [
+                    agent,
+                    parentID,
+                ]),
+            )
+            for (const [agent, id] of [
+                ["fleet-worker", "T-0001"],
+                ["fleet-reviewer", "T-0002"],
+                ["fleet-verifier", "T-0001"],
+                ["fleet-architect", "T-0001"],
+                ["fleet-scout", "T-0001"],
+            ]) {
+                expect(childOf(agent).location?.directory).toBe(realpathSync(worktree(id)))
+            }
+            expect(readFileSync(join(worktree("T-0001"), "spawn-proof.txt"), "utf8").trim()).toBe(
+                realpathSync(worktree("T-0001")),
+            )
+            expect(existsSync(join(worktree("T-0002"), "reviewer-proof.txt"))).toBe(false)
+            for (const name of ["child-worker", "child-reviewer", "child-verifier", "child-architect", "child-scout"]) {
+                expect(toolNames(name)).not.toContain("subagent")
+            }
+            const results = parentResults().join("\n")
+            for (const role of ["worker", "reviewer", "verifier", "architect", "scout"]) {
+                expect(results).toContain(`reply from the ${role}`)
+            }
+            expect(overlappingRequests).toBe(true)
+            expect(model.requests.get("child-worker")?.length).toBeGreaterThan(0)
+            expect(model.requests.get("child-reviewer")?.length).toBeGreaterThan(0)
+            expect(activeDuringHold).toContain(childOf("fleet-worker").id)
+            const observed = duringSpawn
+            expect(observed).toBeDefined()
+            expect(observed?.active).toContain(childOf("fleet-worker").id)
+            expect(observed?.parent.busy).toEqual(expect.any(Number))
+            expect(observed?.child.busy).toEqual(expect.any(Number))
+            expect(observed?.parent.busy).toBeGreaterThan(observed?.parent.idle ?? -1)
+            expect(observed?.child.busy).toBeGreaterThan(observed?.child.idle ?? -1)
+            expect(parentResults().at(-1)).toContain(childOf("fleet-worker").id)
+            expect(results).toMatch(/not eligible for role worker|target_status_rejected/)
+            expect(results).toContain("Raw subagent calls for task-bound Fleet roles are forbidden")
+            const subagent = firstRequest("parent").tools?.find((tool) => tool.function.name === "subagent")
+            const naming = Object.keys(subagent?.function.parameters?.properties ?? {}).filter((key) =>
+                /session|resume|task/i.test(key),
+            )
+            expect(["resume", "session", "sessionID", "session_id", "resume_session"]).toEqual(
+                expect.arrayContaining(naming),
+            )
+        },
+        SCENARIO_TIMEOUT_MS,
+    )
 })

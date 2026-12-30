@@ -116,7 +116,12 @@ import type {
     LoopSessionDeps,
 } from "./loop-session.ts"
 import { loadPluginVersion, withPluginVersion } from "./version.ts"
+import { createSpawnActivity, type SpawnActivity } from "./spawn-activity.ts"
 import { SPAWN_ROLES, spawnTask, type SpawnTargetResult, type SpawnTaskInput } from "./task-spawn.ts"
+
+type SpawnActivityRegistry = typeof globalThis & { __ocFleetSpawnActivity?: SpawnActivity }
+
+const spawnActivityRegistry = globalThis as SpawnActivityRegistry
 
 type JsonObject = Record<string, unknown>
 interface LoopStatus {
@@ -484,6 +489,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const root = resolution.root
     const ownsTicker = !resolution.worktree
     const session = createSessionClient(ctx.session)
+    const spawnActivity = spawnActivityRegistry.__ocFleetSpawnActivity ?? createSpawnActivity(deps.clock)
+    spawnActivityRegistry.__ocFleetSpawnActivity = spawnActivity
     const pluginLog: FleetPluginLog =
         deps.pluginLog ??
         new PluginLog({
@@ -1622,7 +1629,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             })
             return owned?.id
         },
-        activity: (sessionID) => readLoopActivity(session, sessionID, deps.clock.now()),
+        activity: (sessionID) => readLoopActivity(session, sessionID, deps.clock.now(), spawnActivity),
         observe: (projectRoot, input) =>
             enginePort(projectRoot).call<LoopStallVerdict>("loop_stall_observe", input, projectRoot),
         observeRefresh: (projectRoot, input) =>
@@ -2563,6 +2570,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     agent: typeof caller.agent === "string" ? caller.agent : "",
                 },
                 session,
+                spawnActivity,
                 spawnTarget: async (targetInput) =>
                     await enginePort(projectRoot).call<SpawnTargetResult>("spawn_target", targetInput, projectRoot),
                 attachWorker: async (attachInput) => {

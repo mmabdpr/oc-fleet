@@ -121,6 +121,17 @@ test("guards against runaway recursion depth", () => {
     assert.equal(invokesOpencode("opencode run", 5), true)
 })
 
+test("task child roles are outside the Fleet hook and rely on host permissions", () => {
+    // Arrange
+    const childRoles = ["fleet-reviewer", "fleet-verifier", "fleet-architect", "fleet-scout"]
+
+    // Act
+    const covered = childRoles.map((role) => isFleetAgent(role))
+
+    // Assert
+    assert.deepEqual(covered, [false, false, false, false])
+})
+
 test("agent identity ignores case, whitespace, and path prefixes", () => {
     assert.equal(isFleetAgent("fleet"), true)
     assert.equal(isFleetAgent(" Fleet-Worker "), true)

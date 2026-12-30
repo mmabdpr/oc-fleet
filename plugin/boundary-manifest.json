@@ -17,6 +17,7 @@
     "src/plugin-log.ts",
     "src/public-copy.ts",
     "src/session-liveness.ts",
+    "src/spawn-activity.ts",
     "src/task-spawn.ts",
     "src/tui-actions.ts",
     "src/tui-controller.ts",

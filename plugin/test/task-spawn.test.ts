@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { SessionClient, SessionMessage } from "../src/ports.ts"
+import { createSpawnActivity } from "../src/spawn-activity.ts"
 import {
     messageText,
     SPAWN_READBACK_ATTEMPTS,
@@ -44,10 +45,12 @@ function scenario(options: Options = {}) {
     const calls: SessionCall[] = memory.calls
     const logs: SpawnLogRecord[] = []
     const sleeps: number[] = []
+    const activity = createSpawnActivity({ now: () => 100 })
     const role = options.role ?? "worker"
     const deps: SpawnTaskDeps = {
         caller: { id: CALLER, agent: options.caller ?? "fleet" },
         session: options.session ? options.session(memory.client) : memory.client,
+        spawnActivity: activity,
         spawnTarget:
             options.spawnTarget ??
             (async (input) => {
@@ -67,7 +70,7 @@ function scenario(options: Options = {}) {
     }
     const methods = () => calls.map((call) => call.method)
     const inputsOf = (method: string) => calls.filter((call) => call.method === method).map((call) => call.input)
-    return { deps, logs, sleeps, methods, inputsOf }
+    return { deps, logs, sleeps, methods, inputsOf, activity }
 }
 
 function input(overrides: Partial<SpawnTaskInput> = {}): SpawnTaskInput {
@@ -346,6 +349,57 @@ for (const failure of PRE_PROMPT_FAILURES) {
         assert.deepEqual(s.logs, [{ role: "worker", stage: failure.stage, outcome: "error" }])
     })
 }
+
+test("a successful spawn releases its hold", async () => {
+    // Arrange
+    const s = scenario()
+
+    // Act
+    const result = await spawnTask(s.deps, input())
+
+    // Assert
+    assert.equal(result.session, CHILD)
+    assert.deepEqual(s.activity.read(CALLER), { holds: [], lastReleasedAt: 100 })
+})
+
+test("a pre-prompt failure releases its hold", async () => {
+    // Arrange
+    const s = scenario({ attachWorker: deniedAttach })
+
+    // Act
+    const attempt = spawnTask(s.deps, input())
+
+    // Assert
+    await assert.rejects(attempt, /attach denied/)
+    assert.deepEqual(s.activity.read(CALLER), { holds: [], lastReleasedAt: 100 })
+})
+
+test("a post-prompt failure releases its hold", async () => {
+    // Arrange
+    const s = scenario({ session: (base) => crashingSessionClient(base, "wait") })
+
+    // Act
+    const attempt = spawnTask(s.deps, input())
+
+    // Assert
+    await assert.rejects(attempt, /failed after prompt/)
+    assert.deepEqual(s.activity.read(CALLER), { holds: [], lastReleasedAt: 100 })
+})
+
+test("guardrail: a rejected target records no bind or prompt and no activity", async () => {
+    // Arrange
+    const s = scenario({ target: { task: "T-other" } })
+
+    // Act
+    const attempt = spawnTask(s.deps, input())
+
+    // Assert
+    await assert.rejects(attempt, /mismatched target/)
+    assert.deepEqual(s.methods(), ["spawn_target"])
+    assert.deepEqual(s.inputsOf("attach"), [])
+    assert.deepEqual(s.inputsOf("prompt"), [])
+    assert.deepEqual(s.activity.read(CALLER), { holds: [], lastReleasedAt: null })
+})
 
 test("readback retries until the host reports the worktree", async () => {
     // Arrange
