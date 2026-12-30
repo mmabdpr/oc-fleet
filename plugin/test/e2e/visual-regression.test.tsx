@@ -771,15 +771,15 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "detects the seeded pre-fix design token regression fixture",
+        "detects a seeded drift from the design token contract",
         async () => {
             // Arrange
             const currentTokens = (await captureTokenGui(wideHost, `${tokenServer.url}/?mode=side`)).tokens
-            const legacyUrl = `${tokenServer.url}/?mode=side&design=legacy`
+            const driftedUrl = `${tokenServer.url}/?mode=side&design=drift`
 
             // Act
-            const { tokens: legacyTokens } = await captureTokenGui(wideHost, legacyUrl)
-            const differences = diffDesignTokens(currentTokens, legacyTokens)
+            const { tokens: driftedTokens } = await captureTokenGui(wideHost, driftedUrl)
+            const differences = diffDesignTokens(currentTokens, driftedTokens)
 
             // Assert
             expect(differences).toEqual(

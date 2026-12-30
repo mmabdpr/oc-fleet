@@ -73,7 +73,7 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `mode=side|popup|no-shell-tab|no-session|error`, `width=<px>` (default 623); removed or unknown modes fail closed instead of falling back to a default layout,
   `placement=mobile`, `state=loading|error`, the opt-in loop scenarios
   `loop=orchestrator-open|orchestrator-return`, and the seeded regressions
-  `layout=broken|stacked`, `detail=inline`, `design=legacy`. Short-window
+  `layout=broken|stacked`, `detail=inline`, `design=drift`. Short-window
   fixture sizing is declarative CSS in `fixtures/plugin-host.html`: a
   `@media (max-height: 330px)` rule matching the test's short viewport gives
   the shell a definite viewport-bounded height so the sidebar and board dialog
@@ -420,8 +420,8 @@ The gate is proven against seeded failure modes through the real rendered plugin
 - `?detail=inline`: detail appended into the board panel instead of the host
   dialog; asserts `task-detail-overlay` on `fleet-detail` (message: task detail
   must render inside the host task dialog overlay).
-- `?design=legacy`: removes badge borders, radius, and padding, uses 11px metadata
-  and the legacy plain risk palette; the token diff must report the size badge
+- `?design=drift`: removes badge borders, radius, and padding, uses 11px metadata
+  and one neutral color for every risk level; the token diff must report the size badge
   border width and style, the size text font size, and the risky, standard,
   trivial, and unclassified risk colors.
 - `plugin/test/e2e/visual/fixtures/broken-tui-panel.txt` and

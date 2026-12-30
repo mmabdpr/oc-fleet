@@ -100,7 +100,7 @@
  *   brokenLayout: boolean;
  *   stackedLayout: boolean;
  *   detailMode: string;
- *   legacyDesign: boolean;
+ *   tokenDrift: boolean;
  * }} FixtureConfig
  * @typedef {{
  *   ready: boolean;
@@ -304,7 +304,7 @@ function parseFixtureConfig(params) {
         brokenLayout: layoutMode === "broken",
         stackedLayout: layoutMode === "stacked",
         detailMode: params.get("detail") === "inline" ? "inline" : "overlay",
-        legacyDesign: params.get("design") === "legacy",
+        tokenDrift: params.get("design") === "drift",
     }
 }
 
@@ -397,7 +397,7 @@ function bootFixtureHost(factoryTable, manifest) {
             brokenLayout,
             stackedLayout,
             detailMode,
-            legacyDesign,
+            tokenDrift,
         } = config
         const root = document.getElementById("host")
         if (!root) throw new Error("fixture host element #host is missing")
@@ -1333,7 +1333,7 @@ function bootFixtureHost(factoryTable, manifest) {
          * @param {HTMLElement} container
          * @returns {void}
          */
-        function applyLegacyDesign(container) {
+        function applyTokenDrift(container) {
             for (const element of container.querySelectorAll('[data-key^="fleet-card-badge-"]')) {
                 const el = /** @type {HTMLElement} */ (element)
                 el.style.border = "0"
@@ -1372,7 +1372,7 @@ function bootFixtureHost(factoryTable, manifest) {
             appendAlert(shell)
             if (brokenLayout) applyBrokenLayout(shell)
             if (stackedLayout) applyStackedLayout(shell)
-            if (legacyDesign) applyLegacyDesign(shell)
+            if (tokenDrift) applyTokenDrift(shell)
             if (hostRoot.firstChild && sameNodeShape(hostRoot.firstChild, shell)) {
                 patchNode(hostRoot.firstChild, shell)
             } else {
