@@ -130,7 +130,7 @@ Limits:
 - The host status check honors the configuration of the workspace repository, including content filters that run commands. Use it only on workspaces you trust.
 - Git LFS content is not staged; the guest sees the committed pointer files.
 - The bundle carries the full history of the commit and is held in memory while it is copied, so very large repositories may fail to transfer.
-- A version 1 run receipt does not record the commit.
+- A signed [run receipt](#run-receipts) records the pinned commit as `headSha`.
 
 ## Isolation guard
 
@@ -163,11 +163,11 @@ Every probe is audited as a provision step with a satisfied or missing outcome.
 
 ## Run receipts
 
-A run receipt is a signed statement that a run's suites passed, its artifacts were collected, and its guest state was removed. `receipt verify` checks one offline, without a virtual machine, a policy file, or git.
+A run receipt is a signed statement that a run's suites passed, its artifacts were collected, and its guest state was removed, for one task and one commit. `receipt verify` checks one offline, without a virtual machine, a policy file, or git.
 
 ### Current state
 
-Publishing is opt-in and not yet usable from the shipped runner: it has no source of screenshot artifacts. Setting `OC_FLEET_VM_SIGNING_KEY` therefore makes `run` refuse with an error before anything boots; leave it unset. A build that does have a source also requires `--commit`. The publisher and the verifier are complete, so receipts can be verified as soon as a source is added.
+Publishing is opt-in and not yet usable from the shipped runner: it has no source of screenshot artifacts. Setting `OC_FLEET_VM_SIGNING_KEY` therefore makes `run` refuse with an error before anything boots; leave it unset. A build that does have a source also requires `--commit SHA` and `--task ID`, checked before anything boots. The publisher and the verifier are complete, so receipts can be verified as soon as a source is added.
 
 ### Verifying
 
@@ -177,7 +177,7 @@ oc-fleet-vm receipt verify DIR --pin FILE
 
 `DIR` is the `receipt` directory of a run (`<artifacts>/<run-id>/receipt`) or a copy of it. `FILE` is the trusted PEM P-256 public key. Keep it outside `DIR` and outside the checkout you run the command from; a pin in either place is refused. `scripts/oc-fleet-vm.sh` changes to the repository root first, so pass absolute paths through it.
 
-A valid receipt exits 0 and prints the run, suite, VM, and file count. A rejected receipt exits 1 with one of these codes, and a malformed command exits 2.
+A valid receipt exits 0 and prints the run, task, head commit, suite, VM, and file count. Verification does not know which task or commit you expect, so a genuine receipt of another run also passes: compare the printed task and head with the ones you expect. A rejected receipt exits 1 with one of these codes, and a malformed command exits 2.
 
 | Code | Meaning |
 | --- | --- |
@@ -188,22 +188,28 @@ A valid receipt exits 0 and prints the run, suite, VM, and file count. A rejecte
 | `vm_receipt_size` | A file is empty or over its size limit (64 KiB per JSON document, 16 MiB per artifact). |
 | `vm_receipt_signature` | The signature does not match the pin. |
 | `vm_receipt_schema` | Unknown schema or version, or an unknown, repeated, missing, null, or mistyped field. |
+| `vm_receipt_binding` | The signed task ID or head commit is malformed. |
+| `vm_receipt_task` | `run` only: a signed receipt was requested without a well-formed `--task`. |
 | `vm_receipt_selection` | The selection file differs from the signed digest. |
 | `vm_receipt_teardown` | The receipt does not state a verified teardown. |
 | `vm_receipt_mismatch` | The receipt and selection name different runs or VMs. |
-| `vm_receipt_files`, `vm_receipt_name` | The file list is empty, longer than 32, or has an unsafe or repeated name. |
+| `vm_receipt_files`, `vm_receipt_name` | The file list is empty, longer than 32, or has an unsafe, role-less, or repeated name. |
 | `vm_receipt_unexpected` | The directory holds something the receipt does not list. |
 | `vm_receipt_digest` | An artifact differs from its signed length or digest. |
 | `vm_receipt_content` | An artifact is not a PNG image. |
 
-### Format (version 1)
+### Format (version 2)
 
 A receipt directory holds exactly:
 
-- `receipt.json`: `schema` (`oc-fleet.vm-receipt`), `version`, `runId`, `suite`, `vm`, `completedAtUtc`, `teardownVerified`, `selectionSha256`, and `files` (each with `name`, `length`, `sha256`).
+- `receipt.json`: `schema` (`oc-fleet.vm-receipt`), `version` (2), `runId`, `suite`, `vm`, `completedAtUtc`, `teardownVerified`, `selectionSha256`, `files` (each with `name`, `length`, `sha256`), `taskId`, and `headSha`.
 - `receipt.sig`: a DER ECDSA P-256 signature with SHA-256 over the exact bytes of `receipt.json`.
-- `selection.json`: `schema` (`oc-fleet.vm-selection`), `version`, `runId`, `driver`, `base`, `selected`, and `allowed`.
-- `files/`: the listed artifacts. Names use lowercase letters, digits, and inner hyphens, and end in `.png`.
+- `selection.json`: `schema` (`oc-fleet.vm-selection`), `version` (1), `runId`, `driver`, `base`, `selected`, and `allowed`.
+- `files/`: the listed artifacts. Names start with their role, `before` or `after`, use lowercase letters, digits, and inner hyphens, and end in `.png`.
+
+`taskId` is `T-` followed by at least four digits (64 characters at most). `headSha` is 40 or 64 lowercase hexadecimal characters. Both come from the host command line (`--task` and `--commit`), never from the guest. The task ID is the operator's statement; the runner does not look it up.
+
+A source of artifacts must take each name, and so its role, from its own capture step on the host, never from a file name the guest chose. `headSha` is always the commit the run was for, also for a `before` image that was rendered from the base code.
 
 ### Signing
 
@@ -227,12 +233,12 @@ demo="$(mktemp -d)"
 mkdir -p "$demo/receipt/files"
 openssl ecparam -name prime256v1 -genkey -noout -out "$demo/key.pem"
 openssl ec -in "$demo/key.pem" -pubout -out "$demo/pin.pem"
-printf '\211PNG\r\n\032\n\001' > "$demo/receipt/files/panel.png"
+printf '\211PNG\r\n\032\n\001' > "$demo/receipt/files/after-panel.png"
 sha() { openssl dgst -sha256 -r "$1" | cut -d' ' -f1; }
 printf '{"schema":"oc-fleet.vm-selection","version":1,"runId":"demo","driver":"tart","base":"ui-test-base","selected":"demo-vm","allowed":["demo-vm"]}' \
   > "$demo/receipt/selection.json"
-printf '{"schema":"oc-fleet.vm-receipt","version":1,"runId":"demo","suite":"e2e","vm":"demo-vm","completedAtUtc":"2026-01-01T12:00:00+00:00","teardownVerified":true,"selectionSha256":"%s","files":[{"name":"panel.png","length":9,"sha256":"%s"}]}' \
-  "$(sha "$demo/receipt/selection.json")" "$(sha "$demo/receipt/files/panel.png")" \
+printf '{"schema":"oc-fleet.vm-receipt","version":2,"runId":"demo","suite":"e2e","vm":"demo-vm","completedAtUtc":"2026-01-01T12:00:00+00:00","teardownVerified":true,"selectionSha256":"%s","files":[{"name":"after-panel.png","length":9,"sha256":"%s"}],"taskId":"T-0001","headSha":"0123456789abcdef0123456789abcdef01234567"}' \
+  "$(sha "$demo/receipt/selection.json")" "$(sha "$demo/receipt/files/after-panel.png")" \
   > "$demo/receipt/receipt.json"
 openssl dgst -sha256 -sign "$demo/key.pem" -out "$demo/receipt/receipt.sig" "$demo/receipt/receipt.json"
 bash scripts/oc-fleet-vm.sh receipt verify "$demo/receipt" --pin "$demo/pin.pem"

@@ -12,6 +12,7 @@ public sealed class VmCaptureTests
 {
     private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
     private static readonly VmPolicy Policy = new("tart", "selected-vm", "ui-test-base", ["selected-vm"]);
+    private const string Head = "0123456789abcdef0123456789abcdef01234567";
 
     private sealed class StubSource(Func<IReadOnlyList<VmCapturedFile>> capture) : IVmBatchSource
     {
@@ -61,7 +62,7 @@ public sealed class VmCaptureTests
         public StringWriter Error { get; } = new();
         public List<string> Events { get; } = [];
         public List<VmRunRecord> Published { get; } = [];
-        public Func<IReadOnlyList<VmCapturedFile>> Capture { get; set; } = () => [new VmCapturedFile("panel.png", Png)];
+        public Func<IReadOnlyList<VmCapturedFile>> Capture { get; set; } = () => [new VmCapturedFile("after-panel.png", Png)];
         public Action PublishBehavior { get; set; } = () => { };
         public Func<ExecCommand, ProcessResult?> Override { get; set; } = _ => null;
 
@@ -82,7 +83,9 @@ public sealed class VmCaptureTests
                     Events.Add($"publish:cleared={RunLock.Cleared}");
                     PublishBehavior();
                     Published.Add(record);
-                }));
+                }),
+                "T-0001",
+                Head);
             var service = new VmRunnerService(
                 new PolicyGuard(new FakePolicyStore(PolicyResult.Success(Policy))),
                 (_, _, _, _) => Driver,
@@ -140,6 +143,26 @@ public sealed class VmCaptureTests
         VmRunRecord record = Assert.Single(fixture.Published);
         Assert.Equal(("run-001", "e2e", "selected-vm"), (record.RunId, record.Suite, record.Policy.Selected));
         Assert.Contains("receipt=published", fixture.RunLog, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test: the binding comes from the host, whatever the guest prints.
+    [Fact]
+    public void GuestOutputCannotSetTheTaskOrTheHead()
+    {
+        // Arrange
+        using var fixture = new RunFixture
+        {
+            Override = command => IsSuiteCommand(command)
+                ? new ProcessResult(0, Encoding.UTF8.GetBytes("{\"taskId\":\"T-9999\",\"headSha\":\"f\"}"), [])
+                : null,
+        };
+
+        // Act
+        _ = fixture.Run();
+
+        // Assert
+        VmRunRecord record = Assert.Single(fixture.Published);
+        Assert.Equal(("T-0001", Head), (record.TaskId, record.HeadSha));
     }
 
     // Test kind: collaboration test.
@@ -294,7 +317,9 @@ public sealed class VmCaptureTests
             "run-001",
             "e2e",
             Policy,
-            files.Length == 0 ? [new VmCapturedFile("panel.png", Png)] : files);
+            files.Length == 0 ? [new VmCapturedFile("after-panel.png", Png)] : files,
+            "T-0001",
+            Head);
 
         public string[] RunEntries() =>
             Directory.GetFileSystemEntries(RunDirectory).Select(path => Path.GetFileName(path)!).ToArray();
@@ -337,12 +362,13 @@ public sealed class VmCaptureTests
         // Assert
         Assert.Equal("run-001", receipt.RunId);
         Assert.Equal(new FakeClock().UtcNow, receipt.CompletedAtUtc);
+        Assert.Equal(("T-0001", Head), (receipt.TaskId, receipt.HeadSha));
         Assert.Equal(["receipt"], fixture.RunEntries());
     }
 
     // Test kind: contract test with a crash double for each write step.
     [Theory]
-    [InlineData("panel.png")]
+    [InlineData("after-panel.png")]
     [InlineData("receipt.json")]
     [InlineData("receipt.sig")]
     [InlineData("move")]
@@ -372,7 +398,7 @@ public sealed class VmCaptureTests
 
         // Act
         var failure = Record.Exception(
-            () => publisher.Publish(fixture.Record(new VmCapturedFile("other.png", Png))));
+            () => publisher.Publish(fixture.Record(new VmCapturedFile("before-panel.png", Png))));
 
         // Assert
         Assert.IsType<IOException>(failure);
@@ -384,6 +410,7 @@ public sealed class VmCaptureTests
     [Theory]
     [InlineData("../escape.png", "vm_receipt_name")]
     [InlineData("run.log", "vm_receipt_name")]
+    [InlineData("panel.png", "vm_receipt_name")]
     public void AnUnsafeCapturedNameIsRefusedBeforeAnyWrite(string name, string expected)
     {
         // Arrange
@@ -408,10 +435,26 @@ public sealed class VmCaptureTests
 
         // Act
         var failure = Record.Exception(
-            () => publisher.Publish(fixture.Record(new VmCapturedFile("panel.png", "log"u8.ToArray()))));
+            () => publisher.Publish(fixture.Record(new VmCapturedFile("after-panel.png", "log"u8.ToArray()))));
 
         // Assert
         Assert.Equal("vm_receipt_content", Code(failure));
+        Assert.Empty(fixture.RunEntries());
+    }
+
+    // Test kind: contract test of the publisher's binding check by the shared verifier.
+    [Fact]
+    public void AMalformedBindingPublishesNothing()
+    {
+        // Arrange
+        using var fixture = new PublishFixture();
+        AtomicRunRecordPublisher publisher = fixture.Publisher();
+
+        // Act
+        var failure = Record.Exception(() => publisher.Publish(fixture.Record() with { HeadSha = "HEAD" }));
+
+        // Assert
+        Assert.Equal("vm_receipt_binding", Code(failure));
         Assert.Empty(fixture.RunEntries());
     }
 
@@ -534,7 +577,7 @@ public sealed class VmCaptureTests
 
     // Test kind: true external-boundary integration test (links).
     [Theory]
-    [InlineData("files/panel.png")]
+    [InlineData("files/after-panel.png")]
     [InlineData("files")]
     [InlineData("receipt.json")]
     [InlineData("")]
