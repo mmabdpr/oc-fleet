@@ -113,7 +113,7 @@ On the host, before any run record is written or the VM is touched:
 
 In the guest, only the bundle is copied in. It is cloned into a new directory, the commit is checked out detached, and `git fsck --full`, the `HEAD` commit, its tree, and a clean status are all verified before any repository code runs. The two guest steps are not retried.
 
-Git runs on both sides without inherited `GIT_*` variables, system or global configuration, replace refs, hooks, or a file system monitor. `--dry-run` does not check the commit.
+Git runs on both sides without inherited `GIT_*` variables, system or global configuration, global ignore files, replace refs, hooks, or a file system monitor. `--dry-run` does not check the commit.
 
 | Code | Meaning |
 | --- | --- |
@@ -126,7 +126,7 @@ Git runs on both sides without inherited `GIT_*` variables, system or global con
 
 Limits:
 
-- Global Git configuration is ignored, so files hidden only by a global ignore file count as untracked. Repository ignore rules still apply, and ignored files are not staged.
+- Global Git configuration and global ignore files are not used, so a file hidden only by them counts as untracked. The repository's `.gitignore` and `.git/info/exclude` rules still apply, and ignored files are not staged.
 - The host status check honors the configuration of the workspace repository, including content filters that run commands. Use it only on workspaces you trust.
 - Git LFS content is not staged; the guest sees the committed pointer files.
 - The bundle carries the full history of the commit and is held in memory while it is copied, so very large repositories may fail to transfer.

@@ -113,7 +113,7 @@ internal sealed partial class GitCandidateSource(IProcessPort process) : IGitCan
     {
         ProcessResult result = process.Run(new ProcessRequest(
             "git",
-            ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", .. arguments],
+            ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.excludesFile=/dev/null", .. arguments],
             workspace,
             ScrubGitEnvironment: true));
         return result.Succeeded
@@ -132,7 +132,7 @@ internal static class GitGuestStaging
         "set -euo pipefail\n"
         + "for name in $(compgen -e); do case \"$name\" in GIT_*) unset \"$name\";; esac; done\n"
         + "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0\n"
-        + "git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; }\n"
+        + "git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.excludesFile=/dev/null \"$@\"; }\n"
         + "bundle=\"$1\"; repo=\"$2\"; commit=\"$3\"; tree=\"$4\"\n";
 
     public const string CheckoutScript =

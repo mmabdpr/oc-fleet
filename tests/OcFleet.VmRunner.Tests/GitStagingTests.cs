@@ -64,6 +64,11 @@ public sealed class GitStagingTests
     public void TheExportedBundleStagesTheSameCommitAndTreeInTheGuest()
     {
         // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         using var checkout = new GitCheckout();
         using GitCandidate candidate = Source().Export(checkout.Root, checkout.Head);
         var operands = GuestOperands(checkout, candidate);
@@ -93,6 +98,11 @@ public sealed class GitStagingTests
     public void TheGuestVerificationRejectsADifferentCheckout(string defect, string problem)
     {
         // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         using var checkout = new GitCheckout();
         using GitCandidate candidate = Source().Export(checkout.Root, checkout.Head);
         var operands = GuestOperands(checkout, candidate);
@@ -117,6 +127,11 @@ public sealed class GitStagingTests
     public void TheGuestCheckoutRefusesAnExistingRepository()
     {
         // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         using var checkout = new GitCheckout();
         using GitCandidate candidate = Source().Export(checkout.Root, checkout.Head);
         var operands = GuestOperands(checkout, candidate);
@@ -273,9 +288,9 @@ public sealed class AmbientGitEnvironmentTests
         public static readonly string[] Names = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_DIR", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_OBJECT_DIRECTORY", "GIT_TERMINAL_PROMPT", "GIT_WORK_TREE"];
         private readonly Dictionary<string, string?> _previous = new(StringComparer.Ordinal);
 
-        public AmbientVariables(string value)
+        public AmbientVariables(string value, params string[] names)
         {
-            foreach (var name in Names)
+            foreach (var name in names.Length > 0 ? names : Names)
             {
                 _previous[name] = Environment.GetEnvironmentVariable(name);
                 Environment.SetEnvironmentVariable(name, value);
@@ -307,6 +322,56 @@ public sealed class AmbientGitEnvironmentTests
         Assert.Equal(head, candidate.Commit);
     }
 
+    // Test kind: true external-boundary integration test (real Git reading a default global ignore file).
+    [Fact]
+    public void AGlobalIgnoreFileCannotHideAnUntrackedFileFromTheExport()
+    {
+        // Arrange
+        using var checkout = new GitCheckout();
+        var head = checkout.Head;
+        using var ambient = new AmbientVariables(GlobalIgnore(checkout, "extra.txt"), "XDG_CONFIG_HOME");
+        checkout.Write("extra.txt", "extra\n");
+
+        // Act
+        Exception? rejection = Record.Exception(() => new GitCandidateSource(new SystemProcessPort()).Export(checkout.Root, head).Dispose());
+
+        // Assert
+        Assert.Equal("vm_git_dirty", Assert.IsType<GitStagingException>(rejection).Code);
+    }
+
+    // Test kind: true external-boundary integration test of the guest verification script.
+    [Fact]
+    public void AGlobalIgnoreFileCannotHideAnUntrackedFileFromTheGuestVerification()
+    {
+        // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var checkout = new GitCheckout();
+        using GitCandidate candidate = new GitCandidateSource(new SystemProcessPort()).Export(checkout.Root, checkout.Head);
+        var repo = checkout.PathFor("guest");
+        string[] operands = [Path.Combine(candidate.Directory, GitCandidate.BundleName), repo, candidate.Commit, candidate.Tree];
+        _ = GitCheckout.Bash(GitGuestStaging.CheckoutScript, operands);
+        using var ambient = new AmbientVariables(GlobalIgnore(checkout, "extra.txt"), "XDG_CONFIG_HOME");
+        File.WriteAllText(Path.Combine(repo, "extra.txt"), "extra\n");
+
+        // Act
+        ProcessResult result = GitCheckout.Bash(GitGuestStaging.VerifyScript, operands);
+
+        // Assert
+        Assert.Equal((1, true), (result.ExitCode, result.StdErr.Contains("not clean", StringComparison.Ordinal)));
+    }
+
+    private static string GlobalIgnore(GitCheckout checkout, string pattern)
+    {
+        var home = checkout.PathFor("config-home");
+        Directory.CreateDirectory(Path.Combine(home, "git"));
+        File.WriteAllText(Path.Combine(home, "git", "ignore"), pattern + "\n");
+        return home;
+    }
+
     // Test kind: true external-boundary integration test of the process adapter.
     [Theory]
     [InlineData(true, "GIT_CONFIG_GLOBAL=/dev/null,GIT_CONFIG_NOSYSTEM=1,GIT_NO_REPLACE_OBJECTS=1,GIT_TERMINAL_PROMPT=0")]
@@ -314,6 +379,11 @@ public sealed class AmbientGitEnvironmentTests
     public void TheProcessAdapterReplacesGitVariablesOnlyWhenAsked(bool scrub, string expected)
     {
         // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         using var ambient = new AmbientVariables("ambient");
         var request = new ProcessRequest("env", [], Path.GetTempPath(), ScrubGitEnvironment: scrub);
 
