@@ -2,7 +2,7 @@
 
 The standalone Fleet board app is a native desktop client for macOS, Windows, and Linux. This document describes the current read-only board client in `apps/board-prototype/`: its architecture, build/run/test/package workflow, installation and usage, read-only storage behavior, measured performance budgets, and the selected Avalonia UI stack.
 
-The app opens an existing Fleet root and renders the authoritative board through the existing Fleet core query path. It reuses the SQLite board data and query models instead of maintaining a second copy of board state. This slice is intentionally read-only: it has no write actions, mutations, or persistence of its own.
+The app opens an existing Fleet root and renders the authoritative board through the existing Fleet core query path. It reuses the SQLite board data and query models instead of maintaining a second copy of board state. The shipped app is intentionally read-only: it has no write actions, mutations, or persistence of its own. One write action, changing a task's priority, is [proposed in the design contract](design/README.md#proposed-task-action-change-priority) and is not implemented.
 
 ## Design inputs and review status
 
@@ -17,11 +17,15 @@ HTML/CSS mockups and reference screenshots are design inputs, not acceptance
 evidence; real-host visual evidence captured from the shipped host path remains
 the acceptance proof.
 
-The app design is read-only and exposes no write actions: all eight canonical
-lanes stay in one horizontal row, task detail is a modal overlay, and Refresh
-retries the read path without mutating the board. The current implementation in
-`apps/board-prototype/` is the active read-only client. It does not implement all
+In the reviewed design, all eight canonical lanes stay in one horizontal row,
+task detail is a modal overlay, and Refresh retries the read path without
+mutating the board. The current implementation in `apps/board-prototype/` is the
+active read-only client and exposes no write actions. It does not implement all
 reviewed tokens, targets, and states.
+
+The [proposed priority action](design/README.md#proposed-task-action-change-priority)
+is awaiting review and is not implemented. It would add one write, with Refresh
+for read errors and unconfirmed writes and Retry for rejected writes.
 
 ## Architecture
 
@@ -242,4 +246,4 @@ A NativeAOT publish of the solution is still blocked during analysis of `OcFleet
 
 The implemented app uses **Avalonia**, a mature MIT-licensed native .NET UI stack with native desktop backends for macOS, Windows, and Linux, Skia-rendered controls, Fluent theming, and a clean adapter seam that keeps UI APIs out of the framework-neutral Core project. Avalonia was preferred over alternatives such as AwAUI and Uno Platform because its desktop packages and project templates are aligned, its widget and accessibility foundation is established, and its MIT-licensed Skia backend runs natively on all three desktop targets; AwAUI's widget and accessibility maturity was unverified, and Uno Platform's stable WinUI and desktop host package versions were not aligned when evaluated. The current client uses Avalonia 12.1.2; its eight-lane fixture has verified native Linux guest launch, rendering, interaction, measurement, and packaged smoke launch, while the earlier six-lane fixture was verified locally on macOS. Distribution packaging for macOS, Windows, and Linux is provided by the packaging script and release workflow described above; Windows native launch and packaged smoke require a Windows host or guest because the VM runner provisions macOS and Linux guests only. Code signing is not configured, and accessibility is not verified.
 
-The app deliberately stops at read-only board viewing: columns, cards, counts, filtering, sorting/synced sorting, task detail, safe refresh, and bounded resource use. Board actions, sync editing, full TUI parity, code signing, and accessibility verification remain outside this slice.
+The app deliberately stops at read-only board viewing: columns, cards, counts, filtering, sorting/synced sorting, task detail, safe refresh, and bounded resource use. Board actions (including the proposed priority change), sync editing, full TUI parity, code signing, and accessibility verification remain outside the shipped app.

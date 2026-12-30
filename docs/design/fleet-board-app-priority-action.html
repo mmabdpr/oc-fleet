@@ -59,6 +59,7 @@ ul { padding-left: 16px; }
 .value { font: 700 31px/36px var(--font-mono); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .row.end { justify-content: flex-end; }
+.pinned { border-top: 1px solid var(--border-subtle); padding-top: 16px; }
 
 button, input { font: 600 14px/20px var(--font-ui); color: var(--text-base); min-height: 40px; border-radius: 8px; border: 1px solid var(--border-control); }
 button { padding: 8px 16px; background: transparent; }
@@ -93,7 +94,7 @@ button:disabled, input:disabled { background: var(--surface-inset); border-color
 <main class="frames">
 
   <section class="frame" aria-labelledby="f-default">
-    <p class="small" id="f-default">1. Default: task detail</p>
+    <p class="small" id="f-default">1. Default: task detail, action in the pinned footer</p>
     <div class="detail">
       <div>
         <p class="small mono">Example task · Ready</p>
@@ -103,7 +104,7 @@ button:disabled, input:disabled { background: var(--surface-inset); border-color
         <span class="note">Priority</span>
         <span class="value">P40</span>
       </div>
-      <div class="row"><button type="button" class="primary">Change priority</button></div>
+      <div class="row pinned"><button type="button" class="primary">Change priority</button></div>
     </div>
   </section>
 
@@ -156,7 +157,7 @@ button:disabled, input:disabled { background: var(--surface-inset); border-color
         <span class="note">Priority</span>
         <span class="value">P40</span>
       </div>
-      <div class="row"><button type="button" class="primary" disabled aria-describedby="r-archived">Change priority</button></div>
+      <div class="row pinned"><button type="button" class="primary" disabled aria-describedby="r-archived">Change priority</button></div>
       <p class="note" id="r-archived">Unavailable: this task is archived.</p>
     </div>
   </section>
@@ -220,12 +221,13 @@ button:disabled, input:disabled { background: var(--surface-inset); border-color
           <span>The board file is missing. Restore it, then retry.</span>
         </div>
         <div class="row end"><button type="button">Cancel</button><button type="button" class="primary">Retry</button></div>
+        <p class="small">Retry resubmits only the confirmed P85. Editing the value returns to review and confirm.</p>
       </div>
     </div>
   </section>
 
   <section class="frame" aria-labelledby="f-unknown">
-    <p class="small" id="f-unknown">9. Error: outcome unconfirmed, refresh before any retry</p>
+    <p class="small" id="f-unknown">9. Error: outcome unconfirmed. Refresh only reads; if it fails, this state stays</p>
     <div class="scrim">
       <div class="dialog" role="dialog" aria-labelledby="t-unknown">
         <h2 id="t-unknown">Change priority</h2>
@@ -242,8 +244,38 @@ button:disabled, input:disabled { background: var(--surface-inset); border-color
     </div>
   </section>
 
+  <section class="frame" aria-labelledby="f-matches">
+    <p class="small" id="f-matches">10. After Refresh: stored value equals the confirmed value</p>
+    <div class="detail">
+      <div class="banner info" role="status">
+        <strong>Note: priority read again</strong>
+        <span>The current priority is P85.</span>
+      </div>
+      <div class="field">
+        <span class="note">Priority</span>
+        <span class="value">P85</span>
+      </div>
+      <div class="row pinned"><button type="button" class="primary">Change priority</button></div>
+    </div>
+  </section>
+
+  <section class="frame" aria-labelledby="f-differs">
+    <p class="small" id="f-differs">11. After Refresh: stored value differs</p>
+    <div class="detail">
+      <div class="banner warn" role="status">
+        <strong>Warning: stored priority differs</strong>
+        <span>You confirmed P85, but the stored priority is P40.</span>
+      </div>
+      <div class="field">
+        <span class="note">Priority</span>
+        <span class="value">P40</span>
+      </div>
+      <div class="row pinned"><button type="button" class="primary">Change priority</button></div>
+    </div>
+  </section>
+
   <section class="frame" aria-labelledby="f-stale">
-    <p class="small" id="f-stale">10. Confirm again: the stored value changed</p>
+    <p class="small" id="f-stale">12. Confirm again: the stored value changed</p>
     <div class="scrim">
       <div class="dialog" role="dialog" aria-labelledby="t-stale">
         <h2 id="t-stale">Confirm priority change</h2>
@@ -262,7 +294,7 @@ button:disabled, input:disabled { background: var(--surface-inset); border-color
   </section>
 
   <section class="frame" aria-labelledby="f-success">
-    <p class="small" id="f-success">11. Success: value shown after the task is read again</p>
+    <p class="small" id="f-success">13. Success: value shown after the task is read again</p>
     <div class="detail">
       <div class="banner success" role="status">
         <strong>Success: priority saved</strong>
@@ -272,12 +304,27 @@ button:disabled, input:disabled { background: var(--surface-inset); border-color
         <span class="note">Priority</span>
         <span class="value">P85</span>
       </div>
-      <div class="row"><button type="button" class="primary">Change priority</button></div>
+      <div class="row pinned"><button type="button" class="primary">Change priority</button></div>
+    </div>
+  </section>
+
+  <section class="frame" aria-labelledby="f-reread">
+    <p class="small" id="f-reread">14. Saved, but reading the board again failed</p>
+    <div class="detail">
+      <div class="banner warn" role="alert">
+        <strong>Warning: priority saved, board is stale</strong>
+        <span>P85 was saved, but the board could not be read again. It shows the last values read.</span>
+      </div>
+      <div class="field">
+        <span class="note">Priority (stale)</span>
+        <span class="value">P40</span>
+      </div>
+      <div class="row pinned"><button type="button">Change priority</button><button type="button" class="primary">Refresh</button></div>
     </div>
   </section>
 
   <section class="frame grayscale" aria-labelledby="f-gray">
-    <p class="small" id="f-gray">12. Grayscale hierarchy check of the confirm step</p>
+    <p class="small" id="f-gray">15. Grayscale hierarchy check of the confirm step</p>
     <div class="scrim">
       <div class="dialog">
         <h2>Confirm priority change</h2>
@@ -297,10 +344,10 @@ button:disabled, input:disabled { background: var(--surface-inset); border-color
   <section class="frame">
     <h2>Accessibility notes</h2>
     <ul>
-      <li>Text contrast is at least 4.5:1; control borders and the focus ring are at least 3:1. Primary buttons carry a <span class="mono">border-control</span> outline because the accent fill alone is below 3:1 on the dialog surface. Dashed borders of disabled controls are decorative, and a text reason accompanies each disabled state.</li>
+      <li>Text contrast is at least 4.5:1; control borders and the focus ring are at least 3:1. Primary buttons carry a <span class="mono">border-control</span> outline because the accent fill alone is below 3:1 on the dialog surface. The 1 px outline is separate from the 2 px focus ring; its contrast against the accent fill is unmeasured. Dashed borders of disabled controls are decorative, and a text reason accompanies each disabled state.</li>
       <li>Every status has a text label, so meaning never relies on color.</li>
       <li>Controls are at least 40 px tall. This surface is desktop only.</li>
-      <li>Opening the dialog focuses the input; the confirm step focuses Cancel. Escape cancels except while loading. Closing returns focus to Change priority.</li>
+      <li>The dialog stacks above task detail at Elevation 2 and traps focus. Opening it focuses the priority field; the confirm step focuses Cancel. Escape closes only the top layer and is ignored while a write is in flight. Closing returns focus to Change priority.</li>
       <li>The empty state is not applicable: the action exists only on a selected task, which always has a priority.</li>
     </ul>
   </section>

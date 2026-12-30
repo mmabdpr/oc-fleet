@@ -143,10 +143,11 @@ target props using the reviewed values.
 The reviewed design contract defines the full interaction state contract with
 eight variants: `Default`, `Hover`, `Focus`, `Active`, `Disabled`, `Loading`,
 `Empty`, and `Error`. The Error variant carries inline explanation and a
-recovery action (`Retry` in the board/TUI surfaces, `Refresh` in the app
-surface). In the active GUI, collaboration tests through the owned view and host
-ports render default, disabled, loading, empty, and error states and observe
-their output, while guarded browser tests assert default, hover, active, and
+recovery action: `Retry` in the board/TUI surfaces; in the app surface,
+`Refresh` for read errors and, in the proposed priority action, for unconfirmed
+writes, and `Retry` for rejected writes. In the active GUI, collaboration tests
+through the owned view and host ports render default, disabled, loading,
+empty, and error states and observe their output, while guarded browser tests assert default, hover, active, and
 focus computed CSS. Detail Work, CI, Review, and Merge stages project the task
 status, delivery state, and approval summary. CI maps engine checks values
 success to success, failure to danger, pending to in-review, and none to
@@ -211,6 +212,11 @@ surviving surfaces:
   contract records the token, state, and target constraints; the current app
   implementation does not implement all reviewed tokens, targets, and states;
   see [docs/BOARD_APP.md](BOARD_APP.md).
+- **Proposed board app priority action** — one write action, designed in
+  [docs/design/README.md](design/README.md#proposed-task-action-change-priority),
+  awaiting review and not implemented, so no launch check or test covers it. Its
+  1 px `border-control` primary button outline is a design constraint; contrast
+  against the accent fill has not been measured.
 
 ### Fleet board mockup reconciliation
 
