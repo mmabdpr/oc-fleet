@@ -156,6 +156,48 @@ public sealed class ActiveEntryTests
     }
 
     // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("plugin/vitest.config.ts")]
+    [InlineData("plugin/vitest.workspace.json")]
+    [InlineData("src/web/jest.config.cjs")]
+    [InlineData("apps/board/playwright.config.mjs")]
+    [InlineData("packages/core/vitest.config.mts")]
+    [InlineData("lib/jest.config.json")]
+    public void RuntimeChangesIgnoresTestRunnerConfig(string path)
+    {
+        // Arrange
+        ActiveEntryConfig config = new();
+
+        // Act
+        IReadOnlyList<string> runtime = ActiveEntryPolicy.RuntimeChanges([path], config);
+
+        // Assert
+        Assert.Empty(runtime);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("plugin/src/gui.tsx")]
+    [InlineData("plugin/src/vitest-helpers.ts")]
+    [InlineData("plugin/src/my-vitest.config.ts")]
+    [InlineData("plugin/vite.config.ts")]
+    [InlineData("plugin/package.json")]
+    [InlineData("plugin/tsconfig.json")]
+    [InlineData("src/OcFleet.Core/ActiveEntryGate.cs")]
+    [InlineData("packages/core/index.ts")]
+    public void RuntimeChangesKeepsRuntimeAndShippedFiles(string path)
+    {
+        // Arrange
+        ActiveEntryConfig config = new();
+
+        // Act
+        IReadOnlyList<string> runtime = ActiveEntryPolicy.RuntimeChanges([path], config);
+
+        // Assert
+        Assert.Equal([path], runtime);
+    }
+
+    // Test kind: state-based unit test.
     [Fact]
     public void RuntimeChangesHonorsCustomAndEmptyPatterns()
     {
@@ -608,7 +650,7 @@ public sealed class ActiveEntryTests
         // Assert
         Assert.True(parsed.Enabled);
         Assert.Equal(120, parsed.ProofTimeoutSeconds);
-        Assert.Contains("^plugin/(?!test/|docs/).+\\.[A-Za-z0-9]+$", runtimePatterns);
+        Assert.Equal(ActiveEntryPolicy.DefaultRuntimePatterns, runtimePatterns);
         Assert.Contains("^plugin/gui/", parsed.ShippedPatterns);
     }
 
@@ -711,6 +753,47 @@ public sealed class ActiveEntryTests
 
         // Assert
         Assert.Null(exception);
+        Assert.Empty(runner.ShellCalls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void GateAcceptsNotApplicableForTestRunnerConfigOnlyChange()
+    {
+        // Arrange
+        var runner = new RecordingProcessRunner();
+        var gate = Gate(
+            new FakeSource(EntryTask("Active-entry: not applicable — test configuration only")),
+            new FakeDiffs(["plugin/vitest.config.ts"]),
+            runner);
+
+        // Act
+        Exception? exception = Record.Exception(() => gate.Check("T-0001", "submit", "abc", "evidence"));
+
+        // Assert
+        Assert.Null(exception);
+        Assert.Empty(runner.ShellCalls);
+    }
+
+    // Test kind: collaboration test.
+    [Theory]
+    [InlineData("Active-entry: not applicable — test configuration only", "active_entry_not_applicable")]
+    [InlineData("no declaration", "active_entry_declaration_missing")]
+    public void GateRefusesRuntimeSourceChangedAlongsideTestRunnerConfig(string body, string expectedCode)
+    {
+        // Arrange
+        var runner = new RecordingProcessRunner();
+        var gate = Gate(
+            new FakeSource(EntryTask(body)),
+            new FakeDiffs(["plugin/vitest.config.ts", "plugin/src/gui.tsx"]),
+            runner);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => gate.Check("T-0001", "submit", "abc", "evidence"));
+
+        // Assert
+        Assert.Equal(expectedCode, error.Code);
         Assert.Empty(runner.ShellCalls);
     }
 

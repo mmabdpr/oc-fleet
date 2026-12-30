@@ -75,14 +75,16 @@ public static class ActiveEntryPolicy
 
     /// <summary>
     /// Default runtime paths: source, package, service, and plugin surfaces.
-    /// Documentation, tests, config, and declaration-only files are excluded.
+    /// Paths under documentation and test directories are excluded, as are test
+    /// runner configurations: files named vitest, jest, or playwright followed by
+    /// <c>.config</c> or <c>.workspace</c> and a script or JSON extension.
     /// </summary>
     public static IReadOnlyList<string> DefaultRuntimePatterns { get; } =
     [
-        @"^plugin/(?!test/|docs/).+\.[A-Za-z0-9]+$",
+        @"^(?!(?:.*/)?(?:vitest|jest|playwright)\.(?:config|workspace)\.(?:[cm]?[jt]s|json)$)plugin/(?!test/|docs/).+\.[A-Za-z0-9]+$",
         @"^plugin/(package\.json|tsconfig\.json)$",
-        @"^(src|apps)/(?!.*(?:^|/)(?:test|tests)/).+\.[A-Za-z0-9]+$",
-        @"^(packages|functions|cmd|internal|pkg|lib)/",
+        @"^(?!(?:.*/)?(?:vitest|jest|playwright)\.(?:config|workspace)\.(?:[cm]?[jt]s|json)$)(src|apps)/(?!.*(?:^|/)(?:test|tests)/).+\.[A-Za-z0-9]+$",
+        @"^(?!(?:.*/)?(?:vitest|jest|playwright)\.(?:config|workspace)\.(?:[cm]?[jt]s|json)$)(packages|functions|cmd|internal|pkg|lib)/",
         @"^main\.go$",
         @"^(Cargo\.toml|build\.rs)$",
         @"^package\.json$",

@@ -49,10 +49,10 @@
   "active_entry": {
     "enabled": true,
     "runtime_patterns": [
-      "^plugin/(?!test/|docs/).+\\.[A-Za-z0-9]+$",
+      "^(?!(?:.*/)?(?:vitest|jest|playwright)\\.(?:config|workspace)\\.(?:[cm]?[jt]s|json)$)plugin/(?!test/|docs/).+\\.[A-Za-z0-9]+$",
       "^plugin/(package\\.json|tsconfig\\.json)$",
-      "^(src|apps)/(?!.*(?:^|/)(?:test|tests)/).+\\.[A-Za-z0-9]+$",
-      "^(packages|functions|cmd|internal|pkg|lib)/",
+      "^(?!(?:.*/)?(?:vitest|jest|playwright)\\.(?:config|workspace)\\.(?:[cm]?[jt]s|json)$)(src|apps)/(?!.*(?:^|/)(?:test|tests)/).+\\.[A-Za-z0-9]+$",
+      "^(?!(?:.*/)?(?:vitest|jest|playwright)\\.(?:config|workspace)\\.(?:[cm]?[jt]s|json)$)(packages|functions|cmd|internal|pkg|lib)/",
       "^main\\.go$",
       "^(Cargo\\.toml|build\\.rs)$",
       "^package\\.json$"

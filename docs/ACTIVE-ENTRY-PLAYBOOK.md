@@ -77,7 +77,15 @@ matches a configured runtime pattern.
 ```json
 "active_entry": {
   "enabled": true,
-  "runtime_patterns": ["^plugin/(?!test/|docs/).+\\.[A-Za-z0-9]+$"],
+  "runtime_patterns": [
+    "^(?!(?:.*/)?(?:vitest|jest|playwright)\\.(?:config|workspace)\\.(?:[cm]?[jt]s|json)$)plugin/(?!test/|docs/).+\\.[A-Za-z0-9]+$",
+    "^plugin/(package\\.json|tsconfig\\.json)$",
+    "^(?!(?:.*/)?(?:vitest|jest|playwright)\\.(?:config|workspace)\\.(?:[cm]?[jt]s|json)$)(src|apps)/(?!.*(?:^|/)(?:test|tests)/).+\\.[A-Za-z0-9]+$",
+    "^(?!(?:.*/)?(?:vitest|jest|playwright)\\.(?:config|workspace)\\.(?:[cm]?[jt]s|json)$)(packages|functions|cmd|internal|pkg|lib)/",
+    "^main\\.go$",
+    "^(Cargo\\.toml|build\\.rs)$",
+    "^package\\.json$"
+  ],
   "shipped_patterns": ["^plugin/gui/", "^dist/", "^build/"],
   "proof_timeout_seconds": 120,
   "proofs": {
@@ -89,8 +97,13 @@ matches a configured runtime pattern.
 ```
 
 - `runtime_patterns` are regular expressions matched against changed paths.
-  Defaults cover source, package, service, plugin, and library surfaces while
-  excluding documentation, tests, config, and declaration-only files. They are
+  Defaults cover source, package, service, plugin, and library surfaces. They
+  exclude documentation and test directories under those surfaces, and test
+  runner configurations: files named `vitest`, `jest`, or `playwright` followed
+  by `.config` or `.workspace` and a JavaScript, TypeScript, or JSON extension.
+  Other configuration, such as `vite.config.ts`, `tsconfig.json`, or
+  `package.json`, still counts as runtime. A configured list replaces the
+  defaults, so a custom list needs its own exclusion. The defaults are
   a starting set, not an exhaustive map of every layout: root-level scripts,
   custom source directories, and other project-specific runtime paths are not
   matched until they are added to `runtime_patterns`, and changes that match no
