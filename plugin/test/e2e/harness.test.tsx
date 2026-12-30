@@ -37,6 +37,7 @@ import { permitUiExecutionGuard, UI_ISOLATION_ENV } from "./harness/ui-execution
 import {
     applyViewport,
     cleanupBrowserHost,
+    closeAll,
     desktopGuiTimeouts,
     DesktopGuiHostUnavailableError,
     findChromeExecutable,
@@ -3097,7 +3098,7 @@ describe("Desktop GUI browser host cleanup ordering", () => {
         expect(events).toEqual(["terminate", "remove-profile"])
     })
 
-    it("still removes the profile when termination fails", async () => {
+    it("keeps the profile when the browser exit is unverified", async () => {
         // Arrange
         const events: string[] = []
         const steps: BrowserHostCleanup = {
@@ -3114,7 +3115,7 @@ describe("Desktop GUI browser host cleanup ordering", () => {
 
         // Assert
         await expect(cleanup).rejects.toThrow("termination failed")
-        expect(events).toEqual(["remove-profile"])
+        expect(events).toEqual([])
     })
 
     it("propagates profile removal failures", async () => {
@@ -4585,4 +4586,48 @@ describe("Desktop GUI browser adapter failure classes", () => {
         },
         launchTestTimeout,
     )
+})
+
+describe("Test host teardown", () => {
+    const closing = (events: string[], name: string, failure?: string) => ({
+        close: () => {
+            events.push(name)
+            return failure ? Promise.reject(new Error(failure)) : Promise.resolve()
+        },
+    })
+
+    it("closes the remaining hosts when an earlier close fails", async () => {
+        // Arrange
+        const events: string[] = []
+        const hosts = [closing(events, "wide", "did not exit"), undefined, closing(events, "narrow")]
+
+        // Act
+        const teardown = closeAll(hosts)
+
+        // Assert
+        await expect(teardown).rejects.toThrow("did not exit")
+        expect(events).toEqual(["wide", "narrow"])
+    })
+
+    it("reports every failed close in order", async () => {
+        // Arrange
+        const hosts = [closing([], "wide", "first failure"), closing([], "server", "second failure")]
+
+        // Act
+        const teardown = closeAll(hosts)
+
+        // Assert
+        await expect(teardown).rejects.toThrow("teardown failed: Error: first failure; Error: second failure")
+    })
+
+    it("resolves once every host has closed", async () => {
+        // Arrange
+        const events: string[] = []
+
+        // Act
+        await closeAll([closing(events, "wide"), closing(events, "narrow")])
+
+        // Assert
+        expect(events).toEqual(["wide", "narrow"])
+    })
 })

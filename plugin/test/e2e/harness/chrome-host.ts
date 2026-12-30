@@ -286,17 +286,31 @@ export type BrowserHostCleanup = {
     removeProfile(): Promise<void>
 }
 
-/** Runs browser host teardown in order, always removing the profile after termination. */
+/**
+ * Runs browser host teardown in order. The profile is removed only after the
+ * browser exit is confirmed, so a failed termination is reported as itself and
+ * never deletes files under a live process.
+ */
 export async function cleanupBrowserHost(steps: BrowserHostCleanup): Promise<void> {
     try {
         steps.closeSocket()
     } catch {
         // The browser socket is already closed.
     }
-    try {
-        await steps.terminate()
-    } finally {
-        await steps.removeProfile()
+    await steps.terminate()
+    await steps.removeProfile()
+}
+
+/**
+ * Closes every host and server a suite opened, even when an earlier close
+ * fails, then reports all failures in order. Stopping at the first failure
+ * would leave the remaining browsers running after the test run ends.
+ */
+export async function closeAll(resources: readonly ({ close(): Promise<void> } | undefined)[]): Promise<void> {
+    const results = await Promise.allSettled(resources.map(async (resource) => resource?.close()))
+    const failures: unknown[] = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []))
+    if (failures.length > 0) {
+        throw new AggregateError(failures, `teardown failed: ${failures.map(String).join("; ")}`)
     }
 }
 

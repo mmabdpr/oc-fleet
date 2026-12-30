@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { desktopGuiTimeouts, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
+import { closeAll, desktopGuiTimeouts, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { createBoardDataPort, type BoardDataPort } from "./harness/board-data.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
 
@@ -169,9 +169,7 @@ describe(
         }, timeouts.hookTimeoutMs)
 
         afterAll(async () => {
-            if (host) await host.close()
-            if (taggedServer) await taggedServer.close()
-            if (server) await server.close()
+            await closeAll([host, taggedServer, server])
         })
 
         it("opens the Fleet board panel through the real command palette mouse path", async () => {
