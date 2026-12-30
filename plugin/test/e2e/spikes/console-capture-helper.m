@@ -454,6 +454,7 @@ static int ServeChannel(int argc, const char *argv[]) {
     if (argc < 8) {
         PrintLine(@"status=error");
         PrintLine(@"error=serve-usage");
+        PrintLine(@"usage=--serve <socket> <nonce> <log> <expected-uid> <max-connections> <socket-mode> [timeout-seconds]");
         return 2;
     }
     const char *socketPath = argv[2];

@@ -56,11 +56,11 @@ field_value() {
 }
 peer_uid_matches() {
   local file="$1" uid="$2"
-  grep -Eq '(^| )peer_uid='"${uid}"'( |$)' "$file"
+  grep -Eq "^connection index=[0-9]+ peer_uid=${uid} peer_gid=[0-9]+ received_nonce=\"" "$file"
 }
 peer_outcome_matches() {
   local file="$1" uid="$2" outcome="$3"
-  grep -Eq '(^| )peer_uid='"${uid}"'( |$).*'"${outcome}"'( |$)' "$file"
+  grep -Eq "^connection index=[0-9]+ peer_uid=${uid} peer_gid=[0-9]+ received_nonce=\"(\\\\.|[^\"\\\\])*\" ${outcome} expected_uid=[0-9]+$" "$file"
 }
 
 as_console() {
@@ -72,6 +72,9 @@ work=""
 console_user=""
 console_uid=""
 backup_dir=""
+dropin_backup_dir=""
+main_backup_dir=""
+main_sudoers_backup=""
 baseline_pids_file=""
 channel_server_pid=""
 peer_server_pid=""
@@ -144,11 +147,16 @@ echo "app executable: $APP_EXE"
 work="$(mktemp -d /private/tmp/console-candidate-probe.XXXXXX)" || exit 3
 chmod 0755 "$work"
 backup_dir="$work/sudoers-backup"
-mkdir -p "$backup_dir"
-chmod 0700 "$backup_dir"
+dropin_backup_dir="$backup_dir/drop-ins"
+main_backup_dir="$backup_dir/main"
+main_sudoers_backup="$main_backup_dir/sudoers"
+mkdir -p "$backup_dir" "$dropin_backup_dir" "$main_backup_dir" || exit 3
+chmod 0700 "$backup_dir" "$dropin_backup_dir" "$main_backup_dir"
 
 cleanup() {
-  local status=$?
+  local original_status=$?
+  local rollback_failed=0
+  local cleanup_failed=0
   trap - EXIT INT TERM HUP
   section "cleanup"
 
@@ -156,29 +164,29 @@ cleanup() {
     local original backup
     if (( ${#removed_sudoers_files[@]} > 0 )); then
       for original in "${removed_sudoers_files[@]}"; do
-        backup="$backup_dir/$(basename "$original")"
+        backup="$dropin_backup_dir/$(basename "$original")"
         if [[ ! -f "$backup" ]]; then
           echo "LEFTOVER sudoers backup missing for $original"
-          status=1
+          rollback_failed=1
         elif mv -f "$backup" "$original"; then
           echo "restored $original"
         else
           echo "LEFTOVER could not restore $original"
-          status=1
+          rollback_failed=1
         fi
       done
     fi
     if (( main_sudoers_backed_up == 1 )); then
-      if [[ -f "$backup_dir/sudoers.orig" ]]; then
-        if cp -p "$backup_dir/sudoers.orig" "$SUDOERS"; then
+      if [[ -f "$main_sudoers_backup" ]]; then
+        if cp -p "$main_sudoers_backup" "$SUDOERS"; then
           echo "restored $SUDOERS"
         else
           echo "LEFTOVER could not restore $SUDOERS"
-          status=1
+          rollback_failed=1
         fi
       else
         echo "LEFTOVER main sudoers backup missing"
-        status=1
+        rollback_failed=1
       fi
     fi
     if (( baseline_visudo_captured == 1 )); then
@@ -191,23 +199,26 @@ cleanup() {
         echo "LEFTOVER sudoers validation differs from baseline"
         echo "baseline: exit $baseline_visudo_status $baseline_visudo_output"
         echo "after restore: exit $after_visudo_status $after_visudo_output"
-        status=1
+        rollback_failed=1
       fi
     elif visudo -c >/dev/null 2>&1; then
       echo "sudoers syntax valid after restore"
     else
       echo "LEFTOVER sudoers validation failed after restore"
-      status=1
+      rollback_failed=1
     fi
     if [[ -n "$console_uid" && -n "$console_user" ]]; then
       if as_console /usr/bin/sudo -n true >/dev/null 2>&1; then
         echo "restored candidate passwordless sudo: yes"
       elif (( baseline_sudo_works == 1 )); then
         echo "LEFTOVER candidate passwordless sudo was not restored"
-        status=1
+        rollback_failed=1
       else
         echo "candidate passwordless sudo: no (same as baseline)"
       fi
+    fi
+    if (( rollback_failed == 1 )); then
+      echo "LEFTOVER rollback failed; preserved sudoers backup directory: $backup_dir"
     fi
   fi
 
@@ -256,7 +267,7 @@ cleanup() {
     remaining="$(new_app_pids)"
     if [[ -n "$remaining" ]]; then
       echo "LEFTOVER app processes: $remaining"
-      status=1
+      cleanup_failed=1
     else
       echo "no app processes left from this probe"
     fi
@@ -266,7 +277,7 @@ cleanup() {
     rm -rf -- "$HELPER_DIR"
     if [[ -e "$HELPER_DIR" ]]; then
       echo "LEFTOVER helper directory: $HELPER_DIR"
-      status=1
+      cleanup_failed=1
     else
       echo "helper directory removed"
     fi
@@ -275,17 +286,39 @@ cleanup() {
     rm -rf -- "$CHANNEL_DIR"
     if [[ -e "$CHANNEL_DIR" ]]; then
       echo "LEFTOVER channel directory: $CHANNEL_DIR"
-      status=1
+      cleanup_failed=1
     else
       echo "channel directory removed"
     fi
   fi
-  if [[ -n "$work" && -d "$work" ]]; then
+  if (( rollback_failed == 1 )); then
+    if [[ -n "$backup_dir" && -d "$backup_dir" ]]; then
+      echo "preserved sudoers backup directory: $backup_dir"
+    else
+      echo "LEFTOVER rollback failed and backup directory is missing: $backup_dir"
+      cleanup_failed=1
+    fi
+    if [[ -n "$work" && -d "$work" ]]; then
+      echo "preserved temporary directory: $work"
+    fi
+  elif [[ -n "$work" && -d "$work" ]]; then
     rm -rf -- "$work"
-    echo "temporary directory removed"
+    if [[ -e "$work" ]]; then
+      echo "LEFTOVER temporary directory: $work"
+      cleanup_failed=1
+    else
+      echo "temporary directory removed"
+    fi
   fi
-  echo "probe exit status: $status"
-  exit "$status"
+  local final_status=$original_status
+  if (( final_status == 0 )) && (( rollback_failed == 1 || cleanup_failed == 1 )); then
+    final_status=1
+  fi
+  if (( final_status != original_status )); then
+    echo "cleanup failure changed exit status from $original_status to $final_status"
+  fi
+  echo "probe exit status: $final_status"
+  exit "$final_status"
 }
 
 new_app_pids() {
@@ -373,9 +406,31 @@ else
 fi
 
 shopt -s nullglob
+dropin_candidates=()
 for sudoers_file in "$SUDOERS_DIR"/*; do
   if [[ -f "$sudoers_file" ]] && grep -q 'NOPASSWD' "$sudoers_file" 2>/dev/null; then
-    sudoers_backup="$backup_dir/$(basename "$sudoers_file")"
+    if [[ -L "$sudoers_file" ]]; then
+      shopt -u nullglob
+      fail "refusing to edit symlinked sudoers entry: $sudoers_file"
+      exit 1
+    fi
+    dropin_candidates+=("$sudoers_file")
+  fi
+done
+shopt -u nullglob
+
+main_sudoers_needs_edit=0
+if grep -q 'NOPASSWD' "$SUDOERS" 2>/dev/null; then
+  if [[ -L "$SUDOERS" ]]; then
+    fail "refusing to edit symlinked sudoers entry: $SUDOERS"
+    exit 1
+  fi
+  main_sudoers_needs_edit=1
+fi
+
+if (( ${#dropin_candidates[@]} > 0 )); then
+  for sudoers_file in "${dropin_candidates[@]}"; do
+    sudoers_backup="$dropin_backup_dir/$(basename "$sudoers_file")"
     if ! cp -p "$sudoers_file" "$sudoers_backup"; then
       fail "could not back up $sudoers_file"
       exit 1
@@ -387,11 +442,10 @@ for sudoers_file in "$SUDOERS_DIR"/*; do
       exit 1
     fi
     echo "temporarily removed passwordless sudo file: $sudoers_file"
-  fi
-done
-shopt -u nullglob
-if grep -q 'NOPASSWD' "$SUDOERS" 2>/dev/null; then
-  if cp -p "$SUDOERS" "$backup_dir/sudoers.orig"; then
+  done
+fi
+if (( main_sudoers_needs_edit == 1 )); then
+  if cp -p "$SUDOERS" "$main_sudoers_backup"; then
     main_sudoers_backed_up=1
     sudoers_rollback_armed=1
     if sed -i '' -E 's/^([^#].*NOPASSWD.*)$/# probe-disabled: \1/' "$SUDOERS"; then
