@@ -4,21 +4,25 @@ using OcFleet.Core;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// State-based unit tests for the SVG allow list, and a contract test showing
-/// that the committed terminal screenshot baselines satisfy it.
+/// State-based unit tests for the SVG allow list, including a contract test
+/// showing that a rendered terminal screenshot satisfies it.
 /// </summary>
 public sealed class SvgAttachmentContentTests
 {
     private const string Open = """<svg xmlns="http://www.w3.org/2000/svg">""";
 
-    public static TheoryData<string> CommittedScreenshots() =>
-        [.. Directory.GetFiles(ScreenshotDirectory(), "*.svg").Select(path => Path.GetFileName(path))];
+    private const string RenderedTerminalScreenshot =
+        """<svg xmlns="http://www.w3.org/2000/svg" width="400" height="72" viewBox="0 0 400 72">"""
+        + """<rect width="400" height="72" fill="#0b0f14"/>"""
+        + """<g fill="#d7dde5" font-family="Menlo, 'DejaVu Sans Mono', monospace" font-size="14">"""
+        + """<text x="12.0 20.4 28.8 37.2 45.6 54.0" y="26" xml:space="preserve">┌─ fleet &lt;board&gt; ─┐</text>"""
+        + """<text x="12.0 20.4 28.8 37.2 45.6 54.0" y="44" xml:space="preserve">└──────────┘</text>"""
+        + """</g></svg>""";
 
-    [Theory]
-    [MemberData(nameof(CommittedScreenshots))]
-    public void ValidateAcceptsCommittedTerminalScreenshots(string fileName)
+    [Fact]
+    public void ValidateAcceptsRenderedTerminalScreenshotSvg()
     {
-        var content = File.ReadAllBytes(Path.Combine(ScreenshotDirectory(), fileName));
+        var content = Encoding.UTF8.GetBytes(RenderedTerminalScreenshot);
 
         Exception error = Record.Exception(() => SvgAttachmentContent.Validate(content));
 
@@ -84,16 +88,4 @@ public sealed class SvgAttachmentContentTests
         Assert.DoesNotContain("secretmarker", error.Message, StringComparison.Ordinal);
     }
 
-    private static string ScreenshotDirectory()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return Path.Combine(
-            directory?.FullName ?? throw new InvalidOperationException("could not locate OcFleet.slnx"),
-            "plugin", "test", "e2e", "visual", "baselines", "screenshots", "tui");
-    }
 }

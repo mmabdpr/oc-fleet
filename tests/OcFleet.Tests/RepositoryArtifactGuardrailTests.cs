@@ -1,0 +1,229 @@
+using OcFleet.Core;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// Repository hygiene guardrail. Maintained test fixtures are intentional,
+/// reviewed inputs to the test suite; transient output from running or
+/// reviewing tests and reference design inputs are not repository content.
+///
+/// The guard classifies tracked paths using two rules:
+///
+/// - artifact locations and mockup names are rejected wherever they appear,
+///   so screenshots, captures, evidence, spikes, artifacts, and mockups cannot
+///   be checked in under a new directory;
+/// - capture and reference-design file types are rejected unless the path is
+///   an explicitly listed maintained fixture, while baselines may contain only
+///   their reviewed JSON and TXT snapshots and docs/design may contain only
+///   authored Markdown.
+///
+/// The classifier is exercised directly with representative rejected and
+/// maintained paths, and the inventory test applies it to every path returned
+/// by the repository's complete git listing.
+/// </summary>
+public sealed class RepositoryArtifactGuardrailTests
+{
+    private const string DocsRoot = "docs/";
+    private const string DesignRoot = "docs/design/";
+    private const string BaselinesRoot = "plugin/test/e2e/visual/baselines/";
+
+    private static readonly string[] ArtifactDirectorySegments =
+    [
+        "artifacts",
+        "captures",
+        "evidence",
+        "recordings",
+        "review-captures",
+        "screenshots",
+        "spikes",
+        "verification",
+    ];
+
+    private static readonly string[] CaptureOrImageExtensions =
+    [
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".heic",
+        ".svg",
+        ".mp4",
+        ".mov",
+        ".webm",
+        ".mkv",
+        ".avi",
+        ".m4v",
+    ];
+
+    private static readonly string[] ReferenceDesignExtensions =
+    [
+        ".ai",
+        ".drawio",
+        ".fig",
+        ".htm",
+        ".html",
+        ".penpot",
+        ".psd",
+        ".sketch",
+        ".xd",
+    ];
+
+    private static readonly string[] MaintainedBaselineExtensions =
+    [
+        ".json",
+        ".txt",
+    ];
+
+    // The only non-prose fixture asset intentionally tracked outside the
+    // reviewed baseline and fixture text trees. Adding another fixture asset
+    // requires classifying it here and documenting why it is a maintained
+    // test input rather than a verification artifact.
+    private static readonly string[] MaintainedAssetFixtures =
+    [
+        "plugin/test/e2e/fixtures/plugin-host.html",
+    ];
+
+    // Test kind: contract test. Reads the actual tracked-file inventory
+    // through the production git listing and checks every path against the
+    // repository artifact policy.
+    [Fact]
+    public void TrackedFilesContainNoArtifactsOrReferenceDesignInputs()
+    {
+        // Arrange
+        string root = RepositoryRoot();
+
+        // Act
+        PathListing listing = GitRunner.ListPaths(root, int.MaxValue);
+        string[] violations = listing.Sample
+            .Where(IsArtifactOrReferenceDesignInput)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        // Assert
+        Assert.Equal(listing.Count, listing.Sample.Length);
+        Assert.Empty(violations);
+    }
+
+    // Test kind: state-based unit test. Pins representative artifact
+    // directories, mockup names, reference design types, spike reports, and
+    // capture files as rejected classifications.
+    [Theory]
+    [InlineData("apps/board-prototype/evidence/ready.json")]
+    [InlineData("apps/board-prototype/evidence/board-prototype.png")]
+    [InlineData("artifacts/board-prototype/measurements.json")]
+    [InlineData("docs/design/fleet-board-app-priority-action.html")]
+    [InlineData("docs/design/fleet-panel-mockup.html")]
+    [InlineData("docs/design/fleet-tui-mockup.html")]
+    [InlineData("docs/design/fleet-tui-mockup.mjs")]
+    [InlineData("docs/design/reference-panel.png")]
+    [InlineData("docs/design/reference-flow.svg")]
+    [InlineData("docs/design/source.fig")]
+    [InlineData("docs/mockup.html")]
+    [InlineData("docs/review-captures/before.png")]
+    [InlineData("docs/screenshots/after.png")]
+    [InlineData("docs/spike-console-candidate-capture.md")]
+    [InlineData("docs/spike-vm-second-user-screen-recording.md")]
+    [InlineData("plugin/test/e2e/spikes/console-candidate-probe.sh")]
+    [InlineData("plugin/test/e2e/fixtures/panel.png")]
+    [InlineData("plugin/test/e2e/fixtures/panel-mockup.html")]
+    [InlineData("plugin/test/e2e/visual/artifacts/gui/gui-popup.json")]
+    [InlineData("plugin/test/e2e/visual/baselines/gui/gui-popup.png")]
+    [InlineData("plugin/test/e2e/visual/baselines/notes.md")]
+    [InlineData("plugin/test/e2e/visual/baselines/screenshots/gui/gui-popup.png")]
+    [InlineData("plugin/test/e2e/visual/baselines/screenshots/tui/tui-popup.svg")]
+    [InlineData("recordings/walkthrough.mp4")]
+    public void ClassifierRejectsArtifactsAndReferenceDesignInputs(string path)
+    {
+        // Act
+        bool rejected = IsArtifactOrReferenceDesignInput(path);
+
+        // Assert
+        Assert.True(rejected);
+    }
+
+    // Test kind: state-based unit test. Pins authored policy documents and
+    // intentional maintained fixtures as accepted classifications.
+    [Theory]
+    [InlineData("docs/UI-DESIGN-EVIDENCE.md")]
+    [InlineData("docs/design/README.md")]
+    [InlineData("docs/design/flat-kanban-fleet.md")]
+    [InlineData("plugin/test/e2e/fixtures/plugin-host.html")]
+    [InlineData("plugin/test/e2e/fixtures/opencode-host/opencode-tui-host-2.5.1.tgz")]
+    [InlineData("plugin/test/e2e/visual/baselines/gui/design-tokens.json")]
+    [InlineData("plugin/test/e2e/visual/baselines/gui/gui-popup.json")]
+    [InlineData("plugin/test/e2e/visual/baselines/review.json")]
+    [InlineData("plugin/test/e2e/visual/baselines/tui/tui-popup.txt")]
+    [InlineData("plugin/test/e2e/visual/fixtures/broken-tui-popup.txt")]
+    [InlineData("plugin/src/server.ts")]
+    [InlineData("spec/logging/golden-record.v1.json")]
+    [InlineData("tests/OcFleet.Tests/golden-ingress-batch.v1.json")]
+    public void ClassifierAllowsMaintainedFixturesAndAuthoredPolicy(string path)
+    {
+        // Act
+        bool rejected = IsArtifactOrReferenceDesignInput(path);
+
+        // Assert
+        Assert.False(rejected);
+    }
+
+    private static bool IsArtifactOrReferenceDesignInput(string path)
+    {
+        string normalized = path.Replace('\\', '/');
+        if (MaintainedAssetFixtures.Contains(normalized, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        string[] segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string fileName = segments[^1];
+        string extension = Path.GetExtension(fileName);
+        return HasArtifactLocation(segments, fileName)
+            || HasCaptureOrReferenceDesignExtension(extension)
+            || IsUnsupportedDocumentPath(normalized, fileName, extension);
+    }
+
+    private static bool HasArtifactLocation(string[] segments, string fileName)
+    {
+        bool inArtifactDirectory = Array.Exists(
+            segments,
+            segment => ArtifactDirectorySegments.Contains(segment, StringComparer.OrdinalIgnoreCase));
+        bool namedAsMockup = fileName.Contains("mockup", StringComparison.OrdinalIgnoreCase);
+        return inArtifactDirectory || namedAsMockup;
+    }
+
+    private static bool HasCaptureOrReferenceDesignExtension(string extension)
+    {
+        return CaptureOrImageExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase)
+            || ReferenceDesignExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static bool IsUnsupportedDocumentPath(string normalized, string fileName, string extension)
+    {
+        bool designPathWithNonMarkdownFile = normalized.StartsWith(DesignRoot, StringComparison.Ordinal)
+            && !string.Equals(extension, ".md", StringComparison.OrdinalIgnoreCase);
+        bool baselineWithUnreviewedFileType = normalized.StartsWith(BaselinesRoot, StringComparison.Ordinal)
+            && !MaintainedBaselineExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
+        bool spikeReport = normalized.StartsWith(DocsRoot, StringComparison.Ordinal)
+            && fileName.StartsWith("spike-", StringComparison.OrdinalIgnoreCase);
+        return designPathWithNonMarkdownFile || baselineWithUnreviewedFileType || spikeReport;
+    }
+
+    private static string RepositoryRoot()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory);
+             directory is not null;
+             directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+            {
+                return directory.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("cannot find the repository root");
+    }
+}

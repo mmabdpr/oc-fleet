@@ -1105,7 +1105,6 @@ test("the design workflow, live docs, skill, and prompts use reviewed mockups or
     const skill = readFileSync(fileURLToPath(new URL("../../skills/fleet-ui-design/SKILL.md", import.meta.url)), "utf8")
     const skillBody = normalizedText(skill.slice(skill.indexOf("\n---", 3) + 4))
     const designDirectory = fileURLToPath(new URL("../../docs/design", import.meta.url))
-    const designFiles = readdirSync(designDirectory)
 
     // Act
     const missingWorkflow = requiredPhrases.filter((phrase) => !workflow.includes(phrase))
@@ -1121,9 +1120,6 @@ test("the design workflow, live docs, skill, and prompts use reviewed mockups or
     const docsRetired = liveDocs.filter((_, index) => retiredDesignReferencePattern.test(docs[index]))
     const docsWithSpecimens = liveDocs.filter((_, index) => /specimen/i.test(docs[index]))
     const promptsRetired = allAgentPromptFiles.filter((_, index) => retiredDesignReferencePattern.test(prompts[index]))
-    const missingMockups = ["fleet-panel-mockup.html", "fleet-tui-mockup.html", "fleet-tui-mockup.mjs"].filter(
-        (file) => !designFiles.includes(file),
-    )
     const retiredArtifacts = retiredDesignArtifactsIn(designDirectory)
 
     // Assert
@@ -1134,7 +1130,6 @@ test("the design workflow, live docs, skill, and prompts use reviewed mockups or
     assert.deepEqual(docsRetired, [])
     assert.deepEqual(docsWithSpecimens, [])
     assert.deepEqual(promptsRetired, [])
-    assert.deepEqual(missingMockups, [])
     assert.deepEqual(retiredArtifacts, [])
 })
 
@@ -1148,26 +1143,6 @@ for (const name of [...retiredDesignPreviewNames, ...retiredDesignFigNames, "new
 
         // Assert
         assert.equal(retired, true, `${name} must be rejected as a retired design artifact`)
-    })
-}
-
-for (const name of [
-    "reference-panel.png",
-    "fleet-panel-reference.png",
-    "fleet-board-side-panel-reference.png",
-    "design-review.png",
-]) {
-    test(`new reference screenshot ${name} is allowed`, () => {
-        // Arrange
-        const candidate = name
-
-        // Act
-        const retired = isRetiredDesignArtifact(candidate)
-        const referenced = retiredDesignReferencePattern.test(candidate)
-
-        // Assert
-        assert.equal(retired, false, `${name} must be allowed as a reference screenshot`)
-        assert.equal(referenced, false, `${name} must not match the retired reference pattern`)
     })
 }
 

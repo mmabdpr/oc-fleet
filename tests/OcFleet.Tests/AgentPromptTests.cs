@@ -2102,14 +2102,12 @@ public sealed partial class AgentPromptTests
         Assert.All(AllAgentPromptPaths, (path, index) => Assert.False(
             RetiredDesignReferencePattern.IsMatch(prompts[index]),
             $"{path} still references retired design tooling or artifacts"));
-        Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-panel-mockup.html")));
-        Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-tui-mockup.html")));
-        Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-tui-mockup.mjs")));
         Assert.Empty(retiredArtifacts);
     }
 
     // Contract kind: each retired preview basename and any .fig artifact is
-    // rejected independently while new reference screenshots are allowed.
+    // rejected independently. New reference design inputs are untracked; the
+    // repository artifact guardrail rejects them when tracked.
     [Theory]
     [InlineData("fleet-board-app-components.png")]
     [InlineData("fleet-board-app-default.png")]
@@ -2141,28 +2139,9 @@ public sealed partial class AgentPromptTests
         Assert.True(retired, $"{fileName} must be rejected as a retired design artifact");
     }
 
-    [Theory]
-    [InlineData("reference-panel.png")]
-    [InlineData("fleet-panel-reference.png")]
-    [InlineData("fleet-board-side-panel-reference.png")]
-    [InlineData("design-review.png")]
-    public void NewReferenceScreenshotsAreAllowed(string fileName)
-    {
-        // Arrange
-        var candidate = fileName;
-
-        // Act
-        var retired = IsRetiredDesignArtifact(candidate);
-        var referenced = RetiredDesignReferencePattern.IsMatch(candidate);
-
-        // Assert
-        Assert.False(retired, $"{fileName} must be allowed as a reference screenshot");
-        Assert.False(referenced, $"{fileName} must not match the retired reference pattern");
-    }
-
     // Contract kind: the retired design-artifact scan covers files at every
-    // depth, including hidden directories, matches basenames, and ignores
-    // reference screenshots and directories.
+    // depth, including hidden directories, and matches basenames. New reference
+    // design inputs are local and untracked, not scanned as retired artifacts.
     [Fact]
     public void RetiredDesignArtifactScanFindsRetiredFilesAtEveryDepth()
     {

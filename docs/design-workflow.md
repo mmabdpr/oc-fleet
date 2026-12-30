@@ -9,33 +9,41 @@ code is changed.
 
 ## Design inputs
 
-Design inputs are local, versioned reference material. They are design inputs,
+Design inputs are local, untracked reference material. They are design inputs,
 not acceptance evidence; acceptance proof is observable real-host visual
-evidence captured from the shipped host path.
+evidence captured from the shipped host path. Do not commit mockups, reference
+screenshots, review captures, verification evidence, or other testing and review
+artifacts to the repository.
 
-- **HTML/CSS mockups** live under `docs/design/`:
-  [`fleet-panel-mockup.html`](design/fleet-panel-mockup.html) for the Fleet
-  panel, [`fleet-tui-mockup.html`](design/fleet-tui-mockup.html) for the
-  terminal layout, and [`fleet-tui-mockup.mjs`](design/fleet-tui-mockup.mjs)
-  for the interactive terminal reference. They are tracked verbatim as
-  user-provided design inputs. They are not runtime code, build inputs, or
-  public product documentation. Never import, execute, or open them as part of
-  the product, build, or test suites, and do not copy their sample content,
-  demo identifiers, provider references, or raw visual values into product
-  code, tests, or reviewed tokens.
-- **Reference screenshots** from other sources may be added under
-  `docs/design/` or linked from the design discussion. Label every screenshot
-  as a design input, not acceptance evidence. Use synthetic or scrubbed content
-  only; never include real user data, credentials, or secrets.
+- **HTML/CSS mockups** stay local to the contributor's workspace and are never
+  tracked in the repository. Keep them outside version control and use synthetic
+  or scrubbed content only. They are not runtime code, build inputs, or public
+  product documentation. Never import, execute, or open them as part of the
+  product, build, or test suites, and do not copy their sample content, demo
+  identifiers, provider references, or raw visual values into product code,
+  tests, or reviewed tokens.
+- **Reference screenshots** from other sources stay local or in the design
+  discussion and are never committed. Label every screenshot as a design input,
+  not acceptance evidence. Use synthetic or scrubbed content only; never include
+  real user data, credentials, or secrets.
 
-The recorded token, grid, type, color, target, and state constraints live in
+`docs/design/` tracks authored Markdown design contracts and policy only. The
+recorded token, grid, type, color, target, and state constraints live in
 [docs/UI-DESIGN-EVIDENCE.md](UI-DESIGN-EVIDENCE.md) and in each UI task's
-`UI DESIGN:` brief. See [docs/design/README.md](design/README.md) for the
-design inputs. The portable cross-project principles and the concrete review
+`UI DESIGN:` brief. See [docs/design/README.md](design/README.md) for the design inputs.
+The portable cross-project principles and the concrete review
 checklist and question set live in
 [docs/UI-DESIGN-PRINCIPLES.md](UI-DESIGN-PRINCIPLES.md). Implementation follows
 the UI design principles; update the reviewed constraints and evidence before
 changing product UI code.
+
+Maintained test fixtures are intentional repository inputs, not run artifacts.
+Reviewed visual baseline snapshots and their manifest, seeded visual fixtures,
+end-to-end host fixtures, and golden/spec fixtures stay tracked; transient
+screenshots, captures, VM or launch evidence, spike probes and reports, and
+other verification outputs stay in ignored artifact directories or local
+workspace. `.gitignore` and
+`tests/OcFleet.Tests/RepositoryArtifactGuardrailTests.cs` enforce that boundary.
 
 ## Recorded design constraints
 
@@ -88,5 +96,5 @@ evidence.
 
 Keep design inputs local and offline-capable. Use locally installed fonts when
 rendering mockups, scrub all sample content, and never commit credentials,
-secrets, or real user data. No proprietary accounts or hosted design services
-are required for this workflow.
+secrets, real user data, or the design input files themselves. No proprietary
+accounts or hosted design services are required for this workflow.

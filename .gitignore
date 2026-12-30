@@ -6,6 +6,13 @@ tests/**/bin/
 tests/**/obj/
 obj/
 artifacts/
+apps/board-prototype/evidence/
+docs/design/*
+!docs/design/*.md
+docs/spike-*.md
+plugin/test/e2e/spikes/
+plugin/test/e2e/visual/artifacts/
+plugin/test/e2e/visual/baselines/screenshots/
 .fleet/
 *.user
 .DS_Store
