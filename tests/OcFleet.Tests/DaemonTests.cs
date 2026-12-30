@@ -1840,6 +1840,56 @@ public sealed class DaemonTests
         Assert.Empty(fileSystem.Files);
     }
 
+    // Test kind: state-based unit test. A blocked sink must not let the
+    // bounded queue grow past its capacity or block producers.
+    [Fact]
+    public async Task DaemonDiagnosticsBoundsQueuedRecordsWhenTheSinkIsBlocked()
+    {
+        // Arrange
+        using var sinkEntered = new ManualResetEventSlim();
+        using var releaseSink = new ManualResetEventSlim();
+        var fileSystem = new FakeFileSystem
+        {
+            AppendFailure = (_, _) =>
+            {
+                sinkEntered.Set();
+                return releaseSink.Wait(TimeSpan.FromSeconds(10))
+                    ? null
+                    : new TimeoutException("the blocked sink was not released");
+            },
+        };
+        var clock = new FakeClock();
+        var diagnostics = new DaemonDiagnostics(new DaemonStore(fileSystem, clock), clock);
+        const int Capacity = 64;
+        const int Overflow = 100;
+
+        // Act
+        diagnostics.Emit("/root", DaemonDiagnostic.KillFailed(DaemonKillFailure.Win32));
+        try
+        {
+            if (!sinkEntered.Wait(TimeSpan.FromSeconds(5)))
+            {
+                throw new InvalidOperationException("the diagnostics pump did not start");
+            }
+
+            for (var index = 0; index < Overflow; index++)
+            {
+                diagnostics.Emit("/root", DaemonDiagnostic.KillFailed(DaemonKillFailure.Aggregate));
+            }
+        }
+        finally
+        {
+            releaseSink.Set();
+        }
+
+        await diagnostics.DrainAsync();
+
+        // Assert
+        var lines = fileSystem.Files[DaemonPaths.LogPath("/root")]
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(Capacity + 1, lines.Length);
+    }
+
     [Fact]
     public void StoreTryDeleteDeletesAndSwallowsIoFailures()
     {
