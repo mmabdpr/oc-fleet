@@ -19,7 +19,8 @@ public sealed record VmReceiptFile(string Name, long Length, string Sha256);
 
 /// <summary>
 /// The signed statement that a run passed and its guest state was torn down. The signature covers
-/// the exact bytes of <c>receipt.json</c>.
+/// the exact bytes of <c>receipt.json</c>. The host names the task and the submitted commit the run
+/// was for; the guest cannot set either.
 /// </summary>
 public sealed record VmReceipt(
     string Schema,
@@ -30,7 +31,9 @@ public sealed record VmReceipt(
     DateTimeOffset CompletedAtUtc,
     bool TeardownVerified,
     string SelectionSha256,
-    IReadOnlyList<VmReceiptFile> Files);
+    IReadOnlyList<VmReceiptFile> Files,
+    string TaskId,
+    string HeadSha);
 
 public enum VmReceiptEntryKind
 {
@@ -56,14 +59,15 @@ public interface IVmReceiptFiles
 }
 
 /// <summary>
-/// Version 1 of the VM run receipt: its canonical encoding and its offline verification against a
+/// Version 2 of the VM run receipt: its canonical encoding and its offline verification against a
 /// pinned P-256 public key. Verification only reads through <see cref="IVmReceiptFiles"/>.
 /// </summary>
 public static class VmReceiptContract
 {
     public const string ReceiptSchema = "oc-fleet.vm-receipt";
     public const string SelectionSchema = "oc-fleet.vm-selection";
-    public const int Version = 1;
+    public const int ReceiptVersion = 2;
+    public const int SelectionVersion = 1;
     public const string ReceiptFileName = "receipt.json";
     public const string SignatureFileName = "receipt.sig";
     public const string SelectionFileName = "selection.json";
@@ -74,11 +78,14 @@ public static class VmReceiptContract
     public const int MaxFiles = 32;
 
     private const int MaxNameLength = 64;
+    private const int MaxTaskIdLength = 64;
     private const string PublicKeyLabel = "PUBLIC KEY";
     private const string P256Oid = "1.2.840.10045.3.1.7";
 
     private static readonly SearchValues<char> NameCharacters =
         SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789-");
+
+    private static readonly SearchValues<char> HexCharacters = SearchValues.Create("0123456789abcdef");
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerOptions.Strict)
     {
@@ -94,14 +101,24 @@ public static class VmReceiptContract
     public static string Digest(ReadOnlySpan<byte> content) => Convert.ToHexStringLower(SHA256.HashData(content));
 
     /// <summary>
-    /// True for a lowercase PNG file name made of letters, digits, and inner hyphens. Anything
-    /// else, including logs and other diagnostics, is not a publishable artifact.
+    /// True for a lowercase PNG file name made of letters, digits, and inner hyphens that starts
+    /// with its role, <c>before</c> or <c>after</c>. Anything else, including logs and other
+    /// diagnostics, is not a publishable artifact.
     /// </summary>
     public static bool IsArtifactName(string name) =>
-        name.Length is > 4 and <= MaxNameLength
+        name.Length <= MaxNameLength
+        && (name.StartsWith("before", StringComparison.Ordinal) || name.StartsWith("after", StringComparison.Ordinal))
         && name.EndsWith(".png", StringComparison.Ordinal)
-        && name[0] != '-'
         && name.AsSpan(0, name.Length - 4).IndexOfAnyExcept(NameCharacters) < 0;
+
+    /// <summary>True for <c>T-</c> followed by at least four ASCII digits, at most 64 characters.</summary>
+    public static bool IsTaskId(string value) =>
+        value.Length is >= 6 and <= MaxTaskIdLength
+        && value.StartsWith("T-", StringComparison.Ordinal)
+        && value.AsSpan(2).IndexOfAnyExceptInRange('0', '9') < 0;
+
+    private static bool IsHeadSha(string value) =>
+        value.Length is 40 or 64 && value.AsSpan().IndexOfAnyExcept(HexCharacters) < 0;
 
     /// <summary>
     /// Verifies the directory against the pinned public key and returns the signed receipt.
@@ -119,7 +136,8 @@ public static class VmReceiptContract
         }
 
         VmReceipt receipt = Decode<VmReceipt>(receiptBytes, ReceiptFileName);
-        RequireSchema(receipt.Schema, ReceiptSchema, receipt.Version);
+        RequireSchema(receipt.Schema, ReceiptSchema, receipt.Version, ReceiptVersion);
+        RequireBinding(receipt);
         var selectionBytes = ReadEntry(files, entries, SelectionFileName, MaxDocumentBytes);
         if (!string.Equals(Digest(selectionBytes), receipt.SelectionSha256, StringComparison.Ordinal))
         {
@@ -127,7 +145,7 @@ public static class VmReceiptContract
         }
 
         VmRunSelection selection = Decode<VmRunSelection>(selectionBytes, SelectionFileName);
-        RequireSchema(selection.Schema, SelectionSchema, selection.Version);
+        RequireSchema(selection.Schema, SelectionSchema, selection.Version, SelectionVersion);
         if (selection.Allowed.Any(name => name is null))
         {
             throw Reject("vm_receipt_schema", "the allowlist contains a null entry");
@@ -224,15 +242,23 @@ public static class VmReceiptContract
         {
             throw Reject(
                 "vm_receipt_schema",
-                $"'{name}' is not strict version {Version} JSON (unknown, duplicate, missing, null, or mistyped field)");
+                $"'{name}' is not strict JSON of its version (unknown, duplicate, missing, null, or mistyped field)");
         }
     }
 
-    private static void RequireSchema(string schema, string expected, int version)
+    private static void RequireSchema(string schema, string expected, int version, int expectedVersion)
     {
-        if (!string.Equals(schema, expected, StringComparison.Ordinal) || version != Version)
+        if (!string.Equals(schema, expected, StringComparison.Ordinal) || version != expectedVersion)
         {
-            throw Reject("vm_receipt_schema", $"expected schema '{expected}' version {Version}");
+            throw Reject("vm_receipt_schema", $"expected schema '{expected}' version {expectedVersion}");
+        }
+    }
+
+    private static void RequireBinding(VmReceipt receipt)
+    {
+        if (!IsTaskId(receipt.TaskId) || !IsHeadSha(receipt.HeadSha))
+        {
+            throw Reject("vm_receipt_binding", "the receipt does not name a well-formed task and head commit");
         }
     }
 

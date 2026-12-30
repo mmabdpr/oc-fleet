@@ -5,12 +5,13 @@ using OcFleet.Core;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// State-based unit tests of the version 1 VM run receipt contract, over an in-memory receipt
+/// State-based unit tests of the version 2 VM run receipt contract, over an in-memory receipt
 /// directory. No filesystem, process, or virtual machine is involved.
 /// </summary>
 public sealed class VmReceiptTests
 {
     private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
+    private const string Head = "0123456789abcdef0123456789abcdef01234567";
 
     private sealed class MemoryReceipt : IVmReceiptFiles, IDisposable
     {
@@ -21,14 +22,16 @@ public sealed class VmReceiptTests
 
         public VmReceipt Receipt { get; set; } = new(
             VmReceiptContract.ReceiptSchema,
-            1,
+            2,
             "run-1",
             "e2e",
             "selected-vm",
             new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero),
             true,
             string.Empty,
-            [new VmReceiptFile("panel.png", Png.Length, VmReceiptContract.Digest(Png))]);
+            [new VmReceiptFile("after-panel.png", Png.Length, VmReceiptContract.Digest(Png))],
+            "T-0001",
+            Head);
 
         public Dictionary<string, byte[]> Content { get; } = new(StringComparer.Ordinal);
 
@@ -44,7 +47,7 @@ public sealed class VmReceiptTests
             var selection = VmReceiptContract.Encode(Selection);
             Put(VmReceiptContract.SelectionFileName, selection);
             Sign(VmReceiptContract.Encode(Receipt with { SelectionSha256 = VmReceiptContract.Digest(selection) }));
-            Put("files/panel.png", Png);
+            Put("files/after-panel.png", Png);
             Entries["files"] = new VmReceiptEntry("files", VmReceiptEntryKind.Directory, 0);
             return this;
         }
@@ -87,7 +90,82 @@ public sealed class VmReceiptTests
 
         // Assert
         Assert.Equal(("run-1", "e2e", "selected-vm"), (verified.RunId, verified.Suite, verified.Vm));
-        Assert.Equal("panel.png", Assert.Single(verified.Files).Name);
+        Assert.Equal("after-panel.png", Assert.Single(verified.Files).Name);
+        Assert.Equal(("T-0001", Head), (verified.TaskId, verified.HeadSha));
+    }
+
+    [Theory]
+    [InlineData(4, 40)]
+    [InlineData(62, 64)]
+    public void AWellFormedBindingIsAccepted(int digits, int headLength)
+    {
+        // Arrange
+        using var receipt = new MemoryReceipt();
+        receipt.Receipt = receipt.Receipt with { TaskId = "T-" + new string('0', digits), HeadSha = new string('a', headLength) };
+        receipt.Seal();
+
+        // Act
+        VmReceipt verified = VmReceiptContract.Verify(receipt, receipt.Pin);
+
+        // Assert
+        Assert.Equal(headLength, verified.HeadSha.Length);
+    }
+
+    [Theory]
+    [InlineData("", Head)]
+    [InlineData("T-001", Head)]
+    [InlineData("t-0001", Head)]
+    [InlineData("T-00a1", Head)]
+    [InlineData("T-0001", "")]
+    [InlineData("T-0001", "0123456789abcdef0123456789abcdef0123456")]
+    [InlineData("T-0001", "0123456789ABCDEF0123456789ABCDEF01234567")]
+    [InlineData("T-0001", "g123456789abcdef0123456789abcdef01234567")]
+    public void ASignedMalformedBindingIsRefused(string taskId, string headSha)
+    {
+        // Arrange
+        using var receipt = new MemoryReceipt();
+        receipt.Receipt = receipt.Receipt with { TaskId = taskId, HeadSha = headSha };
+        receipt.Seal();
+
+        // Act
+        var code = Code(receipt);
+
+        // Assert
+        Assert.Equal("vm_receipt_binding", code);
+    }
+
+    // 63 digits make a 65-character ID, one over the limit.
+    [Fact]
+    public void AnOverlongTaskIdIsRefused()
+    {
+        // Arrange
+        using var receipt = new MemoryReceipt();
+        receipt.Receipt = receipt.Receipt with { TaskId = "T-" + new string('0', 63) };
+        receipt.Seal();
+
+        // Act
+        var code = Code(receipt);
+
+        // Assert
+        Assert.Equal("vm_receipt_binding", code);
+    }
+
+    [Theory]
+    [InlineData("T-0001", "T-0002")]
+    [InlineData(Head, "1123456789abcdef0123456789abcdef01234567")]
+    public void AnEditedBindingBreaksTheSignature(string original, string edited)
+    {
+        // Arrange
+        using MemoryReceipt receipt = new MemoryReceipt().Seal();
+        receipt.Put(
+            VmReceiptContract.ReceiptFileName,
+            Encoding.UTF8.GetBytes(receipt.ReceiptText().Replace(original, edited, StringComparison.Ordinal)));
+
+        // Act
+        var code = Code(receipt);
+
+        // Assert
+        Assert.Equal("vm_receipt_signature", code);
     }
 
     [Theory]
@@ -169,7 +247,11 @@ public sealed class VmReceiptTests
     [InlineData("{", "{\"runId\":\"run-1\",")]
     [InlineData("\"suite\":\"e2e\"", "\"suite\":null")]
     [InlineData("\"suite\":\"e2e\",", "")]
-    [InlineData("\"version\":1", "\"version\":2")]
+    [InlineData("\"version\":2", "\"version\":1")]
+    [InlineData(",\"taskId\":\"T-0001\"", "")]
+    [InlineData("\"taskId\":\"T-0001\"", "\"taskId\":null")]
+    [InlineData(",\"headSha\":\"" + Head + "\"", "")]
+    [InlineData("\"headSha\":\"" + Head + "\"", "\"headSha\":null")]
     [InlineData("oc-fleet.vm-receipt", "oc-fleet.other")]
     public void ASignedReceiptOutsideTheStrictSchemaIsRefused(string find, string replace)
     {
@@ -178,6 +260,23 @@ public sealed class VmReceiptTests
         var text = receipt.ReceiptText();
         var index = text.IndexOf(find, StringComparison.Ordinal);
         receipt.Sign(Encoding.UTF8.GetBytes(text.Remove(index, find.Length).Insert(index, replace)));
+
+        // Act
+        var code = Code(receipt);
+
+        // Assert
+        Assert.Equal("vm_receipt_schema", code);
+    }
+
+    // Test kind: contract test: no shipped producer emits version 1, so it has no reader.
+    [Fact]
+    public void ASignedVersionOneReceiptIsRefused()
+    {
+        // Arrange
+        using MemoryReceipt receipt = new MemoryReceipt().Seal();
+        var selection = receipt.Content[VmReceiptContract.SelectionFileName];
+        receipt.Sign(Encoding.UTF8.GetBytes(
+            $$"""{"schema":"oc-fleet.vm-receipt","version":1,"runId":"run-1","suite":"e2e","vm":"selected-vm","completedAtUtc":"2026-01-01T12:00:00+00:00","teardownVerified":true,"selectionSha256":"{{VmReceiptContract.Digest(selection)}}","files":[{"name":"panel.png","length":{{Png.Length}},"sha256":"{{VmReceiptContract.Digest(Png)}}"}]}"""));
 
         // Act
         var code = Code(receipt);
@@ -286,7 +385,7 @@ public sealed class VmReceiptTests
     [InlineData("receipt.json")]
     [InlineData("receipt.sig")]
     [InlineData("selection.json")]
-    [InlineData("files/panel.png")]
+    [InlineData("files/after-panel.png")]
     public void AMissingFileIsRefused(string path)
     {
         // Arrange
@@ -304,7 +403,7 @@ public sealed class VmReceiptTests
     [InlineData("receipt.json", 0)]
     [InlineData("receipt.sig", VmReceiptContract.MaxSignatureBytes + 1)]
     [InlineData("selection.json", VmReceiptContract.MaxDocumentBytes + 1)]
-    [InlineData("files/panel.png", VmReceiptContract.MaxFileBytes + 1)]
+    [InlineData("files/after-panel.png", VmReceiptContract.MaxFileBytes + 1)]
     public void AnEmptyOrOversizedFileIsRefused(string path, int length)
     {
         // Arrange
@@ -319,7 +418,7 @@ public sealed class VmReceiptTests
     }
 
     [Theory]
-    [InlineData("files/panel.png", VmReceiptEntryKind.Other)]
+    [InlineData("files/after-panel.png", VmReceiptEntryKind.Other)]
     [InlineData("files", VmReceiptEntryKind.File)]
     [InlineData("receipt.json", VmReceiptEntryKind.Directory)]
     public void ALinkOrMistypedEntryIsRefused(string path, VmReceiptEntryKind kind)
@@ -360,7 +459,7 @@ public sealed class VmReceiptTests
         using var receipt = new MemoryReceipt();
         receipt.Receipt = receipt.Receipt with
         {
-            Files = [.. Enumerable.Range(0, count).Select(index => new VmReceiptFile($"p{index}.png", 1, "0"))],
+            Files = [.. Enumerable.Range(0, count).Select(index => new VmReceiptFile($"after-{index}.png", 1, "0"))],
         };
         receipt.Seal();
 
@@ -372,11 +471,15 @@ public sealed class VmReceiptTests
     }
 
     [Theory]
-    [InlineData("../panel.png")]
-    [InlineData("run.log")]
-    [InlineData("-panel.png")]
-    [InlineData("Panel.png")]
+    [InlineData("../after.png")]
+    [InlineData("after.log")]
+    [InlineData("-after.png")]
+    [InlineData("After.png")]
+    [InlineData("after-Panel.png")]
     [InlineData(".png")]
+    [InlineData("panel.png")]
+    [InlineData("panel-before.png")]
+    [InlineData("after-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png")]
     public void AnUnsafeListedNameIsRefused(string name)
     {
         // Arrange
@@ -428,7 +531,7 @@ public sealed class VmReceiptTests
     {
         // Arrange
         using MemoryReceipt receipt = new MemoryReceipt().Seal();
-        receipt.Put("files/panel.png", last == 2 ? [.. Png[..^1], last] : [.. Png, last]);
+        receipt.Put("files/after-panel.png", last == 2 ? [.. Png[..^1], last] : [.. Png, last]);
 
         // Act
         var code = Code(receipt);
@@ -445,10 +548,10 @@ public sealed class VmReceiptTests
         using var receipt = new MemoryReceipt();
         receipt.Receipt = receipt.Receipt with
         {
-            Files = [new VmReceiptFile("panel.png", log.Length, VmReceiptContract.Digest(log))],
+            Files = [new VmReceiptFile("after-panel.png", log.Length, VmReceiptContract.Digest(log))],
         };
         receipt.Seal();
-        receipt.Put("files/panel.png", log);
+        receipt.Put("files/after-panel.png", log);
 
         // Act
         var code = Code(receipt);

@@ -8,7 +8,11 @@ internal sealed class ReceiptException(string code, string message) : VmRunnerEx
 /// <summary>One artifact captured from the guest, not yet published.</summary>
 internal sealed record VmCapturedFile(string Name, byte[] Content);
 
-/// <summary>Supplies the artifact batch of a run whose suites passed, while the guest still runs.</summary>
+/// <summary>
+/// Supplies the artifact batch of a run whose suites passed, while the guest still runs. Each name
+/// is signed and states the artifact's role, so an implementation takes it from the host's own
+/// capture step and never from a file name the guest chose.
+/// </summary>
 internal interface IVmBatchSource
 {
     IReadOnlyList<VmCapturedFile> Capture(string runId);
@@ -19,7 +23,9 @@ internal sealed record VmRunRecord(
     string RunId,
     string Suite,
     VmPolicy Policy,
-    IReadOnlyList<VmCapturedFile> Files);
+    IReadOnlyList<VmCapturedFile> Files,
+    string TaskId,
+    string HeadSha);
 
 /// <summary>Write port for the signed run record. A failed publish leaves nothing behind.</summary>
 internal interface IRunRecordPublisher
@@ -27,7 +33,12 @@ internal interface IRunRecordPublisher
     void Publish(VmRunRecord record);
 }
 
-internal sealed record VmReceiptCapture(IVmBatchSource Source, IRunRecordPublisher Publisher);
+/// <summary>The capture ports of a run, with the task and submitted commit the host binds it to.</summary>
+internal sealed record VmReceiptCapture(
+    IVmBatchSource Source,
+    IRunRecordPublisher Publisher,
+    string TaskId,
+    string HeadSha);
 
 internal interface IReceiptStore
 {
@@ -77,7 +88,9 @@ internal sealed class AtomicRunRecordPublisher(ReceiptSigner signer, IReceiptSto
         // Names become paths, so they are checked before anything is written.
         if (record.Files.Any(file => !VmReceiptContract.IsArtifactName(file.Name)))
         {
-            throw new ReceiptException("vm_receipt_name", "a captured file has an unsafe name; nothing was published");
+            throw new ReceiptException(
+                "vm_receipt_name",
+                "a captured file has an unsafe or role-less name; nothing was published");
         }
 
         var staging = Path.Combine(record.RunDirectory, $".{DirectoryName}-{Guid.NewGuid():N}");
@@ -110,7 +123,7 @@ internal sealed class AtomicRunRecordPublisher(ReceiptSigner signer, IReceiptSto
 
         var selection = VmReceiptContract.Encode(new VmRunSelection(
             VmReceiptContract.SelectionSchema,
-            VmReceiptContract.Version,
+            VmReceiptContract.SelectionVersion,
             record.RunId,
             record.Policy.Driver,
             record.Policy.SelectedId,
@@ -119,14 +132,16 @@ internal sealed class AtomicRunRecordPublisher(ReceiptSigner signer, IReceiptSto
         store.WriteNew(Path.Combine(staging, VmReceiptContract.SelectionFileName), selection);
         var receipt = VmReceiptContract.Encode(new VmReceipt(
             VmReceiptContract.ReceiptSchema,
-            VmReceiptContract.Version,
+            VmReceiptContract.ReceiptVersion,
             record.RunId,
             record.Suite,
             record.Policy.Selected,
             clock.UtcNow,
             TeardownVerified: true,
             VmReceiptContract.Digest(selection),
-            files));
+            files,
+            record.TaskId,
+            record.HeadSha));
         store.WriteNew(Path.Combine(staging, VmReceiptContract.ReceiptFileName), receipt);
         store.WriteNew(Path.Combine(staging, VmReceiptContract.SignatureFileName), signer.Sign(receipt));
     }
@@ -162,7 +177,8 @@ internal sealed class ReceiptStep(VmReceiptCapture? capture, string runDirectory
 
         try
         {
-            capture.Publisher.Publish(new VmRunRecord(runDirectory, runId, suite, policy, _batch));
+            capture.Publisher.Publish(
+                new VmRunRecord(runDirectory, runId, suite, policy, _batch, capture.TaskId, capture.HeadSha));
             logLines.Add("receipt=published");
         }
         catch (Exception exception) when (exception

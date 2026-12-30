@@ -39,7 +39,7 @@ internal sealed class CliApplication(
     private const string UsageText =
         "usage: oc-fleet-vm <command> [options]\n"
         + "commands: check, run, recover, exec, provision, guard, coverage, trx-count, board, installed-panel, receipt\n"
-        + "run: [--workspace DIR] [--suite NAME] [--artifacts DIR] [--guest-root DIR] [--review-note TEXT] [--keep] [--update-baselines] [--skip-setup] [--dry-run] [--commit SHA]\n"
+        + "run: [--workspace DIR] [--suite NAME] [--artifacts DIR] [--guest-root DIR] [--review-note TEXT] [--keep] [--update-baselines] [--skip-setup] [--dry-run] [--commit SHA] [--task ID]\n"
         + "provision: [--plan|--dry-run] (read-only probes against the running selected clone)\n"
         + "receipt: verify DIR --pin FILE (offline check of a published run receipt)\n"
         + "help: --help, -h, help";
@@ -125,7 +125,7 @@ internal sealed class CliApplication(
         ValidateBaselineUpdate(options);
         var root = ResolveRoot(currentDirectory);
         var fullWorkspace = Path.GetFullPath(options.Workspace);
-        VmReceiptCapture? receipts = ReceiptCaptureFor(environment, root, fullWorkspace, options.Commit);
+        VmReceiptCapture? receipts = ReceiptCaptureFor(environment, root, fullWorkspace, options);
         if (options.DryRun)
         {
             VmPolicy policy = new PolicyGuard(policyStore).Require(root);
@@ -152,7 +152,7 @@ internal sealed class CliApplication(
         IReadOnlyDictionary<string, string?> environment,
         string root,
         string workspace,
-        string? commit)
+        RunVmOptions options)
     {
         var keyPath = environment.GetValueOrDefault(ReceiptSigner.KeyVariable);
         if (string.IsNullOrEmpty(keyPath))
@@ -167,13 +167,21 @@ internal sealed class CliApplication(
                 $"{ReceiptSigner.KeyVariable} is set but this build has no artifact batch source to sign; unset it");
         }
 
-        if (commit is null)
+        if (options.Commit is null)
         {
             throw new GitStagingException("vm_git_commit", "a run receipt needs a pinned commit; pass --commit SHA");
         }
 
+        if (options.TaskId is null || !VmReceiptContract.IsTaskId(options.TaskId))
+        {
+            throw new ReceiptException(
+                "vm_receipt_task",
+                "a run receipt needs its task; pass --task ID, 'T-' followed by at least four digits");
+        }
+
         var signer = ReceiptSigner.Load(keyPath, [root, workspace]);
-        return new VmReceiptCapture(batchSource, new AtomicRunRecordPublisher(signer, new FileReceiptStore(), clock));
+        var publisher = new AtomicRunRecordPublisher(signer, new FileReceiptStore(), clock);
+        return new VmReceiptCapture(batchSource, publisher, options.TaskId, options.Commit);
     }
 
     private int RunReceipt(string[] args, string currentDirectory)
@@ -187,7 +195,8 @@ internal sealed class CliApplication(
 
         VmReceipt receipt = ReceiptVerification.Verify(directory, pin, currentDirectory);
         output.WriteLine(
-            $"receipt ok: run {receipt.RunId} suite {receipt.Suite} vm {receipt.Vm}, {receipt.Files.Count} file(s)");
+            $"receipt ok: run {receipt.RunId} task {receipt.TaskId} head {receipt.HeadSha} "
+            + $"suite {receipt.Suite} vm {receipt.Vm}, {receipt.Files.Count} file(s)");
         return 0;
     }
 
@@ -272,6 +281,12 @@ internal sealed class CliApplication(
             return true;
         }
 
+        if (flag == "--task")
+        {
+            options.TaskId = TakeValue(args, ref index, flag);
+            return true;
+        }
+
         if (flag == "--review-note")
         {
             options.ReviewNote = TakeValue(args, ref index, flag);
@@ -340,6 +355,7 @@ internal sealed class CliApplication(
         public bool DryRun { get; set; }
         public string ReviewNote { get; set; } = string.Empty;
         public string? Commit { get; set; }
+        public string? TaskId { get; set; }
     }
 
     private int RunExec(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)

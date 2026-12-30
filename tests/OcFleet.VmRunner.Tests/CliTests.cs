@@ -1407,7 +1407,10 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Contains("receipt ok: run run-cli", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains(
+            $"receipt ok: run run-cli task T-0001 head {PinnedCommit} suite e2e",
+            fixture.Output.ToString(),
+            StringComparison.Ordinal);
     }
 
     private static string WriteSignedReceipt(TestWorkspace workspace, ECDsa key)
@@ -1415,12 +1418,12 @@ public sealed class CliTests
         var directory = workspace.PathFor("evidence/receipt");
         Directory.CreateDirectory(Path.Combine(directory, "files"));
         byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
-        File.WriteAllBytes(Path.Combine(directory, "files", "panel.png"), png);
+        File.WriteAllBytes(Path.Combine(directory, "files", "after-panel.png"), png);
         var selection = Encoding.UTF8.GetBytes(
             """{"schema":"oc-fleet.vm-selection","version":1,"runId":"run-cli","driver":"tart","base":"ui-test-base","selected":"selected-vm","allowed":["selected-vm"]}""");
         File.WriteAllBytes(Path.Combine(directory, "selection.json"), selection);
         var receipt = Encoding.UTF8.GetBytes(
-            $$"""{"schema":"oc-fleet.vm-receipt","version":1,"runId":"run-cli","suite":"e2e","vm":"selected-vm","completedAtUtc":"2026-01-01T12:00:00.0000000+00:00","teardownVerified":true,"selectionSha256":"{{Digest(selection)}}","files":[{"name":"panel.png","length":{{png.Length}},"sha256":"{{Digest(png)}}"}]}""");
+            $$"""{"schema":"oc-fleet.vm-receipt","version":2,"runId":"run-cli","suite":"e2e","vm":"selected-vm","completedAtUtc":"2026-01-01T12:00:00.0000000+00:00","teardownVerified":true,"selectionSha256":"{{Digest(selection)}}","files":[{"name":"after-panel.png","length":{{png.Length}},"sha256":"{{Digest(png)}}"}],"taskId":"T-0001","headSha":"{{PinnedCommit}}"}""");
         File.WriteAllBytes(Path.Combine(directory, "receipt.json"), receipt);
         File.WriteAllBytes(
             Path.Combine(directory, "receipt.sig"),
@@ -1433,7 +1436,7 @@ public sealed class CliTests
     private sealed class OnePanelSource : IVmBatchSource
     {
         public IReadOnlyList<VmCapturedFile> Capture(string runId) =>
-            [new VmCapturedFile("panel.png", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1])];
+            [new VmCapturedFile("after-panel.png", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1])];
     }
 
     private static string WritePin(TestWorkspace workspace, string relative, ECDsa key)
@@ -1544,7 +1547,7 @@ public sealed class CliTests
         var pin = WritePin(fixture.Workspace, "pin.pem", defect == "wrong-pin" ? other : key);
         if (defect == "tampered")
         {
-            File.AppendAllText(Path.Combine(receipt, "files", "panel.png"), "x");
+            File.AppendAllText(Path.Combine(receipt, "files", "after-panel.png"), "x");
         }
 
         var directory = defect == "absent-directory" ? fixture.Workspace.PathFor("absent") : receipt;
@@ -1622,7 +1625,7 @@ public sealed class CliTests
 
         // Act
         var exit = fixture.Build(batchSource: new OnePanelSource())
-            .Run(["run", "--commit", PinnedCommit], fixture.Environment, fixture.Workspace.Root);
+            .Run(["run", "--commit", PinnedCommit, "--task", "T-0001"], fixture.Environment, fixture.Workspace.Root);
 
         // Assert
         Assert.Equal(1, exit);
@@ -1643,14 +1646,37 @@ public sealed class CliTests
 
         // Act
         var exit = fixture.Build(batchSource: new OnePanelSource())
-            .Run(["run", "--commit", PinnedCommit], fixture.Environment, fixture.Workspace.Root);
+            .Run(["run", "--commit", PinnedCommit, "--task", "T-0001"], fixture.Environment, fixture.Workspace.Root);
 
         // Assert
         Assert.Equal(0, exit);
         var published = fixture.Workspace.PathFor("artifacts/ui-vm/run-cli/receipt");
+        VmReceipt receipt = VmReceiptContract.Verify(
+            new DirectoryReceiptFiles(published), key.ExportSubjectPublicKeyInfoPem());
+        Assert.Equal(("run-cli", "T-0001", PinnedCommit), (receipt.RunId, receipt.TaskId, receipt.HeadSha));
+    }
+
+    // Test kind: collaboration test: a receipt is refused without a well-formed task before boot.
+    [Theory]
+    [InlineData("")]
+    [InlineData("--task T-1")]
+    public void ASigningKeyWithoutAWellFormedTaskIsRefusedBeforeBoot(string taskOption)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        using var keys = new TestWorkspace();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        fixture.Environment["OC_FLEET_VM_SIGNING_KEY"] = WriteSigningKey(keys, key);
+        string[] args = ["run", "--commit", PinnedCommit, .. taskOption.Split(' ', StringSplitOptions.RemoveEmptyEntries)];
+
+        // Act
+        var exit = fixture.Build(batchSource: new OnePanelSource())
+            .Run(args, fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
         Assert.Equal(
-            "run-cli",
-            VmReceiptContract.Verify(new DirectoryReceiptFiles(published), key.ExportSubjectPublicKeyInfoPem()).RunId);
+            (1, true, 0),
+            (exit, fixture.Error.ToString().Contains("pass --task ID", StringComparison.Ordinal), fixture.Driver.Operations.Count));
     }
 
     // Test kind: collaboration test of the opt-in: without a key nothing is captured or published.
