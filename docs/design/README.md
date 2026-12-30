@@ -205,13 +205,58 @@ The standalone app contract covers four reference surfaces:
 | Read error | Board read failed because the board file is missing; last-good eight-lane board remains visible with inline explanation and Refresh recovery |
 | Components and states | OKLCH semantic roles, contrast and 60/30/10 constraints, grayscale hierarchy, type/grid/elevation, ranked information architecture, targets and navigation, component coverage, feedback banners, and eight-state interaction contract |
 
-The app frames are strictly read-only: there are no write actions in the app
-surfaces. Refresh retries the read path and never mutates the board; the detail
+The four reference surfaces above are strictly read-only: they have no write
+actions. Refresh retries the read path and never mutates the board; the detail
 modal is read-only with a pinned header, single scrolling body, and pinned
 footer. All eight lanes (Backlog, Ready, In progress, Review, Blocked, Done,
 Cancelled, Archived) remain in one horizontal row and never wrap or stack. The
 app uses the same 51 semantic OKLCH roles and quantized Inter / JetBrains Mono
 scales as the board and TUI contracts.
+
+### Proposed task action: change priority
+
+[`fleet-board-app-priority-action.html`](fleet-board-app-priority-action.html)
+is a repository-authored mockup that is awaiting review. It adds one write
+action to task detail. It is a design only: the shipped app is read-only, and
+implementation follows the review. Like the other design inputs, it is not
+acceptance evidence.
+
+The flow is **Change priority** in task detail, then a whole number from 0 to
+100 (higher is more urgent), then a confirmation that reads `P<old> to P<new>`
+and offers Cancel, then the write. Cancel closes the dialog and writes nothing.
+
+The confirmation warns when the new value is higher than the old one, is 80 or
+above, and the task is not Done or Cancelled: the board may then lower the
+priority of other tasks that are not Done or Cancelled.
+
+| State | Behavior |
+| --- | --- |
+| Default, hover, focus, active | The accent marks only the primary action; focus uses a 2 px ring; controls are at least 40 px tall |
+| Confirm | Shows the old and new value, with the warning when it applies |
+| Disabled | A visible reason accompanies an archived task or an unchanged, blank, non-integer, or out-of-range entry |
+| Loading | Input and buttons are disabled; the dialog cannot be dismissed or submitted twice |
+| Error, write rejected | Inline explanation, entry kept, Retry |
+| Error, outcome unconfirmed | Inline explanation, entry kept, Refresh before any retry |
+| Stored value changed | If the stored priority no longer matches the old value, show it and require a new confirmation |
+| Success | The task and board are read again and show the stored value; nothing is updated optimistically |
+| Empty | Not applicable: the action exists only on a selected task, which always has a priority |
+
+The command path for an implementation is:
+
+1. The view calls a priority write port owned by the app. Views never touch
+   storage.
+2. An adapter for that port calls
+   `BoardCommandHandler.Update(taskId, UpdateTaskRequest { Priority, Actor })`,
+   which writes through `FleetBoardWriteAdapter`. It uses `Update`, not
+   `Refine`.
+3. The app composition root wires the handler and both adapters.
+4. A missing board file is rejected before SQLite is opened, so no empty
+   database is created.
+
+Read ports stay read-only. The existing detail and snapshot ports supply the old
+value and read the result back. The changed-value check is best-effort because
+the command takes no expected value: a concurrent edit between the check and the
+write is overwritten.
 
 ## Active GUI implementation scope
 
