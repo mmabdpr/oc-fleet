@@ -6021,7 +6021,7 @@ test("fleet_loop_restart releases a confirmed pending create without creating a 
         // Assert
         assert.equal(result.ok, true)
         assert.equal(result.action, "no_session")
-        assert.match(String(result.next_step), /pending-1 was released.*fleet_tick/)
+        assert.match(String(result.next_step), /pending-1 was released.*next eligible automatic tick.*\/fleet run/)
         assert.equal(state.pending, null)
         assert.deepEqual(releaseCalls(h)[0]?.params, { id: "pending-1", generation: 4 })
         assert.deepEqual(h.sessionCalls.create, [])
@@ -6154,3 +6154,445 @@ test("fleet_loop_restart reports busy for a release while another operation hold
         h.runCleanup()
     }
 })
+
+// ---------------------------------------------------------------------------
+// Overlapping loop operations (collaboration tests with gated doubles)
+// ---------------------------------------------------------------------------
+
+// The replacement is itself a readable Fleet loop, so a later operation that
+// revalidates its target can see it.
+function gateCreate(h: LoopModelHarness) {
+    const get = h.behavior.get
+    h.behavior.get = async (sessionID) =>
+        sessionID === "ses_created" ? loopInfo(sessionID, { model: CONFIGURED_LOOP_MODEL }) : await get(sessionID)
+    const gate = deferred<undefined>()
+    const create = h.behavior.create
+    h.behavior.create = async (input) => {
+        await gate.promise
+        return await create(input)
+    }
+    return gate
+}
+
+async function recover(h: LoopModelHarness) {
+    const result = await h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+    return JSON.parse(result.content) as Record<string, unknown>
+}
+
+test("a model recovery that overlaps a restart returns its own reply", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const gate = gateCreate(h)
+        const restarting = restart(h)
+        await flush()
+
+        // Act
+        const recovering = recover(h)
+        await flush()
+        gate.resolve(undefined)
+        const [restarted, recovered] = await Promise.all([restarting, recovering])
+
+        // Assert
+        assert.equal(restarted.action, "restarted")
+        assert.equal(typeof recovered.agents_applied, "boolean")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a queued restart with a different expectation revalidates its target", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const gate = gateCreate(h)
+        const first = restart(h)
+        await flush()
+
+        // Act
+        const second = restart(h, { expected_session: "ses_live" })
+        await flush()
+        gate.resolve(undefined)
+        const results = await Promise.all([first, second])
+
+        // Assert
+        assert.equal(results[0].action, "restarted")
+        assert.notEqual(results[1].action, "restarted")
+        assert.equal(h.sessionCalls.create.length, 1)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("restarts with the same expectation share one replacement", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const gate = gateCreate(h)
+        const first = restart(h, { expected_session: "ses_live" })
+        await flush()
+
+        // Act
+        const second = restart(h, { expected_session: "ses_live" })
+        await flush()
+        gate.resolve(undefined)
+        const results = await Promise.all([first, second])
+
+        // Assert
+        assert.deepEqual(results[1], results[0])
+        assert.equal(h.sessionCalls.create.length, 1)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a watchdog replacement that overlaps a restart does not take over its outcome", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        stallVerdict(h, { restart: true, session: "ses_live" })
+        const gate = gateCreate(h)
+        const restarting = restart(h)
+        await flush()
+
+        // Act
+        h.interval()
+        await flush()
+        gate.resolve(undefined)
+        await restarting
+        await flush()
+
+        // Assert
+        const outcome = h.engineCalls.find((call) => call.method === "loop_stall_outcome")
+        assert.notEqual(outcome, undefined)
+        assert.notEqual(outcome?.params.outcome, "restarted")
+        assert.equal(h.sessionCalls.create.length, 1)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// ---------------------------------------------------------------------------
+// Routing drift without a tracked loop (collaboration tests)
+// ---------------------------------------------------------------------------
+
+test("fleet_model_recover refreshes an existing routing fingerprint without creating a loop", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopRoutingMarkerKey(ROOT), "stale-fingerprint")
+
+        // Act
+        await recover(h)
+
+        // Assert
+        assert.equal(
+            h.storage.values.get(loopRoutingMarkerKey(ROOT)),
+            routingFingerprint(resolveAgentModels(ROUTED_CONFIG)),
+        )
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_recover writes no routing fingerprint for an untracked workspace", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        // Act
+        await recover(h)
+
+        // Assert
+        assert.equal(h.storage.values.get(loopRoutingMarkerKey(ROOT)), undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// ---------------------------------------------------------------------------
+// Timer tick failures (contract tests of the loop, status, and models reads)
+// ---------------------------------------------------------------------------
+
+async function poll(h: LoopModelHarness): Promise<void> {
+    h.interval()
+    await flush()
+}
+
+async function loopView(h: LoopModelHarness) {
+    return (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+}
+
+function tickFailureLines(h: LoopModelHarness): string[] {
+    return h.logs.error.filter((line) => line.includes("tick loop:"))
+}
+
+function failingDecision(h: LoopModelHarness, reason: string): void {
+    h.setEngine("loop_decision", () => {
+        throw new Error(reason)
+    })
+}
+
+test("a repeated timer failure logs once and appears in every read with a tracked loop", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        failingDecision(h, "decision offline")
+        h.setEngine("tool", () => ({ content: "{}" }))
+
+        // Act
+        await poll(h)
+        await poll(h)
+        await poll(h)
+
+        // Assert
+        assert.deepEqual(tickFailureLines(h), ["[oc-fleet] tick loop: decision offline"])
+        const writes = h.storage.sets.length
+        assert.equal((await loopView(h)).last_tick_error, "decision offline")
+        const models = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        assert.equal((JSON.parse(models.content) as Record<string, unknown>).last_tick_error, "decision offline")
+        const status = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+        assert.equal((JSON.parse(status.content) as Record<string, unknown>).last_tick_error, "decision offline")
+        assert.equal(h.storage.sets.length, writes)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a timer failure without a loop session appears in the loop view", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.behavior.create = async () => {
+            throw new Error("create offline")
+        }
+
+        // Act
+        await poll(h)
+
+        // Assert
+        const view = await loopView(h)
+        assert.equal(view.session, undefined)
+        assert.match(String(view.last_tick_error), /create offline\.$/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+function waitingDecision(h: LoopModelHarness): void {
+    h.setEngine("loop_decision", () => ({ action: "wait", reason: "backoff" }))
+}
+
+test("a changed timer failure logs again", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        failingDecision(h, "first failure")
+        await poll(h)
+        failingDecision(h, "second failure")
+
+        // Act
+        await poll(h)
+
+        // Assert
+        assert.deepEqual(tickFailureLines(h), [
+            "[oc-fleet] tick loop: first failure",
+            "[oc-fleet] tick loop: second failure",
+        ])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a successful timer tick clears the failure", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        failingDecision(h, "decision offline")
+        await poll(h)
+        h.setEngine("loop_decision", () => ({ action: "tick" }))
+
+        // Act
+        await poll(h)
+
+        // Assert
+        assert.equal((await loopView(h)).last_tick_error, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an ordinary timer skip records no failure", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        waitingDecision(h)
+
+        // Act
+        await poll(h)
+
+        // Assert
+        assert.equal((await loopView(h)).last_tick_error, undefined)
+        assert.deepEqual(tickFailureLines(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an ordinary timer skip does not clear a failure", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        failingDecision(h, "decision offline")
+        await poll(h)
+        waitingDecision(h)
+
+        // Act
+        await poll(h)
+
+        // Assert
+        assert.equal((await loopView(h)).last_tick_error, "decision offline")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an unrecognized engine decision is recorded as a timer failure", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        h.setEngine("loop_decision", () => ({ action: "halt", reason: "engine stopped the loop" }))
+
+        // Act
+        await poll(h)
+
+        // Assert
+        assert.equal((await loopView(h)).last_tick_error, "engine stopped the loop")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a timer tick that finds the loop lease held is an ordinary skip", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setEngine("loop_lease_acquire", () => ({ action: "held" }))
+
+        // Act
+        await poll(h)
+
+        // Assert
+        assert.equal((await loopView(h)).last_tick_error, undefined)
+        assert.deepEqual(tickFailureLines(h), [])
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// ---------------------------------------------------------------------------
+// Poll failures outside the tick: claim, stall watch, paused maintenance
+// ---------------------------------------------------------------------------
+
+const pollFailures = [
+    {
+        name: "ticker claim",
+        level: "warn",
+        error: "cannot claim ticker lease: claim offline",
+        arrange: (h: LoopModelHarness) => {
+            h.setEngine("loop_ticker", () => {
+                throw new Error("claim offline")
+            })
+        },
+        recover: (h: LoopModelHarness) => {
+            h.setEngine("loop_ticker", () => true)
+        },
+    },
+    {
+        name: "stall watch",
+        level: "warn",
+        error: "loop stall observation failed: observe offline",
+        arrange: (h: LoopModelHarness) => {
+            h.setEngine("loop_stall_observe", () => {
+                throw new Error("observe offline")
+            })
+        },
+        recover: (h: LoopModelHarness) => {
+            h.setEngine("loop_stall_observe", () => ({ restart: false }))
+        },
+    },
+    {
+        name: "paused maintenance",
+        level: "warn",
+        error: "could not read loop status for context maintenance: status offline",
+        arrange: (h: LoopModelHarness) => {
+            h.setEngine("loop_ticker", () => false)
+            h.setEngine("loop_status", () => {
+                throw new Error("status offline")
+            })
+        },
+        recover: (h: LoopModelHarness) => {
+            h.setEngine("loop_status", () => ({ paused: false }))
+        },
+    },
+] as const
+
+for (const failure of pollFailures) {
+    test(`a repeated ${failure.name} failure logs once and is reported as last_tick_error`, async () => {
+        // Arrange
+        const h = await loopModelHarness()
+        try {
+            liveLoop(h)
+            failure.arrange(h)
+
+            // Act
+            await poll(h)
+            await poll(h)
+
+            // Assert
+            assert.deepEqual(
+                h.logs[failure.level].filter((line) => line.includes(failure.error)),
+                [`[oc-fleet] ${failure.error}`],
+            )
+            // The loop view reads engine status itself; no poll runs after this.
+            failure.recover(h)
+            assert.equal((await loopView(h)).last_tick_error, failure.error)
+        } finally {
+            h.runCleanup()
+        }
+    })
+
+    test(`a recovered ${failure.name} clears last_tick_error`, async () => {
+        // Arrange
+        const h = await loopModelHarness()
+        try {
+            liveLoop(h)
+            failure.arrange(h)
+            await poll(h)
+            failure.recover(h)
+
+            // Act
+            await poll(h)
+
+            // Assert
+            assert.equal((await loopView(h)).last_tick_error, undefined)
+        } finally {
+            h.runCleanup()
+        }
+    })
+}

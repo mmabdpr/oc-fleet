@@ -453,9 +453,12 @@ How it works:
 
 Guarantees:
 
-- Concurrent calls for one project share a single in-flight restart and the
-  maintenance lease, so exactly one replacement is created. A call that finds
-  another loop operation holding the lease returns `busy`. A stale restart that
+- Loop operations for one project run one at a time. Only concurrent restarts
+  with the same `expected_session` share a single in-flight restart and its
+  reply, so exactly one replacement is created. A model recovery, a stall
+  watchdog replacement, a pending create release, or a restart with a different
+  expectation waits its turn and checks its target again. A call that finds
+  another plugin instance holding the lease returns `busy`. A stale restart that
   returns from the read-only preflight records no maintenance-lease acquisition,
   write RPC, storage write, or host mutation.
 - Board state, checkpoints, leases, and in-flight worker sessions are never
@@ -479,10 +482,26 @@ Guarantees:
   loop and does not create a duplicate.
 
 If the process stops after the old session is archived and before the
-replacement's create is reserved, the next tick creates a Fleet loop;
-`fleet_model_recover` also repairs this state. If it stops after the create is
+replacement's create is reserved, the next eligible automatic tick (or
+`/fleet run`) creates a Fleet loop. `fleet_model_recover` does not: it never
+creates a Fleet loop when none is live. If it stops after the create is
 reserved, the reservation stays pending: the next tick adopts the session if
 the host did create it, and otherwise refuses until the reservation is released.
+
+### Timer tick failures and recovery without a loop
+
+Each automatic poll claims the ticker, watches for a stalled Fleet loop,
+maintains a paused loop's context, and starts a tick. When any of these fails,
+the plugin logs the reason when it first appears or changes, and reports it as
+`last_tick_error` in the loop state, `fleet_status`, and `fleet_models`.
+Several current failures are joined with `; `. A failure clears when the same
+step next succeeds. Expected skips, such as a paused Fleet or an engine `wait`
+decision, neither set nor clear a tick failure. The values are kept in memory,
+so a plugin reload forgets them.
+
+When agent model settings changed and no Fleet loop is live,
+`fleet_model_recover` applies them and updates the previously recorded routing
+fingerprint, which clears the reported drift. It creates no Fleet loop.
 
 ### Releasing a stuck pending create
 
@@ -495,7 +514,8 @@ never release it. To release it:
    is still in flight.
 2. Run `fleet_loop_restart` with `release_pending_create` set to the pending
    create id named in the error, and `confirm_host_restarted` set to `true`.
-3. Run `fleet_tick` to start a new Fleet loop.
+3. Wait for the next eligible automatic tick, or run `/fleet run`, to start a
+   new Fleet loop. `fleet_tick` does not create one.
 
 The release creates no Fleet loop and retires nothing. It runs only when the
 confirmation is present, the id matches the pending create, and a complete

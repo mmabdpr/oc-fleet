@@ -542,7 +542,7 @@ for (const name of QUERY_TOOLS) {
                 assert.ok(h.engineCalls.some((call) => call.method === "loop_candidate_read"))
                 assert.equal(status.state, "unknown")
                 assert.equal(status.matches, false)
-                assert.match(String(status.next_step), /run fleet_tick/)
+                assert.match(String(status.next_step), /next eligible automatic tick.*\/fleet run/)
             } else {
                 const canonical = engineToolName(name)
                 const method = canonical.slice("fleet_".length)
