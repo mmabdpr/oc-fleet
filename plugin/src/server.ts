@@ -1353,6 +1353,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
         }
         const seenContinuations = new Set<string>()
+        const assertNoLiveLoopRecord = (info: SessionRecord): void => {
+            if (info.time.archived || !ownsSession(projectRoot, info)) {
+                return
+            }
+            if (info.agent === LOOP_AGENT || info.title === LOOP_TITLE) {
+                throw new Error(
+                    "A live Fleet loop already exists for this project; archive it before creating another.",
+                )
+            }
+        }
         let cursor: string | undefined
         for (;;) {
             let page: Awaited<ReturnType<typeof session.listPage>>
@@ -1370,17 +1380,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 )
             }
             for (const info of page.records) {
-                if (info.time.archived) {
-                    continue
-                }
-                if (!ownsSession(projectRoot, info)) {
-                    continue
-                }
-                if (info.agent === LOOP_AGENT || info.title === LOOP_TITLE) {
-                    throw new Error(
-                        "A live Fleet loop already exists for this project; archive it before creating another.",
-                    )
-                }
+                assertNoLiveLoopRecord(info)
             }
             const continuation = page.continuation
             if (continuation === undefined) {
