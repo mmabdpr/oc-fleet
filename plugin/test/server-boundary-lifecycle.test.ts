@@ -11,6 +11,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import defaultPlugin from "../src/server.ts"
+import { loopSessionKey } from "../src/loop-session.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION, engineBuildId, resolveEngine } from "../src/engine.ts"
 import { pluginLogToken } from "../src/plugin-log.ts"
 import type { PluginLogOrigin, PluginLogRecord } from "../src/plugin-log.ts"
@@ -18,7 +19,16 @@ import { nodeEnvironment, nodeFilesystem } from "../src/ports.ts"
 import { loadPluginVersion } from "../src/version.ts"
 import { withTimeout } from "./contracts/contract-suite.ts"
 import { defineSessionClientContracts } from "./contracts/session-client.ts"
-import { AGENT_MODEL_CONFIG, ROOT, createHarness, engineMethods, flush, harness } from "./support/server-boundary.ts"
+import {
+    AGENT_MODEL_CONFIG,
+    ROOT,
+    createHarness,
+    engineMethods,
+    flush,
+    harness,
+    loopInfo,
+    sessionInfo,
+} from "./support/server-boundary.ts"
 
 // Contract tests for the session-client and id adapters the composition root
 // wires into the server, plus the lifecycle collaboration tests below.
@@ -721,3 +731,84 @@ test("setup emits one plugin.started event carrying the plugin version token", a
         h.runCleanup()
     }
 })
+
+// Test kind: contract test through the shipped server's discovery path.
+const strictLookupFailureCases: Array<{
+    name: string
+    failure: (sessionID: string) => ReturnType<typeof sessionInfo>
+    expectedState: string
+}> = [
+    {
+        name: "matching typed not-found",
+        failure: (sessionID) => {
+            throw { _tag: "SessionNotFoundError", sessionID }
+        },
+        expectedState: "none",
+    },
+    {
+        name: "archived record",
+        failure: () => loopInfo("ses_loop", { time: { archived: 42 } }),
+        expectedState: "none",
+    },
+    {
+        name: "mismatched typed not-found",
+        failure: () => {
+            throw { _tag: "SessionNotFoundError", sessionID: "ses_other" }
+        },
+        expectedState: "unknown",
+    },
+    {
+        name: "generic error",
+        failure: () => {
+            throw new Error("404 not found")
+        },
+        expectedState: "unknown",
+    },
+    {
+        name: "transport error",
+        failure: () => {
+            throw new Error("host offline")
+        },
+        expectedState: "unknown",
+    },
+]
+
+for (const entry of strictLookupFailureCases) {
+    test(`discovery treats ${entry.name} through the shipped loop RPC without writes`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+            h.behavior.get = async (sessionID) => {
+                if (sessionID === "ses_loop") return entry.failure(sessionID)
+                return sessionInfo(sessionID)
+            }
+
+            // Act
+            const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+            // Assert
+            assert.equal(result.state, entry.expectedState)
+            if (entry.expectedState === "none") {
+                assert.equal(result.session, undefined)
+                assert.deepEqual(result.sessions, [])
+            }
+            assert.deepEqual(h.storage.sets, [])
+            assert.deepEqual(h.storage.removes, [])
+            assert.deepEqual(h.sessionCalls.create, [])
+            assert.deepEqual(h.sessionCalls.update, [])
+            assert.deepEqual(h.sessionCalls.interrupt, [])
+            assert.equal(
+                h.engineCalls.some((call) =>
+                    /^(loop_(lease|place|fence|create_|candidate_clear|reset|quota_stop|ticker|pause|resume|stop)|tool$)/.test(
+                        call.method,
+                    ),
+                ),
+                false,
+            )
+        } finally {
+            h.runCleanup()
+            await flush()
+        }
+    })
+}

@@ -1,5 +1,15 @@
 import { NET_WHITESPACE, evaluateConfig, type AgentModelBinding } from "./config-acceptance.ts"
 import type { SessionModel } from "./ports.ts"
+import { LoopPlacementError, isLoopCreateRefusal, pendingCreateError, pendingReleaseRefusal } from "./loop-reattach.ts"
+import type {
+    LoopDiscoveryPort,
+    LoopDiscoveryResult,
+    LoopDiscoveryState,
+    LoopReattachPort,
+    LoopReconcileResult,
+    LoopReplacementCheckResult,
+    LoopRetiredEntry,
+} from "./loop-reattach.ts"
 
 /** The prompt text that represents an automatic fleet tick. */
 export const TICK_PROMPT = "fleet tick"
@@ -49,7 +59,7 @@ export interface LoopParentCandidate {
     readonly time?: {
         readonly archived?: number
         readonly updated?: number
-    }
+    } | null
 }
 
 export interface LoopParentScope {
@@ -309,6 +319,29 @@ export function loopSessionArchiveFailure(sessionID: string, error: unknown): Er
     })
 }
 
+/**
+ * Retirement failed after some steps may already have taken effect. Carries
+ * the observed progress so result wording never claims the Fleet loop was
+ * left unchanged after it was fenced or interrupted.
+ */
+export class LoopRetirementError extends Error {
+    readonly fenced: boolean
+    readonly interrupted: boolean
+    readonly archiveUncertain: boolean
+
+    constructor(
+        message: string,
+        progress: { readonly fenced: boolean; readonly interrupted: boolean; readonly archiveUncertain: boolean },
+        cause?: unknown,
+    ) {
+        super(message, { cause })
+        this.name = "LoopRetirementError"
+        this.fenced = progress.fenced
+        this.interrupted = progress.interrupted
+        this.archiveUncertain = progress.archiveUncertain
+    }
+}
+
 export interface LoopSessionInfo {
     readonly id: string
     readonly parentID?: string | null
@@ -317,6 +350,9 @@ export interface LoopSessionInfo {
     readonly model?: SessionModel | null
     readonly location?: {
         readonly directory?: string | null
+    } | null
+    readonly time?: {
+        readonly archived?: number
     } | null
 }
 
@@ -576,6 +612,10 @@ export interface LoopSessionDeps {
     readonly quotaStop?: QuotaStopPort
     /** Strict lookup for the session a quota stop names; see QuotaStopDeps.targetSession. */
     targetSession(sessionID: string): Promise<LoopSessionInfo | undefined>
+    /** Discovery and reconciliation policy shared by every loop command and query. */
+    readonly reattach: LoopReattachPort
+    /** Persisted replacement-candidate record settled before rotate replaces the Fleet loop. */
+    readonly candidates: LoopCandidatePort
     /** Engine-owned single-owner lease that must be held before any loop session is created. */
     readonly lease: LoopLeasePort
     /** Resolve the root foreground fleet agent session that must own the Fleet loop; undefined means none exists. */
@@ -638,9 +678,57 @@ export function ensureLoopSession(
  */
 async function reuseLiveLoopReadOnly(projectRoot: string, deps: LoopSessionDeps): Promise<string> {
     const live = deps.liveSession(projectRoot)
-    const info = live ? await deps.sessionInfo(live) : undefined
-    if (live && info?.parentID && info.location?.directory === projectRoot) return live
+    if (!live) throw new LoopLeaseHeldError()
+    const discovery = await deps.reattach.discover(projectRoot)
+    if (discovery.state !== "found" || discovery.session !== live) throw new LoopLeaseHeldError()
+    const info = discovery.info
+    if (info?.parentID && info.location?.directory === projectRoot) return live
     throw new LoopLeaseHeldError()
+}
+
+async function resolveExistingLoopParent(
+    projectRoot: string,
+    found: FoundLoopSession,
+    parentSessionID: string | undefined,
+    deps: Pick<LoopModelRecoveryDeps, "targetSession" | "resolveParent">,
+): Promise<string | undefined> {
+    const hostParent = found.info.parentID
+    if (hostParent) {
+        let info: LoopSessionInfo | undefined
+        try {
+            info = await deps.targetSession(hostParent)
+        } catch {
+            info = undefined
+        }
+        if (info && isLoopParentEligible(info, { projectRoot, loopIDs: [found.id] })) {
+            return hostParent
+        }
+    }
+    return deps.resolveParent(projectRoot, parentSessionID)
+}
+
+function pendingCandidateError(outcome: LoopCandidateOutcome): string | undefined {
+    if (outcome.action !== "retained" && outcome.action !== "stale") return undefined
+    return `the replacement candidate ${outcome.candidate ?? "record"} from an earlier operation is still pending cleanup`
+}
+
+function rotateReconcileFailure(reconciled: LoopReconcileResult, exhaustedSessionID: string): Error {
+    if (reconciled.state !== "found" && reconciled.state !== "none") {
+        return new Error(reconciled.error ?? `The Fleet loop could not be reconciled (${reconciled.state}).`)
+    }
+    const retired = (reconciled.retired ?? []).some((entry) => entry.id === exhaustedSessionID && entry.current)
+    if (reconciled.state === "none" && retired) {
+        return new Error(
+            reconciled.error ??
+                `The exhausted Fleet loop ${exhaustedSessionID} was retired during reconciliation; ` +
+                    "no replacement was created.",
+        )
+    }
+    return new Error(
+        reconciled.error ??
+            `The exhausted Fleet loop ${exhaustedSessionID} is no longer live; ` +
+                "no Fleet loop was retired or created.",
+    )
 }
 
 /**
@@ -651,7 +739,7 @@ async function reuseLiveLoopReadOnly(projectRoot: string, deps: LoopSessionDeps)
 export function rotateLoopSession(
     projectRoot: string,
     parentSessionID: string | undefined,
-    retire: () => Promise<void>,
+    exhaustedSessionID: string,
     deps: LoopSessionDeps,
 ): Promise<string> {
     return withLoopLease(
@@ -661,8 +749,25 @@ export function rotateLoopSession(
             throw new LoopLeaseHeldError()
         },
         async (handle) => {
-            await retire()
-            return ensureLoopSessionLeased(projectRoot, parentSessionID, deps, handle.owner)
+            await replayBeforeStart(projectRoot, deps)
+            const reconciled = await deps.reattach.reconcile(projectRoot, {
+                parentSessionID,
+                target: exhaustedSessionID,
+            })
+            if (reconciled.state !== "found" || reconciled.session !== exhaustedSessionID || !reconciled.info) {
+                throw rotateReconcileFailure(reconciled, exhaustedSessionID)
+            }
+            const found = { id: exhaustedSessionID, info: reconciled.info }
+            const parent = await resolveExistingLoopParent(projectRoot, found, parentSessionID, deps)
+            if (!parent) requireLoopParent()
+            const pendingError = pendingCandidateError(await settleLoopCandidate(projectRoot, deps))
+            if (pendingError) throw new Error(pendingError)
+            const check = await deps.reattach.checkReplacement(projectRoot, { replaced: exhaustedSessionID })
+            if (!check.ok) {
+                throw new Error(check.error ?? "another Fleet loop is already live; refusing to rotate the Fleet loop")
+            }
+            await deps.retireSession(projectRoot, exhaustedSessionID)
+            return createLoopSessionLeased(projectRoot, parentSessionID, deps, handle.owner, parent)
         },
     )
 }
@@ -674,38 +779,28 @@ async function ensureLoopSessionLeased(
     owner: string,
 ): Promise<string> {
     await replayBeforeStart(projectRoot, deps)
-    const parent = await deps.resolveParent(projectRoot, parentSessionID)
-    const ownsSession = (info: LoopSessionInfo) => info.location?.directory === projectRoot
-
-    const live = deps.liveSession(projectRoot)
-    if (live) {
-        const info = await deps.sessionInfo(live)
-        if (info && ownsSession(info)) {
-            if (info.parentID) {
-                await deps.prepareSession(projectRoot, info, parent)
-                return live
-            }
-            if (!parent) requireLoopParent()
-            await deps.retireSession(projectRoot, live)
-        } else {
-            deps.forgetSession(projectRoot)
-        }
+    const reconciled = await deps.reattach.reconcile(projectRoot, { parentSessionID })
+    if (reconciled.state === "found" && reconciled.session && reconciled.info) {
+        const parent = reconciled.info.parentID
+        if (!parent) requireLoopParent()
+        await deps.prepareSession(projectRoot, reconciled.info, parent)
+        return reconciled.session
     }
-
-    const stored = await deps.readSessionKey(projectRoot).catch(() => undefined)
-    if (typeof stored === "string" && stored.length > 0) {
-        const info = await deps.sessionInfo(stored)
-        if (info && ownsSession(info)) {
-            if (info.parentID) {
-                await deps.rememberSession(projectRoot, stored)
-                await deps.prepareSession(projectRoot, info, parent)
-                return stored
-            }
-            if (!parent) requireLoopParent()
-            await deps.retireSession(projectRoot, stored)
-        }
+    if (reconciled.state !== "none") {
+        throw new Error(loopReconcileError(reconciled))
     }
+    if (deps.liveSession(projectRoot) !== undefined) deps.forgetSession(projectRoot)
+    return createLoopSessionLeased(projectRoot, parentSessionID, deps, owner)
+}
 
+async function createLoopSessionLeased(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    deps: LoopSessionDeps,
+    owner: string,
+    resolvedParent?: string,
+): Promise<string> {
+    const parent = resolvedParent ?? (await deps.resolveParent(projectRoot, parentSessionID))
     if (!parent) requireLoopParent()
     const model = deps.resolveModel(projectRoot)
     let created: LoopSessionCreated
@@ -891,6 +986,7 @@ export interface LoopModelStatus {
  * cannot mutate session state.
  */
 export type LoopModelStatusDeps = LoopSessionLookupDeps & {
+    readonly reattach: LoopDiscoveryPort
     resolveRouting(projectRoot: string): AgentModelRouting
     readAppliedModel(projectRoot: string): Promise<SessionModel | undefined>
     readRoutingFingerprint(projectRoot: string): Promise<string | undefined>
@@ -925,7 +1021,11 @@ function routingNextStep(): string {
  * persisted all-role routing fingerprint. This path is read-only: status must
  * never retarget, create, archive, or rewrite tracking.
  */
-export async function describeLoopModel(projectRoot: string, deps: LoopModelStatusDeps): Promise<LoopModelStatus> {
+export async function describeLoopModel(
+    projectRoot: string,
+    deps: LoopModelStatusDeps,
+    discovered?: LoopDiscoveryResult,
+): Promise<LoopModelStatus> {
     let routing: AgentModelRouting
     try {
         routing = deps.resolveRouting(projectRoot)
@@ -946,7 +1046,11 @@ export async function describeLoopModel(projectRoot: string, deps: LoopModelStat
     const routingMatches =
         appliedFingerprint === undefined ? undefined : appliedFingerprint === routingFingerprint(routing)
     const withRouting = routingMatches === undefined ? {} : { routing_matches: routingMatches }
-    const found = await findLoopSession(projectRoot, deps)
+    const discovery = discovered ?? (await deps.reattach.discover(projectRoot))
+    const found =
+        discovery.state === "found" && discovery.session && discovery.info
+            ? { id: discovery.session, info: discovery.info }
+            : undefined
     if (!found) {
         if (routingMatches === false) {
             return {
@@ -961,14 +1065,18 @@ export async function describeLoopModel(projectRoot: string, deps: LoopModelStat
             }
         }
         return {
-            ok: true,
+            ok: discovery.error === undefined,
             state: "unknown",
             source: "none",
             matches: false,
             retarget_supported: retargetSupported,
             configured_model: configured,
             ...withRouting,
-            next_step: "No live loop session is tracked; run fleet_tick to start one with the configured model.",
+            ...(discovery.error !== undefined ? { error: discovery.error } : {}),
+            next_step:
+                discovery.error !== undefined
+                    ? "Run fleet_tick to reconcile the Fleet loop for this project, then run fleet_models again."
+                    : "No live Fleet loop is tracked; run fleet_tick to start one with the configured model.",
         }
     }
     const applied = await deps.readAppliedModel(projectRoot).catch(() => undefined)
@@ -1022,6 +1130,7 @@ export interface LoopModelRecoveryResult {
     readonly reload_required: boolean
     readonly next_step: string
     readonly session?: string
+    readonly previous_session?: string
     readonly previous_model?: SessionModel
     readonly current_model?: SessionModel
     readonly configured_model?: SessionModel
@@ -1034,9 +1143,15 @@ export interface LoopModelRecoveryResult {
 }
 
 /** Read and write ports the recovery command needs. */
-export type LoopModelRecoveryDeps = LoopModelStatusDeps & {
+export type LoopModelRecoveryDeps = Omit<LoopModelStatusDeps, "reattach"> & {
+    /** Recovery also reconciles, checks replacements, and retires through the loop reattach port. */
+    readonly reattach: LoopReattachPort
+    /** Persisted replacement-candidate record settled before recovery replaces the Fleet loop. */
+    readonly candidates: LoopCandidatePort
     /** Engine-owned single-owner lease held for the whole recovery or restart. */
     readonly lease: LoopLeasePort
+    /** Strict lookup for the existing loop's host parent; other errors fall back to parent resolution. */
+    targetSession(sessionID: string): Promise<LoopSessionInfo | undefined>
     retargetModel(sessionID: string, model: SessionModel): Promise<boolean>
     applyAgentModels(routing: AgentModelRouting): Promise<void>
     resolveParent(projectRoot: string, parentSessionID?: string): Promise<string | undefined>
@@ -1102,23 +1217,17 @@ async function recoverLoopModelLeased(
         }
     }
     const configured = routing["fleet-loop"]
-
+    const reconciled = await deps.reattach.reconcile(projectRoot, { parentSessionID })
     const { agentsApplied, appliedRouting } = await applyRecoveryAgentModels(projectRoot, routing, deps)
     const withReload = (nextStep: string): string =>
         agentsApplied ? nextStep : `${nextStep} Reload the host to apply the remaining agent models.`
+    if (reconciled.state !== "found" && reconciled.state !== "none") {
+        return recoveryReconcileFailure(configured, reconciled, agentsApplied, withReload)
+    }
 
-    const found = await findLoopSession(projectRoot, deps)
+    const { found, alreadyRetired, previous } = recoverySession(reconciled)
     if (!found) {
-        return {
-            ok: agentsApplied,
-            action: "no-live-session",
-            state: "unknown",
-            matches: false,
-            agents_applied: agentsApplied,
-            reload_required: !agentsApplied,
-            configured_model: configured,
-            next_step: withReload("Run fleet_tick to start the loop with the configured model."),
-        }
+        return recoveryNoLiveSession(configured, agentsApplied, withReload, previous)
     }
 
     const appliedModel = await deps.readAppliedModel(projectRoot).catch(() => undefined)
@@ -1128,16 +1237,8 @@ async function recoverLoopModelLeased(
         appliedModel,
         configuredModel: configured,
     })
-    const previous = sessionModel ?? appliedModel
-    const base: RecoveryBase = {
-        state: comparison.state,
-        configured_model: configured,
-        agents_applied: agentsApplied,
-        reload_required: !agentsApplied,
-        ...(previous ? { previous_model: previous } : {}),
-    }
-
-    if (comparison.state === "matches") {
+    const base = recoveryBase(comparison, configured, agentsApplied, sessionModel ?? appliedModel)
+    if (!alreadyRetired && comparison.state === "matches") {
         return recoverMatchingLoop(
             projectRoot,
             deps,
@@ -1149,10 +1250,11 @@ async function recoverLoopModelLeased(
             agentsApplied,
             base,
             withReload,
+            previous,
         )
     }
 
-    if (deps.retargetSupported()) {
+    if (!alreadyRetired && deps.retargetSupported()) {
         const retargeted = await retargetRecoveryLoop(
             projectRoot,
             deps,
@@ -1162,6 +1264,7 @@ async function recoverLoopModelLeased(
             agentsApplied,
             base,
             withReload,
+            previous,
         )
         if (retargeted !== undefined) return retargeted
     }
@@ -1177,7 +1280,251 @@ async function recoverLoopModelLeased(
         agentsApplied,
         base,
         withReload,
+        alreadyRetired,
+        previous,
     )
+}
+
+function lastCurrentRetired(reconciled: LoopOutcomeObservation): LoopRetiredEntry | undefined {
+    const current = (reconciled.retired ?? []).filter((entry) => entry.current)
+    return current.length > 0 ? current[current.length - 1] : undefined
+}
+
+function loopReconcileError(reconciled: LoopReconcileResult): string {
+    if (reconciled.error) return reconciled.error
+    if (reconciled.state === "pending" && reconciled.pendingCreate) {
+        return pendingCreateError(reconciled.pendingCreate)
+    }
+    return `The Fleet loop could not be reconciled (${reconciled.state}).`
+}
+
+function retirementFailurePrefix(sessionID: string, error: unknown): string {
+    if (error instanceof LoopRetirementError && error.fenced) {
+        const interrupted = error.interrupted ? " and interrupted" : ""
+        const archive = error.archiveUncertain ? ", but its archive could not be confirmed" : ""
+        return `The live Fleet loop ${sessionID} was fenced${interrupted}${archive}; `
+    }
+    return `The live Fleet loop ${sessionID} could not be fully retired; `
+}
+
+interface LoopOutcomeObservation {
+    readonly state: LoopDiscoveryState | "failed"
+    readonly session?: string
+    readonly sessions: readonly string[]
+    readonly loopSessions?: readonly string[]
+    readonly retired?: readonly LoopRetiredEntry[]
+}
+
+type RetirementObservation = Pick<LoopOutcomeObservation, "state" | "session" | "sessions">
+
+function observedLiveLoop(reconciled: LoopOutcomeObservation): string | undefined {
+    if (reconciled.state === "found" && reconciled.session) return reconciled.session
+    if (reconciled.state === "parentless" && reconciled.session) return reconciled.session
+    if (reconciled.state === "ambiguous") return reconciled.sessions[0] ?? reconciled.loopSessions?.[0]
+    return undefined
+}
+
+interface LoopOutcomeSummary {
+    readonly previous?: LoopRetiredEntry
+    readonly live?: string
+    readonly observedNone: boolean
+    /** Sentence prefix for next_step copy, ending in a separator. */
+    readonly prefix: string
+}
+
+/**
+ * One result formatter for recovery and restart outcomes. Only current retired
+ * entries seed previous_session; a retired id is never reported as a live
+ * session; "no replacement is live" is reserved for an observed empty project;
+ * any live Fleet loop is named; otherwise the outcome is unconfirmed; and
+ * "unchanged" appears only when nothing was retired.
+ */
+function loopOutcomeSummary(reconciled: LoopOutcomeObservation): LoopOutcomeSummary {
+    const previous = lastCurrentRetired(reconciled)
+    const live = observedLiveLoop(reconciled)
+    const observedNone = reconciled.state === "none" && live === undefined && reconciled.sessions.length === 0
+    const anyRetired = (reconciled.retired ?? []).length > 0
+    let prefix: string
+    if (previous) {
+        if (observedNone) {
+            prefix = `The previous Fleet loop ${previous.id} was retired and no replacement is live; `
+        } else if (live) {
+            prefix = `The previous Fleet loop ${previous.id} was retired and Fleet loop ${live} is live; `
+        } else {
+            prefix = `The previous Fleet loop ${previous.id} was retired; whether a replacement is live could not be confirmed; `
+        }
+    } else if (live) {
+        prefix = anyRetired ? `Fleet loop ${live} is live; ` : `The live Fleet loop ${live} was left unchanged; `
+    } else if (observedNone) {
+        prefix = anyRetired ? "No Fleet loop is live; " : "No Fleet loop was changed; "
+    } else {
+        prefix = "The Fleet loop state could not be confirmed; "
+    }
+    return {
+        ...(previous ? { previous } : {}),
+        ...(live ? { live } : {}),
+        observedNone,
+        prefix,
+    }
+}
+
+function reportedLiveSession(reconciled: LoopOutcomeObservation): string | undefined {
+    const live = observedLiveLoop(reconciled)
+    if (live) return live
+    if (reconciled.session && !(reconciled.retired ?? []).some((entry) => entry.id === reconciled.session)) {
+        return reconciled.session
+    }
+    return undefined
+}
+
+function loopObservationFromCheck(
+    check: LoopReplacementCheckResult,
+    previous?: FoundLoopSession,
+): LoopOutcomeObservation {
+    return {
+        state: check.state,
+        ...(check.session ? { session: check.session } : {}),
+        sessions: check.sessions,
+        loopSessions: check.sessions,
+        ...(previous ? { retired: [{ id: previous.id, info: previous.info, current: true }] } : {}),
+    }
+}
+
+function foundLoopObservation(found: FoundLoopSession, alreadyRetired: boolean): LoopOutcomeObservation {
+    if (alreadyRetired) {
+        return {
+            state: "none",
+            sessions: [],
+            loopSessions: [],
+            retired: [{ id: found.id, info: found.info, current: true }],
+        }
+    }
+    return {
+        state: "found",
+        session: found.id,
+        sessions: [found.id],
+        loopSessions: [found.id],
+    }
+}
+
+function retiredLoopObservation(found: FoundLoopSession, observation: RetirementObservation): LoopOutcomeObservation {
+    return {
+        state: observation.state,
+        ...(observation.session ? { session: observation.session } : {}),
+        sessions: observation.sessions,
+        loopSessions: observation.sessions,
+        retired: [{ id: found.id, info: found.info, current: true }],
+    }
+}
+
+function noneObservation(): RetirementObservation {
+    return { state: "none", sessions: [] }
+}
+
+function unconfirmedObservation(): RetirementObservation {
+    return { state: "unknown", sessions: [] }
+}
+
+function liveObservation(session: string): RetirementObservation {
+    return { state: "found", session, sessions: [session] }
+}
+
+function creationFailureObservation(error: unknown): RetirementObservation {
+    return isLoopCreateRefusal(error) ? noneObservation() : unconfirmedObservation()
+}
+
+function parentlessRefusalObservation(archived: boolean, sessionID: string): RetirementObservation {
+    return archived ? noneObservation() : liveObservation(sessionID)
+}
+
+function retirementOutcomeNextStep(
+    summary: LoopOutcomeSummary,
+    steps: { readonly none: string; readonly live: string; readonly unconfirmed: string },
+): string {
+    if (summary.observedNone) return `${summary.prefix}${steps.none}`
+    if (summary.live) return `${summary.prefix}${steps.live}`
+    return `${summary.prefix}${steps.unconfirmed}`
+}
+
+function recoveryReconcileFailure(
+    configured: SessionModel,
+    reconciled: LoopReconcileResult,
+    agentsApplied: boolean,
+    withReload: (nextStep: string) => string,
+): LoopModelRecoveryResult {
+    const summary = loopOutcomeSummary(reconciled)
+    const session = reportedLiveSession(reconciled)
+    return {
+        ok: false,
+        action: "failed",
+        state: "unknown",
+        matches: false,
+        agents_applied: agentsApplied,
+        reload_required: !agentsApplied,
+        configured_model: configured,
+        ...(session ? { session } : {}),
+        ...(summary.previous ? { previous_session: summary.previous.id } : {}),
+        error: loopReconcileError(reconciled),
+        next_step: withReload(
+            `${summary.prefix}resolve the reported Fleet loop state and run fleet_model_recover again.`,
+        ),
+    }
+}
+
+function recoverySession(reconciled: LoopReconcileResult): {
+    readonly found?: FoundLoopSession
+    readonly alreadyRetired: boolean
+    readonly previous?: string
+} {
+    const entry = lastCurrentRetired(reconciled)
+    if (reconciled.state === "found" && reconciled.session && reconciled.info) {
+        return {
+            found: { id: reconciled.session, info: reconciled.info },
+            alreadyRetired: false,
+            ...(entry ? { previous: entry.id } : {}),
+        }
+    }
+    if (!entry) return { alreadyRetired: false }
+    if (!entry.info) return { alreadyRetired: true, previous: entry.id }
+    return { found: { id: entry.id, info: entry.info }, alreadyRetired: true, previous: entry.id }
+}
+
+function recoveryNoLiveSession(
+    configured: SessionModel,
+    agentsApplied: boolean,
+    withReload: (nextStep: string) => string,
+    previous?: string,
+): LoopModelRecoveryResult {
+    return {
+        ok: agentsApplied,
+        action: "no-live-session",
+        state: "unknown",
+        matches: false,
+        agents_applied: agentsApplied,
+        reload_required: !agentsApplied,
+        configured_model: configured,
+        ...(previous ? { previous_session: previous } : {}),
+        next_step: withReload(
+            previous
+                ? `The previous Fleet loop ${previous} was retired and no replacement is live; run fleet_tick to start one with the configured model.`
+                : "No live Fleet loop exists for this project. Run fleet_tick to start the loop with the configured model.",
+        ),
+    }
+}
+
+function recoveryBase(
+    comparison: LoopModelComparison,
+    configured: SessionModel,
+    agentsApplied: boolean,
+    previous: SessionModel | undefined,
+): RecoveryBase {
+    return {
+        state: comparison.state,
+        configured_model: configured,
+        agents_applied: agentsApplied,
+        reload_required: !agentsApplied,
+        ...(previous ? { previous_model: previous } : {}),
+    }
 }
 
 interface RecoveryBase {
@@ -1243,6 +1590,7 @@ async function recoverMatchingLoop(
     agentsApplied: boolean,
     base: RecoveryBase,
     withReload: (nextStep: string) => string,
+    previous?: string,
 ): Promise<LoopModelRecoveryResult> {
     let markerFailed = false
     if (!appliedModel || !sameModel(appliedModel, configured)) {
@@ -1261,6 +1609,7 @@ async function recoverMatchingLoop(
         action: "noop",
         matches: true,
         session: found.id,
+        ...(previous ? { previous_session: previous } : {}),
         current_model: sessionModel ?? configured,
         ...(markerFailed
             ? {
@@ -1281,6 +1630,7 @@ async function retargetRecoveryLoop(
     agentsApplied: boolean,
     base: RecoveryBase,
     withReload: (nextStep: string) => string,
+    previous?: string,
 ): Promise<LoopModelRecoveryResult | undefined> {
     let retargeted = false
     try {
@@ -1305,6 +1655,7 @@ async function retargetRecoveryLoop(
         action: "retargeted",
         matches: true,
         session: found.id,
+        ...(previous ? { previous_session: previous } : {}),
         current_model: configured,
         ...(markerFailed
             ? {
@@ -1314,6 +1665,74 @@ async function retargetRecoveryLoop(
             : {}),
         next_step: withReload("The live loop session now uses the configured model."),
     }
+}
+
+function recoveryCheckFailureResult(
+    base: RecoveryBase,
+    found: FoundLoopSession,
+    alreadyRetired: boolean,
+    replacementCheck: LoopReplacementCheckResult,
+    withReload: (nextStep: string) => string,
+): LoopModelRecoveryResult {
+    const observation = loopObservationFromCheck(replacementCheck, alreadyRetired ? found : undefined)
+    const summary = loopOutcomeSummary(observation)
+    const live = observedLiveLoop(observation)
+    return {
+        ...base,
+        ok: false,
+        action: "failed",
+        matches: false,
+        ...(alreadyRetired ? { previous_session: found.id } : {}),
+        ...(live ? { session: live } : {}),
+        error:
+            replacementCheck.error ??
+            "another Fleet loop is already live for this project; refusing to replace the Fleet loop",
+        next_step: withReload(
+            `${summary.prefix}resolve the reported Fleet loop state and run fleet_model_recover again.`,
+        ),
+    }
+}
+
+function recoveryNoLiveLoopResult(
+    base: RecoveryBase,
+    found: FoundLoopSession,
+    withReload: (nextStep: string) => string,
+    error: string,
+    observation: RetirementObservation,
+    extra: Partial<LoopModelRecoveryResult> = {},
+): LoopModelRecoveryResult {
+    const full = retiredLoopObservation(found, observation)
+    const summary = loopOutcomeSummary(full)
+    const live = observedLiveLoop(full)
+    return {
+        ...base,
+        ok: false,
+        action: "failed",
+        matches: false,
+        previous_session: found.id,
+        ...(live ? { session: live } : {}),
+        error,
+        ...extra,
+        next_step: withReload(
+            retirementOutcomeNextStep(summary, {
+                none: "run fleet_tick to start one with the configured model.",
+                live: "archive that Fleet loop manually before starting a replacement.",
+                unconfirmed: "resolve the Fleet loop state and run fleet_tick to start one with the configured model.",
+            }),
+        ),
+    }
+}
+
+function recoveryReplacementTarget(
+    found: FoundLoopSession,
+    alreadyRetired: boolean,
+    previous: string | undefined,
+): { readonly prior: string; readonly targetFields: Record<string, string> } {
+    const prior = previous ?? found.id
+    const targetFields = alreadyRetired
+        ? { previous_session: found.id }
+        : { ...(previous ? { previous_session: previous } : {}), session: found.id }
+    return { prior, targetFields }
 }
 
 async function replaceRecoveryLoop(
@@ -1327,55 +1746,69 @@ async function replaceRecoveryLoop(
     agentsApplied: boolean,
     base: RecoveryBase,
     withReload: (nextStep: string) => string,
+    alreadyRetired = false,
+    previous?: string,
 ): Promise<LoopModelRecoveryResult> {
-    const parent = found.info.parentID ?? (await deps.resolveParent(projectRoot, parentSessionID))
+    const baseline = loopOutcomeSummary(foundLoopObservation(found, alreadyRetired))
+    const untouched = (next: string): string => `${baseline.prefix}${next}`
+    const { prior, targetFields } = recoveryReplacementTarget(found, alreadyRetired, previous)
+    const parent = await resolveExistingLoopParent(projectRoot, found, parentSessionID, deps)
     if (!parent) {
         return {
             ...base,
             ok: false,
             action: "failed",
             matches: false,
-            session: found.id,
+            ...targetFields,
             error: "no parent foreground fleet agent session is available for the loop replacement",
             next_step: withReload(
-                "Open a foreground fleet agent session in this project, then run fleet_model_recover again; " +
-                    "the live loop session was left unchanged.",
+                untouched("open a foreground fleet agent session in this project and run fleet_model_recover again."),
             ),
         }
     }
-
-    // Retire first: the old loop is archived before any replacement exists, so a
-    // failed archive can never leave two live loop sessions.
-    try {
-        await deps.retireSession(projectRoot, found.id)
-    } catch (error) {
+    const pendingError = pendingCandidateError(await settleLoopCandidate(projectRoot, deps))
+    if (pendingError) {
         return {
             ...base,
             ok: false,
             action: "failed",
             matches: false,
-            session: found.id,
-            retirement_failed: true,
-            error: describeError(error),
+            ...targetFields,
+            error: pendingError,
             next_step: withReload(
-                `Archiving the live loop session ${found.id} failed, so no replacement was created; ` +
-                    "archive it manually or run fleet_model_recover again.",
+                untouched("resolve the pending replacement candidate and run fleet_model_recover again."),
             ),
         }
     }
-    const noLiveLoop = (error: string, extra: Partial<LoopModelRecoveryResult> = {}): LoopModelRecoveryResult => ({
-        ...base,
-        ok: false,
-        action: "failed",
-        matches: false,
-        error,
-        ...extra,
-        next_step: withReload(
-            "The previous loop session was retired and no replacement is live; " +
-                "run fleet_tick to start one with the configured model.",
-        ),
+    const replacementCheck = await deps.reattach.checkReplacement(projectRoot, {
+        replaced: found.id,
+        retired: alreadyRetired,
     })
+    if (!replacementCheck.ok) {
+        return recoveryCheckFailureResult(base, found, alreadyRetired, replacementCheck, withReload)
+    }
 
+    // Retire first: the old Fleet loop is archived before any replacement exists, so a
+    // failed archive can never leave two live Fleet loops.
+    if (!alreadyRetired) {
+        try {
+            await deps.retireSession(projectRoot, found.id)
+        } catch (error) {
+            const prefix = retirementFailurePrefix(found.id, error)
+            return {
+                ...base,
+                ok: false,
+                action: "failed",
+                matches: false,
+                ...targetFields,
+                retirement_failed: true,
+                error: `${prefix}${describeError(error)}`,
+                next_step: withReload(
+                    `${prefix}no replacement was created; archive it manually or run fleet_model_recover again.`,
+                ),
+            }
+        }
+    }
     let created: LoopSessionCreated
     try {
         created = await deps.createSession(
@@ -1389,16 +1822,30 @@ async function replaceRecoveryLoop(
             owner,
         )
     } catch (error) {
-        return noLiveLoop(describeError(error))
+        return recoveryNoLiveLoopResult(
+            base,
+            found,
+            withReload,
+            describeError(error),
+            creationFailureObservation(error),
+        )
     }
     if (!created.parentID) {
+        const archive = { succeeded: false }
         const error = await refuseParentlessLoopSession(created.id, {
             archive: async ({ sessionID }) => {
                 await deps.archiveSession(sessionID)
+                archive.succeeded = true
             },
         })
         deps.logError(`[oc-fleet] ${redactSessionIds(error.message, created.id)}`)
-        return noLiveLoop(error.message)
+        return recoveryNoLiveLoopResult(
+            base,
+            found,
+            withReload,
+            error.message,
+            parentlessRefusalObservation(archive.succeeded, created.id),
+        )
     }
 
     try {
@@ -1411,24 +1858,30 @@ async function replaceRecoveryLoop(
         } catch (archiveError) {
             // Keep the live replacement tracked so a retry finds one session.
             await deps.rememberSession(projectRoot, created.id).catch(() => undefined)
+            const summary = loopOutcomeSummary(retiredLoopObservation(found, liveObservation(created.id)))
             return {
                 ...base,
                 ok: false,
                 action: "recreated",
                 matches: true,
                 session: created.id,
+                previous_session: prior,
                 current_model: configured,
                 tracking_failed: true,
                 error:
                     `The replacement session ${created.id} is live but its tracking write failed: ${trackingError}. ` +
                     `Archiving it failed too (${describeError(archiveError)}).`,
                 next_step: withReload(
-                    `Archive session ${created.id} manually or fix session storage, then run fleet_model_recover.`,
+                    `${summary.prefix}Archive session ${created.id} manually or fix session storage, then run fleet_model_recover.`,
                 ),
             }
         }
-        return noLiveLoop(
+        return recoveryNoLiveLoopResult(
+            base,
+            found,
+            withReload,
             `The replacement session ${created.id} was archived after its tracking write failed: ${trackingError}.`,
+            noneObservation(),
             { tracking_failed: true },
         )
     }
@@ -1448,6 +1901,7 @@ async function replaceRecoveryLoop(
             action: "recreated",
             matches: true,
             session: created.id,
+            previous_session: prior,
             current_model: configured,
             error: describeError(prepareError),
             next_step: withReload(
@@ -1462,6 +1916,7 @@ async function replaceRecoveryLoop(
         action: "recreated",
         matches: true,
         session: created.id,
+        previous_session: prior,
         current_model: configured,
         next_step: withReload("The loop was recreated with the configured model."),
     }
@@ -1472,6 +1927,9 @@ export interface LoopCandidateSnapshot {
     readonly candidate?: string | null
     readonly placement?: string | null
     readonly generation: number
+    readonly pending_create?: string | null
+    readonly fenced?: readonly string[] | null
+    readonly diagnostic?: string | null
 }
 
 /** Reply of the generation-fenced candidate clear. */
@@ -1495,6 +1953,8 @@ export type LoopCandidatePort = LoopCandidateReader & LoopCandidateWriter
 /** Ports candidate cleanup needs; the lease is held by the caller. */
 export type LoopCandidateDeps = LoopSessionLookupDeps & {
     readonly candidates: LoopCandidatePort
+    /** Strict lookup: undefined means the session is absent or archived; any other failure keeps the record. */
+    targetSession(sessionID: string): Promise<LoopSessionInfo | undefined>
     archiveSession(sessionID: string): Promise<void>
     logError(message: string): void
 }
@@ -1532,18 +1992,33 @@ export interface LoopCandidateOutcome {
  * cleared only after the archive is confirmed; a failed archive keeps the
  * record for the next retry. Never throws.
  */
-export async function settleLoopCandidate(projectRoot: string, deps: LoopCandidateDeps): Promise<LoopCandidateOutcome> {
+export interface LoopCandidateExpected {
+    readonly candidate: string | null
+    readonly generation: number
+}
+
+export async function settleLoopCandidate(
+    projectRoot: string,
+    deps: LoopCandidateDeps,
+    expected?: LoopCandidateExpected,
+): Promise<LoopCandidateOutcome> {
     let candidate: string | null | undefined
     try {
         const snapshot = await deps.candidates.readCandidate(projectRoot)
         candidate = snapshot.candidate
+        if (expected && (snapshot.candidate !== expected.candidate || snapshot.generation !== expected.generation)) {
+            return {
+                action: "stale",
+                ...(snapshot.candidate ? { candidate: snapshot.candidate } : {}),
+            }
+        }
         if (!candidate) return { action: "none" }
         const tracked = await findLoopSession(projectRoot, deps)
         const committed = tracked?.id === candidate || snapshot.placement === candidate
         let action: "committed" | "archived" = "committed"
         if (!committed) {
             action = "archived"
-            const info = await deps.sessionInfo(candidate).catch(() => undefined)
+            const info = await deps.targetSession(candidate)
             if (info) await deps.archiveSession(candidate)
         }
         const cleared = await clearLoopCandidate(projectRoot, candidate, deps)
@@ -1568,6 +2043,66 @@ export function settleLoopCandidateLeased(
         (): LoopCandidateOutcome => ({ action: "busy" }),
         () => settleLoopCandidate(projectRoot, deps),
     )
+}
+
+/**
+ * Startup cleanup policy: under the loop lease, reconcile the Fleet loop first
+ * and fail closed when its state is failed or unknown, then settle any retained
+ * replacement candidate. The caller owns the once-per-root guard and the
+ * per-project operation wrapper.
+ */
+export function settleLoopCandidateOnStartup(
+    projectRoot: string,
+    deps: Pick<
+        LoopSessionDeps,
+        | "lease"
+        | "reattach"
+        | "candidates"
+        | "liveSession"
+        | "readSessionKey"
+        | "sessionInfo"
+        | "targetSession"
+        | "archiveSession"
+        | "logError"
+    >,
+): Promise<LoopCandidateOutcome> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): LoopCandidateOutcome => ({ action: "busy" }),
+        async () => {
+            const reconciled = await deps.reattach.reconcile(projectRoot)
+            if (reconciled.state === "failed" || reconciled.state === "unknown") {
+                throw new Error(reconciled.error ?? `The Fleet loop could not be reconciled (${reconciled.state}).`)
+            }
+            return await settleLoopCandidate(projectRoot, deps)
+        },
+    )
+}
+
+export type LoopTickReattachResult =
+    | { readonly ok: true; readonly reconciled: LoopReconcileResult | { readonly state: "busy" } }
+    | { readonly ok: false; readonly error: string }
+
+/**
+ * Tick reattach policy: under the loop lease, reconcile the Fleet loop and
+ * report only states a tick may proceed with. A held lease reads as busy and
+ * still permits a tick to proceed without writes.
+ */
+export async function reattachLoopForTick(
+    projectRoot: string,
+    deps: Pick<LoopSessionDeps, "lease" | "reattach">,
+): Promise<LoopTickReattachResult> {
+    const reconciled = await withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): LoopReconcileResult | { readonly state: "busy" } => ({ state: "busy" }),
+        () => deps.reattach.reconcile(projectRoot),
+    )
+    if (reconciled.state !== "busy" && reconciled.state !== "found" && reconciled.state !== "none") {
+        return { ok: false, error: loopReconcileError(reconciled) }
+    }
+    return { ok: true, reconciled }
 }
 
 export type LoopRestartAction = "restarted" | "already_replaced" | "no_session" | "config-error" | "busy" | "failed"
@@ -1600,6 +2135,8 @@ export type LoopRestartDeps = LoopSessionLookupDeps &
     Pick<
         LoopModelRecoveryDeps,
         | "lease"
+        | "reattach"
+        | "targetSession"
         | "resolveRouting"
         | "resolveParent"
         | "rememberSession"
@@ -1617,17 +2154,151 @@ export type LoopRestartDeps = LoopSessionLookupDeps &
     }
 
 /**
- * Replace the live loop session with a fresh, empty-context session even when
- * the configured model already matches. The engine's compare-and-swap decides
- * whether this call may proceed; the old session is retired only after the new
- * one is created and tracked, so a creation failure leaves the old session
- * live. Board state, leases, workers, and the pause marker are never touched.
+ * Replace the live Fleet loop with a fresh, empty-context session even when
+ * the configured model already matches. A read-only preflight discovers and
+ * arbitrates the current target before taking the lease, so an already-replaced
+ * or absent loop returns without writing. Under the lease the target is
+ * revalidated and reconciliation is bound to it before the previous Fleet loop
+ * is retired and its replacement is created, tracked, and prepared. Board
+ * state, leases, workers, and the pause marker are never touched.
  */
-export function restartLoopSession(
+export interface LoopRestartPreflightContinue {
+    readonly kind: "continue"
+    readonly configured: SessionModel
+    readonly preflightTargetID?: string
+    readonly paused?: boolean
+}
+
+/** An operator's request to release one pending create after restarting the OpenCode host. */
+export interface LoopReleaseRequest {
+    readonly pendingCreate?: string
+    readonly hostRestarted?: boolean
+}
+
+export interface LoopRestartPreflightRelease {
+    readonly kind: "release"
+    readonly pendingCreate: string
+}
+
+export type LoopRestartPreflight =
+    | { readonly kind: "result"; readonly result: LoopRestartResult }
+    | LoopRestartPreflightContinue
+    | LoopRestartPreflightRelease
+
+export type LoopRestartPreflightDeps = Pick<LoopRestartDeps, "resolveRouting" | "reattach" | "planRestart">
+
+/**
+ * Read-only restart preflight: resolve config, discover the current Fleet loop,
+ * and arbitrate with the engine before any in-flight join or lease is taken.
+ * It uses only read ports and returns a terminal result when nothing should be
+ * written; a continuation carries the configured model and preflight target
+ * into the leased write phase.
+ */
+export async function preflightLoopRestart(
+    projectRoot: string,
+    expectedSession: string | undefined,
+    deps: LoopRestartPreflightDeps,
+    release: LoopReleaseRequest = {},
+): Promise<LoopRestartPreflight> {
+    if (release.pendingCreate !== undefined) return await preflightPendingRelease(projectRoot, release, deps)
+    const configuration = await resolveRestartConfiguration(projectRoot, deps)
+    if (!configuration.ok) return { kind: "result", result: configuration.result }
+    const configured = configuration.configured
+    const discovered = await deps.reattach.discover(projectRoot)
+    if (discovered.state === "unknown" || discovered.state === "ambiguous") {
+        return { kind: "result", result: restartDiscoveryFailure(discovered) }
+    }
+    const target = restartTargetOf(discovered)
+    let paused: boolean | undefined
+    if (target) {
+        const planned = await planRestartOnce(deps, target.id, expectedSession, discovered)
+        if (!planned.ok) return { kind: "result", result: planned.result }
+        paused = planned.plan.paused === true
+        if (planned.plan.action === "already_replaced") {
+            return { kind: "result", result: restartAlreadyReplaced(target.id, paused) }
+        }
+        if (planned.plan.action === "no_session") {
+            return { kind: "result", result: restartNoSession(paused) }
+        }
+    }
+    return {
+        kind: "continue",
+        configured,
+        ...(target ? { preflightTargetID: target.id } : {}),
+        ...(paused === undefined ? {} : { paused }),
+    }
+}
+
+/**
+ * Read-only check of a release request: without the host restart confirmation,
+ * or unless discovery still shows exactly that pending create and no Fleet
+ * loop, nothing is leased or written.
+ */
+async function preflightPendingRelease(
+    projectRoot: string,
+    release: LoopReleaseRequest,
+    deps: Pick<LoopRestartDeps, "reattach">,
+): Promise<LoopRestartPreflight> {
+    const pendingCreate = String(release.pendingCreate)
+    if (release.hostRestarted !== true) {
+        return {
+            kind: "result",
+            result: releaseRefused(
+                `Releasing the pending Fleet loop create ${pendingCreate} requires confirm_host_restarted true; nothing was released.`,
+            ),
+        }
+    }
+    const discovered = await deps.reattach.discover(projectRoot)
+    if (discovered.state === "none") return { kind: "result", result: releaseNotNeeded() }
+    const refusal = pendingReleaseRefusal(discovered, pendingCreate)
+    if (refusal !== undefined) return { kind: "result", result: releaseRefused(refusal) }
+    return { kind: "release", pendingCreate }
+}
+
+function releaseRefused(error: string): LoopRestartResult {
+    return {
+        ok: false,
+        action: "failed",
+        error,
+        next_step: "Restart the OpenCode host, then retry with the reported pending create id if it is still pending.",
+    }
+}
+
+function releaseNotNeeded(): LoopRestartResult {
+    return {
+        ok: true,
+        action: "no_session",
+        next_step: "No Fleet loop create is pending, so nothing was released; run fleet_tick to start a Fleet loop.",
+    }
+}
+
+async function releaseLeased(
+    projectRoot: string,
+    pendingCreate: string,
+    deps: Pick<LoopRestartDeps, "reattach">,
+): Promise<LoopRestartResult> {
+    const reconciled = await deps.reattach.reconcile(projectRoot, { releasePending: pendingCreate })
+    if (reconciled.state !== "none") return releaseRefused(String(reconciled.error))
+    return {
+        ok: true,
+        action: "no_session",
+        next_step:
+            `The pending Fleet loop create ${pendingCreate} was released and no Fleet loop is live; ` +
+            "run fleet_tick to start one with empty context.",
+    }
+}
+
+/**
+ * Leased write phase of restart. The caller holds the maintenance lease (or
+ * calls this directly in tests); this acquires the loop lease, re-discovers
+ * and re-plans under it, and issues only target-bound commands.
+ */
+export async function executeLoopRestart(
     projectRoot: string,
     parentSessionID: string | undefined,
     expectedSession: string | undefined,
     deps: LoopRestartDeps,
+    preflight: LoopRestartPreflightContinue | LoopRestartPreflightRelease,
 ): Promise<LoopRestartResult> {
     return withLoopLease(
         projectRoot,
@@ -1639,8 +2310,262 @@ export function restartLoopSession(
             next_step:
                 "Another Fleet loop operation holds the loop lease; run fleet_models to check the result or retry fleet_loop_restart.",
         }),
-        (handle) => restartLoopSessionLeased(projectRoot, parentSessionID, expectedSession, deps, handle.owner),
+        (handle) =>
+            preflight.kind === "release"
+                ? releaseLeased(projectRoot, preflight.pendingCreate, deps)
+                : restartLoopSessionLeased(
+                      projectRoot,
+                      parentSessionID,
+                      expectedSession,
+                      deps,
+                      handle.owner,
+                      preflight.configured,
+                      preflight.preflightTargetID,
+                      preflight.paused,
+                  ),
     )
+}
+
+export async function restartLoopSession(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    expectedSession: string | undefined,
+    deps: LoopRestartDeps,
+    release: LoopReleaseRequest = {},
+): Promise<LoopRestartResult> {
+    const preflight = await preflightLoopRestart(projectRoot, expectedSession, deps, release)
+    if (preflight.kind === "result") return preflight.result
+    return executeLoopRestart(projectRoot, parentSessionID, expectedSession, deps, preflight)
+}
+
+function restartTargetOf(discovered: LoopDiscoveryResult): FoundLoopSession | undefined {
+    if (discovered.state !== "found" && discovered.state !== "parentless") return undefined
+    if (!discovered.session || !discovered.info) return undefined
+    return { id: discovered.session, info: discovered.info }
+}
+
+async function resolveRestartConfiguration(
+    projectRoot: string,
+    deps: Pick<LoopRestartDeps, "resolveRouting" | "reattach">,
+): Promise<
+    | { readonly ok: true; readonly configured: SessionModel }
+    | { readonly ok: false; readonly result: LoopRestartResult }
+> {
+    try {
+        return { ok: true, configured: deps.resolveRouting(projectRoot)["fleet-loop"] }
+    } catch (error) {
+        const initial = await deps.reattach.discover(projectRoot)
+        const sessionID = initial.state === "found" || initial.state === "parentless" ? initial.session : undefined
+        return {
+            ok: false,
+            result: {
+                ok: false,
+                action: "config-error",
+                ...(sessionID ? { session: sessionID } : {}),
+                error: describeError(error),
+                next_step: configNextStep(),
+            },
+        }
+    }
+}
+
+function restartReconcileFailure(reconciled: LoopReconcileResult): LoopRestartResult | undefined {
+    const summary = loopOutcomeSummary(reconciled)
+    const session = reportedLiveSession(reconciled)
+    if (reconciled.state === "parentless") {
+        return {
+            ok: false,
+            action: "failed",
+            ...(session ? { session } : {}),
+            ...(summary.previous ? { previous_session: summary.previous.id } : {}),
+            error: reconciled.error ?? "no parent foreground fleet agent session is available for the loop replacement",
+            next_step: reconciled.error
+                ? `${summary.prefix}${reconciled.error} Retry fleet_loop_restart after resolving it.`
+                : `${summary.prefix}open a foreground fleet agent session in this project and run fleet_loop_restart again.`,
+        }
+    }
+    if (reconciled.state !== "found" && reconciled.state !== "none") {
+        return {
+            ok: false,
+            action: "failed",
+            ...(session ? { session } : {}),
+            ...(summary.previous ? { previous_session: summary.previous.id } : {}),
+            error: reconciled.error ?? `The Fleet loop could not be reconciled (${reconciled.state}).`,
+            next_step: `${summary.prefix}resolve the reported Fleet loop state and retry fleet_loop_restart.`,
+        }
+    }
+    return undefined
+}
+
+function restartFound(reconciled: LoopReconcileResult): FoundLoopSession | undefined {
+    if (reconciled.state !== "found" || !reconciled.session || !reconciled.info) {
+        return undefined
+    }
+    return { id: reconciled.session, info: reconciled.info }
+}
+
+function restartDiscoveryFailure(discovered: LoopDiscoveryResult): LoopRestartResult {
+    return {
+        ok: false,
+        action: "failed",
+        ...(discovered.session ? { session: discovered.session } : {}),
+        error: discovered.error ?? `The Fleet loop could not be discovered (${discovered.state}).`,
+        next_step:
+            "The Fleet loop could not be verified; no Fleet loop was changed. Resolve the reported Fleet loop state and retry fleet_loop_restart.",
+    }
+}
+
+function restartTargetChanged(
+    targetID: string,
+    reconciled: LoopReconcileResult,
+    paused: boolean,
+    targetRetired = false,
+): LoopRestartResult {
+    const summary = loopOutcomeSummary(reconciled)
+    return {
+        ok: false,
+        action: "failed",
+        ...(summary.previous ? { previous_session: summary.previous.id } : {}),
+        ...(reconciled.session && !summary.previous ? { session: reconciled.session } : {}),
+        paused,
+        error: targetRetired
+            ? `The Fleet loop target ${targetID} changed after it was retired; no replacement was created.`
+            : `The Fleet loop target ${targetID} changed without retiring it; no replacement was created.`,
+        next_step: `${summary.prefix}retry fleet_loop_restart.`,
+    }
+}
+
+function restartTargetMoved(targetID: string, paused: boolean): LoopRestartResult {
+    return {
+        ok: false,
+        action: "failed",
+        paused,
+        error: `The Fleet loop target ${targetID} changed before reconciliation; no Fleet loop was changed and no replacement was created.`,
+        next_step: "Retry fleet_loop_restart to inspect the current Fleet loop state.",
+    }
+}
+
+function restartLoopSurfaced(sessionID: string, reconciled?: LoopReconcileResult): LoopRestartResult {
+    const summary = reconciled ? loopOutcomeSummary(reconciled) : undefined
+    const unchanged = (reconciled?.retired ?? []).length > 0 ? "" : "no Fleet loop was changed and "
+    return {
+        ok: false,
+        action: "failed",
+        ...(summary?.previous ? { previous_session: summary.previous.id } : {}),
+        error: `Fleet loop ${sessionID} surfaced before cleanup finished; ${unchanged}no replacement was created.`,
+        next_step: summary
+            ? `${summary.prefix}retry fleet_loop_restart.`
+            : "Retry fleet_loop_restart to inspect the current Fleet loop state.",
+    }
+}
+
+async function planRestartOnce(
+    deps: Pick<LoopRestartDeps, "planRestart">,
+    current: string | undefined,
+    expectedSession: string | undefined,
+    observation: LoopOutcomeObservation,
+): Promise<
+    { readonly ok: true; readonly plan: LoopRestartPlan } | { readonly ok: false; readonly result: LoopRestartResult }
+> {
+    try {
+        const plan = await deps.planRestart({
+            ...(current ? { current } : {}),
+            ...(expectedSession ? { expected: expectedSession } : {}),
+        })
+        return { ok: true, plan }
+    } catch (error) {
+        const summary = loopOutcomeSummary(observation)
+        const outcome = summary.prefix.replace(/;\s*$/, ". ")
+        return {
+            ok: false,
+            result: {
+                ok: false,
+                action: "failed",
+                ...(summary.previous ? { previous_session: summary.previous.id } : {}),
+                error: describeError(error),
+                next_step: `The engine could not arbitrate the restart. ${outcome}Retry fleet_loop_restart.`,
+            },
+        }
+    }
+}
+
+function restartNoSession(paused: boolean, previous?: string): LoopRestartResult {
+    return {
+        ok: true,
+        action: "no_session",
+        paused,
+        ...(previous ? { previous_session: previous } : {}),
+        next_step: previous
+            ? `The previous Fleet loop ${previous} was retired and no replacement is live; run fleet_tick to start one with empty context.`
+            : "There is no live Fleet loop; run fleet_tick to start one with empty context.",
+    }
+}
+
+function restartAlreadyReplaced(session: string, paused: boolean): LoopRestartResult {
+    return {
+        ok: true,
+        action: "already_replaced",
+        session,
+        paused,
+        next_step: `The Fleet loop already uses session ${session}; another restart replaced the one you expected.`,
+    }
+}
+
+async function restartDiscoveredTarget(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    deps: LoopRestartDeps,
+    owner: string,
+    configured: SessionModel,
+    target: FoundLoopSession,
+    paused: boolean,
+): Promise<LoopRestartResult> {
+    const reconciled = await deps.reattach.reconcile(projectRoot, { parentSessionID, target: target.id })
+    const reconcileFailure = restartReconcileFailure(reconciled)
+    if (reconcileFailure) return reconcileFailure
+    const targetRetired = (reconciled.retired ?? []).some((entry) => entry.id === target.id && entry.current)
+    if (reconciled.state === "found") {
+        const found = restartFound(reconciled)
+        if (found?.id !== target.id) {
+            return restartTargetChanged(target.id, reconciled, paused, targetRetired)
+        }
+        return restartPlannedLoop(projectRoot, parentSessionID, deps, owner, found, configured, paused, false)
+    }
+    if (!targetRetired) return restartTargetChanged(target.id, reconciled, paused)
+    return restartPlannedLoop(projectRoot, parentSessionID, deps, owner, target, configured, paused, true)
+}
+
+async function restartWithoutTarget(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    expectedSession: string | undefined,
+    deps: LoopRestartDeps,
+): Promise<LoopRestartResult> {
+    const reconciled = await deps.reattach.reconcile(projectRoot, { parentSessionID, target: null })
+    const reconcileFailure = restartReconcileFailure(reconciled)
+    if (reconcileFailure) return reconcileFailure
+    if (reconciled.state !== "none") {
+        return restartLoopSurfaced(reconciled.session ?? reconciled.sessions.at(0) ?? "unknown", reconciled)
+    }
+    const summary = loopOutcomeSummary(reconciled)
+    const previous = summary.previous
+    const expected =
+        reconciled.generation === undefined
+            ? undefined
+            : { candidate: reconciled.candidate ?? null, generation: reconciled.generation }
+    const settled = await settleLoopCandidate(projectRoot, deps, expected)
+    if (settled.action === "retained" || settled.action === "stale") {
+        return {
+            ok: false,
+            action: "failed",
+            ...(previous ? { previous_session: previous.id } : {}),
+            error: `the replacement candidate ${settled.candidate ?? "record"} from an earlier restart is still pending cleanup`,
+            next_step: `${summary.prefix}resolve the pending replacement candidate and retry fleet_loop_restart.`,
+        }
+    }
+    const planned = await planRestartOnce(deps, undefined, expectedSession, reconciled)
+    if (!planned.ok) return planned.result
+    return restartNoSession(planned.plan.paused === true, previous?.id)
 }
 
 async function restartLoopSessionLeased(
@@ -1649,61 +2574,81 @@ async function restartLoopSessionLeased(
     expectedSession: string | undefined,
     deps: LoopRestartDeps,
     owner: string,
+    configured: SessionModel,
+    preflightTargetID: string | undefined,
+    preflightPaused: boolean | undefined,
 ): Promise<LoopRestartResult> {
-    const found = await findLoopSession(projectRoot, deps)
-    let plan: LoopRestartPlan
-    try {
-        plan = await deps.planRestart({
-            ...(found ? { current: found.id } : {}),
-            ...(expectedSession ? { expected: expectedSession } : {}),
-        })
-    } catch (error) {
-        return {
-            ok: false,
-            action: "failed",
-            error: describeError(error),
-            next_step:
-                "The engine could not arbitrate the restart; the loop session was left unchanged. Retry fleet_loop_restart.",
-        }
+    const discovered = await deps.reattach.discover(projectRoot)
+    if (discovered.state === "unknown" || discovered.state === "ambiguous") {
+        return restartDiscoveryFailure(discovered)
     }
-    const paused = plan.paused === true
-    if (plan.action === "no_session" || !found) {
-        return {
-            ok: true,
-            action: "no_session",
-            paused,
-            next_step: "There is no live loop session; run fleet_tick to start one with empty context.",
+    const current = restartTargetOf(discovered)
+    if (preflightTargetID) {
+        if (current?.id !== preflightTargetID) {
+            return restartTargetMoved(preflightTargetID, preflightPaused === true)
         }
+        const planned = await planRestartOnce(deps, current.id, expectedSession, discovered)
+        if (!planned.ok) return planned.result
+        const paused = planned.plan.paused === true
+        if (planned.plan.action === "already_replaced") return restartAlreadyReplaced(current.id, paused)
+        if (planned.plan.action === "no_session") return restartNoSession(paused)
+        return restartDiscoveredTarget(projectRoot, parentSessionID, deps, owner, configured, current, paused)
     }
-    if (plan.action === "already_replaced") {
-        return {
-            ok: true,
-            action: "already_replaced",
-            session: found.id,
-            paused,
-            next_step: `The loop already uses session ${found.id}; another restart replaced the one you expected.`,
-        }
-    }
-
-    let configured: SessionModel
-    try {
-        configured = deps.resolveRouting(projectRoot)["fleet-loop"]
-    } catch (error) {
-        return {
-            ok: false,
-            action: "config-error",
-            session: found.id,
-            paused,
-            error: describeError(error),
-            next_step: configNextStep(),
-        }
-    }
-    return restartPlannedLoop(projectRoot, parentSessionID, deps, owner, found, configured, paused)
+    if (current) return restartLoopSurfaced(current.id)
+    return restartWithoutTarget(projectRoot, parentSessionID, expectedSession, deps)
 }
 
 type RestartCreation =
     | { readonly kind: "created"; readonly created: LoopSessionCreated }
     | { readonly kind: "failed"; readonly failure: LoopRestartResult }
+
+type RestartNoLiveLoop = (error: string, observation: RetirementObservation) => LoopRestartResult
+
+function restartCheckFailureResult(
+    found: FoundLoopSession,
+    alreadyRetired: boolean,
+    replacementCheck: LoopReplacementCheckResult,
+    paused: boolean,
+): LoopRestartResult {
+    const observation = loopObservationFromCheck(replacementCheck, alreadyRetired ? found : undefined)
+    const summary = loopOutcomeSummary(observation)
+    const live = observedLiveLoop(observation)
+    return {
+        ok: false,
+        action: "failed",
+        ...(alreadyRetired ? { previous_session: found.id } : {}),
+        ...(live ? { session: live } : {}),
+        paused,
+        error:
+            replacementCheck.error ??
+            "another Fleet loop is already live for this project; refusing to replace the Fleet loop",
+        next_step: `${summary.prefix}resolve the reported Fleet loop state and run fleet_loop_restart again.`,
+    }
+}
+
+function restartNoLiveLoopResult(
+    found: FoundLoopSession,
+    paused: boolean,
+    error: string,
+    observation: RetirementObservation,
+): LoopRestartResult {
+    const full = retiredLoopObservation(found, observation)
+    const summary = loopOutcomeSummary(full)
+    const live = observedLiveLoop(full)
+    return {
+        ok: false,
+        action: "failed",
+        paused,
+        previous_session: found.id,
+        ...(live ? { session: live } : {}),
+        error,
+        next_step: retirementOutcomeNextStep(summary, {
+            none: "run fleet_tick to start one with empty context.",
+            live: "archive that Fleet loop manually before running fleet_tick.",
+            unconfirmed: "resolve the Fleet loop state and run fleet_tick to start one with empty context.",
+        }),
+    }
+}
 
 async function restartPlannedLoop(
     projectRoot: string,
@@ -1713,17 +2658,19 @@ async function restartPlannedLoop(
     found: FoundLoopSession,
     configured: SessionModel,
     paused: boolean,
+    alreadyRetired: boolean,
 ): Promise<LoopRestartResult> {
+    const baseline = loopOutcomeSummary(foundLoopObservation(found, alreadyRetired))
     const unchanged = (error: string, next: string): LoopRestartResult => ({
         ok: false,
         action: "failed",
-        session: found.id,
+        ...(alreadyRetired ? { previous_session: found.id } : { session: found.id }),
         paused,
         error,
-        next_step: `The live loop session ${found.id} was left unchanged; ${next}`,
+        next_step: `${baseline.prefix}${next}`,
     })
 
-    const parent = found.info.parentID ?? (await deps.resolveParent(projectRoot, parentSessionID))
+    const parent = await resolveExistingLoopParent(projectRoot, found, parentSessionID, deps)
     if (!parent) {
         return unchanged(
             "no parent foreground fleet agent session is available for the loop replacement",
@@ -1739,29 +2686,34 @@ async function restartPlannedLoop(
             "run fleet_loop_restart again once the candidate is archived.",
         )
     }
-    // Retire first: the old loop is archived before any replacement exists, so a
-    // failed archive can never leave two live loop sessions.
-    try {
-        await deps.retireSession(projectRoot, found.id)
-    } catch (error) {
-        return {
-            ...unchanged(
-                describeError(error),
-                "no replacement was created; archive it manually or run fleet_loop_restart again.",
-            ),
-            retirement_failed: true,
+    const replacementCheck = await deps.reattach.checkReplacement(projectRoot, {
+        replaced: found.id,
+        retired: alreadyRetired,
+    })
+    if (!replacementCheck.ok) {
+        return restartCheckFailureResult(found, alreadyRetired, replacementCheck, paused)
+    }
+    // Retire first: the old Fleet loop is archived before any replacement exists, so a
+    // failed archive can never leave two live Fleet loops.
+    if (!alreadyRetired) {
+        try {
+            await deps.retireSession(projectRoot, found.id)
+        } catch (error) {
+            const prefix = retirementFailurePrefix(found.id, error)
+            return {
+                ok: false,
+                action: "failed",
+                session: found.id,
+                paused,
+                retirement_failed: true,
+                error: `${prefix}${describeError(error)}`,
+                next_step: `${prefix}no replacement was created; archive it manually or run fleet_loop_restart again.`,
+            }
         }
     }
     await settleQuotaStop(deps.quotaStop, projectRoot, found.id, deps.logError)
-    const noLiveLoop = (error: string): LoopRestartResult => ({
-        ok: false,
-        action: "failed",
-        paused,
-        previous_session: found.id,
-        error,
-        next_step:
-            "The previous loop session was retired and no replacement is live; run fleet_tick to start one with empty context.",
-    })
+    const noLiveLoop: RestartNoLiveLoop = (error, observation) =>
+        restartNoLiveLoopResult(found, paused, error, observation)
 
     // Clearing is best effort: a record that stays is settled on the next reload or restart.
     const dropCandidate = async (sessionID: string): Promise<void> => {
@@ -1813,7 +2765,7 @@ async function createRestartSession(
     deps: LoopRestartDeps,
     owner: string,
     configured: SessionModel,
-    noLiveLoop: (error: string) => LoopRestartResult,
+    noLiveLoop: RestartNoLiveLoop,
 ): Promise<RestartCreation> {
     try {
         const created = await deps.createSession(
@@ -1828,7 +2780,10 @@ async function createRestartSession(
         )
         return { kind: "created", created }
     } catch (error) {
-        return { kind: "failed", failure: noLiveLoop(describeError(error)) }
+        return {
+            kind: "failed",
+            failure: noLiveLoop(describeError(error), creationFailureObservation(error)),
+        }
     }
 }
 
@@ -1836,7 +2791,7 @@ async function handleParentlessRestart(
     created: LoopSessionCreated,
     deps: LoopRestartDeps,
     dropCandidate: (sessionID: string) => Promise<void>,
-    noLiveLoop: (error: string) => LoopRestartResult,
+    noLiveLoop: RestartNoLiveLoop,
 ): Promise<LoopRestartResult | undefined> {
     if (created.parentID) return undefined
     const archive = { succeeded: false }
@@ -1848,7 +2803,7 @@ async function handleParentlessRestart(
     })
     deps.logError(`[oc-fleet] ${redactSessionIds(refusal.message, created.id)}`)
     if (archive.succeeded) await dropCandidate(created.id)
-    return noLiveLoop(refusal.message)
+    return noLiveLoop(refusal.message, parentlessRefusalObservation(archive.succeeded, created.id))
 }
 
 async function trackRestartSession(
@@ -1859,7 +2814,7 @@ async function trackRestartSession(
     found: FoundLoopSession,
     paused: boolean,
     dropCandidate: (sessionID: string) => Promise<void>,
-    noLiveLoop: (error: string) => LoopRestartResult,
+    noLiveLoop: RestartNoLiveLoop,
 ): Promise<LoopRestartResult | undefined> {
     try {
         await deps.rememberSession(projectRoot, created.id)
@@ -1871,6 +2826,7 @@ async function trackRestartSession(
             await deps.archiveSession(created.id)
         } catch {
             // Rollback failed: the candidate record stays so a reload or the next restart retries the archive.
+            const summary = loopOutcomeSummary(retiredLoopObservation(found, liveObservation(created.id)))
             return {
                 ok: false,
                 action: "failed",
@@ -1878,11 +2834,11 @@ async function trackRestartSession(
                 previous_session: found.id,
                 paused,
                 error: `Tracking the replacement session ${created.id} failed: ${trackingError}. Archiving it failed too; archive ${created.id} manually.`,
-                next_step: `The loop uses session ${created.id}; fix the session storage failure and run fleet_models to confirm.`,
+                next_step: `${summary.prefix}Session ${created.id} is live but was not recorded as the Fleet loop; archive it manually, fix the session storage failure, and run fleet_models to confirm.`,
             }
         }
-        await dropCandidate(created.id)
-        return noLiveLoop(`Tracking the replacement session ${created.id} failed: ${trackingError}.`)
+        if (!(error instanceof LoopPlacementError)) await dropCandidate(created.id)
+        return noLiveLoop(`Tracking the replacement session ${created.id} failed: ${trackingError}.`, noneObservation())
     }
 }
 

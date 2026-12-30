@@ -12,8 +12,9 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
 import { FleetRpc } from "../src/rpc.ts"
+import { loopSessionKey } from "../src/loop-session.ts"
 import { DEPRECATED_TOOL_ALIASES, PERMANENT_TOOL_ALIASES } from "../src/server.ts"
-import { ROOT, flush, harness } from "./support/server-boundary.ts"
+import { ROOT, createSharedHarnessState, flush, harness } from "./support/server-boundary.ts"
 
 type Harness = Awaited<ReturnType<typeof harness>>
 
@@ -534,7 +535,11 @@ for (const name of QUERY_TOOLS) {
             assertNoStorageWrites(h)
             if (name === "fleet_models") {
                 const status = JSON.parse(result.content) as Record<string, unknown>
-                assert.deepEqual(h.engineCalls, [])
+                assert.deepEqual(
+                    h.engineCalls.filter((call) => call.method !== "loop_candidate_read"),
+                    [],
+                )
+                assert.ok(h.engineCalls.some((call) => call.method === "loop_candidate_read"))
                 assert.equal(status.state, "unknown")
                 assert.equal(status.matches, false)
                 assert.match(String(status.next_step), /run fleet_tick/)
@@ -543,7 +548,7 @@ for (const name of QUERY_TOOLS) {
                 const method = canonical.slice("fleet_".length)
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    name === "fleet_status" ? ["status", "tool"] : ["tool"],
+                    name === "fleet_status" ? ["status", "tool", "loop_candidate_read"] : ["tool"],
                 )
                 assert.deepEqual(board.reads, name === "fleet_status" ? [method, method] : [method])
                 assert.deepEqual(board.toolCalls, [{ name: canonical, input: {}, session: "ses_query" }])
@@ -554,6 +559,60 @@ for (const name of QUERY_TOOLS) {
         }
     })
 }
+
+test("a fresh reload server adopts the existing tracked loop without creating another", async () => {
+    // Arrange
+    const shared = createSharedHarnessState()
+    const first = await harness({ shared })
+    let second: Awaited<ReturnType<typeof harness>> | undefined
+    try {
+        const started = (await first.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        if (started.started !== true) throw new Error("setup: the first server did not start the loop")
+        await flush()
+        const live = shared.storageValues.get(loopSessionKey(ROOT))
+        if (live !== "ses_created") throw new Error("setup: the Fleet loop was not tracked")
+        second = await harness({ shared })
+        const createsBefore = second.sessionCalls.create.length
+
+        // Act
+        const reloaded = (await second.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(reloaded.started, true)
+        assert.equal(first.sessionCalls.create.length, 1)
+        assert.equal(second.sessionCalls.create.length, createsBefore)
+        assert.equal(shared.storageValues.get(loopSessionKey(ROOT)), "ses_created")
+        assert.equal(shared.lifecycleState.placement, "ses_created")
+    } finally {
+        first.runCleanup()
+        second?.runCleanup()
+        await flush()
+    }
+})
+
+test("a fresh reload server reports the existing tracked Fleet loop through the loop query", async () => {
+    // Arrange
+    const shared = createSharedHarnessState()
+    const first = await harness({ shared })
+    let second: Awaited<ReturnType<typeof harness>> | undefined
+    try {
+        const started = (await first.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        if (started.started !== true) throw new Error("setup: the first server did not start the loop")
+        await flush()
+        second = await harness({ shared })
+
+        // Act
+        const loop = (await second.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(loop.state, "found")
+        assert.equal(loop.session, "ses_created")
+    } finally {
+        first.runCleanup()
+        second?.runCleanup()
+        await flush()
+    }
+})
 
 test("fleet_assume list mode reads assumptions without mutating", async () => {
     // Arrange
@@ -623,7 +682,7 @@ for (const name of COMMAND_TOOLS) {
             if (name === "fleet_pause") {
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["loop_pause", "loop_status"],
+                    ["loop_pause", "loop_candidate_read", "loop_status"],
                 )
                 assert.deepEqual(board.mutations, ["loop_pause"])
                 assert.deepEqual(JSON.parse(result.content), { paused: true, paused_reason: "maintenance" })
@@ -656,7 +715,7 @@ for (const name of COMMAND_TOOLS) {
             } else if (name === "fleet_tick") {
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["loop_preflight", "status"],
+                    ["loop_preflight", "loop_lease_acquire", "loop_candidate_read", "loop_lease_release", "status"],
                 )
                 assert.deepEqual(JSON.parse(result.content), {
                     action: "proceed",
@@ -669,13 +728,21 @@ for (const name of COMMAND_TOOLS) {
                 assert.equal(restart.action, "no_session")
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["loop_lease_acquire", "loop_restart_plan", "loop_lease_release"],
+                    [
+                        "loop_candidate_read",
+                        "loop_lease_acquire",
+                        "loop_candidate_read",
+                        "loop_candidate_read",
+                        "loop_candidate_read",
+                        "loop_restart_plan",
+                        "loop_lease_release",
+                    ],
                 )
             } else if (name === "fleet_model_recover") {
                 const recovery = JSON.parse(result.content) as Record<string, unknown>
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["loop_lease_acquire", "loop_lease_release", "status"],
+                    ["loop_lease_acquire", "loop_candidate_read", "loop_lease_release", "status"],
                 )
                 assert.equal(recovery.action, "no-live-session")
                 assert.equal(recovery.agents_applied, true)
@@ -855,7 +922,7 @@ test("pause RPC routes through the loop pause command", async () => {
         assert.deepEqual(board.mutations, ["loop_pause"])
         assert.deepEqual(
             h.engineCalls.map((call) => call.method),
-            ["loop_pause", "loop_status"],
+            ["loop_pause", "loop_candidate_read", "loop_status"],
         )
         assertNoToolCall(h)
     } finally {
