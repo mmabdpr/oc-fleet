@@ -121,6 +121,7 @@ const LOOP_SESSION = sessionRecord("ses_loop", {
     parentID: ROOT_SESSION.id,
     agent: "fleet-loop",
     title: "Fleet loop",
+    metadata: { dcpOob: true, dcpOobTarget: "ses_root" },
 })
 const CREATE_INPUT = { title: "Fleet loop", agent: "fleet-loop", parentID: "ses_parent" } as const
 const CREATED_SESSION = sessionRecord("ses_created", CREATE_INPUT)
@@ -509,6 +510,21 @@ const queryCases: readonly ContractCase<SessionContractSubject>[] = [
             ])
             assert.deepEqual(sessionIDs(page.records), ["ses_loop"])
             assert.equal(page.continuation, undefined)
+        },
+    },
+    {
+        name: "get and listPage keep session metadata",
+        async run(_t, subject) {
+            // Act
+            const [record, page] = await Promise.all([
+                subject.client.get(LOOP_SESSION.id),
+                subject.client.listPage({ directory: "/repo", archived: false }),
+            ])
+
+            // Assert
+            const listed = page.records.find((candidate) => candidate.id === LOOP_SESSION.id)
+            assert.deepEqual(record.metadata, LOOP_SESSION.metadata)
+            assert.deepEqual(listed?.metadata, LOOP_SESSION.metadata)
         },
     },
     {

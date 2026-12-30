@@ -59,6 +59,7 @@ export interface LoopParentCandidate {
     readonly parentID?: string | null
     readonly agent?: string | null
     readonly title?: string | null
+    readonly metadata?: Readonly<Record<string, unknown>> | null
     readonly location?: {
         readonly directory?: string | null
     } | null
@@ -66,6 +67,24 @@ export interface LoopParentCandidate {
         readonly archived?: number
         readonly updated?: number
     } | null
+}
+
+/**
+ * An out-of-band compression session is a short-lived copy the context
+ * compression plugin creates for another session, which it names in the host
+ * metadata. It may share that session's agent and title, so only the metadata
+ * identifies it. It is either unparented or a child of the session it
+ * compresses, and it is never a Fleet loop or a loop parent.
+ */
+export function isCompressionSession(session: Pick<LoopParentCandidate, "id" | "parentID" | "metadata">): boolean {
+    if (session.metadata?.dcpOob !== true) {
+        return false
+    }
+    const target = session.metadata.dcpOobTarget
+    if (typeof target !== "string" || target === "" || target === session.id) {
+        return false
+    }
+    return !session.parentID || session.parentID === target
 }
 
 export interface LoopParentScope {
@@ -77,12 +96,15 @@ export interface LoopParentScope {
 
 /**
  * A loop parent must be a live root foreground fleet agent session. Reject archived and child
- * sessions, loop sessions (including sessions created as the `fleet` agent
+ * sessions, compression sessions, loop sessions (including sessions created as the `fleet` agent
  * under the loop title), known loop ids, and sessions from other
  * project roots so a tick can never nest the loop under itself, another loop,
  * or a worker child.
  */
 export function isLoopParentEligible(session: LoopParentCandidate, scope: LoopParentScope = {}): boolean {
+    if (isCompressionSession(session)) {
+        return false
+    }
     if (session.parentID) {
         return false
     }
@@ -426,6 +448,7 @@ export interface LoopSessionInfo {
     readonly parentID?: string | null
     readonly agent?: string | null
     readonly title?: string | null
+    readonly metadata?: Readonly<Record<string, unknown>> | null
     readonly model?: SessionModel | null
     readonly location?: {
         readonly directory?: string | null

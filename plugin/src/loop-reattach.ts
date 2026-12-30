@@ -1,6 +1,7 @@
 import {
     LOOP_AGENT,
     LOOP_TITLE,
+    isCompressionSession,
     settleLoopCandidate,
     type LoopCandidatePort,
     type LoopCandidateSnapshot,
@@ -570,7 +571,7 @@ async function collectTracked(
         const looked = await lookupSession(ctx, sessionID, "lookup")
         if (!looked.ok) return looked.result
         const info = looked.info
-        if (!info || info.location?.directory !== ctx.projectRoot) continue
+        if (!info || isCompressionSession(info) || info.location?.directory !== ctx.projectRoot) continue
         ctx.found.set(sessionID, { info, source: "tracked" })
     }
     return undefined
@@ -584,7 +585,7 @@ async function collectPlacement(
     const looked = await lookupSession(ctx, placement, "placement-lookup")
     if (!looked.ok) return looked.result
     const info = looked.info
-    if (info && info.location?.directory === ctx.projectRoot) {
+    if (info && info.location?.directory === ctx.projectRoot && !isCompressionSession(info)) {
         ctx.found.set(placement, { info, source: "placement" })
     }
     return undefined
@@ -594,6 +595,7 @@ function addListedRecords(ctx: DiscoveryContext, records: readonly LoopSessionIn
     for (const info of records) {
         if (info.time?.archived) continue
         if (info.location?.directory !== ctx.projectRoot) continue
+        if (isCompressionSession(info)) continue
         if (info.agent !== LOOP_AGENT && info.title !== LOOP_TITLE) continue
         if (ctx.fenced.has(info.id)) continue
         if (!ctx.found.has(info.id)) ctx.found.set(info.id, { info, source: "orphan" })
@@ -876,7 +878,7 @@ export function createLoopReattach(deps: LoopReattachDeps): LoopReattachPort {
                     ),
                 }
             }
-            if (!info || info.location?.directory !== projectRoot) continue
+            if (!info || info.location?.directory !== projectRoot || isCompressionSession(info)) continue
             try {
                 await deps.retireSession(projectRoot, sessionID)
                 retired.push({
