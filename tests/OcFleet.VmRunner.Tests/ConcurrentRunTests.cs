@@ -72,6 +72,12 @@ public sealed class ConcurrentRunTests
         Assert.NotNull(secondEnvironment);
         Assert.NotEqual(firstEnvironment["TMPDIR"], secondEnvironment["TMPDIR"]);
         Assert.NotEqual(firstEnvironment["OC_FLEET_UI_ISOLATION_CHANNEL"], secondEnvironment["OC_FLEET_UI_ISOLATION_CHANNEL"]);
+        Assert.Equal("1", firstEnvironment["MSBUILDDISABLENODEREUSE"]);
+        Assert.Equal("0", firstEnvironment["DOTNET_CLI_USE_MSBUILD_SERVER"]);
+        Assert.Equal("false", firstEnvironment["UseSharedCompilation"]);
+        Assert.Equal("1", secondEnvironment["MSBUILDDISABLENODEREUSE"]);
+        Assert.Equal("0", secondEnvironment["DOTNET_CLI_USE_MSBUILD_SERVER"]);
+        Assert.Equal("false", secondEnvironment["UseSharedCompilation"]);
         Assert.Equal([], Directory.GetFiles(Path.Combine(locks.Root, $"vm-{SelectedId}"), "run-*.lock"));
     }
 

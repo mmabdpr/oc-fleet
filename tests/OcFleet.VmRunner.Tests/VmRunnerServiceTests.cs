@@ -379,10 +379,60 @@ public sealed class VmRunnerServiceTests
         Assert.Equal("1", command.Environment.GetValueOrDefault("DOTNET_NOLOGO"));
         Assert.Equal("1", command.Environment.GetValueOrDefault("MSBUILDDISABLENODEREUSE"));
         Assert.Equal("0", command.Environment.GetValueOrDefault("DOTNET_CLI_USE_MSBUILD_SERVER"));
+        Assert.Equal("false", command.Environment.GetValueOrDefault("UseSharedCompilation"));
         Assert.Equal(4, fixture.Driver.CopyOuts.Count);
         Assert.Contains(fixture.Driver.CopyOuts, copy => copy.Contains("artifacts/installed-panel", StringComparison.Ordinal));
         var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
         Assert.All(fixture.Driver.CopyOutRoots, root => Assert.Equal(runDirectory, root));
+    }
+
+    // Test kind: collaboration test; the VM driver receives isolation settings on every suite step.
+    [Theory]
+    [InlineData("e2e")]
+    [InlineData("visual")]
+    [InlineData("coverage")]
+    [InlineData("all")]
+    [InlineData("board")]
+    [InlineData("installed-panel")]
+    public void RunSetsBuildServerReuseIsolationForEverySuite(string suite)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.PathExistsHandler = () => true;
+        using var workspace = new TestWorkspace();
+        VmRunRequest request = fixture.Request(suite: suite, keep: true, skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(installedPanelBuildStamp: "abc1234");
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        (string[] Arguments, string Directory)[] steps = suite switch
+        {
+            "e2e" => [(["npm", "run", "test:e2e"], "/plugin")],
+            "visual" => [(["npm", "run", "test:visual"], "/plugin")],
+            "coverage" => [(["npm", "run", "test:coverage"], "/plugin")],
+            "all" => [(["npm", "run", "test:e2e"], "/plugin"), (["npm", "run", "test:coverage"], "/plugin")],
+            "board" => [
+                (["bash", "apps/board-prototype/scripts/launch-check.sh", "--evidence-dir", "artifacts/board-prototype/evidence"], ""),
+                (["bash", "apps/board-prototype/scripts/measure.sh", "artifacts/board-prototype/measurements.json"], ""),
+                (["bash", "apps/board-prototype/scripts/package.sh", "--rids", "host", "--smoke", "--output-dir", "artifacts/board-prototype/package"], ""),
+            ],
+            "installed-panel" => [(["dotnet", "run", "--project", "src/OcFleet.VmRunner/OcFleet.VmRunner.csproj", "-c", "Release", "--", "installed-panel", "run", "--evidence-dir", "artifacts/installed-panel"], "")],
+            _ => throw new ArgumentOutOfRangeException(nameof(suite)),
+        };
+        var repo = $"{(request.GuestRoot.Length == 0 ? AgentScripts.DefaultGuestRoot : request.GuestRoot)}/{fixture.RunIds.Value}/repo";
+        Assert.All(steps, step =>
+        {
+            var command = Assert.Single(fixture.Driver.Executes, candidate =>
+                candidate.WorkingDirectory == repo + step.Directory && candidate.Arguments.SequenceEqual(step.Arguments));
+            IReadOnlyDictionary<string, string> environment = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(command.Environment);
+            Assert.Equal(fixture.RunIds.Value, environment.GetValueOrDefault("OC_FLEET_UI_ISOLATION_RUN"));
+            Assert.Equal("1", environment.GetValueOrDefault("MSBUILDDISABLENODEREUSE"));
+            Assert.Equal("0", environment.GetValueOrDefault("DOTNET_CLI_USE_MSBUILD_SERVER"));
+            Assert.Equal("false", environment.GetValueOrDefault("UseSharedCompilation"));
+        });
     }
 
     // Test kind: collaboration test for the all suite.
@@ -1211,10 +1261,16 @@ public sealed class VmRunnerServiceTests
         ExecCommand cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
         Assert.True(cleanup.AsRoot);
         Assert.True(cleanup.RetryTransient);
-        Assert.Contains("/tmp/guest/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("/var/run/oc-fleet-ui-isolation/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("/tmp/oc-fleet-ui-tmp-run-001", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("/tmp/oc-fleet-ui-attest-run-001.log", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("guest_root=/tmp/guest", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("channel_root=/var/run/oc-fleet-ui-isolation", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("log_root=/tmp", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("run_id=run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("oc-fleet-ui-tmp-$run_id", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("oc-fleet-ui-attest-$run_id.log", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/tmp/guest/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/var/run/oc-fleet-ui-isolation/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/tmp/oc-fleet-ui-tmp-run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("/tmp/oc-fleet-ui-attest-run-001.log", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("*", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("for p in", cleanup.Arguments[2], StringComparison.Ordinal);
         var stopIndex = fixture.Driver.Executes.FindIndex(command => command.AuditAction == RecoveryActions.AgentStop);
@@ -1741,9 +1797,10 @@ public sealed class VmRunnerServiceTests
         ExecCommand cleanup = Assert.Single(
             next.Driver.Executes,
             command => command.AuditAction == RecoveryActions.RunCleanup
-                && command.Arguments[2].Contains(staleRunId, StringComparison.Ordinal));
+                && command.Arguments[2].Contains($"run_id={staleRunId}", StringComparison.Ordinal));
         Assert.True(cleanup.RetryTransient);
-        Assert.Contains($"{customRoot}/{staleRunId}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains($"guest_root={customRoot}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain($"{customRoot}/{staleRunId}", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain($"/tmp/oc-fleet-ui/{staleRunId}", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.Empty(gate.Inspect(selectedId));
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, nextRunId, "run.log"));

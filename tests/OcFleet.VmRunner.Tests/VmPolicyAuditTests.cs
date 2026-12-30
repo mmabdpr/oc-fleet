@@ -629,6 +629,23 @@ public sealed class VmPolicyAuditTests
         Assert.Equal([record], recovery.Records);
     }
 
+    // Test kind: state-based unit test for recovery audit fallback of the cleanup probe steps.
+    [Fact]
+    public void RecoveryAuditLogWritesRunCleanupProbeRecordsToRecoveryWhenPrimaryFails()
+    {
+        // Arrange
+        var primary = new FakeAuditLog { AppendError = new AuditFailedException("primary down") };
+        var recovery = new FakeAuditLog();
+        var log = new RecoveryAuditLog(primary, recovery);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-clone", "intent", "run-cleanup-probe", "tart-ui exec id", null, null, null, null);
+
+        // Act
+        log.Append(record);
+
+        // Assert
+        Assert.Equal([record], recovery.Records);
+    }
+
     // Test kind: state-based unit test for recovery audit propagation on non-stop failure.
     [Fact]
     public void RecoveryAuditLogPropagatesPrimaryFailureForNonStopRecords()

@@ -37,6 +37,7 @@ internal static class AgentScripts
         return true;
     }
 
+
     // Fails unless the full process listing succeeds and shows no agent for the run. The match
     // string is assembled at run time so the script's own command line never matches itself.
     private const string NoMarkedProcess =
@@ -74,17 +75,320 @@ internal static class AgentScripts
 
     /// <summary>
     /// Removes exactly the guest paths owned by one run identity: its workspace directory, its
-    /// channel directory, its temporary directory, and its agent log. Never expands a glob, so
-    /// concurrent runs and unrelated files are untouched. Every removal is idempotent, so
-    /// repeating the command succeeds after a partial or complete cleanup.
+    /// channel directory, its temporary directory, and its agent log. Before removing anything it
+    /// reaps guest processes owned by that run: a process owns the run when its exact environment
+    /// entry <c>OC_FLEET_UI_ISOLATION_RUN</c> equals the run id or, when no run marker is present,
+    /// one of its NUL-delimited argv operands or option values is the run's temporary or workspace
+    /// directory path or a descendant path, including the /private-prefixed form of a /tmp path
+    /// when a macOS symlink is resolved. Ownership is never inferred from a process name, user, or
+    /// age, and marker text in argv is not environment ownership. A C# probe executed through the
+    /// guest shell reads NUL-delimited environment entries and arguments from /proc on Linux or
+    /// the kernel process-arguments buffer on macOS, never by splitting space-rendered ps output;
+    /// a conflicting run marker vetoes the argv path fallback and a failed read fails closed unless
+    /// the process is confirmed gone.
+    /// The script assembles the full paths from separate root and run
+    /// id pieces at run time so its own command line never carries them and cannot match itself.
+    /// It excludes itself and its ancestors, rechecks ownership before each signal, escalates from
+    /// TERM to KILL after a bounded wait, repeats the scan-and-signal round once more to catch
+    /// processes spawned while waiting, and verifies no owned process remains before deleting any
+    /// path. It prints only reaped and remaining counts and never environments. A listing failure,
+    /// a failed ownership check, or a surviving owned process exits nonzero before any removal, so
+    /// the caller keeps the ownership record. Every removal is idempotent, so repeating the
+    /// command succeeds after a partial or complete cleanup.
     /// </summary>
-    public static string RemoveStaleRun(string guestRoot, string channelRoot, string logDirectory, string runId)
+    public static string RemoveStaleRun(string guestRoot, string channelRoot, string logDirectory, string runId, string procRoot = "/proc")
     {
-        var guestDirectory = ShellQuote.Quote($"{guestRoot}/{runId}");
-        var channelDirectory = ShellQuote.Quote($"{channelRoot}/{runId}");
-        var tempDirectory = ShellQuote.Quote($"{logDirectory}/oc-fleet-ui-tmp-{runId}");
-        var logPath = ShellQuote.Quote($"{logDirectory}/oc-fleet-ui-attest-{runId}.log");
-        return $"set -e; rm -rf {guestDirectory}; rm -rf {channelDirectory}; rm -rf {tempDirectory}; rm -f {logPath}";
+        var guestRootArgument = ShellQuote.Quote(guestRoot);
+        var channelRootArgument = ShellQuote.Quote(channelRoot);
+        var logRootArgument = ShellQuote.Quote(logDirectory);
+        var procRootArgument = ShellQuote.Quote(procRoot);
+        return $$"""
+            set -eu
+            unset OC_FLEET_UI_ISOLATION_RUN
+            run_id={{ShellQuote.Quote(runId)}}
+            guest_root={{guestRootArgument}}
+            channel_root={{channelRootArgument}}
+            log_root={{logRootArgument}}
+            proc_root={{procRootArgument}}
+            temp_path="$log_root/oc-fleet-ui-tmp-$run_id"
+            guest_run="$guest_root/$run_id"
+            channel_dir="$channel_root/$run_id"
+            log_path="$log_root/oc-fleet-ui-attest-$run_id.log"
+            marker="OC_FLEET_UI_ISOLATION_RUN=$run_id"
+
+            fail() {
+              echo "$1" >&2
+              exit 1
+            }
+
+            probe_path="${OC_FLEET_REAP_PROBE:-}"
+            if [ -z "$probe_path" ]; then fail "process ownership probe is missing"; fi
+            if [ ! -f "$probe_path" ]; then fail "process ownership probe is missing"; fi
+
+            dotnet_bin="$(command -v dotnet 2>/dev/null || true)"
+            if [ -z "$dotnet_bin" ]; then
+              for candidate in /usr/local/bin/dotnet /usr/share/dotnet/dotnet /usr/bin/dotnet /var/root/.dotnet/dotnet; do
+                if [ -x "$candidate" ]; then
+                  dotnet_bin="$candidate"
+                  break
+                fi
+              done
+            fi
+            if [ -z "$dotnet_bin" ]; then fail "cannot locate dotnet for process ownership probe"; fi
+
+            dotnet_tmp="${TMPDIR:-/tmp}"
+            if [ "${dotnet_tmp%/}" = "$dotnet_tmp" ]; then dotnet_tmp="$dotnet_tmp/"; fi
+
+            excluded=" $$ "
+            cur=$$
+            while :; do
+              ppid_out="$(ps -ww -o ppid= -p "$cur" 2>/dev/null)" || fail "cannot inspect process ancestors"
+              ppid="$(printf '%s' "$ppid_out" | tr -d '[:space:]')" || fail "cannot inspect process ancestors"
+              if [ -z "$ppid" ]; then fail "cannot inspect process ancestors"; fi
+              if printf '%s' "$ppid" | grep -E -q '^[0-9]+$'; then :; else fail "cannot inspect process ancestors"; fi
+              excluded="$excluded$ppid "
+              if [ "$ppid" -le 1 ] || [ "$ppid" = "$cur" ]; then break; fi
+              cur="$ppid"
+            done
+
+            scan_pids_awk='
+            function is_ws(c) { return c == " " || c == "\t" || c == "\r" }
+            function ltrim(s,   i, n, c) {
+              n = length(s)
+              i = 1
+              while (i <= n) {
+                c = substr(s, i, 1)
+                if (is_ws(c) == 0) break
+                i = i + 1
+              }
+              return substr(s, i)
+            }
+            function is_number(s,   i, n, c) {
+              n = length(s)
+              if (n == 0) return 0
+              i = 1
+              while (i <= n) {
+                c = substr(s, i, 1)
+                if (index("0123456789", c) == 0) return 0
+                i = i + 1
+              }
+              return 1
+            }
+            BEGIN {
+              excluded = ENVIRON["OC_REAP_EXCLUDED"]
+            }
+            {
+              line = ltrim($0)
+              if (length(line) == 0) next
+              n = length(line)
+              i = 1
+              while (i <= n) {
+                c = substr(line, i, 1)
+                if (is_ws(c) == 1) break
+                i = i + 1
+              }
+              pid = substr(line, 1, i - 1)
+              if (is_number(pid) == 0) {
+                print "cannot parse process listing" > "/dev/stderr"
+                exit 2
+              }
+              if (index(excluded, " " pid " ") > 0) next
+              print pid
+            }
+            '
+
+            dedupe_awk='
+            {
+              pid = $1
+              if (pid == "") next
+              if (!(pid in seen)) {
+                seen[pid] = 1
+                print pid
+              }
+            }
+            '
+
+            validate_probe_awk='
+            function is_number(s,   i, n, c) {
+              n = length(s)
+              if (n == 0) return 0
+              i = 1
+              while (i <= n) {
+                c = substr(s, i, 1)
+                if (index("0123456789", c) == 0) return 0
+                i = i + 1
+              }
+              return 1
+            }
+            function is_state(s) {
+              return s == "own" || s == "path" || s == "foreign" || s == "none" || s == "gone"
+            }
+            {
+              if (NF != 2) exit 2
+              if (is_number($1) == 0) exit 2
+              if (is_state($2) == 0) exit 2
+              if (seen[$1] == 1) exit 2
+              seen[$1] = 1
+              count = count + 1
+            }
+            END {
+              if (NR != count) exit 2
+              print count + 0
+            }
+            '
+
+            run_probe() {
+              OC_REAP_MARKER="$marker" \
+              OC_REAP_TEMP="$temp_path" \
+              OC_REAP_GUEST="$guest_run" \
+              OC_REAP_PROC="$proc_root" \
+              TMPDIR="$dotnet_tmp" \
+              DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+              DOTNET_NOLOGO=1 \
+              "$dotnet_bin" exec "$probe_path" 2>/dev/null
+            }
+
+            validate_probe_output() {
+              _validate_input="$1"
+              _validate_output="$2"
+              _validate_input_count="$(printf '%s\n' "$_validate_input" | awk 'NF > 0 { count = count + 1 } END { print count + 0 }')" || return 2
+              _validate_output_count="$(printf '%s\n' "$_validate_output" | awk "$validate_probe_awk")" || return 2
+              if [ "$_validate_input_count" -ne "$_validate_output_count" ]; then return 2; fi
+              if [ "$_validate_output_count" -eq 0 ]; then return 0; fi
+              while IFS=' ' read -r _validate_pid _validate_state; do
+                if [ -z "$_validate_pid" ]; then return 2; fi
+                if ! printf '%s\n' "$_validate_input" | grep -F -x -q -- "$_validate_pid"; then return 2; fi
+              done <<EOF
+            $_validate_output
+            EOF
+              return 0
+            }
+
+            scan_owned() {
+              plain_out="$(ps -ww -A -o pid=,args= 2>/dev/null)" || return 2
+              pid_list="$(printf '%s\n' "$plain_out" | OC_REAP_EXCLUDED="$excluded" awk "$scan_pids_awk")" || return 2
+              if [ -z "$pid_list" ]; then
+                return 0
+              fi
+              probe_out="$(printf '%s\n' "$pid_list" | run_probe)" || return 2
+              validate_probe_output "$pid_list" "$probe_out" || return 2
+              owned_raw=""
+              while IFS=' ' read -r scan_pid scan_state; do
+                if [ -z "$scan_pid" ]; then continue; fi
+                if [ "$scan_state" = "own" ] || [ "$scan_state" = "path" ]; then
+                  owned_raw="$owned_raw$scan_pid
+            "
+                elif [ "$scan_state" = "foreign" ] || [ "$scan_state" = "none" ] || [ "$scan_state" = "gone" ]; then
+                  :
+                else
+                  return 2
+                fi
+              done <<EOF
+            $probe_out
+            EOF
+              printf '%s\n' "$owned_raw" | awk "$dedupe_awk"
+            }
+
+            probe_pid() {
+              _probe_pid="$1"
+              _probe_out="$(printf '%s\n' "$_probe_pid" | run_probe)" || return 2
+              validate_probe_output "$_probe_pid" "$_probe_out" || return 2
+              _probe_state=""
+              while IFS=' ' read -r _probe_result_pid _probe_result_state; do
+                if [ -z "$_probe_result_pid" ]; then continue; fi
+                if [ "$_probe_result_pid" != "$_probe_pid" ]; then return 2; fi
+                if [ -n "$_probe_state" ]; then return 2; fi
+                _probe_state="$_probe_result_state"
+              done <<EOF
+            $_probe_out
+            EOF
+              if [ "$_probe_state" = "own" ] || [ "$_probe_state" = "path" ]; then return 0; fi
+              if [ "$_probe_state" = "foreign" ] || [ "$_probe_state" = "none" ] || [ "$_probe_state" = "gone" ]; then return 1; fi
+              return 2
+            }
+
+            owned_list="$(scan_owned)" || fail "cannot list processes"
+            initial_count=0
+            if [ -n "$owned_list" ]; then
+              while IFS= read -r owned_pid; do
+                if [ -z "$owned_pid" ]; then continue; fi
+                initial_count=$((initial_count + 1))
+              done <<EOF
+            $owned_list
+            EOF
+            fi
+
+            round=0
+            round_list="$owned_list"
+            while [ "$round" -lt 2 ]; do
+              if [ "$round" -gt 0 ]; then
+                round_list="$(scan_owned)" || fail "cannot list processes"
+              fi
+              if [ -n "$round_list" ]; then
+                signaled_list=""
+                while IFS= read -r target_pid; do
+                  if [ -z "$target_pid" ]; then continue; fi
+                  if probe_pid "$target_pid"; then probe_state=0; else probe_state=$?; fi
+                  if [ "$probe_state" -eq 2 ]; then fail "cannot verify process ownership"; fi
+                  if [ "$probe_state" -eq 0 ]; then
+                    kill -TERM "$target_pid" 2>/dev/null || true
+                    signaled_list="$signaled_list$target_pid
+            "
+                  fi
+                done <<EOF
+            $round_list
+            EOF
+                if [ -n "$signaled_list" ]; then
+                  waited=0
+                  still_owned=1
+                  while [ "$waited" -lt {{StopGraceSeconds}} ] && [ "$still_owned" -eq 1 ]; do
+                    still_owned=0
+                    while IFS= read -r wait_pid; do
+                      if [ -z "$wait_pid" ]; then continue; fi
+                      if probe_pid "$wait_pid"; then probe_state=0; else probe_state=$?; fi
+                      if [ "$probe_state" -eq 2 ]; then fail "cannot verify process exit"; fi
+                      if [ "$probe_state" -eq 0 ]; then still_owned=1; fi
+                    done <<EOF
+            $signaled_list
+            EOF
+                    if [ "$still_owned" -eq 1 ]; then sleep 1; waited=$((waited + 1)); fi
+                  done
+                  killed=0
+                  while IFS= read -r target_pid; do
+                    if [ -z "$target_pid" ]; then continue; fi
+                    if probe_pid "$target_pid"; then probe_state=0; else probe_state=$?; fi
+                    if [ "$probe_state" -eq 2 ]; then fail "cannot verify process ownership"; fi
+                    if [ "$probe_state" -eq 0 ]; then
+                      kill -KILL "$target_pid" 2>/dev/null || true
+                      killed=1
+                    fi
+                  done <<EOF
+            $signaled_list
+            EOF
+                  if [ "$killed" -eq 1 ]; then sleep 1; fi
+                fi
+              fi
+              round=$((round + 1))
+            done
+
+            final_list="$(scan_owned)" || fail "cannot list processes"
+            remaining_count=0
+            if [ -n "$final_list" ]; then
+              remaining_count="$(printf '%s\n' "$final_list" | wc -l | tr -d '[:space:]')" || fail "cannot count remaining processes"
+            fi
+            reaped_count=$((initial_count - remaining_count))
+            if [ "$reaped_count" -lt 0 ]; then reaped_count=0; fi
+            if [ "$remaining_count" -ne 0 ]; then
+              printf 'reaped=%s remaining=%s\n' "$reaped_count" "$remaining_count"
+              echo "owned processes still remain" >&2
+              exit 1
+            fi
+            rm -rf "$guest_run"
+            rm -rf "$channel_dir"
+            rm -rf "$temp_path"
+            rm -f "$log_path"
+            printf 'reaped=%s remaining=%s\n' "$reaped_count" "$remaining_count"
+            """;
     }
 
     /// <summary>

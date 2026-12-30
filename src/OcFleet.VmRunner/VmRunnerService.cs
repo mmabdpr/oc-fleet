@@ -442,7 +442,8 @@ internal sealed partial class VmRunnerService(
             "/",
             AsRoot: true,
             AuditAction: RecoveryActions.RunCleanup,
-            RetryTransient: true));
+            RetryTransient: true,
+            Cleanup: true));
         if (!result.Succeeded)
         {
             failure = $"cannot remove the guest state for run {runId} (exit {result.ExitCode}); the ownership record is kept";
@@ -649,8 +650,6 @@ internal sealed partial class VmRunnerService(
             guestEnvironment["TMPDIR"] = "/var/tmp";
             guestEnvironment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
             guestEnvironment["DOTNET_NOLOGO"] = "1";
-            guestEnvironment["MSBUILDDISABLENODEREUSE"] = "1";
-            guestEnvironment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
         }
 
         var commandsDirectory = Path.Combine(runDirectory, "commands");
@@ -1263,7 +1262,8 @@ internal sealed partial class VmRunnerService(
             "/",
             AsRoot: true,
             AuditAction: RecoveryActions.RunCleanup,
-            RetryTransient: true));
+            RetryTransient: true,
+            Cleanup: true));
         if (!result.Succeeded)
         {
             throw new DriverUnavailableException(
@@ -1774,6 +1774,9 @@ internal sealed partial class VmRunnerService(
             ["OC_FLEET_UI_ISOLATION_CHANNEL"] = AgentScripts.SocketPath(runId),
             ["OC_FLEET_UI_ISOLATION_RUN"] = runId,
             ["TMPDIR"] = AgentScripts.TempPath(runId),
+            ["MSBUILDDISABLENODEREUSE"] = "1",
+            ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
+            ["UseSharedCompilation"] = "false",
         };
 
     private static void CollectArtifacts(

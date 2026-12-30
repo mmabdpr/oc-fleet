@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <AssemblyName>OcFleet.VmRunner.ReapProbe</AssemblyName>
+    <RootNamespace>OcFleet.VmRunner.ReapProbe</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="OcFleet.VmRunner.Tests" />
+  </ItemGroup>
+
+</Project>

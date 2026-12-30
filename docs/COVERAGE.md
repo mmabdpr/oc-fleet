@@ -44,14 +44,15 @@ suites pass runsettings files: the core suite uses
 `tests/OcFleet.Tests/coverlet.runsettings` to measure the core engine
 assemblies while excluding the VM runner and core test assemblies, the VM
 runner suite uses `tests/OcFleet.VmRunner.Tests/coverlet.runsettings` to
-measure only `OcFleet.VmRunner`, and the board app suite uses
+measure `OcFleet.VmRunner` and the same `OcFleet.VmRunner.ReapProbe` assembly
+that the runner sends to the guest. The board app suite uses
 `apps/board-prototype/coverlet.runsettings` to measure the app assemblies and
 exclude only the app test assembly.
 
 On ubuntu CI, the C# `OcFleet.VmRunner` tool's `coverage` command is the
 authoritative gate. It recursively reads every `*.cobertura.xml` under the
 results directory and fails when no report exists, when the reports parse to no
-packages or classes, when any expected assembly (`OcFleet.VmRunner`,
+packages or classes, when any expected assembly (`OcFleet.VmRunner`, `OcFleet.VmRunner.ReapProbe`,
 `OcFleet.Core`, `OcFleet.Diagnostics`, `fleetctl`, `fleetd`, `oc-fleet-engine`,
 `BoardPrototype.Core`, `BoardPrototype`, or `BoardFixture`) is absent from the
 reports, or when any included package, class, or method is below 100% line or
@@ -65,11 +66,12 @@ branches.
 ### Results
 
 Verified with the collector and checker commands above. Every hand-written
-file in the nine assemblies is at 100% line, branch, and method coverage.
+file in the ten assemblies must reach 100% line, branch, and method coverage.
 
 | Assembly | Line | Branch | Method |
 | --- | --- | --- | --- |
 | `OcFleet.VmRunner` | 100% | 100% | 100% |
+| `OcFleet.VmRunner.ReapProbe` | 100% | 100% | 100% |
 | `OcFleet.Core` | 100% | 100% | 100% |
 | `OcFleet.Diagnostics` | 100% | 100% | 100% |
 | `fleetctl` | 100% | 100% | 100% |
