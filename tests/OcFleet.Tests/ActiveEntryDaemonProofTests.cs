@@ -33,7 +33,7 @@ public sealed class ActiveEntryDaemonProofTests
             "sleep 30 &\necho $! > child.pid\nprintf 'kept text'\n");
         var info = new ProcessStartInfo
         {
-            FileName = Path.Combine(AppContext.BaseDirectory, "fleetd"),
+            FileName = DaemonPath(),
             WorkingDirectory = root,
             RedirectStandardOutput = true,
         };
@@ -68,5 +68,34 @@ public sealed class ActiveEntryDaemonProofTests
 
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static string DaemonPath()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        var path = Path.Combine(
+            directory!.FullName,
+            "src",
+            "OcFleet.Daemon",
+            "bin",
+            "Release",
+            "net11.0",
+            "fleetd");
+        Assert.True(File.Exists(path), $"fleetd is not built at {path}");
+        if (!OperatingSystem.IsWindows())
+        {
+            UnixFileMode mode = File.GetUnixFileMode(path);
+            Assert.True(
+                (mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0,
+                $"fleetd is not executable at {path}");
+        }
+
+        return path;
     }
 }

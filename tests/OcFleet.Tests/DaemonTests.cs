@@ -2006,6 +2006,12 @@ public sealed class DaemonTests
     public async Task SystemProcessHandleDrainGivesUpOnAPipeHeldByADescendant()
     {
         // Arrange
+        // The fixture uses a POSIX shell.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         var request = new ProcessRequest(
             "/bin/sh",
             Path.GetTempPath(),
