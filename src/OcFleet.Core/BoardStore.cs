@@ -1440,6 +1440,10 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
             using var connection = new SqliteConnection(connectionString);
             connection.Open();
             using SqliteTransaction transaction = connection.BeginTransaction(deferred: false);
+            // Validate the original staged graph inside the same write transaction
+            // before any migration statement can alter it, so a migration cannot
+            // hide a pre-existing cycle from the post-migration check.
+            DependencyEdgeReader.EnsureAcyclic(connection, transaction);
             Execute(connection, transaction, CreateAttachmentsTableSql);
             Execute(connection, transaction, CreateAttachmentsIndexSql);
             TaskTagsColumn.Ensure(connection, transaction);
@@ -1644,25 +1648,24 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     public void ApplyReplace(string root, string stagingRoot, BackupImportPlan plan)
     {
         List<(string Path, string Source)> entries = ValidatePlan(stagingRoot, plan);
+        (string MigrationRoot, List<(string Path, string Source)> Entries) migrated =
+            CreateMigratedStagingCopy(stagingRoot, entries);
         try
         {
-            SqliteBoardImportTarget.EnsureStagedBoardAcyclic(stagingRoot);
-            _migrator.Migrate(stagingRoot);
-            SqliteBoardImportTarget.EnsureStagedBoardAcyclic(stagingRoot);
+            ApplyReplacement(root, plan, migrated.MigrationRoot, migrated.Entries);
         }
-        catch (FleetException exception) when (exception.Code == "dependency_cycle")
+        finally
         {
-            throw;
+            TryDeleteMigrationCopy(migrated.MigrationRoot);
         }
-        catch (FleetException exception)
-        {
-            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
-        }
-        catch (SqliteException exception)
-        {
-            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
-        }
+    }
 
+    private void ApplyReplacement(
+        string root,
+        BackupImportPlan plan,
+        string migrationRoot,
+        List<(string Path, string Source)> entries)
+    {
         var rollbackPath = RollbackPath(root);
         List<string> managedPaths = ManagedPaths(plan);
         var journal = new BackupRestoreJournal
@@ -1696,7 +1699,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             }
 
             journal = AdvanceAndWrite(root, journal, RestorePhase.Stashed);
-            Install(root, stagingRoot, entries, createdDirectories);
+            Install(root, migrationRoot, entries, createdDirectories);
             journal = AdvanceAndWrite(root, journal, RestorePhase.Installed);
             _validator.Validate(FleetRoot.FleetDirPath(root), plan);
             journal = AdvanceAndWrite(root, journal, RestorePhase.Verified);
@@ -1729,6 +1732,64 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             }
 
             throw RestoreFailed(exception);
+        }
+    }
+
+    private (string MigrationRoot, List<(string Path, string Source)> Entries) CreateMigratedStagingCopy(
+        string stagingRoot,
+        List<(string Path, string Source)> entries)
+    {
+        var migrationRoot = _files.NewTemporaryPath("oc-fleet-replace-staging-", string.Empty);
+        try
+        {
+            SqliteBoardImportTarget.EnsureStagedBoardAcyclic(stagingRoot);
+            _files.CreatePrivateDirectory(migrationRoot);
+            foreach ((string path, string source) in entries)
+            {
+                var destination = BackupPathResolver.RequireContainedPath(migrationRoot, path);
+                EnsureDirectory(Path.GetDirectoryName(destination)!);
+                _files.WriteAllBytes(destination, _files.ReadAllBytes(source));
+            }
+
+            _migrator.Migrate(migrationRoot);
+            SqliteBoardImportTarget.EnsureStagedBoardAcyclic(migrationRoot);
+            return (
+                migrationRoot,
+                entries
+                    .Select(entry => (entry.Path, BackupPathResolver.RequireContainedPath(migrationRoot, entry.Path)))
+                    .ToList());
+        }
+        catch (FleetException exception) when (exception.Code == "dependency_cycle")
+        {
+            TryDeleteMigrationCopy(migrationRoot);
+            throw;
+        }
+        catch (FleetException exception)
+        {
+            TryDeleteMigrationCopy(migrationRoot);
+            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
+        }
+        catch (SqliteException exception)
+        {
+            TryDeleteMigrationCopy(migrationRoot);
+            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            TryDeleteMigrationCopy(migrationRoot);
+            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
+        }
+    }
+
+    private void TryDeleteMigrationCopy(string migrationRoot)
+    {
+        try
+        {
+            _files.DeleteDirectory(migrationRoot, recursive: true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // A leftover private migration copy is harmless; never mask the restore result.
         }
     }
 

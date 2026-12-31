@@ -811,6 +811,142 @@ public sealed class DependencyCycleTests
         Assert.False(Directory.Exists(FleetRoot.BackupRestoreDirectory(targetRoot)));
     }
 
+    // Test kind: contract test for the direct import write port over real SQLite.
+    [Fact]
+    public void ImportTargetApplyRejectsCyclicStagedBoardWhenMigrationWouldRemoveTheCycle()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(targetRoot);
+        Directory.CreateDirectory(staging);
+        byte[] cyclic = CreateCycleRemovedByMigrationBoardBytes();
+        var stagedBoard = Path.Combine(staging, FleetBackupFormat.BoardSnapshotPath);
+        File.WriteAllBytes(stagedBoard, cyclic);
+        File.WriteAllText(Path.Combine(targetRoot, "keep.txt"), "untouched");
+        string targetBefore = SnapshotTree(targetRoot);
+        BackupImportPlan plan = PlanFor(
+            new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, cyclic));
+        var target = new SqliteBoardImportTarget(TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => target.Apply(targetRoot, staging, plan));
+
+        // Assert
+        Assert.Equal("dependency_cycle", error.Code);
+        Assert.Contains("T-0001 -> T-0002 -> T-0001", error.Message, StringComparison.Ordinal);
+        Assert.Equal(cyclic, File.ReadAllBytes(stagedBoard));
+        Assert.Equal(targetBefore, SnapshotTree(targetRoot));
+        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
+    }
+
+    // Test kind: contract test for the direct replace write port with a cycle-introducing migrator over real SQLite.
+    [Fact]
+    public void ReplaceTargetApplyReplaceRejectsCycleCommittedByInjectedMigratorAndLeavesStagingAndTargetUnchanged()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(FleetRoot.FleetDirPath(targetRoot));
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(FleetRoot.FleetDirPath(targetRoot), FleetBackupFormat.BoardSnapshotPath), "old board");
+        File.WriteAllText(FleetRoot.RulesPath(targetRoot), "old rules");
+        byte[] acyclic = CreateAcyclicPairBoardBytes();
+        var stagedBoard = Path.Combine(staging, FleetBackupFormat.BoardSnapshotPath);
+        File.WriteAllBytes(stagedBoard, acyclic);
+        string targetBefore = SnapshotTree(targetRoot);
+        BackupImportPlan plan = PlanFor(
+            new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, acyclic));
+        var target = new SqliteBoardReplaceTarget(
+            TestFiles.FileSystem,
+            new SqliteBoardConnectionPool(),
+            new CycleIntroducingStagedBoardMigrator());
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => target.ApplyReplace(targetRoot, staging, plan));
+
+        // Assert
+        Assert.Equal("dependency_cycle", error.Code);
+        Assert.Contains("T-0001 -> T-0002 -> T-0001", error.Message, StringComparison.Ordinal);
+        Assert.Equal(acyclic, File.ReadAllBytes(stagedBoard));
+        Assert.Equal(targetBefore, SnapshotTree(targetRoot));
+        Assert.False(Directory.Exists(FleetRoot.BackupRestoreDirectory(targetRoot)));
+    }
+
+    // Test kind: collaboration failure-injection test for the disposable migration copy.
+    [Fact]
+    public void ReplaceTargetApplyReplaceSwallowsDisposableMigrationCopyCleanupFailure()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(targetRoot);
+        Directory.CreateDirectory(staging);
+        byte[] acyclic = CreateAcyclicBoardBytes();
+        File.WriteAllBytes(Path.Combine(staging, FleetBackupFormat.BoardSnapshotPath), acyclic);
+        BackupImportPlan plan = PlanFor(
+            new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, acyclic));
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        var files = new BackupTestFileSystem
+        {
+            BeforeDeleteDirectory = (path, recursive) =>
+                recursive && path.Contains("oc-fleet-replace-staging-", StringComparison.Ordinal)
+                    ? new IOException("injected migration copy cleanup failure")
+                    : null,
+        };
+        var target = new SqliteBoardReplaceTarget(
+            files,
+            new FileBackupRestoreJournalStore(files, restoreDirectory, false),
+            restoreDirectory,
+            false,
+            new SqliteBoardConnectionPool(),
+            new SqliteBackupStagedBoardMigrator());
+
+        // Act
+        target.ApplyReplace(targetRoot, staging, plan);
+
+        // Assert
+        Assert.True(File.Exists(FleetRoot.BoardPath(targetRoot)));
+    }
+
+    // Test kind: collaboration failure-injection test for the disposable migration copy.
+    [Fact]
+    public void ReplaceTargetApplyReplaceWrapsUnexpectedDisposableMigrationFailure()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(FleetRoot.FleetDirPath(targetRoot));
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(FleetRoot.FleetDirPath(targetRoot), FleetBackupFormat.BoardSnapshotPath), "old board");
+        byte[] acyclic = CreateAcyclicBoardBytes();
+        var stagedBoard = Path.Combine(staging, FleetBackupFormat.BoardSnapshotPath);
+        File.WriteAllBytes(stagedBoard, acyclic);
+        string targetBefore = SnapshotTree(targetRoot);
+        BackupImportPlan plan = PlanFor(
+            new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, acyclic));
+        var target = new SqliteBoardReplaceTarget(
+            TestFiles.FileSystem,
+            new SqliteBoardConnectionPool(),
+            new UnexpectedFailureStagedBoardMigrator());
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => target.ApplyReplace(targetRoot, staging, plan));
+
+        // Assert
+        Assert.Equal("restore_failed", error.Code);
+        Assert.Equal("cannot migrate staged board: unexpected migration failure", error.Message);
+        Assert.Equal(acyclic, File.ReadAllBytes(stagedBoard));
+        Assert.Equal(targetBefore, SnapshotTree(targetRoot));
+    }
+
     // Test kind: collaboration test with real archive/staging adapters and a recording import target.
     [Fact]
     public void ImportRejectsCyclicArchiveBeforeTargetApply()
@@ -1124,6 +1260,56 @@ public sealed class DependencyCycleTests
 
         SqliteConnection.ClearAllPools();
         return File.ReadAllBytes(FleetRoot.BoardPath(temp.Root));
+    }
+
+    private static byte[] CreateAcyclicPairBoardBytes()
+    {
+        using var temp = new TempBoard();
+        FleetTask a = temp.Board.AddTask(new AddTaskRequest { Title = "a" });
+        FleetTask b = temp.Board.AddTask(new AddTaskRequest { Title = "b" });
+        _ = temp.Board.AddDependency(a.Id, b.Id);
+        SqliteConnection.ClearAllPools();
+        return File.ReadAllBytes(FleetRoot.BoardPath(temp.Root));
+    }
+
+    private static byte[] CreateCycleRemovedByMigrationBoardBytes()
+    {
+        using var temp = new TempBoard();
+        FleetTask a = temp.Board.AddTask(new AddTaskRequest { Title = "a" });
+        FleetTask b = temp.Board.AddTask(new AddTaskRequest { Title = "b" });
+        InsertDependencies(temp.Root, (a.Id, b.Id), (b.Id, a.Id));
+        using (FleetDbContext database = temp.Factory.Create())
+        {
+            database.SetMeta("schema", "1");
+            database.SaveChanges();
+        }
+
+        SqliteConnection.ClearAllPools();
+        var path = FleetRoot.BoardPath(temp.Root);
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false,
+        }.ToString();
+        using (var connection = new SqliteConnection(connectionString))
+        {
+            connection.Open();
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText =
+                """
+                DELETE FROM meta WHERE key = 'schema';
+                CREATE TRIGGER remove_cycle AFTER INSERT ON meta
+                WHEN NEW.key = 'schema'
+                BEGIN
+                    DELETE FROM deps WHERE task_id = 'T-0002' AND depends_on = 'T-0001';
+                END
+                """;
+            _ = command.ExecuteNonQuery();
+        }
+
+        SqliteConnection.ClearAllPools();
+        return File.ReadAllBytes(path);
     }
 
     private static byte[] CreateMigrationCycleBoardBytes()
@@ -1517,6 +1703,35 @@ public sealed class DependencyCycleTests
     private sealed class PassThroughStagedBoardMigrator : IBackupStagedBoardMigrator
     {
         public void Migrate(string stagingRoot) => _ = stagingRoot;
+    }
+
+    private sealed class CycleIntroducingStagedBoardMigrator : IBackupStagedBoardMigrator
+    {
+        public void Migrate(string stagingRoot)
+        {
+            var boardPath = Path.Combine(stagingRoot, FleetBackupFormat.BoardSnapshotPath);
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = boardPath,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false,
+            }.ToString();
+            using var connection = new SqliteConnection(connectionString);
+            connection.Open();
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText =
+                "INSERT INTO deps (task_id, depends_on) VALUES ('T-0002', 'T-0001')";
+            _ = command.ExecuteNonQuery();
+        }
+    }
+
+    private sealed class UnexpectedFailureStagedBoardMigrator : IBackupStagedBoardMigrator
+    {
+        public void Migrate(string stagingRoot)
+        {
+            _ = stagingRoot;
+            throw new InvalidOperationException("unexpected migration failure");
+        }
     }
 
     private sealed class ThrowingStagedBoardMigrator : IBackupStagedBoardMigrator
