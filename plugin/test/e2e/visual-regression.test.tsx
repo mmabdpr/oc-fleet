@@ -78,7 +78,6 @@ async function expectGuiBaseline(scenario: string, capture: GuiCapture): Promise
     expect(analyzeGuiLayout(capture.geometry)).toEqual([])
     if (updateBaselines) {
         await writeFileEnsured(join(baselinesDir, "gui", `${scenario}.json`), `${JSON.stringify(baseline, null, 2)}\n`)
-        await writeFileEnsured(join(baselinesDir, "screenshots", "gui", `${scenario}.png`), screenshot)
         return
     }
     const expectedText = await readFile(join(baselinesDir, "gui", `${scenario}.json`), "utf8")
@@ -95,7 +94,6 @@ async function expectTuiBaseline(scenario: string, frame: string, options: TuiCa
     expect(analyzeTuiLayout(frame, tuiAnalysisOptions(options))).toEqual([])
     if (updateBaselines) {
         await writeFileEnsured(join(baselinesDir, "tui", `${scenario}.txt`), `${normalized}\n`)
-        await writeFileEnsured(join(baselinesDir, "screenshots", "tui", `${scenario}.svg`), svg)
         return
     }
     const expected = await readFile(join(baselinesDir, "tui", `${scenario}.txt`), "utf8")

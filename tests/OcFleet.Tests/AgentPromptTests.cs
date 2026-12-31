@@ -2128,14 +2128,12 @@ public sealed partial class AgentPromptTests
         Assert.All(AllAgentPromptPaths, (path, index) => Assert.False(
             RetiredDesignReferencePattern.IsMatch(prompts[index]),
             $"{path} still references retired design tooling or artifacts"));
-        Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-panel-mockup.html")));
-        Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-tui-mockup.html")));
-        Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-tui-mockup.mjs")));
         Assert.Empty(retiredArtifacts);
     }
 
     // Contract kind: each retired preview basename and any .fig artifact is
-    // rejected independently while new reference screenshots are allowed.
+    // rejected independently. New reference design inputs are untracked; the
+    // repository artifact guardrail rejects them when tracked.
     [Theory]
     [InlineData("fleet-board-app-components.png")]
     [InlineData("fleet-board-app-default.png")]
@@ -2167,28 +2165,9 @@ public sealed partial class AgentPromptTests
         Assert.True(retired, $"{fileName} must be rejected as a retired design artifact");
     }
 
-    [Theory]
-    [InlineData("reference-panel.png")]
-    [InlineData("fleet-panel-reference.png")]
-    [InlineData("fleet-board-side-panel-reference.png")]
-    [InlineData("design-review.png")]
-    public void NewReferenceScreenshotsAreAllowed(string fileName)
-    {
-        // Arrange
-        var candidate = fileName;
-
-        // Act
-        var retired = IsRetiredDesignArtifact(candidate);
-        var referenced = RetiredDesignReferencePattern.IsMatch(candidate);
-
-        // Assert
-        Assert.False(retired, $"{fileName} must be allowed as a reference screenshot");
-        Assert.False(referenced, $"{fileName} must not match the retired reference pattern");
-    }
-
     // Contract kind: the retired design-artifact scan covers files at every
-    // depth, including hidden directories, matches basenames, and ignores
-    // reference screenshots and directories.
+    // depth, including hidden directories, and matches basenames. New reference
+    // design inputs are local and untracked, not scanned as retired artifacts.
     [Fact]
     public void RetiredDesignArtifactScanFindsRetiredFilesAtEveryDepth()
     {
@@ -2417,15 +2396,16 @@ public sealed partial class AgentPromptTests
 
         // Assert
         Assert.Empty(missingPhrases);
-        Assert.DoesNotContain("stay tracked", workflow, StringComparison.Ordinal);
+        Assert.DoesNotContain("mockups stay tracked", workflow, StringComparison.Ordinal);
+        Assert.DoesNotContain("reference screenshots stay tracked", workflow, StringComparison.Ordinal);
         Assert.DoesNotContain("may be added under `docs/design/`", workflow, StringComparison.Ordinal);
     }
 
-    // Contract kind: retained design docs label previously tracked mockups and
-    // board-app evidence as historical and direct future inputs and evidence
-    // to task attachments or ignored artifact output.
+    // Contract kind: live design docs direct future inputs and evidence to
+    // board/task attachments or ignored artifact output and keep removed
+    // reference mockups and board-app evidence out of product history.
     [Fact]
-    public void RetainedDesignDocsLabelTrackedMockupsAndEvidenceHistorical()
+    public void DesignDocsDirectFutureInputsAndEvidenceToAttachments()
     {
         // Arrange
         var root = RepositoryRoot();
@@ -2437,19 +2417,17 @@ public sealed partial class AgentPromptTests
             File.ReadAllText(Path.Combine(root, "docs", "BOARD_APP.md")));
         var requiredDesignReadmePhrases = new[]
         {
-            "pre-policy, historical reference-only design inputs",
             "Future reference screenshots, mockups, or design-input updates from any source are archived as board/task attachments or ignored artifact output, never committed to the product repository",
             "design inputs, not acceptance evidence",
         };
         var requiredVisualGuidePhrases = new[]
         {
-            "pre-policy, historical design inputs",
             "Future mockups and reference screenshots from any source are design inputs under the same boundary, archived as board/task attachments or ignored artifact output, never committed to the product repository",
             "design inputs, not acceptance evidence",
         };
         var requiredBoardAppPhrases = new[]
         {
-            "are historical committed evidence from before run artifacts were excluded from the product repository",
+            "Generated launch and measurement evidence is local run output and is never tracked",
             "New runs direct evidence to board/task attachments or ignored artifact output",
             "leave existing evidence files unchanged",
         };
@@ -2470,6 +2448,7 @@ public sealed partial class AgentPromptTests
         Assert.DoesNotContain("tracked verbatim", visualGuide, StringComparison.Ordinal);
         Assert.DoesNotContain("authoritative design inputs", visualGuide, StringComparison.Ordinal);
         Assert.DoesNotContain("Committed evidence lives in", boardApp, StringComparison.Ordinal);
+        Assert.DoesNotContain("historical committed evidence", boardApp, StringComparison.Ordinal);
     }
 
     // Contract kind: the worker stages explicit paths only, checks the task

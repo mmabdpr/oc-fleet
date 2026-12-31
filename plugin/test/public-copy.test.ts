@@ -135,23 +135,6 @@ function plainCell(cell: string | undefined): string {
     return (cell ?? "").replaceAll("`", "")
 }
 
-function mockupCommands(mockup: string): Array<{ group: string; label: string }> {
-    const block = mockup.slice(mockup.indexOf("function commands()"), mockup.indexOf("function palette()"))
-    return [...block.matchAll(/c\('([^']*)',(?:S\.paused\?'([^']*)':'([^']*)'|'([^']*)')/g)].map((match) => ({
-        group: match[1],
-        label: match[2] ? `${match[2]} / ${match[3]}` : match[4],
-    }))
-}
-
-function mockupLoopMenuLabels(mockup: string): string[] {
-    const block = mockup.slice(mockup.indexOf("loop:()=>menu(a,[["), mockup.indexOf("capacity:()=>pop"))
-    return [...block.matchAll(/\['([^']+)'/g)].map(([, label]) => label)
-}
-
-function mockupRestartHandler(mockup: string): string {
-    return mockup.slice(mockup.indexOf("function restart()"), mockup.indexOf("function modal("))
-}
-
 test("loop pause and resume docs restart table matches the product restart toast contract", () => {
     // Arrange
     const docs = readFileSync(new URL("../../docs/loop-pause-resume.md", import.meta.url), "utf8")
@@ -212,27 +195,4 @@ test("loop pause and resume docs use Fleet loop wording across restart and fenci
     assert.ok(restartSection.includes("### Fencing the retired Fleet loop"))
     assert.ok(restartSection.includes("session ID"))
     assert.equal(docs.includes("loop session"), false)
-})
-
-test("panel mockup uses the reviewed Fleet loop restart copy", () => {
-    // Arrange
-    const mockup = readFileSync(new URL("../../docs/design/fleet-panel-mockup.html", import.meta.url), "utf8")
-
-    // Act
-    const commands = mockupCommands(mockup)
-    const loopMenu = mockupLoopMenuLabels(mockup)
-    const restart = mockupRestartHandler(mockup)
-
-    // Assert
-    assert.ok(loopMenu.includes("Restart Fleet loop…"))
-    assert.ok(loopMenu.includes("Open Fleet loop"))
-    assert.equal(loopMenu.includes("Open loop"), false)
-    const loopCommands = commands.filter((command) => command.group === "Loop").map((command) => command.label)
-    assert.deepEqual(loopCommands, ["Run tick", "Resume loop / Pause loop", "Restart Fleet loop", "Open Fleet loop"])
-    assert.ok(restart.includes("Restart the Fleet loop?"))
-    assert.ok(restart.includes("Restart Fleet loop"))
-    assert.ok(restart.includes("Fleet loop restarted."))
-    assert.equal(restart.includes("S.paused"), false, "restart must preserve the paused state")
-    assert.equal(mockup.includes("background loop session"), false)
-    assert.equal(mockup.includes("loop session"), false)
 })

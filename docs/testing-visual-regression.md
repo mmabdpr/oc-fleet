@@ -279,17 +279,29 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
 
 ### Design inputs and reviewed constraints
 
-Three files supplied by the user remain in the repository as pre-policy,
-historical design inputs for layout, hierarchy, density, and interaction
-review:
-`docs/design/fleet-panel-mockup.html`, `docs/design/fleet-tui-mockup.html`,
-and `docs/design/fleet-tui-mockup.mjs`. They are retained historical design
+Design inputs are local and untracked: a reviewed HTML/CSS mockup or reference
+screenshot supplies the authoritative layout, hierarchy, density, and
+interaction review material, but mockups and reference screenshots are never
+committed to the repository. Keep them outside version control as board/task
+attachments or in ignored artifact output/local workspace. They are design
 inputs, not acceptance evidence; they are not runtime code, build inputs, or
-acceptance requirements, and no runtime file imports or executes them. Future
-mockups and reference screenshots from any source are design inputs under the
-same boundary, archived as board/task attachments or ignored artifact output,
-never committed to the product repository, and must be labelled as design
-inputs, not acceptance evidence.
+acceptance requirements, and no runtime file imports or executes them. Use
+synthetic or scrubbed content only; never include real user data, credentials,
+or secrets. Reference screenshots from other sources are design inputs under
+the same boundary and must be labelled as design inputs, not acceptance
+evidence. Future mockups and reference screenshots from any source are design
+inputs under the same boundary, archived as board/task attachments or ignored
+artifact output, never committed to the product repository.
+
+`docs/design/` tracks authored Markdown design contracts and policy only.
+Maintained test fixtures are intentional tracked inputs: reviewed baseline
+snapshots and their manifest under `plugin/test/e2e/visual/baselines/`, seeded
+visual fixtures under `plugin/test/e2e/visual/fixtures/`, end-to-end host
+fixtures under `plugin/test/e2e/fixtures/`, and golden/spec fixtures.
+Screenshots, review captures, VM or launch evidence, spike probes and reports,
+and other testing or verification artifacts are never tracked; they belong in
+ignored artifact directories or local workspace. `.gitignore` and
+`tests/OcFleet.Tests/RepositoryArtifactGuardrailTests.cs` enforce the boundary.
 
 The reviewed token, grid, type, color, target, and state constraints live in
 `docs/design/README.md` and in each UI task's `UI DESIGN:` brief.
@@ -377,7 +389,7 @@ Geometry thresholds are deterministic and platform tolerant:
   fallback checks are exact state-level assertions over normal and selected
   surfaces, including dark and light palettes.
 
-## Reviewed baselines and screenshots
+## Reviewed baselines and run artifacts
 
 Under `plugin/test/e2e/visual/baselines/`:
 
@@ -390,12 +402,19 @@ Under `plugin/test/e2e/visual/baselines/`:
   sorted path plus SHA-256 entry for every other baseline file. Normal runs
   recompute digests and fail on a missing, changed, or unexpected file or a
   malformed manifest; update runs rewrite it with the supplied note.
-- `screenshots/gui/<scenario>.png`: full-resolution PNG from the packaged GUI in
-  real Chromium via the isolated fixture host (browser-fixture renders, not
-  Desktop captures).
-- `screenshots/tui/<scenario>.svg`: monochrome SVG of the captured frame.
 
-Reviewers (human or agent) inspect the GUI PNGs for hierarchy, spacing,
+The baselines directory contains only those reviewed JSON and TXT snapshots and
+the manifest; screenshots and review captures are run artifacts and are never
+tracked. Every baseline-checked scenario writes fresh screenshots, geometry
+reports, and normalized frames to the gitignored
+`plugin/test/e2e/visual/artifacts/` before assertions run, so a failing capture
+can be inspected without touching tracked files. GUI captures are full-resolution
+PNGs from the packaged GUI in real Chromium via the isolated fixture host
+(browser-fixture renders, not Desktop captures) under
+`plugin/test/e2e/visual/artifacts/screenshots/gui/`; TUI captures are monochrome
+SVGs under `plugin/test/e2e/visual/artifacts/screenshots/tui/`.
+
+Reviewers (human or agent) inspect those GUI PNGs for hierarchy, spacing,
 alignment, contrast, wrapping, clipping, overflow, overlap, and affordance
 clarity, and the TUI SVGs for hierarchy, spacing, clipping, overflow, overlap,
 wrapping, and footer/selection geometry. TUI frames carry no ANSI color, so
@@ -403,10 +422,7 @@ contrast and semantic role review uses the host-token state tests rather than th
 SVGs. Before and after TUI captures from the selected VM in every affected
 layout (150x45 panel, 80x50 narrow panel, 150x45 popup, and overlays) are
 attached as review evidence, and the monochrome limit is recorded with the
-review note. Every baseline-checked scenario writes fresh screenshots, geometry
-reports, and normalized frames to the gitignored
-`plugin/test/e2e/visual/artifacts/` before assertions run, so a failing capture
-can be inspected without touching tracked files. Mobile-placement attribute and
+review note. Mobile-placement attribute and
 rectangle assertions run before that scenario writes artifacts; seeded regression
 captures are asserted directly and not persisted.
 
@@ -467,10 +483,11 @@ run succeeds. The script accepts only `--update` and `--review-note <text>`,
 requires a note of at least 12 trimmed characters when updating, rejects unknown
 arguments with a nonzero exit, and sets `VISUAL_UPDATE=1` plus the trimmed
 `VISUAL_REVIEW_NOTE`. Update mode rewrites GUI fingerprints, token snapshots, TUI
-snapshots, and PNG/SVG artifacts; the final manifest test writes
-`plugin/test/e2e/visual/baselines/review.json`. If any layout assertion or test
-fails the command exits nonzero: fix the regression first and never commit
-baselines from a failing run.
+snapshots, and the final `plugin/test/e2e/visual/baselines/review.json` manifest;
+fresh PNG/SVG review captures are written only under the ignored
+`plugin/test/e2e/visual/artifacts/` tree and are not tracked. If any layout
+assertion or test fails the command exits nonzero: fix the regression first and
+never commit baselines from a failing run.
 
 Inside a kept guest, direct invocation in a POSIX shell must provide both
 variables:
@@ -486,11 +503,12 @@ fails if any baseline file changed, was removed, or was added without a matching
 reviewed `review.json`.
 
 Update mode is only for reviewed intentional changes. Before committing, inspect
-the refreshed PNG and SVG screenshots and
+the refreshed PNG and SVG screenshots in the ignored artifacts directory and
 `git diff -- plugin/test/e2e/visual/baselines` for hierarchy, spacing, alignment,
 contrast, wrapping, clipping, overflow, overlap, affordance clarity, layout
 fingerprints, token values, and the `review.json` note and hash changes. Commit
-the layout change, reviewed baselines, and manifest together. Never update
-baselines to hide a layout violation: fix the layout first. After committing, run
+the layout change, reviewed JSON/TXT baselines, and manifest together; never
+commit review screenshots or artifacts. Never update baselines to hide a layout
+violation: fix the layout first. After committing, run
 `bash scripts/oc-fleet-vm.sh run --suite visual` without the update trigger and
 confirm it passes without modifying tracked files.
