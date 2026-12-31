@@ -76,10 +76,14 @@ intentional. Re-export a board with the current build to produce a current
 archive. Every receipt row is verified against a pinned public key, and its
 attachment and owning task must exist in the staged board. A staged board that
 contains a view or a trigger is also rejected. Shipped compositions configure
-the pin from the host environment and pass it to staged-board validation for
-both import and replace, so a receipt-bearing archive is accepted with that pin
-and rejected with `vm_receipt_pin` when the pin is unset or unreadable. Replace
-validation uses the same supplied pin as import and restore.
+receipt ingress from the host environment and pass its configured pin to
+staged-board validation for both import and replace. Because the configured pin
+source requires the complete ingress configuration, a receipt-bearing archive
+is accepted only when both `OC_FLEET_VM_RECEIPT_ROOT` and
+`OC_FLEET_VM_RECEIPT_PIN` are set to absolute paths and the pin is readable; an
+archive is rejected with `vm_receipt_pin` when either variable is unset or
+relative, the pin is unreadable, or the pin lies inside the target root.
+Replace validation uses the same supplied pin as import and restore.
 
 ### Shared receipt sources
 
