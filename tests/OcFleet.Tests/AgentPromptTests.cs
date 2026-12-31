@@ -2396,15 +2396,16 @@ public sealed partial class AgentPromptTests
 
         // Assert
         Assert.Empty(missingPhrases);
-        Assert.DoesNotContain("stay tracked", workflow, StringComparison.Ordinal);
+        Assert.DoesNotContain("mockups stay tracked", workflow, StringComparison.Ordinal);
+        Assert.DoesNotContain("reference screenshots stay tracked", workflow, StringComparison.Ordinal);
         Assert.DoesNotContain("may be added under `docs/design/`", workflow, StringComparison.Ordinal);
     }
 
-    // Contract kind: retained design docs label previously tracked mockups and
-    // board-app evidence as historical and direct future inputs and evidence
-    // to task attachments or ignored artifact output.
+    // Contract kind: live design docs direct future inputs and evidence to
+    // board/task attachments or ignored artifact output and keep removed
+    // reference mockups and board-app evidence out of product history.
     [Fact]
-    public void RetainedDesignDocsLabelTrackedMockupsAndEvidenceHistorical()
+    public void DesignDocsDirectFutureInputsAndEvidenceToAttachments()
     {
         // Arrange
         var root = RepositoryRoot();
@@ -2416,19 +2417,17 @@ public sealed partial class AgentPromptTests
             File.ReadAllText(Path.Combine(root, "docs", "BOARD_APP.md")));
         var requiredDesignReadmePhrases = new[]
         {
-            "pre-policy, historical reference-only design inputs",
             "Future reference screenshots, mockups, or design-input updates from any source are archived as board/task attachments or ignored artifact output, never committed to the product repository",
             "design inputs, not acceptance evidence",
         };
         var requiredVisualGuidePhrases = new[]
         {
-            "pre-policy, historical design inputs",
             "Future mockups and reference screenshots from any source are design inputs under the same boundary, archived as board/task attachments or ignored artifact output, never committed to the product repository",
             "design inputs, not acceptance evidence",
         };
         var requiredBoardAppPhrases = new[]
         {
-            "are historical committed evidence from before run artifacts were excluded from the product repository",
+            "Generated launch and measurement evidence is local run output and is never tracked",
             "New runs direct evidence to board/task attachments or ignored artifact output",
             "leave existing evidence files unchanged",
         };
@@ -2449,6 +2448,7 @@ public sealed partial class AgentPromptTests
         Assert.DoesNotContain("tracked verbatim", visualGuide, StringComparison.Ordinal);
         Assert.DoesNotContain("authoritative design inputs", visualGuide, StringComparison.Ordinal);
         Assert.DoesNotContain("Committed evidence lives in", boardApp, StringComparison.Ordinal);
+        Assert.DoesNotContain("historical committed evidence", boardApp, StringComparison.Ordinal);
     }
 
     // Contract kind: the worker stages explicit paths only, checks the task

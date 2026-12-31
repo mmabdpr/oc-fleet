@@ -133,7 +133,10 @@ public sealed class RepositoryArtifactGuardrailTests
     // Test kind: state-based unit test. Pins each artifact directory rule
     // with a neutral .txt payload so removing any one directory segment fails
     // its own case, plus mockup names, reference design types, spike reports,
-    // and capture/test-output files as rejected classifications.
+    // and capture/test-output files as rejected classifications. The
+    // docs/design/tokens.json and docs/reference/panel-mockup.mjs cases each
+    // match a single rule so the non-Markdown docs/design rule and the mockup
+    // filename rule cannot hide one another.
     [Theory]
     [InlineData(".fleet/attachments/example/attachment-1")]
     [InlineData(".fleet/vm-audit/20261231T010500Z-0123456789ab.jsonl")]
@@ -149,7 +152,9 @@ public sealed class RepositoryArtifactGuardrailTests
     [InlineData("docs/design/reference-panel.png")]
     [InlineData("docs/design/reference-flow.svg")]
     [InlineData("docs/design/source.fig")]
+    [InlineData("docs/design/tokens.json")]
     [InlineData("docs/mockup.html")]
+    [InlineData("docs/reference/panel-mockup.mjs")]
     [InlineData("docs/review-captures/before.png")]
     [InlineData("docs/screenshots/after.png")]
     [InlineData("docs/spike-console-candidate-capture.md")]

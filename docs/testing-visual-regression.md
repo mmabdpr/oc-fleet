@@ -289,9 +289,9 @@ acceptance requirements, and no runtime file imports or executes them. Use
 synthetic or scrubbed content only; never include real user data, credentials,
 or secrets. Reference screenshots from other sources are design inputs under
 the same boundary and must be labelled as design inputs, not acceptance
-evidence. Future mockups and reference screenshots from any source are archived
-as board/task attachments or ignored artifact output, never committed to the
-product repository.
+evidence. Future mockups and reference screenshots from any source are design
+inputs under the same boundary, archived as board/task attachments or ignored
+artifact output, never committed to the product repository.
 
 `docs/design/` tracks authored Markdown design contracts and policy only.
 Maintained test fixtures are intentional tracked inputs: reviewed baseline

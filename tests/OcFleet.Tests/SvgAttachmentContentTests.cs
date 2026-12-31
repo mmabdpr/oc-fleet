@@ -14,7 +14,9 @@ public sealed class SvgAttachmentContentTests
     private const string Open = """<svg xmlns="http://www.w3.org/2000/svg">""";
 
     // Exact output of renderTerminalFrameSvg('a & b <c> "d"   \n\nsecond line\n\n\n', { cols: 20, rows: 4 })
-    // pinned by plugin/test/e2e/visual-harness.test.tsx.
+    // pinned by plugin/test/e2e/visual-harness.test.tsx. The renderer ends the
+    // document with a trailing newline; a multi-line raw string literal omits
+    // the newline before its closing delimiter, so it is appended explicitly.
     private const string PinnedTerminalRendererOutput =
         """
         <svg xmlns="http://www.w3.org/2000/svg" width="192" height="96" viewBox="0 0 192 96">
@@ -25,7 +27,8 @@ public sealed class SvgAttachmentContentTests
         <text x="12.0 20.4 28.8 37.2 45.6 54.0 62.4 70.8 79.2 87.6 96.0" y="62" xml:space="preserve">second line</text>
         </g>
         </svg>
-        """;
+        """
+        + "\n";
 
     [Fact]
     public void ValidateAcceptsPinnedTerminalRendererOutput()

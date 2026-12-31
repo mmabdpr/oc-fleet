@@ -13,7 +13,9 @@ Design inputs are local, untracked reference material. They are design inputs,
 not acceptance evidence; acceptance proof is observable real-host visual
 evidence captured from the shipped host path. Do not commit mockups, reference
 screenshots, review captures, verification evidence, or other testing and review
-artifacts to the repository.
+artifacts to the repository. Future design inputs are archived as board/task
+attachments or ignored artifact output, never committed to the product
+repository.
 
 - **HTML/CSS mockups** stay local to the contributor's workspace, as board or
   task attachments, or in ignored artifact output directories such as

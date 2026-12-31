@@ -961,14 +961,17 @@ test("the design workflow archives reviewed design inputs without committing the
 
     // Act
     const missingPhrases = requiredPhrases.filter((phrase) => !workflow.includes(phrase))
-    const staleWording = workflow.includes("stay tracked") || workflow.includes("may be added under `docs/design/`")
+    const staleWording =
+        workflow.includes("mockups stay tracked") ||
+        workflow.includes("reference screenshots stay tracked") ||
+        workflow.includes("may be added under `docs/design/`")
 
     // Assert
     assert.deepEqual(missingPhrases, [])
     assert.equal(staleWording, false)
 })
 
-test("retained design docs label tracked mockups and evidence historical", () => {
+test("design docs direct future inputs and evidence to task attachments", () => {
     // Arrange
     const designReadme = normalizedText(
         readFileSync(fileURLToPath(new URL("../../docs/design/README.md", import.meta.url)), "utf8"),
@@ -980,11 +983,9 @@ test("retained design docs label tracked mockups and evidence historical", () =>
         readFileSync(fileURLToPath(new URL("../../docs/BOARD_APP.md", import.meta.url)), "utf8"),
     )
     const requiredPhrases = [
-        "pre-policy, historical reference-only design inputs",
         "Future reference screenshots, mockups, or design-input updates from any source are archived as board/task attachments or ignored artifact output, never committed to the product repository",
-        "pre-policy, historical design inputs",
         "Future mockups and reference screenshots from any source are design inputs under the same boundary, archived as board/task attachments or ignored artifact output, never committed to the product repository",
-        "are historical committed evidence from before run artifacts were excluded from the product repository",
+        "Generated launch and measurement evidence is local run output and is never tracked",
         "New runs direct evidence to board/task attachments or ignored artifact output",
         "leave existing evidence files unchanged",
     ]
@@ -996,6 +997,7 @@ test("retained design docs label tracked mockups and evidence historical", () =>
         ...documents.filter((doc) => doc.includes("tracked verbatim")),
         ...documents.filter((doc) => doc.includes("authoritative design inputs")),
         ...documents.filter((doc) => doc.includes("Committed evidence lives in")),
+        ...documents.filter((doc) => doc.includes("historical committed evidence")),
     ]
 
     // Assert

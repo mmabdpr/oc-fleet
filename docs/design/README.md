@@ -3,7 +3,7 @@
 This directory holds the authored design policy and reviewed design constraints
 for Fleet that product UI changes derive from. Design inputs are local,
 untracked reference material: user-provided HTML/CSS mockups and reference
-screenshots are the authoritative design inputs for interface work, but they are
+screenshots are the reviewed design inputs for interface work, but they are
 never committed to this repository. Future design inputs are archived as
 board/task attachments or ignored artifact output, never committed to the
 product repository. They are design inputs, not acceptance evidence: they are
@@ -22,10 +22,10 @@ live in [`docs/UI-DESIGN-EVIDENCE.md`](../UI-DESIGN-EVIDENCE.md).
 Reference mockups and reference screenshots are local design inputs only. Keep
 them outside the repository as board/task attachments or in ignored artifact
 output/local workspace; `docs/design/` tracks authored Markdown contracts and
-policy only. They are authoritative design inputs for layout, hierarchy,
-density, and interaction review, but they are not runtime code, build inputs,
-public product documentation, or an approved implementation contract, and they
-are never committed to the repository. Never import, execute, or open a mockup
+policy only. They are reviewed design inputs for layout, hierarchy, density,
+and interaction review, but they are not runtime code, build inputs, public
+product documentation, or an approved implementation contract, and they are
+never committed to the repository. Never import, execute, or open a mockup
 as part of the product, build, or test suites, and do not copy its sample
 content, demo identifiers, provider references, or raw visual values into
 product code, tests, or reviewed tokens. Reference screenshots are design inputs
