@@ -24,8 +24,9 @@ active read-only client. It does not implement all reviewed tokens, targets, and
 states. It exposes no write actions.
 
 The [proposed priority action](design/README.md#proposed-task-action-change-priority)
-is awaiting review and is not implemented. It would add one write, with Refresh
-for read errors and unconfirmed writes and Retry for rejected writes.
+is a design proposal and is not implemented; its review status is tracked on the
+board. It would add one write, with Refresh for read errors and unconfirmed
+writes and Retry for rejected writes.
 
 ## Architecture
 

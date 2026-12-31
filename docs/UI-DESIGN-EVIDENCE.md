@@ -216,10 +216,11 @@ surviving surfaces:
   implementation does not implement all reviewed tokens, targets, and states;
   see [docs/BOARD_APP.md](BOARD_APP.md).
 - **Proposed board app priority action** — one write action, designed in
-  [docs/design/README.md](design/README.md#proposed-task-action-change-priority),
-  awaiting review and not implemented, so no launch check or test covers it. Its
-  1 px `border-control` primary button outline is a design constraint; contrast
-  against the accent fill has not been measured.
+  [docs/design/README.md](design/README.md#proposed-task-action-change-priority)
+  as a proposal, not implemented, and with its review status tracked on the
+  board, so no launch check or test covers it. Its 1 px `border-control` primary
+  button outline is a design constraint; contrast against the accent fill has
+  not been measured.
 
 ### Fleet board mockup reconciliation
 

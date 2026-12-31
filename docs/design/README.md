@@ -212,12 +212,12 @@ scales as the board and TUI contracts.
 
 ### Proposed task action: change priority
 
-The design proposal for **Change priority** is awaiting review. Its reference
-design input stays local and untracked; the reviewed contract is recorded here.
-It adds one write action, **Change priority**, to the pinned footer of the task
-detail modal. It is a design only: the shipped app is read-only, and
-implementation follows the review. Like the other design inputs, it is not
-acceptance evidence.
+The **Change priority** design is a proposal recorded here. Its reference
+design input stays local and untracked; the proposal's review status is tracked
+on the board. It adds one write action, **Change priority**, to the pinned footer
+of the task detail modal. It is a design only: the shipped app is read-only, and
+implementation is separate from this proposal. Like the other design inputs, it
+is not acceptance evidence.
 
 The flow is **Change priority** in task detail, then a whole number from 0 to
 100 (higher is more urgent), then a confirmation that reads `P<old> to P<new>`
