@@ -9,7 +9,13 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { PluginContextProvider } from "@opencode/plugin/tui"
 import plugin, * as tuiModule from "../src/tui.tsx"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
-import { PAGE_SIZE, createFleetActions, type DialogPort, type FleetActionPorts } from "../src/tui-controller.ts"
+import {
+    PAGE_SIZE,
+    createFleetActions,
+    laneTasksFor,
+    type DialogPort,
+    type FleetActionPorts,
+} from "../src/tui-controller.ts"
 import { CARD_CONTENT_WIDTH, displayWidth, popupSize } from "../src/tui-view.ts"
 import {
     defaultSortState,
@@ -3057,7 +3063,15 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
             expect(mounted.harness.dialogs.calls).toHaveLength(1)
             const call = mounted.harness.dialogs.calls[0]
             expect(call?.options.title).toBe("Sort Ready")
-            expect(selectOptions(call)).toEqual(["default", "priority", "created", "updated", "title", "size"])
+            expect(selectOptions(call)).toEqual([
+                "default",
+                "priority",
+                "created",
+                "updated",
+                "title",
+                "size",
+                "topological",
+            ])
             expect(textCount(mounted.container, "Priority")).toBe(8)
             expect(textCount(mounted.container, "Desc ↓")).toBe(8)
             expectOrder(mounted.container, ["T-3003", "T-3001", "T-3002"])
@@ -3085,7 +3099,15 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
             expect(mounted.harness.dialogs.calls).toHaveLength(1)
             const call = mounted.harness.dialogs.calls[0]
             expect(call?.options.title).toBe("Sort Backlog")
-            expect(selectOptions(call)).toEqual(["default", "priority", "created", "updated", "title", "size"])
+            expect(selectOptions(call)).toEqual([
+                "default",
+                "priority",
+                "created",
+                "updated",
+                "title",
+                "size",
+                "topological",
+            ])
             expectOrder(mounted.container, ["T-3102", "T-3103", "T-3101"])
             expect(mounted.harness.sort).toEqual({})
             expect(layer(harness, 50).enabled?.()).toBe(true)
@@ -3116,6 +3138,7 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
                 "started",
                 "title",
                 "size",
+                "topological",
             ])
             expect(textCount(mounted.container, "Completed")).toBe(8)
             expect(textCount(mounted.container, "Desc ↓")).toBe(8)
@@ -3363,6 +3386,200 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
             expect(textCount(mounted.container, "Desc ↓")).toBe(0)
             expect(mounted.harness.sort.active).toBeUndefined()
             expect(mounted.harness.sort.columns).toEqual({})
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    const topologicalCycleWarning = "Dependency cycle detected; order within the cycle uses priority"
+
+    function topologicalSortState(): SortState {
+        const sort: ColumnSort = { key: "topological", direction: "asc" }
+        return { sync: true, active: sort, columns: columnsWith(sort) }
+    }
+
+    it("orders ready tasks after prerequisites from the full snapshot including archived lanes", async () => {
+        // Arrange
+        const tasks = [
+            makeTask({
+                id: "T-5101",
+                title: "Archived prerequisite",
+                status: "done",
+                priority: 1,
+                archived_at: "2026-01-04T00:00:00Z",
+                deps: [],
+            }),
+            makeTask({
+                id: "T-5102",
+                title: "Zeta dependent",
+                status: "ready",
+                priority: 100,
+                deps: ["T-5101"],
+            }),
+            makeTask({ id: "T-5103", title: "Beta unrelated", status: "ready", priority: 50, deps: [] }),
+        ]
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks })
+        harness.dialogs.queue.selects.push("topological")
+        const mounted = await mount(harness)
+        const callsBefore = harness.engine.calls.length
+        try {
+            // Act
+            clickNthExact(mounted.container, "Last changed", 1)
+            await settle()
+
+            // Assert
+            const ready = laneText(mounted.container, "Ready")
+            expect(ready.indexOf("T-5103")).toBeGreaterThanOrEqual(0)
+            expect(ready.indexOf("T-5103")).toBeLessThan(ready.indexOf("T-5102"))
+            expect(laneText(mounted.container, "Archived")).toContain("T-5101")
+            expect(harness.sort.active).toEqual({ key: "topological", direction: "asc" })
+            expect(harness.engine.calls).toHaveLength(callsBefore)
+            expect(textCount(mounted.container, "Asc ↑")).toBe(0)
+            expect(textCount(mounted.container, "Desc ↓")).toBe(0)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("orders a lane from the full snapshot when no precomputed topology rank is passed", () => {
+        // Arrange
+        const tasks = [
+            makeTask({ id: "T-6201", title: "Prerequisite", status: "ready", priority: 1 }),
+            makeTask({
+                id: "T-6202",
+                title: "Dependent",
+                status: "ready",
+                priority: 100,
+                deps: ["T-6201"],
+            }),
+        ]
+
+        // Act
+        const ordered = laneTasksFor(tasks, "ready", "", topologicalSortState().columns)
+
+        // Assert
+        expect(ordered.map((task) => task.id)).toEqual(["T-6201", "T-6202"])
+    })
+
+    it("switches from topological back to a standard sort with zero engine calls", async () => {
+        // Arrange
+        const tasks = [
+            makeTask({ id: "T-6101", title: "Prerequisite", status: "ready", priority: 10 }),
+            makeTask({
+                id: "T-6102",
+                title: "Dependent",
+                status: "ready",
+                priority: 100,
+                deps: ["T-6101"],
+            }),
+        ]
+        const harness = createHarness({ sort: topologicalSortState() })
+        wireFullBoard(harness, { tasks })
+        harness.dialogs.queue.selects.push("priority")
+        const mounted = await mount(harness)
+        const callsBefore = harness.engine.calls.length
+        try {
+            // Act
+            clickNthExact(mounted.container, "Topological sort", 1)
+            await settle()
+
+            // Assert
+            expect(mounted.harness.sort.active).toEqual({ key: "priority", direction: "desc" })
+            expectOrder(mounted.container, ["T-6102", "T-6101"])
+            expect(textCount(mounted.container, "Priority")).toBe(8)
+            expect(textCount(mounted.container, "Desc ↓")).toBe(8)
+            expect(harness.engine.calls).toHaveLength(callsBefore)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("ignores the direction shortcut when topological sort is active", async () => {
+        // Arrange
+        const initial = topologicalSortState()
+        const harness = createHarness({ sort: initial })
+        wireFullBoard(harness, { tasks: sortableTasks })
+        const mounted = await mount(harness)
+        const callsBefore = harness.engine.calls.length
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.direction").run()
+            await settle()
+
+            // Assert
+            expect(harness.sort.active).toEqual(initial.active)
+            expect(harness.sort.columns).toEqual(initial.columns)
+            expect(harness.engine.calls).toHaveLength(callsBefore)
+            expect(textCount(mounted.container, "Asc ↑")).toBe(0)
+            expect(textCount(mounted.container, "Desc ↓")).toBe(0)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("shows the cycle warning line while topological sort is active", async () => {
+        // Arrange
+        const tasks = [
+            makeTask({ id: "T-5201", status: "ready", priority: 2, deps: ["T-5202"] }),
+            makeTask({ id: "T-5202", status: "ready", priority: 1, deps: ["T-5201"] }),
+        ]
+        const harness = createHarness({ sort: topologicalSortState() })
+        wireFullBoard(harness, { tasks })
+        const mounted = await mount(harness)
+        try {
+            // Act
+            const rendered = text(mounted.container)
+
+            // Assert
+            expect(rendered).toContain(topologicalCycleWarning)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("omits the cycle warning line for non-topological sorts", async () => {
+        // Arrange
+        const tasks = [
+            makeTask({ id: "T-5301", status: "ready", priority: 2, deps: ["T-5302"] }),
+            makeTask({ id: "T-5302", status: "ready", priority: 1, deps: ["T-5301"] }),
+        ]
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks })
+        const mounted = await mount(harness)
+        try {
+            // Act
+            const rendered = text(mounted.container)
+
+            // Assert
+            expect(rendered).not.toContain(topologicalCycleWarning)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps the sort cycle warning alongside a board read error", async () => {
+        // Arrange
+        const tasks = [
+            makeTask({ id: "T-5401", status: "ready", priority: 2, deps: ["T-5402"] }),
+            makeTask({ id: "T-5402", status: "ready", priority: 1, deps: ["T-5401"] }),
+        ]
+        const harness = createHarness({ sort: topologicalSortState() })
+        wireFullBoard(harness, { tasks })
+        const mounted = await mount(harness)
+        harness.engine.on("list", () => {
+            throw new Error("engine exploded")
+        })
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.refresh").run()
+            await settle()
+
+            // Assert
+            const rendered = text(mounted.container)
+            expect(rendered).toContain(topologicalCycleWarning)
+            expect(rendered).toContain("engine exploded")
+            expect(rendered).toContain("[ retry ]")
         } finally {
             mounted.dispose()
         }

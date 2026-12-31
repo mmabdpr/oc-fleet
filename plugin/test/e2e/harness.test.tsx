@@ -2525,6 +2525,20 @@ describe("rebase reconciliation guard (state-based static guard)", () => {
 })
 
 describe("tagged board fixture (contract tests)", () => {
+    it("serves the cyclic board fixture with both cycle edges", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "cyclic" })
+
+        // Act
+        const output = boardRpcOutput(port, "call", { method: "list" }) as {
+            result: { id: string; deps?: string[] }[]
+        }
+
+        // Assert
+        expect(output.result.find((task) => task.id === "T-0101")?.deps).toEqual(["T-0103"])
+        expect(output.result.find((task) => task.id === "T-0103")?.deps).toEqual(["T-0101", "T-0102"])
+    })
+
     it("serves tagged tasks through the board RPC with tag names", () => {
         // Arrange
         const port = createBoardDataPort({ state: "tagged" })

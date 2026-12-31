@@ -57,7 +57,7 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("Sort In progress", doing.SortDialogTitle);
         Assert.Equal("Last changed", doing.SortLabel);
         Assert.Equal("Desc ↓", doing.SortDirectionHint);
-        Assert.Equal(7, doing.SortOptions.Count);
+        Assert.Equal(8, doing.SortOptions.Count);
         Assert.Equal("updated", Assert.Single(doing.SortOptions, option => option.Selected).Key);
         BoardCardView card = Assert.Single(doing.Cards);
         Assert.Equal("sample-task-01", card.Id);
@@ -597,10 +597,10 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("Sort Cancelled", view.Columns[6].SortDialogTitle);
         Assert.Equal("Sort Archived", view.Columns[7].SortDialogTitle);
         Assert.Equal(
-            ["default", "priority", "created", "updated", "started", "title", "size"],
+            ["default", "priority", "created", "updated", "started", "title", "size", "topological"],
             view.Columns[6].SortOptions.Select(option => option.Key));
         Assert.Equal(
-            ["default", "priority", "created", "updated", "completed", "started", "title", "size"],
+            ["default", "priority", "created", "updated", "completed", "started", "title", "size", "topological"],
             view.Columns[7].SortOptions.Select(option => option.Key));
     }
 
@@ -694,6 +694,81 @@ public sealed class BoardViewBuilderTests
             ["sample-task-09", "sample-task-08"],
             view.Columns[1].Cards.Select(card => card.Id));
         Assert.Equal("title", Assert.Single(view.Columns[1].SortOptions, option => option.Selected).Key);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildTopologicalSortRanksTheFullSnapshotBeforeFilteringAndHidesFlip()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot(
+                    "done",
+                    "DONE",
+                    [Card("sample-task-01", "Alpha prerequisite", priority: 1)]),
+                new BoardColumnSnapshot(
+                    "ready",
+                    "READY",
+                    [
+                        Card(
+                            "sample-task-02",
+                            "Zeta dependent",
+                            priority: 100,
+                            dependencies: ["sample-task-01"]),
+                        Card("sample-task-03", "Beta unrelated", priority: 50),
+                    ]),
+            ]);
+        BoardSortState sort = BoardSortModel.ApplyShared(BoardSortModel.Default(), BoardSortModel.TopologicalKey);
+
+        // Act
+        BoardView view = BoardViewBuilder.Build(snapshot, sort, "eta", null, null);
+
+        // Assert
+        Assert.Equal("Sort: Topological sort", view.SortSummary);
+        Assert.Null(view.SortWarning);
+        Assert.Equal(["sample-task-03", "sample-task-02"], view.Columns[1].Cards.Select(card => card.Id));
+        Assert.All(view.Columns, column =>
+        {
+            Assert.Equal("Topological sort", column.SortLabel);
+            Assert.Equal(string.Empty, column.SortDirectionHint);
+            Assert.False(column.CanFlipSort);
+            Assert.Contains(column.SortOptions, option => option.Key == BoardSortModel.TopologicalKey && option.Selected);
+        });
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildTopologicalCycleWarningAppearsAlongsideReadErrors()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot(
+                    "doing",
+                    "DOING",
+                    [Card("sample-task-01", "Alpha", priority: 1, dependencies: ["sample-task-02"])]),
+                new BoardColumnSnapshot(
+                    "ready",
+                    "READY",
+                    [Card("sample-task-02", "Beta", priority: 10, dependencies: ["sample-task-01"])]),
+            ]);
+        BoardSortState sort = BoardSortModel.ApplyShared(BoardSortModel.Default(), BoardSortModel.TopologicalKey);
+
+        // Act
+        BoardView view = BoardViewBuilder.Build(snapshot, sort, null, null, "board unavailable");
+
+        // Assert
+        Assert.Equal("board unavailable", view.Error);
+        Assert.Equal(BoardSortModel.TopologicalCycleWarning, view.SortWarning);
+        Assert.Equal(["sample-task-02"], view.Columns[1].Cards.Select(card => card.Id));
+        Assert.Equal(["sample-task-01"], view.Columns[0].Cards.Select(card => card.Id));
     }
 
     private static BoardCardSnapshot Card(

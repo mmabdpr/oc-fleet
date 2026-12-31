@@ -522,6 +522,53 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
         });
     }
 
+    // Test kind: state-based unit/microtest (render projection).
+    [Fact]
+    public void BuildContentShowsTopologicalSortWithoutDirectionAndRendersCycleWarning()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            BoardView view = MinimalView() with
+            {
+                Error = "offline",
+                SortWarning = BoardSortModel.TopologicalCycleWarning,
+                Columns =
+                [
+                    new BoardColumnView(
+                        "doing",
+                        "DOING",
+                        1,
+                        "Sort In progress",
+                        "Topological sort",
+                        string.Empty,
+                        [
+                            new BoardSortOptionView("default", "Default order", false),
+                            new BoardSortOptionView("topological", "Topological sort", true),
+                        ],
+                        [],
+                        CanFlipSort: false),
+                ],
+            };
+
+            // Act
+            Control content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions);
+
+            // Assert
+            Assert.Equal("Board read failed: offline", ByTag<TextBlock>(content, "error-banner").Text);
+            TextBlock warning = ByTag<TextBlock>(content, "sort-warning-banner");
+            Assert.Equal(BoardSortModel.TopologicalCycleWarning, warning.Text);
+            Assert.Equal(Color.Parse("#E0AF68"), ((ISolidColorBrush)warning.Foreground!).Color);
+            ComboBox combo = ByTag<ComboBox>(content, "sort-choice:doing");
+            Assert.Equal(1, combo.SelectedIndex);
+            Assert.Equal(2, combo.ItemCount);
+            Assert.Equal("Topological sort", combo.Items[1]);
+            Assert.DoesNotContain(
+                Descendants(content).OfType<Control>(),
+                control => Equals(control.Tag, "sort-direction:doing"));
+        });
+    }
+
     // Test kind: collaboration test.
     [Fact]
     public void CardButtonInvokesOpenDetail()

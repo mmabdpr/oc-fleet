@@ -80,6 +80,8 @@ public sealed class BoardSharedTests
         // Arrange
         const string expected = "{\"board\":\"oc-fleet-demo\",\"cards\":10,\"columns\":8,\"detail\":\"example-task-05\","
             + "\"detailCards\":1,\"detailScreenshot\":\"board-prototype-detail.png\","
+            + "\"topologicalScreenshot\":\"board-prototype-topological.png\","
+            + "\"cycleWarningScreenshot\":\"board-prototype-cycle-warning.png\","
             + "\"screenshot\":\"board-prototype.png\",\"sync\":true}\n";
 
         // Act

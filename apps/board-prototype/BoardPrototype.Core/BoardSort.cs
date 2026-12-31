@@ -11,6 +11,12 @@ public sealed record BoardSortChoice(string Key, string Label, string ShortLabel
 public sealed record BoardSort(string Key, string Direction);
 
 /// <summary>
+/// Deterministic topological order of task ids plus whether the snapshot
+/// contains at least one dependency cycle or self-loop.
+/// </summary>
+public sealed record TopologicalSortResult(IReadOnlyList<string> Ids, bool HasCycle);
+
+/// <summary>
 /// Sorting state for the board: one shared sort while synchronized, or a
 /// per-column sort map when synchronization is off.
 /// </summary>
@@ -25,6 +31,8 @@ public sealed record BoardSortState(
 public static class BoardSortModel
 {
     public const string DefaultChoice = "default";
+    public const string TopologicalKey = "topological";
+    public const string TopologicalCycleWarning = "Dependency cycle detected; order within the cycle uses priority";
 
     private static readonly string[] ColumnOrder =
     [
@@ -48,6 +56,7 @@ public static class BoardSortModel
         new("started", "Started", "Started"),
         new("title", "Title", "Title"),
         new("size", "Size", "Size"),
+        new(TopologicalKey, "Topological sort", "Topo"),
     ];
 
     private static readonly Dictionary<string, BoardSortChoice> ChoicesByKey =
@@ -68,13 +77,13 @@ public static class BoardSortModel
         };
 
     private static readonly string[] BacklogReadyChoices =
-        [DefaultChoice, "priority", "created", "updated", "title", "size"];
+        [DefaultChoice, "priority", "created", "updated", "title", "size", TopologicalKey];
 
     private static readonly string[] ActiveColumnChoices =
-        [DefaultChoice, "priority", "created", "updated", "started", "title", "size"];
+        [DefaultChoice, "priority", "created", "updated", "started", "title", "size", TopologicalKey];
 
     private static readonly string[] CompletedColumnChoices =
-        [DefaultChoice, "priority", "created", "updated", "completed", "started", "title", "size"];
+        [DefaultChoice, "priority", "created", "updated", "completed", "started", "title", "size", TopologicalKey];
 
     public static BoardSortState Default()
     {
@@ -118,9 +127,12 @@ public static class BoardSortModel
     public static string DefaultDirection(string key) => key switch
     {
         "priority" or "created" or "updated" or "completed" or "started" => "desc",
-        "title" or "size" => "asc",
+        "title" or "size" or TopologicalKey => "asc",
         _ => throw new ArgumentException($"unknown sort key '{key}'", nameof(key)),
     };
+
+    /// <summary>Whether the key's direction is fixed and cannot be flipped.</summary>
+    public static bool IsFixedDirection(string? key) => key == TopologicalKey;
 
     public static BoardSortState Apply(
         BoardSortState state,
@@ -147,10 +159,23 @@ public static class BoardSortModel
             return state with { Active = null, Columns = withoutColumn };
         }
 
-        var resolvedDirection = direction ?? DefaultDirection(choiceKey);
-        if (resolvedDirection is not ("asc" or "desc"))
+        string resolvedDirection;
+        if (choiceKey == TopologicalKey)
         {
-            throw new ArgumentException($"unknown sort direction '{resolvedDirection}'", nameof(direction));
+            if (direction is not (null or "asc"))
+            {
+                throw new ArgumentException($"sort choice '{choiceKey}' has a fixed direction", nameof(direction));
+            }
+
+            resolvedDirection = "asc";
+        }
+        else
+        {
+            resolvedDirection = direction ?? DefaultDirection(choiceKey);
+            if (resolvedDirection is not ("asc" or "desc"))
+            {
+                throw new ArgumentException($"unknown sort direction '{resolvedDirection}'", nameof(direction));
+            }
         }
 
         var sort = new BoardSort(choiceKey, resolvedDirection);
@@ -180,7 +205,7 @@ public static class BoardSortModel
     {
         ArgumentNullException.ThrowIfNull(state);
         BoardSort? current = Effective(state, column);
-        if (current is null)
+        if (current is null || IsFixedDirection(current.Key))
         {
             return state;
         }
@@ -224,9 +249,338 @@ public static class BoardSortModel
             return copy;
         }
 
+        if (sort.Key == TopologicalKey)
+        {
+            return SortCardsByTopological(copy, TopologicalOrder(copy));
+        }
+
         Array.Sort(copy, (left, right) => CompareCards(left, right, sort));
         return copy;
     }
+
+    /// <summary>
+    /// Orders cards by a precomputed full-snapshot topological result while
+    /// preserving every input card and original order for unmatched ids.
+    /// </summary>
+    public static IReadOnlyList<BoardCardSnapshot> SortCardsByTopological(
+        IReadOnlyList<BoardCardSnapshot> cards,
+        TopologicalSortResult order)
+    {
+        ArgumentNullException.ThrowIfNull(cards);
+        ArgumentNullException.ThrowIfNull(order);
+        var rank = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < order.Ids.Count; index++)
+        {
+            rank.TryAdd(order.Ids[index], index);
+        }
+
+        return cards
+            .Select((card, index) => (
+                Card: card,
+                Index: index,
+                Rank: rank.TryGetValue(card.Id, out var value) ? value : int.MaxValue))
+            .OrderBy(entry => entry.Rank)
+            .ThenBy(entry => entry.Index)
+            .Select(entry => entry.Card)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// Orders every card prerequisites-first using iterative strongly connected
+    /// components followed by Kahn's algorithm over the condensation graph.
+    /// Ready components are picked by highest priority then smallest ordinal id;
+    /// cycle members use the same ordering keys.
+    /// </summary>
+    public static TopologicalSortResult TopologicalOrder(IReadOnlyList<BoardCardSnapshot> cards)
+    {
+        ArgumentNullException.ThrowIfNull(cards);
+        var count = cards.Count;
+        if (count == 0)
+        {
+            return new TopologicalSortResult([], false);
+        }
+
+        TopologyGraph graph = BuildTopologyGraph(cards);
+        List<int> finishOrder = FinishOrder(count, graph.Adjacency);
+        (int[] component, List<List<int>> members) = Components(count, finishOrder, graph.Reverse);
+        ComponentKeys keys = ComputeComponentKeys(cards, members, graph.SelfLoops);
+        (HashSet<int>[] adjacency, int[] indegree) = Condensation(count, members.Count, component, graph.Adjacency);
+        var ready = new SortedSet<int>(
+            Comparer<int>.Create((left, right) => CompareComponents(left, right, keys.Priority, keys.MinId)));
+        for (var componentId = 0; componentId < members.Count; componentId++)
+        {
+            if (indegree[componentId] == 0)
+            {
+                ready.Add(componentId);
+            }
+        }
+
+        var ids = new List<string>(count);
+        while (ready.Count > 0)
+        {
+            var componentId = ready.Min;
+            ready.Remove(componentId);
+            AddComponentIds(ids, members[componentId], cards);
+            ReleaseNeighbors(ready, adjacency[componentId], indegree);
+        }
+
+        return new TopologicalSortResult(ids, keys.HasCycle);
+    }
+
+    private static TopologyGraph BuildTopologyGraph(IReadOnlyList<BoardCardSnapshot> cards)
+    {
+        var count = cards.Count;
+        var idToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < count; index++)
+        {
+            idToIndex.TryAdd(cards[index].Id, index);
+        }
+
+        HashSet<int>[] adjacency = CreateSets(count);
+        HashSet<int>[] reverse = CreateSets(count);
+        var selfLoops = new bool[count];
+        for (var index = 0; index < count; index++)
+        {
+            AddDependencies(index, cards[index], idToIndex, adjacency, reverse, selfLoops);
+        }
+
+        return new TopologyGraph(adjacency, reverse, selfLoops);
+    }
+
+    private static HashSet<int>[] CreateSets(int count)
+    {
+        var sets = new HashSet<int>[count];
+        for (var index = 0; index < count; index++)
+        {
+            sets[index] = [];
+        }
+
+        return sets;
+    }
+
+    private static void AddDependencies(
+        int index,
+        BoardCardSnapshot card,
+        Dictionary<string, int> idToIndex,
+        HashSet<int>[] adjacency,
+        HashSet<int>[] reverse,
+        bool[] selfLoops)
+    {
+        foreach (var dependency in card.Dependencies)
+        {
+            if (string.Equals(dependency, card.Id, StringComparison.Ordinal))
+            {
+                selfLoops[index] = true;
+            }
+
+            if (!idToIndex.TryGetValue(dependency, out var prerequisite) || prerequisite == index)
+            {
+                continue;
+            }
+
+            adjacency[prerequisite].Add(index);
+            reverse[index].Add(prerequisite);
+        }
+    }
+
+    private static List<int> FinishOrder(int count, HashSet<int>[] adjacency)
+    {
+        var visited = new bool[count];
+        var finishOrder = new List<int>(count);
+        for (var start = 0; start < count; start++)
+        {
+            if (visited[start])
+            {
+                continue;
+            }
+
+            VisitDepthFirst(start, adjacency, visited, finishOrder);
+        }
+
+        return finishOrder;
+    }
+
+    private static void VisitDepthFirst(
+        int start,
+        HashSet<int>[] adjacency,
+        bool[] visited,
+        List<int> finishOrder)
+    {
+        var stack = new Stack<(int Node, int[] Neighbors, int Next)>();
+        visited[start] = true;
+        stack.Push((start, adjacency[start].ToArray(), 0));
+        while (stack.Count > 0)
+        {
+            (var node, int[] neighbors, var next) = stack.Pop();
+            if (next >= neighbors.Length)
+            {
+                finishOrder.Add(node);
+                continue;
+            }
+
+            stack.Push((node, neighbors, next + 1));
+            var neighbor = neighbors[next];
+            if (visited[neighbor])
+            {
+                continue;
+            }
+
+            visited[neighbor] = true;
+            stack.Push((neighbor, adjacency[neighbor].ToArray(), 0));
+        }
+    }
+
+    private static (int[] Component, List<List<int>> Members) Components(
+        int count,
+        List<int> finishOrder,
+        HashSet<int>[] reverse)
+    {
+        var component = new int[count];
+        Array.Fill(component, -1);
+        var members = new List<List<int>>();
+        for (var cursor = finishOrder.Count - 1; cursor >= 0; cursor--)
+        {
+            var start = finishOrder[cursor];
+            if (component[start] != -1)
+            {
+                continue;
+            }
+
+            members.Add(CollectComponent(start, members.Count, reverse, component));
+        }
+
+        return (component, members);
+    }
+
+    private static List<int> CollectComponent(
+        int start,
+        int componentId,
+        HashSet<int>[] reverse,
+        int[] component)
+    {
+        var group = new List<int>();
+        var stack = new Stack<int>();
+        stack.Push(start);
+        component[start] = componentId;
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            group.Add(node);
+            foreach (var neighbor in reverse[node])
+            {
+                if (component[neighbor] != -1)
+                {
+                    continue;
+                }
+
+                component[neighbor] = componentId;
+                stack.Push(neighbor);
+            }
+        }
+
+        return group;
+    }
+
+    private static ComponentKeys ComputeComponentKeys(
+        IReadOnlyList<BoardCardSnapshot> cards,
+        List<List<int>> members,
+        bool[] selfLoops)
+    {
+        var priority = new double[members.Count];
+        var minId = new string[members.Count];
+        var hasCycle = false;
+        for (var componentId = 0; componentId < members.Count; componentId++)
+        {
+            List<int> group = members[componentId];
+            if (group.Count > 1 || group.Exists(member => selfLoops[member]))
+            {
+                hasCycle = true;
+            }
+
+            priority[componentId] = double.NegativeInfinity;
+            minId[componentId] = cards[group[0]].Id;
+            foreach (var member in group)
+            {
+                BoardCardSnapshot card = cards[member];
+                priority[componentId] = Math.Max(priority[componentId], card.Priority);
+                if (string.CompareOrdinal(card.Id, minId[componentId]) < 0)
+                {
+                    minId[componentId] = card.Id;
+                }
+            }
+        }
+
+        return new ComponentKeys(priority, minId, hasCycle);
+    }
+
+    private static (HashSet<int>[] Adjacency, int[] Indegree) Condensation(
+        int count,
+        int componentCount,
+        int[] component,
+        HashSet<int>[] adjacency)
+    {
+        HashSet<int>[] componentAdjacency = CreateSets(componentCount);
+        var indegree = new int[componentCount];
+        for (var node = 0; node < count; node++)
+        {
+            var from = component[node];
+            foreach (var neighbor in adjacency[node])
+            {
+                var to = component[neighbor];
+                if (from == to || !componentAdjacency[from].Add(to))
+                {
+                    continue;
+                }
+
+                indegree[to]++;
+            }
+        }
+
+        return (componentAdjacency, indegree);
+    }
+
+    private static int CompareComponents(int left, int right, double[] priority, string[] minId)
+    {
+        var byPriority = priority[right].CompareTo(priority[left]);
+        if (byPriority != 0)
+        {
+            return byPriority;
+        }
+
+        var byId = StringComparer.Ordinal.Compare(minId[left], minId[right]);
+        return byId != 0 ? byId : left.CompareTo(right);
+    }
+
+    private static void AddComponentIds(
+        List<string> ids,
+        List<int> members,
+        IReadOnlyList<BoardCardSnapshot> cards)
+    {
+        foreach (var member in members
+                     .Select(index => (Index: index, Card: cards[index]))
+                     .OrderByDescending(entry => entry.Card.Priority)
+                     .ThenBy(entry => entry.Card.Id, StringComparer.Ordinal)
+                     .ThenBy(entry => entry.Index))
+        {
+            ids.Add(member.Card.Id);
+        }
+    }
+
+    private static void ReleaseNeighbors(SortedSet<int> ready, HashSet<int> neighbors, int[] indegree)
+    {
+        foreach (var neighbor in neighbors)
+        {
+            indegree[neighbor]--;
+            if (indegree[neighbor] == 0)
+            {
+                ready.Add(neighbor);
+            }
+        }
+    }
+
+    private sealed record TopologyGraph(HashSet<int>[] Adjacency, HashSet<int>[] Reverse, bool[] SelfLoops);
+
+    private sealed record ComponentKeys(double[] Priority, string[] MinId, bool HasCycle);
 
     private static Dictionary<string, BoardSort> SortedColumns(
         BoardSort sort,

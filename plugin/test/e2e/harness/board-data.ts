@@ -12,7 +12,7 @@ import type {
     SyncStatus,
 } from "../../../src/tui-types.ts"
 
-export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "tagged" | "tag-overflow"
+export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "tagged" | "tag-overflow" | "cyclic"
 
 export type BoardDataPortOptions = {
     state?: BoardFixtureState
@@ -346,6 +346,11 @@ const tagOverflowData: BoardFixtureData = {
     tasks: tasks.map((task) => (task.id in overflowTags ? { ...task, tags: overflowTags[task.id] } : task)),
 }
 
+const cyclicData: BoardFixtureData = {
+    ...populatedData,
+    tasks: tasks.map((task) => (task.id === "T-0101" ? { ...task, deps: ["T-0103"] } : task)),
+}
+
 const longDoneTasks: BoardTask[] = Array.from({ length: 18 }, (_, index) =>
     makeTask({
         id: `T-05${String(index + 1).padStart(2, "0")}`,
@@ -381,6 +386,8 @@ function fixtureData(state: BoardFixtureState, long = false): BoardFixtureData {
             return taggedData
         case "tag-overflow":
             return tagOverflowData
+        case "cyclic":
+            return cyclicData
         case "populated":
             return populatedData
     }

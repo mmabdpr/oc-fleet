@@ -192,6 +192,7 @@ const SORT_CHOICES = Object.freeze([
     { id: "started", label: "Started", short: "Started" },
     { id: "title", label: "Title", short: "Title" },
     { id: "size", label: "Size", short: "Size" },
+    { id: "topological", label: "Topological sort", short: "Topo" },
 ])
 
 const SORT_COLUMN_TITLES = Object.freeze({
@@ -207,14 +208,34 @@ const SORT_COLUMN_TITLES = Object.freeze({
 })
 
 const COLUMN_SORT_CHOICES = Object.freeze({
-    backlog: Object.freeze(["default", "priority", "created", "updated", "title", "size"]),
-    ready: Object.freeze(["default", "priority", "created", "updated", "title", "size"]),
-    doing: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size"]),
-    review: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size"]),
-    blocked: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size"]),
-    done: Object.freeze(["default", "priority", "created", "updated", "completed", "started", "title", "size"]),
-    cancelled: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size"]),
-    archived: Object.freeze(["default", "priority", "created", "updated", "completed", "started", "title", "size"]),
+    backlog: Object.freeze(["default", "priority", "created", "updated", "title", "size", "topological"]),
+    ready: Object.freeze(["default", "priority", "created", "updated", "title", "size", "topological"]),
+    doing: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size", "topological"]),
+    review: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size", "topological"]),
+    blocked: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size", "topological"]),
+    done: Object.freeze([
+        "default",
+        "priority",
+        "created",
+        "updated",
+        "completed",
+        "started",
+        "title",
+        "size",
+        "topological",
+    ]),
+    cancelled: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size", "topological"]),
+    archived: Object.freeze([
+        "default",
+        "priority",
+        "created",
+        "updated",
+        "completed",
+        "started",
+        "title",
+        "size",
+        "topological",
+    ]),
 })
 
 const SIZE_RANK = Object.freeze({ XS: 0, S: 1, M: 2, L: 3 })
@@ -524,6 +545,184 @@ function directionHint(direction) {
     return direction === "asc" ? "Asc ↑" : "Desc ↓"
 }
 
+const TOPOLOGICAL_CYCLE_WARNING = "Dependency cycle detected; order within the cycle uses priority"
+
+function taskPriority(task) {
+    return Number.isFinite(task.priority) ? task.priority : Number.NEGATIVE_INFINITY
+}
+
+function compareTopologyPriority(left, right) {
+    const leftPriority = taskPriority(left)
+    const rightPriority = taskPriority(right)
+    if (leftPriority !== rightPriority) return leftPriority > rightPriority ? -1 : 1
+    return left.id < right.id ? -1 : 1
+}
+
+function topologicalOrder(tasks) {
+    const count = tasks.length
+    if (count === 0) return { ids: [], hasCycle: false }
+    const idToIndex = new Map()
+    for (let index = 0; index < count; index += 1) {
+        const task = tasks[index]
+        if (!idToIndex.has(task.id)) idToIndex.set(task.id, index)
+    }
+    const adjacency = Array.from({ length: count }, () => new Set())
+    const reverse = Array.from({ length: count }, () => new Set())
+    const selfLoops = new Array(count).fill(false)
+    for (let index = 0; index < count; index += 1) {
+        const task = tasks[index]
+        for (const dep of task.deps || []) {
+            if (dep === task.id) selfLoops[index] = true
+            const prerequisite = idToIndex.get(dep)
+            if (prerequisite === undefined || prerequisite === index) continue
+            adjacency[prerequisite].add(index)
+            reverse[index].add(prerequisite)
+        }
+    }
+
+    const visited = new Array(count).fill(false)
+    const finishOrder = []
+    for (let start = 0; start < count; start += 1) {
+        if (visited[start]) continue
+        const stack = [{ node: start, neighbors: [...adjacency[start]], next: 0 }]
+        visited[start] = true
+        while (stack.length > 0) {
+            const frame = stack[stack.length - 1]
+            if (frame.next < frame.neighbors.length) {
+                const neighbor = frame.neighbors[frame.next]
+                frame.next += 1
+                if (!visited[neighbor]) {
+                    visited[neighbor] = true
+                    stack.push({ node: neighbor, neighbors: [...adjacency[neighbor]], next: 0 })
+                }
+            } else {
+                finishOrder.push(frame.node)
+                stack.pop()
+            }
+        }
+    }
+
+    const component = new Array(count).fill(-1)
+    const members = []
+    for (let cursor = finishOrder.length - 1; cursor >= 0; cursor -= 1) {
+        const start = finishOrder[cursor]
+        if (component[start] !== -1) continue
+        const componentId = members.length
+        const group = []
+        const stack = [start]
+        component[start] = componentId
+        while (stack.length > 0) {
+            const node = stack.pop()
+            group.push(node)
+            for (const neighbor of reverse[node]) {
+                if (component[neighbor] === -1) {
+                    component[neighbor] = componentId
+                    stack.push(neighbor)
+                }
+            }
+        }
+        members.push(group)
+    }
+
+    const componentPriority = []
+    const componentMinId = []
+    let hasCycle = false
+    for (let componentId = 0; componentId < members.length; componentId += 1) {
+        const group = members[componentId]
+        let priority = Number.NEGATIVE_INFINITY
+        let minId = tasks[group[0]].id
+        const cyclic = group.length > 1 || group.some((member) => selfLoops[member])
+        if (cyclic) hasCycle = true
+        for (const member of group) {
+            const task = tasks[member]
+            priority = Math.max(priority, taskPriority(task))
+            if (task.id < minId) minId = task.id
+        }
+        componentPriority.push(priority)
+        componentMinId.push(minId)
+    }
+
+    const componentAdjacency = Array.from({ length: members.length }, () => new Set())
+    const indegree = new Array(members.length).fill(0)
+    for (let node = 0; node < count; node += 1) {
+        const from = component[node]
+        for (const neighbor of adjacency[node]) {
+            const to = component[neighbor]
+            if (from === to || componentAdjacency[from].has(to)) continue
+            componentAdjacency[from].add(to)
+            indegree[to] += 1
+        }
+    }
+
+    const before = (left, right) => {
+        const leftPriority = componentPriority[left]
+        const rightPriority = componentPriority[right]
+        if (leftPriority !== rightPriority) return leftPriority > rightPriority
+        return componentMinId[left] < componentMinId[right]
+    }
+    const heap = []
+    const push = (value) => {
+        heap.push(value)
+        let index = heap.length - 1
+        while (index > 0) {
+            const parent = Math.floor((index - 1) / 2)
+            if (!before(heap[index], heap[parent])) break
+            ;[heap[index], heap[parent]] = [heap[parent], heap[index]]
+            index = parent
+        }
+    }
+    const pop = () => {
+        const top = heap[0]
+        const last = heap.pop()
+        if (heap.length > 0) {
+            heap[0] = last
+            let index = 0
+            while (true) {
+                const left = index * 2 + 1
+                const right = left + 1
+                let smallest = index
+                if (left < heap.length && before(heap[left], heap[smallest])) smallest = left
+                if (right < heap.length && before(heap[right], heap[smallest])) smallest = right
+                if (smallest === index) break
+                ;[heap[index], heap[smallest]] = [heap[smallest], heap[index]]
+                index = smallest
+            }
+        }
+        return top
+    }
+    for (let componentId = 0; componentId < members.length; componentId += 1) {
+        if (indegree[componentId] === 0) push(componentId)
+    }
+    const ids = []
+    while (heap.length > 0) {
+        const componentId = pop()
+        const orderedMembers = [...members[componentId]].sort((left, right) =>
+            compareTopologyPriority(tasks[left], tasks[right]),
+        )
+        for (const member of orderedMembers) ids.push(tasks[member].id)
+        for (const neighbor of componentAdjacency[componentId]) {
+            indegree[neighbor] -= 1
+            if (indegree[neighbor] === 0) push(neighbor)
+        }
+    }
+    return { ids, hasCycle }
+}
+
+function topologyRank(ids) {
+    const rank = new Map()
+    ids.forEach((id, index) => {
+        if (!rank.has(id)) rank.set(id, index)
+    })
+    return rank
+}
+
+function orderByTopology(tasks, rank) {
+    return tasks
+        .map((task) => ({ task, rank: rank.get(task.id) }))
+        .sort((left, right) => left.rank - right.rank)
+        .map((entry) => entry.task)
+}
+
 function columnSort(sorts, column) {
     return sorts ? sorts[column] : undefined
 }
@@ -570,6 +769,10 @@ function compareTasks(left, right, sort) {
 
 function sortTasks(tasks, sort) {
     if (!sort) return [...tasks]
+    if (sort.key === "topological") {
+        const result = topologicalOrder(tasks)
+        return orderByTopology(tasks, topologyRank(result.ids))
+    }
     return [...tasks].sort((left, right) => compareTasks(left, right, sort))
 }
 
@@ -584,7 +787,7 @@ function withColumnSort(sorts, column, sort) {
 
 function toggledColumnSorts(sorts, column) {
     const sort = sorts[column]
-    if (!sort) return sorts
+    if (!sort || sort.key === "topological") return sorts
     return { ...sorts, [column]: { ...sort, direction: otherDirection(sort.direction) } }
 }
 
@@ -605,14 +808,17 @@ function applyColumnSort(state, column, choice, direction) {
         if (state.sync) return { ...state, active: undefined, columns: {} }
         return { ...state, active: undefined, columns: withColumnSort(state.columns, column) }
     }
-    const sort = { key: choice, direction: direction || defaultDirection(choice) }
+    const sort = {
+        key: choice,
+        direction: choice === "topological" ? "asc" : direction || defaultDirection(choice),
+    }
     if (state.sync) return { ...state, active: sort, columns: sortedColumns(sort, state.columns) }
     return { ...state, active: sort, columns: withColumnSort(state.columns, column, sort) }
 }
 
 function flipColumnSort(state, column) {
     const current = columnSort(state.columns, column)
-    if (!current) return state
+    if (!current || current.key === "topological") return state
     const sort = { ...current, direction: otherDirection(current.direction) }
     if (state.sync) return { ...state, active: sort, columns: sortedColumns(sort, state.columns) }
     return { ...state, active: sort, columns: withColumnSort(state.columns, column, sort) }
@@ -1516,9 +1722,12 @@ function riskMatches(task, riskFilter) {
     return !riskFilter || visibleText(task.risk) === "risky"
 }
 
-function orderedColumnTasks(tasks, column, filter, tagFilters, riskFilter, sort) {
+function orderedColumnTasks(tasks, column, filter, tagFilters, riskFilter, sort, rank) {
     const activeSort = columnSort(sort.columns, column)
     const matched = columnTasksFor(tasks, column, filter, tagFilters).filter((task) => riskMatches(task, riskFilter))
+    if (activeSort && activeSort.key === "topological") {
+        return orderByTopology(matched, rank)
+    }
     return sortTasks(matched, activeSort)
 }
 
@@ -1530,19 +1739,25 @@ function taskOrder(state) {
     const tasks = state.tasks || []
     const validLane = BOARD_COLUMNS.some((column) => column.id === state.lane) ? state.lane : ""
     const columns = validLane ? BOARD_COLUMNS.filter((column) => column.id === validLane) : BOARD_COLUMNS
+    const needsTopological = columns.some((column) => columnSort(sort.columns, column.id)?.key === "topological")
+    const rank = needsTopological ? topologyRank(topologicalOrder(tasks).ids) : null
     return columns.flatMap((column) =>
-        orderedColumnTasks(tasks, column.id, filter, tagFilters, riskFilter, sort).map((task) => task.id),
+        orderedColumnTasks(tasks, column.id, filter, tagFilters, riskFilter, sort, rank).map((task) => task.id),
     )
 }
 
 function applyBoardSort(state, choice, direction) {
     if (choice === "default") return { ...state, active: undefined, columns: {} }
-    const sort = { key: choice, direction: direction || defaultDirection(choice) }
+    const sort = {
+        key: choice,
+        direction: choice === "topological" ? "asc" : direction || defaultDirection(choice),
+    }
     return { ...state, active: sort, columns: sortedColumns(sort, state.columns) }
 }
 
 function flipBoardSort(state) {
     const current = state.active || DEFAULT_SORT
+    if (current.key === "topological") return state
     const sort = { ...current, direction: otherDirection(current.direction) }
     return { ...state, active: sort, columns: sortedColumns(sort, state.columns) }
 }
@@ -1572,10 +1787,19 @@ function boardModel(state, signalVersion) {
     const taskCounts = {}
     for (const task of tasks) taskCounts[task.status] = (taskCounts[task.status] || 0) + 1
     let matchCount = 0
+    // The GUI receives only the active board tasks, so archived tasks and
+    // their dependency edges cannot participate in this ranking. The terminal
+    // and standalone views keep archived lanes in their full snapshots.
+    const effectiveTopological = BOARD_COLUMNS.some(
+        (column) => columnSort(sort.columns, column.id)?.key === "topological",
+    )
+    const anyTopological = effectiveTopological || (sort.active && sort.active.key === "topological")
+    const topological = anyTopological ? topologicalOrder(tasks) : null
+    const rank = topological ? topologyRank(topological.ids) : null
     const columns = BOARD_COLUMNS.map((column) => {
         const activeSort = columnSort(sort.columns, column.id)
         const items = state.loaded
-            ? orderedColumnTasks(tasks, column.id, filter, tagFilters, riskFilter, sort).map(cardModel)
+            ? orderedColumnTasks(tasks, column.id, filter, tagFilters, riskFilter, sort, rank).map(cardModel)
             : []
         matchCount += items.length
         const totalCount = state.loaded ? taskCounts[column.id] || 0 : 0
@@ -1585,7 +1809,7 @@ function boardModel(state, signalVersion) {
             title: column.title,
             tagLabel: columnTagButtonLabel(tagFilters, column.id),
             sortLabel: activeSort ? sortKeyLabel(activeSort.key) : "Sort",
-            direction: activeSort ? directionHint(activeSort.direction) : "",
+            direction: activeSort && activeSort.key !== "topological" ? directionHint(activeSort.direction) : "",
             hasSort: Boolean(activeSort),
             items,
             totalCount,
@@ -1759,6 +1983,7 @@ function boardModel(state, signalVersion) {
         tick: status ? tickLine(status, loop) : "",
         loadingText: state.loadingStage || "Loading board…",
         error,
+        sortWarning: anyTopological && topological && topological.hasCycle ? TOPOLOGICAL_CYCLE_WARNING : "",
         notice: state.notice || "",
         noticeBar,
         hasLoop: Boolean(loop && loop.session),
@@ -1792,6 +2017,7 @@ module.exports = {
     NO_TAG_FILTERS,
     SORT_CHOICES,
     TASK_ACTION_LABELS,
+    TOPOLOGICAL_CYCLE_WARNING,
     applyBoardSort,
     applyColumnSort,
     attachmentRows,
@@ -1868,6 +2094,7 @@ module.exports = {
     tickLine,
     toggleSortSync,
     toggledColumnSorts,
+    topologicalOrder,
     toggledView,
     versionLabel,
     visibleTasks,

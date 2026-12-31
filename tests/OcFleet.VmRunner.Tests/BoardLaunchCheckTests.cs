@@ -18,6 +18,7 @@ public sealed class BoardLaunchCheckTests
         public List<string> Launches { get; } = [];
         public List<string> SeedRoots { get; } = [];
         public bool SeedRow { get; set; } = true;
+        public bool PrepopulateCycle { get; set; }
         public bool SameScreenshot { get; set; }
         public bool RecreateDatabase { get; set; }
         public bool MutateReadyDuringSleep { get; set; }
@@ -75,24 +76,34 @@ public sealed class BoardLaunchCheckTests
 
             if (request.FileName == "dotnet" && request.Arguments.Count >= 3 && request.Arguments[0].EndsWith("BoardFixture.dll", StringComparison.Ordinal))
             {
-                var rootIndex = args.IndexOf("--root");
-                var root = args[rootIndex + 1];
-                SeedRoots.Add(root);
-                var fleet = Path.Combine(root, ".fleet");
-                Directory.CreateDirectory(fleet);
-                using var connection = new SqliteConnection($"Data Source={Path.Combine(fleet, "board.sqlite3")}");
-                connection.Open();
-                using SqliteCommand command = connection.CreateCommand();
-                command.CommandText = "CREATE TABLE tasks (id TEXT PRIMARY KEY)";
-                command.ExecuteNonQuery();
-                if (SeedRow)
-                {
-                    command.CommandText = "INSERT INTO tasks (id) VALUES ('example-task-08'), ('example-task-09')";
-                    command.ExecuteNonQuery();
-                }
+                SeedFixtureBoard(args);
             }
 
             return new ProcessResult(0, [], []);
+        }
+
+        private void SeedFixtureBoard(List<string> args)
+        {
+            var rootIndex = args.IndexOf("--root");
+            var root = args[rootIndex + 1];
+            SeedRoots.Add(root);
+            var fleet = Path.Combine(root, ".fleet");
+            Directory.CreateDirectory(fleet);
+            using var connection = new SqliteConnection($"Data Source={Path.Combine(fleet, "board.sqlite3")}");
+            connection.Open();
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "CREATE TABLE tasks (id TEXT PRIMARY KEY); CREATE TABLE deps (task_id TEXT, depends_on TEXT, PRIMARY KEY (task_id, depends_on))";
+            command.ExecuteNonQuery();
+            if (SeedRow)
+            {
+                command.CommandText = "INSERT INTO tasks (id) VALUES ('example-task-08'), ('example-task-09')";
+                command.ExecuteNonQuery();
+            }
+            if (PrepopulateCycle && root.EndsWith("oc-fleet-cycle", StringComparison.Ordinal))
+            {
+                command.CommandText = "INSERT INTO deps (task_id, depends_on) VALUES ('example-task-01', 'example-task-02')";
+                command.ExecuteNonQuery();
+            }
         }
 
         private ProcessResult HandleGitRun(List<string> args)
@@ -117,13 +128,7 @@ public sealed class BoardLaunchCheckTests
             var refresh = args.Contains("--refresh-ms");
             if (screenshot is not null)
             {
-                var bytes = detail && !SameScreenshot ? BoardTestData.DetailPng : BoardTestData.DefaultPng;
-                if (SameScreenshot)
-                {
-                    bytes = BoardTestData.DefaultPng;
-                }
-
-                File.WriteAllBytes(screenshot, bytes);
+                File.WriteAllBytes(screenshot, ScreenshotBytes(args, detail, root));
             }
 
             if (refresh)
@@ -150,6 +155,27 @@ public sealed class BoardLaunchCheckTests
             }
 
             return new FakeProcessHandle { Id = 55 };
+        }
+
+        private byte[] ScreenshotBytes(List<string> args, bool detail, string root)
+        {
+            if (SameScreenshot)
+            {
+                return BoardTestData.DefaultPng;
+            }
+
+            if (detail)
+            {
+                return BoardTestData.DetailPng;
+            }
+
+            if (!args.Contains("topological"))
+            {
+                return BoardTestData.DefaultPng;
+            }
+
+            var rootIsCycle = root.EndsWith("oc-fleet-cycle", StringComparison.Ordinal);
+            return BoardTestData.CreatePng(filterCycleStart: rootIsCycle ? (byte)2 : (byte)1);
         }
 
         private void HandleSleep(TimeSpan duration)
@@ -255,15 +281,22 @@ public sealed class BoardLaunchCheckTests
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(3, fixture.Launches.Count);
-        Assert.Equal(["oc-fleet-demo", "refresh-root"], fixture.SeedRoots.Select(Path.GetFileName));
+        Assert.Equal(5, fixture.Launches.Count);
+        Assert.Equal(
+            ["oc-fleet-demo", "oc-fleet-cycle", "refresh-root"],
+            fixture.SeedRoots.Select(Path.GetFileName));
         Assert.Contains($"--root {fixture.SeedRoots[0]}", fixture.Launches[0], StringComparison.Ordinal);
         Assert.Contains($"--root {fixture.SeedRoots[0]}", fixture.Launches[1], StringComparison.Ordinal);
-        Assert.Contains($"--root {fixture.SeedRoots[1]}", fixture.Launches[2], StringComparison.Ordinal);
+        Assert.Contains("--sort topological", fixture.Launches[2], StringComparison.Ordinal);
+        Assert.Contains($"--root {fixture.SeedRoots[1]}", fixture.Launches[3], StringComparison.Ordinal);
+        Assert.Contains("--sort topological", fixture.Launches[3], StringComparison.Ordinal);
+        Assert.Contains($"--root {fixture.SeedRoots[2]}", fixture.Launches[4], StringComparison.Ordinal);
         Assert.Contains("board launch check evidence verified", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.Contains("macOS status item contract: passed=14 skipped=0", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-detail.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-topological.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-cycle-warning.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "ready.json")));
         Assert.Equal("launch-check", fixture.Guard.Surface);
         Assert.Contains(
@@ -525,6 +558,21 @@ public sealed class BoardLaunchCheckTests
 
         // Assert
         Assert.Contains("changed on an unchanged board", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for missing cycle dependency insertion.
+    [Fact]
+    public void LaunchCheckFailsWhenCycleDependencyCannotBeAdded()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { PrepopulateCycle = true };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("expected to add one cycle dependency", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test for missing demo row deletion.

@@ -1758,6 +1758,35 @@ test("moveTaskTarget follows sorted lanes in the all view", () => {
     assert.deepEqual(target, { lane: "ready", selectedId: "T-2" })
 })
 
+test("moveTaskTarget follows topological sort in the all view", () => {
+    // Arrange
+    const prerequisite = task({ id: "T-1", status: "ready", priority: 1 })
+    const dependent = task({ id: "T-2", status: "ready", priority: 100, deps: ["T-1"] })
+    const sorts: ColumnSorts = { ready: { key: "topological", direction: "asc" } }
+
+    // Act
+    const target = moveTaskTarget([dependent, prerequisite], "all", "", null, 1, sorts)
+
+    // Assert
+    assert.deepEqual(target, { lane: "ready", selectedId: "T-1" })
+})
+
+test("visibleTasks orders tasks by topological sort when active", () => {
+    // Arrange
+    const prerequisite = task({ id: "T-1", status: "ready", priority: 1 })
+    const dependent = task({ id: "T-2", status: "ready", priority: 100, deps: ["T-1"] })
+    const sorts: ColumnSorts = { ready: { key: "topological", direction: "asc" } }
+
+    // Act
+    const visible = visibleTasks([dependent, prerequisite], "", sorts)
+
+    // Assert
+    assert.deepEqual(
+        visible.map((item) => item.id),
+        ["T-1", "T-2"],
+    )
+})
+
 test("visibleTasks orders tasks by the active column sorts when provided", () => {
     // Arrange
     const engineFirst = task({ id: "T-1", status: "ready", priority: 30 })

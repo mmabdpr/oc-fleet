@@ -920,6 +920,10 @@ function laneHeader(title: string, count: number, direction = "Desc ↓"): strin
     return laneFill(`${title} ${direction} Last changed ${count}`)
 }
 
+function topologicalLaneHeader(title: string, count: number): string {
+    return laneFill(`${title} Topological sort ${count}`)
+}
+
 function panelRow(segments: readonly string[], cols = 80): string {
     return ` ${segments.join(" ")}`.padEnd(cols, " ").slice(0, cols)
 }
@@ -1024,6 +1028,16 @@ const cleanTuiCases: Array<{ name: string; frame: string; options: TuiLayoutOpti
         name: "80x50 panel",
         frame: cleanPanelFrame(),
         options: { cols: 80, rows: 50, viewMode: "panel", expectCards: true },
+    },
+    {
+        name: "fixed-direction topological panel",
+        frame: cleanPanelFrame()
+            .split("\n")
+            .map((line, index) =>
+                index === 2 ? panelRow([topologicalLaneHeader("Backlog", 3), topologicalLaneHeader("Ready", 1)]) : line,
+            )
+            .join("\n"),
+        options: populatedPanelOptions,
     },
     {
         name: "narrow popup",

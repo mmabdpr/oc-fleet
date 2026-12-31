@@ -431,7 +431,7 @@ function hasBrokenBorder(line: string, open: string, close: string): boolean {
 
 const TUI_LANE_TITLES = LANES.filter((lane) => lane.id !== "all").map((lane) => lane.title)
 const TUI_GLYPHS = new Set<string>(Object.values(STATUS_GLYPHS))
-const TUI_DIRECTION = /Asc ↑|Desc ↓/
+const TUI_SORT_HEADER = /Asc ↑|Desc ↓|Topological sort/
 const TUI_LANE_PADDING = 1
 
 type TuiLane = {
@@ -511,7 +511,7 @@ function analyzePanelFrame(
         }
     }
     const laneHeaderRow = lines.findIndex(
-        (line, row) => row > headerRow && TUI_DIRECTION.test(line) && findLaneTitleMatches(line).length > 0,
+        (line, row) => row > headerRow && TUI_SORT_HEADER.test(line) && findLaneTitleMatches(line).length > 0,
     )
     if (laneHeaderRow === -1) {
         push("missing-lane", "panel", "panel frame has no complete column lanes")
@@ -526,7 +526,9 @@ function analyzePanelFrame(
     for (let index = 0; index < lanes.length; index += 1) {
         const lane = lanes[index]
         const key = `lane@${laneHeaderRow}`
-        const headerPattern = new RegExp(`^${escapeRegExp(lane.title)}\\s+(?:Asc ↑|Desc ↓)\\s+.+\\s+\\d+$`)
+        const headerPattern = new RegExp(
+            `^${escapeRegExp(lane.title)}\\s+(?:(?:Asc ↑|Desc ↓)\\s+.+|Topological sort)\\s+\\d+$`,
+        )
         if (lane.full) {
             if (!headerPattern.test(lane.headerText)) {
                 push("clipped-column", key, "column header is clipped or incomplete")

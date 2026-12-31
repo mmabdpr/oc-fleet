@@ -6083,6 +6083,102 @@ test("sortMenu cancel keeps the sort with zero bridge calls", async () => {
     assert.equal(zeroWrites(harness), true)
 })
 
+test("sortMenu applies topological sort with fixed ascending direction and zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["topological"] })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.sortMenu()
+
+    // Assert
+    assert.deepEqual(state.sort.active, { key: "topological", direction: "asc" })
+    assert.deepEqual(state.sort.columns.ready, { key: "topological", direction: "asc" })
+    assert.equal(
+        harness.calls.selects.at(-1)?.options.some((option) => option.label === "Topological sort"),
+        true,
+    )
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("sortMenu omits the reverse option while topological sort is active", async () => {
+    // Arrange
+    const topological = { key: "topological", direction: "asc" as const }
+    const harness = await readyHarness({
+        selects: [undefined],
+        initialStateOverrides: {
+            sort: { sync: true, active: topological, columns: { ready: topological, backlog: topological } },
+        },
+    })
+    clearCalls(harness)
+
+    // Act
+    await harness.controller.sortMenu()
+
+    // Assert
+    const labels = harness.calls.selects.at(-1)?.options.map((option) => option.label) ?? []
+    assert.equal(
+        labels.some((label) => label.startsWith("Reverse direction")),
+        false,
+    )
+    assert.equal(
+        labels.some((label) => label.startsWith("Topological sort ✓")),
+        true,
+    )
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("chooseSort applies topological sort with fixed ascending direction and zero bridge calls", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["topological"] })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.chooseSort("ready")
+
+    // Assert
+    assert.deepEqual(state.sort.active, { key: "topological", direction: "asc" })
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("flipSort is a no-op for topological sort with zero bridge calls", async () => {
+    // Arrange
+    const topological = { key: "topological", direction: "asc" as const }
+    const harness = await readyHarness({
+        initialStateOverrides: {
+            sort: { sync: true, active: topological, columns: { ready: topological, backlog: topological } },
+        },
+    })
+    clearCalls(harness)
+
+    // Act
+    const state = harness.controller.flipSort("ready")
+
+    // Assert
+    assert.deepEqual(state.sort.active, topological)
+    assert.deepEqual(state.sort.columns.ready, topological)
+    assert.equal(zeroWrites(harness), true)
+})
+
+test("switching from topological to a standard sort makes zero bridge calls", async () => {
+    // Arrange
+    const topological = { key: "topological", direction: "asc" as const }
+    const harness = await readyHarness({
+        selects: ["priority"],
+        initialStateOverrides: {
+            sort: { sync: true, active: topological, columns: { ready: topological, backlog: topological } },
+        },
+    })
+    clearCalls(harness)
+
+    // Act
+    const state = await harness.controller.sortMenu()
+
+    // Assert
+    assert.deepEqual(state.sort.active, { key: "priority", direction: "desc" })
+    assert.equal(zeroWrites(harness), true)
+})
+
 test("showLoad alerts board details with zero bridge calls", async () => {
     // Arrange
     const harness = await readyHarness()

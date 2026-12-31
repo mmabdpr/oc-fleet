@@ -366,7 +366,10 @@ async function main() {
         workflowPort ??
         createBoardDataPort({
             state:
-                fixtureState === "empty" || fixtureState === "blocked" || fixtureState === "tag-overflow"
+                fixtureState === "empty" ||
+                fixtureState === "blocked" ||
+                fixtureState === "tag-overflow" ||
+                fixtureState === "cyclic"
                     ? fixtureState
                     : "populated",
             loop: loopOverride,

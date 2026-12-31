@@ -145,6 +145,8 @@ internal static class ReadyPayload
         Encoding.UTF8.GetBytes(
             "{\"board\":\"oc-fleet-demo\",\"cards\":10,\"columns\":8,\"detail\":\"example-task-05\","
             + "\"detailCards\":1,\"detailScreenshot\":\"board-prototype-detail.png\","
+            + "\"topologicalScreenshot\":\"board-prototype-topological.png\","
+            + "\"cycleWarningScreenshot\":\"board-prototype-cycle-warning.png\","
             + "\"screenshot\":\"board-prototype.png\",\"sync\":true}\n");
 
     private static void CheckError(JsonElement root, ReadyExpectation expectation, string path)

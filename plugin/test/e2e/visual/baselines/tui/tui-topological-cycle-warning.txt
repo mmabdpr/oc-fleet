@@ -1,0 +1,44 @@
+                                                                                                                                [ host panel: panel ]
+ Fleet board  [ view: panel ]  [ close ]  /repo
+
+
+ [ tick ]  [ pause ]  [ restart loop ]
+
+ Dependency cycle detected; order within the cycle uses priority
+
+ WIP ░░░░░░░░░░ 0/3   load ░░░░░░░░░░ 0/4 (auto)
+ distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Backlog   ██████░░░░░░ 3
+   Ready     ██████░░░░░░ 3
+   In progress ░░░░░░░░░░░░ 0
+   Review    ░░░░░░░░░░░░ 0
+   Blocked   ░░░░░░░░░░░░ 0
+   Done      ░░░░░░░░░░░░ 0
+   Cancelled ░░░░░░░░░░░░ 0
+ throughput 0/7d · cycle — · block 0% · assumptions 0
+ quota healthy
+ sync not configured
+ capacity unknown
+ needs tick: no
+ loop idle · ticks 0 · next — · failures 0 · backoff 30s
+
+ [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ] [ Link sorts: on ]
+
+  Backlog          Topological sort 3   Ready            Topological sort 3   In progress      Topological sort 0   Review           Topological sor█
+  ▌ ◌ T-0102  Backlog beta                ○ T-0202  Ready beta                —                                     —                               █
+    P30 · S · standard                    P30 · S · standard                                                                                        █
+    backlog                               ready                                                                                                     █
+                                                                                                                                                    █
+    ◌ T-0103  Backlog gamma with an       ○ T-0203  Ready gamma                                                                                     █
+              intentionally long…         P20 · S · standard                                                                                        █
+    P20 · S · standard · @coordinato…     ready                                                                                                     █
+    #42-with-a-very-long-sync-refere…                                                                                                               █
+    owner coordinator-with-a-long-na…     ○ T-0201  Ready alpha                                                                                     ▀
+                                          P10 · S · standard
+    ◌ T-0101  Backlog alpha               ready
+ ███████████████████████████████████████████████████████████████████████
+
+ ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync
+
+
+ g/f tags · /fleet restart-loop  t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c orchestrator · click/wheel work  [ close ]

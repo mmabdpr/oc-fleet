@@ -67,6 +67,21 @@ async function waitForBacklogSortHeader(host: TuiTerminalHost, sortLabel: string
     }
 }
 
+async function waitForTopologicalBacklogHeader(host: TuiTerminalHost, timeoutMs = 15000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+        await host.screen.flush()
+        const header = host.screen
+            .lines()
+            .find((line) => line.includes("Backlog") && line.includes("Topological sort 3"))
+        if (header && !header.includes("Asc ↑") && !header.includes("Desc ↓")) return
+        if (Date.now() >= deadline) {
+            throw new Error(`missing fixed-direction topological Backlog header.\n${host.text()}`)
+        }
+        await host.wait(20)
+    }
+}
+
 async function openBacklogSortDialog(host: TuiTerminalHost): Promise<void> {
     const sortLabel = await locate(host, "Last changed", 0)
     host.press(sortLabel)
@@ -162,6 +177,28 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             await host.waitForTextGone("Sort Backlog")
             await waitForBacklogSortHeader(host, "Priority")
             await waitForCardOrder(host, ["T-0102", "T-0103", "T-0101"])
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "applies the topological sort chosen with the mouse and orders prerequisites first",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await openBacklogSortDialog(host)
+            const option = await locate(host, "Topological sort", 0)
+
+            // Act
+            host.click(option)
+
+            // Assert
+            await host.waitForTextGone("Sort Backlog")
+            await waitForTopologicalBacklogHeader(host)
+            await waitForCardOrder(host, ["T-0102", "T-0101", "T-0103"])
+            await host.screen.flush()
+            expect(host.text()).not.toContain("Asc ↑")
+            expect(host.text()).not.toContain("Desc ↓")
         },
         TEST_TIMEOUT_MS,
     )

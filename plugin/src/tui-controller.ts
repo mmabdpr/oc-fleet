@@ -13,7 +13,15 @@ import {
     type LaneId,
     type TagFilters,
 } from "./tui-format.ts"
-import { columnSort, sortTasks, type AttachmentTask, type ColumnSorts } from "./ui-model.ts"
+import {
+    columnSort,
+    orderByTopology,
+    sortTasks,
+    topologicalRank,
+    topologicalSortActive,
+    type AttachmentTask,
+    type ColumnSorts,
+} from "./ui-model.ts"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types.ts"
 import { glossaryLines } from "./tui-view.ts"
 import type { ActionApi, SelectOption } from "./ui-actions.ts"
@@ -863,8 +871,9 @@ export function visibleTasks(
     tags?: TagFilters,
 ): BoardTask[] {
     if (!sorts) return filterTasks(tasks, "all", query, false, effectiveTags(tags, "all"))
+    const rank = topologicalSortActive(sorts) ? topologicalRank(tasks) : undefined
     return BOARD_LANES.filter((item) => item.id !== "archived").flatMap((item) =>
-        laneTasksFor(tasks, item.id, query, sorts, tags),
+        laneTasksFor(tasks, item.id, query, sorts, tags, rank),
     )
 }
 
@@ -874,11 +883,12 @@ export function laneTasksFor(
     query: string,
     sorts?: ColumnSorts,
     tags?: TagFilters,
+    rank?: ReadonlyMap<string, number>,
 ): BoardTask[] {
-    return sortTasks(
-        filterTasks(tasks, lane, query, lane === "archived", effectiveTags(tags, lane)),
-        columnSort(sorts, lane),
-    )
+    const sort = columnSort(sorts, lane)
+    const matched = filterTasks(tasks, lane, query, lane === "archived", effectiveTags(tags, lane))
+    if (sort?.key === "topological") return orderByTopology(matched, rank ?? topologicalRank(tasks))
+    return sortTasks(matched, sort)
 }
 
 export function currentTaskFor(
@@ -965,8 +975,9 @@ export function moveTaskTarget(
     tags?: TagFilters,
 ): { lane: LaneId; selectedId: string | null } | null {
     if (lane === "all") {
+        const rank = sorts && topologicalSortActive(sorts) ? topologicalRank(tasks) : undefined
         const items = BOARD_LANES.filter((item) => item.id !== "archived").flatMap((item) =>
-            laneTasksFor(tasks, item.id, query, sorts, tags),
+            laneTasksFor(tasks, item.id, query, sorts, tags, rank),
         )
         if (items.length === 0) return null
         const current = items.findIndex((task) => task.id === selectedId)
