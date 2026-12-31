@@ -331,6 +331,22 @@ function createView(tokens) {
         )
     }
 
+    function sortWarningBanner(ui, model) {
+        return ui.row(
+            {
+                key: "fleet-sort-warning",
+                w: "full",
+                minW: 0,
+                shrink: true,
+                pad: SPACE.md,
+                border: "border-weak",
+                radius: RADIUS.card,
+                align: "center",
+            },
+            [txt(ui, "fleet-sort-warning-text", model.sortWarning, TYPE.meta, "status-warn", { grow: 1 })],
+        )
+    }
+
     function emptyCard(ui, view, model, handlers) {
         return stateCard(ui, "fleet-empty-state", [
             blockTxt(ui, "fleet-empty-title", "Empty", TYPE.columnTitle, "text-base", {
@@ -414,7 +430,7 @@ function createView(tokens) {
                 handlers.chooseSort(column.id),
             ),
         )
-        if (column.hasSort) {
+        if (column.hasSort && column.direction) {
             controls.push(
                 btn(ui, view, `fleet-sort-flip-${column.id}`, column.direction, "ghost", false, false, () =>
                     handlers.flipSort(column.id),
@@ -1320,6 +1336,7 @@ function createView(tokens) {
                 const filterStatus = filterStatusRow(ui, view, model, handlers)
                 if (filterStatus) children.push(filterStatus)
                 if (model.error && model.loaded) children.push(errorBanner(ui, view, model, handlers))
+                if (model.sortWarning) children.push(sortWarningBanner(ui, model))
                 if (model.loading) {
                     children.push(loadingCard(ui, model))
                 } else if (model.error && !model.loaded) {

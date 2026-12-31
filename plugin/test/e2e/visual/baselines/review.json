@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Sanitize raw TUI client status diagnostics in public copy; error-state baseline now shows the safe Fleet log fallback and the help baseline uses canonical Fleet loop wording; screenshot baseline entries were removed and captures now live under ignored artifact directories",
+  "note": "Reviewed topological sort ordering and cycle warning snapshots across the GUI and TUI",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -69,11 +69,19 @@
     },
     {
       "path": "gui/gui-sort-dialog.json",
-      "sha256": "dd49823db92714a009b139321818967d4c7282ea1f7ca5bd6e7a46d30ed27e6a"
+      "sha256": "98572fa337b4fe2910183dffb63fcb7fdc591855fb646d7982a2d94dce69b857"
     },
     {
       "path": "gui/gui-tokens.json",
       "sha256": "b0365fc403f871b53c10b6c418e00a48a8dae48ea7f8b70203ad038703be1a23"
+    },
+    {
+      "path": "gui/gui-topological-cycle-warning.json",
+      "sha256": "79b7ca3d182d54044d48e0d74025c74fd9ddd89b6a978e6f16d153e5d385e5c5"
+    },
+    {
+      "path": "gui/gui-topological-sort.json",
+      "sha256": "f038648c0900897e261c7b6f6e8264fa82f121bdfd59aae6667b02392bba44fd"
     },
     {
       "path": "tui/tui-blocked.txt",
@@ -121,7 +129,7 @@
     },
     {
       "path": "tui/tui-sort-dialog.txt",
-      "sha256": "e7dab0bbca3815a01e023faccc6f145f54927a91efc67cba798665068a3a79d8"
+      "sha256": "4286402a48919f9d1083fdf4d65c8a3aa49d29fb67a49979d681b5192feeb203"
     },
     {
       "path": "tui/tui-tags-board-filter.txt",
@@ -134,6 +142,14 @@
     {
       "path": "tui/tui-tags.txt",
       "sha256": "8f3ae6841d681b6ede993e8c880bee83f55ff9ebdbc7e442cc0f32b0fef7bf79"
+    },
+    {
+      "path": "tui/tui-topological-cycle-warning.txt",
+      "sha256": "2b6657b4efa740c9a4c496fe3105d3a9c2747515e4ccdb57356f45a9ebcaacee"
+    },
+    {
+      "path": "tui/tui-topological-sort.txt",
+      "sha256": "330c9e8cd7b6ec802b3d756d225d3e39be42d7d919e99276770da40319e4e8b2"
     }
   ]
 }

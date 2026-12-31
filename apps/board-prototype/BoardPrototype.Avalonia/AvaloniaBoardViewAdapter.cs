@@ -126,8 +126,29 @@ internal static class AvaloniaBoardViewAdapter
                 BorderBrush = Danger,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10),
+                Padding = new Thickness(12),
                 Child = errorText,
+            });
+        }
+
+        if (view.SortWarning is not null)
+        {
+            var warningText = new TextBlock
+            {
+                Text = view.SortWarning,
+                Tag = "sort-warning-banner",
+                FontSize = 12,
+                Foreground = Warning,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            top.Children.Add(new Border
+            {
+                Background = Panel,
+                BorderBrush = Warning,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12),
+                Child = warningText,
             });
         }
 
@@ -263,8 +284,12 @@ internal static class AvaloniaBoardViewAdapter
         {
             Orientation = Orientation.Vertical,
             Spacing = 4,
-            Children = { combo, direction },
         };
+        sortRow.Children.Add(combo);
+        if (column.CanFlipSort)
+        {
+            sortRow.Children.Add(direction);
+        }
 
         var stack = new StackPanel { Spacing = 8 };
         stack.Children.Add(new Border

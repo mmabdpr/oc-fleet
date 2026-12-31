@@ -12,6 +12,7 @@ import {
     TASK_ACTION_LABELS as SHARED_TASK_ACTION_LABELS,
 } from "../src/ui-actions.ts"
 import { projectGlossary } from "../src/glossary-view.ts"
+import { laneTasksFor } from "../src/tui-controller.ts"
 import { loopRestartToast as sharedLoopRestartToast, type LoopRestartReply } from "../src/loop-restart.ts"
 import {
     displayWidth as sharedDisplayWidth,
@@ -44,6 +45,9 @@ import {
     sortTasks as sharedSortTasks,
     toggleSortSync as sharedToggleSortSync,
     toggledColumnSorts as sharedToggledColumnSorts,
+    TOPOLOGICAL_CYCLE_WARNING as SHARED_TOPOLOGICAL_CYCLE_WARNING,
+    topologicalOrder as sharedTopologicalOrder,
+    topologicalSortWarning as sharedTopologicalSortWarning,
     withColumnSort as sharedWithColumnSort,
 } from "../src/ui-model.ts"
 import {
@@ -91,6 +95,8 @@ const model = loadPsychoscript<
         riskRole(risk: string | undefined): string
         sortDialogTitle(column: string): string
         sortLinkLabel(sync: boolean): string
+        TOPOLOGICAL_CYCLE_WARNING: string
+        topologicalOrder(tasks: BoardTask[]): { ids: string[]; hasCycle: boolean }
     }
 >(psychoscriptPath("board-model.js"))
 
@@ -187,6 +193,7 @@ type ExtendedBoardModel = Omit<ReturnType<BoardModelModule["boardModel"]>, "colu
     filterQuery?: string
     filterCountText?: string
     filterSummary?: string
+    sortWarning?: string
     matchCount?: number | null
     viewForced?: boolean
     region?: string
@@ -237,6 +244,7 @@ unitCases("sortKeyLabel", (choice: string) => model.sortKeyLabel(choice), [
     { name: "started", input: "started", expected: "Started" },
     { name: "title", input: "title", expected: "Title" },
     { name: "size", input: "size", expected: "Size" },
+    { name: "topological", input: "topological", expected: "Topological sort" },
     { name: "default", input: "default", expected: "Default order" },
     { name: "unknown", input: "unknown", expected: "Default order" },
 ])
@@ -268,6 +276,7 @@ unitCases("sortLinkLabel", (sync: boolean) => model.sortLinkLabel(sync), [
 unitCases("sortKeyShort", (choice: string) => model.sortKeyShort(choice), [
     { name: "priority", input: "priority", expected: "P" },
     { name: "updated", input: "updated", expected: "Changed" },
+    { name: "topological", input: "topological", expected: "Topo" },
     { name: "default", input: "default", expected: "Sort" },
     { name: "unknown", input: "unknown", expected: "Sort" },
 ])
@@ -280,6 +289,7 @@ unitCases("defaultDirection", (key: string) => model.defaultDirection(key), [
     { name: "priority descends", input: "priority", expected: "desc" },
     { name: "title ascends", input: "title", expected: "asc" },
     { name: "size ascends", input: "size", expected: "asc" },
+    { name: "topological ascends", input: "topological", expected: "asc" },
     { name: "unknown ascends", input: "unknown", expected: "asc" },
 ])
 
@@ -4668,4 +4678,659 @@ test("boardModel projects the popup view button label", () => {
 
     // Assert
     assert.equal(popup.viewButtonLabel, "Side panel")
+})
+
+const TOPOLOGICAL_CYCLE_WARNING = "Dependency cycle detected; order within the cycle uses priority"
+
+const topologicalCases: Array<{
+    name: string
+    tasks: BoardTask[]
+    expected: { ids: string[]; hasCycle: boolean }
+}> = [
+    {
+        name: "direct dependency",
+        tasks: [task("T-B", { priority: 100, deps: ["T-A"] }), task("T-A", { priority: 1 })],
+        expected: { ids: ["T-A", "T-B"], hasCycle: false },
+    },
+    {
+        name: "transitive chain",
+        tasks: [
+            task("T-C", { priority: 100, deps: ["T-B"] }),
+            task("T-B", { priority: 90, deps: ["T-A"] }),
+            task("T-A", { priority: 1 }),
+        ],
+        expected: { ids: ["T-A", "T-B", "T-C"], hasCycle: false },
+    },
+    {
+        name: "diamond",
+        tasks: [
+            task("T-D", { priority: 100, deps: ["T-B", "T-C"] }),
+            task("T-B", { priority: 10, deps: ["T-A"] }),
+            task("T-C", { priority: 20, deps: ["T-A"] }),
+            task("T-A", { priority: 1 }),
+        ],
+        expected: { ids: ["T-A", "T-C", "T-B", "T-D"], hasCycle: false },
+    },
+    {
+        name: "unrelated higher priority task can precede a prerequisite",
+        tasks: [
+            task("T-B", { priority: 50, deps: ["T-A"] }),
+            task("T-A", { priority: 1 }),
+            task("T-X", { priority: 100 }),
+            task("T-Y", { priority: 75 }),
+        ],
+        expected: { ids: ["T-X", "T-Y", "T-A", "T-B"], hasCycle: false },
+    },
+    {
+        name: "priority ties use ordinal task id",
+        tasks: [
+            task("T-C", { priority: 99, deps: ["T-B"] }),
+            task("T-B", { priority: 5 }),
+            task("T-A", { priority: 5 }),
+        ],
+        expected: { ids: ["T-A", "T-B", "T-C"], hasCycle: false },
+    },
+    {
+        name: "missing dependency ids are ignored",
+        tasks: [task("T-A", { priority: 5, deps: ["T-missing"] }), task("T-B", { priority: 10 })],
+        expected: { ids: ["T-B", "T-A"], hasCycle: false },
+    },
+    {
+        name: "self loop is retained with a cycle flag",
+        tasks: [task("T-S", { priority: 5, deps: ["T-S"] }), task("T-X", { priority: 10 })],
+        expected: { ids: ["T-X", "T-S"], hasCycle: true },
+    },
+    {
+        name: "cycle components use component priority and member priority",
+        tasks: [
+            task("T-A", { priority: 1, deps: ["T-B"] }),
+            task("T-B", { priority: 10, deps: ["T-A"] }),
+            task("T-X", { priority: 5 }),
+        ],
+        expected: { ids: ["T-B", "T-A", "T-X"], hasCycle: true },
+    },
+    {
+        name: "nonfinite priority sorts after finite priorities",
+        tasks: [task("T-N", { priority: Number.NaN }), task("T-F", { priority: 5 })],
+        expected: { ids: ["T-F", "T-N"], hasCycle: false },
+    },
+    {
+        name: "cycle members with tied priorities sort by ordinal id",
+        tasks: [
+            task("T-C", { priority: 5, deps: ["T-B"] }),
+            task("T-B", { priority: 5, deps: ["T-A"] }),
+            task("T-A", { priority: 5, deps: ["T-C"] }),
+        ],
+        expected: { ids: ["T-A", "T-B", "T-C"], hasCycle: true },
+    },
+    {
+        name: "cycle members with mixed priorities sort by priority",
+        tasks: [
+            task("T-C", { priority: 30, deps: ["T-B"] }),
+            task("T-B", { priority: 10, deps: ["T-A"] }),
+            task("T-A", { priority: 20, deps: ["T-C"] }),
+        ],
+        expected: { ids: ["T-C", "T-A", "T-B"], hasCycle: true },
+    },
+    {
+        name: "long chain is ordered without recursion",
+        tasks: Array.from({ length: 2500 }, (_, index) =>
+            task(`T-${String(2499 - index).padStart(4, "0")}`, {
+                priority: 1000 - index,
+                deps: index === 2499 ? [] : [`T-${String(2498 - index).padStart(4, "0")}`],
+            }),
+        ),
+        expected: {
+            ids: Array.from({ length: 2500 }, (_, index) => `T-${String(index).padStart(4, "0")}`),
+            hasCycle: false,
+        },
+    },
+]
+
+for (const entry of topologicalCases) {
+    test(`topologicalOrder: ${entry.name}`, () => {
+        // Arrange
+        const input = entry.tasks
+
+        // Act
+        const actual = model.topologicalOrder(input)
+
+        // Assert
+        assert.deepEqual(actual, entry.expected)
+    })
+}
+
+for (const entry of topologicalCases) {
+    test(`parity: shared topologicalOrder: ${entry.name}`, () => {
+        // Arrange
+        const input = entry.tasks
+
+        // Act
+        const actual = sharedTopologicalOrder(input)
+
+        // Assert
+        assert.deepEqual(actual, entry.expected)
+    })
+}
+
+function topologicalSortState(): BoardSortState {
+    const sort: BoardSort = { key: "topological", direction: "asc" }
+    const columns = Object.fromEntries(Object.keys(defaultSortFixture().columns).map((column) => [column, sort]))
+    return { sync: true, active: sort, columns }
+}
+
+test("board model exports the topological cycle warning text", () => {
+    // Arrange
+    const expected = TOPOLOGICAL_CYCLE_WARNING
+
+    // Act
+    const warning = model.TOPOLOGICAL_CYCLE_WARNING
+
+    // Assert
+    assert.equal(warning, expected)
+})
+
+test("shared ui model exports the topological cycle warning text", () => {
+    // Arrange
+    const expected = TOPOLOGICAL_CYCLE_WARNING
+
+    // Act
+    const warning = SHARED_TOPOLOGICAL_CYCLE_WARNING
+
+    // Assert
+    assert.equal(warning, expected)
+})
+
+test("topologicalOrder orders cycle members by priority and ordinal id", () => {
+    // Arrange
+    const tasks = [
+        task("T-C", { priority: 1, deps: ["T-A"] }),
+        task("T-A", { priority: 2, deps: ["T-B"] }),
+        task("T-B", { priority: 2, deps: ["T-C"] }),
+    ]
+
+    // Act
+    const actual = model.topologicalOrder(tasks)
+
+    // Assert
+    assert.deepEqual(actual, { ids: ["T-A", "T-B", "T-C"], hasCycle: true })
+})
+
+test("topologicalOrder is independent of input order for cycles", () => {
+    // Arrange
+    const tasks = [
+        task("T-C", { priority: 1, deps: ["T-A"] }),
+        task("T-A", { priority: 2, deps: ["T-B"] }),
+        task("T-B", { priority: 2, deps: ["T-C"] }),
+    ]
+
+    // Act
+    const actual = model.topologicalOrder([...tasks].reverse())
+
+    // Assert
+    assert.deepEqual(actual, { ids: ["T-A", "T-B", "T-C"], hasCycle: true })
+})
+
+test("topologicalOrder retains every row in a cycle", () => {
+    // Arrange
+    const tasks = [
+        task("T-C", { priority: 1, deps: ["T-A"] }),
+        task("T-A", { priority: 2, deps: ["T-B"] }),
+        task("T-B", { priority: 2, deps: ["T-C"] }),
+    ]
+
+    // Act
+    const actual = model.topologicalOrder(tasks)
+
+    // Assert
+    assert.equal(actual.ids.length, tasks.length)
+})
+
+test("applyColumnSort fixes topological to ascending", () => {
+    // Arrange
+    const state = defaultSortFixture()
+    const expected = { key: "topological", direction: "asc" }
+
+    // Act
+    const applied = model.applyColumnSort(state, "ready", "topological", "desc")
+
+    // Assert
+    assert.deepEqual(applied.active, expected)
+    assert.deepEqual(applied.columns.ready, expected)
+    assert.deepEqual(applied.columns.backlog, expected)
+})
+
+test("flipColumnSort leaves a topological column unchanged", () => {
+    // Arrange
+    const state = topologicalSortState()
+
+    // Act
+    const result = model.flipColumnSort(state, "ready")
+
+    // Assert
+    assert.equal(result, state)
+})
+
+test("applyBoardSort fixes topological to ascending", () => {
+    // Arrange
+    const state = defaultSortFixture()
+    const expected = { key: "topological", direction: "asc" }
+
+    // Act
+    const applied = model.applyBoardSort(state, "topological", "desc")
+
+    // Assert
+    assert.deepEqual(applied.active, expected)
+    assert.deepEqual(applied.columns.ready, expected)
+})
+
+test("flipBoardSort leaves topological sort unchanged", () => {
+    // Arrange
+    const state = topologicalSortState()
+
+    // Act
+    const result = model.flipBoardSort(state)
+
+    // Assert
+    assert.equal(result, state)
+})
+
+test("boardModel ranks topological lanes from the full snapshot before filtering", () => {
+    // Arrange
+    const tasks = [
+        task("T-A", { title: "Alpha", status: "done", priority: 1 }),
+        task("T-B", { title: "Zeta", status: "ready", priority: 100, deps: ["T-A"] }),
+        task("T-C", { title: "Beta", status: "ready", priority: 50 }),
+    ]
+    const state = readyState({ tasks, filter: "eta", sort: topologicalSortState() })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    const ready = projected.columns.find((column) => column.id === "ready")
+    assert.deepEqual(
+        ready?.items.map((item) => item.id),
+        ["T-C", "T-B"],
+    )
+})
+
+test("boardModel projects the topological sort label", () => {
+    // Arrange
+    const state = readyState({ tasks: [task("T-A")], sort: topologicalSortState() })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    const ready = projected.columns.find((column) => column.id === "ready")
+    assert.equal(ready?.sortLabel, "Topological sort")
+    assert.equal(projected.sortLabel, "Topological sort")
+})
+
+test("boardModel hides the fixed direction glyph for topological sort", () => {
+    // Arrange
+    const state = readyState({ tasks: [task("T-A")], sort: topologicalSortState() })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    const ready = projected.columns.find((column) => column.id === "ready")
+    assert.equal(ready?.direction, "")
+    assert.equal(ready?.hasSort, true)
+})
+
+test("boardModel ranks hidden same-lane prerequisites from the full snapshot", () => {
+    // Arrange
+    const tasks = [
+        task("T-A", { title: "Alpha", status: "ready", priority: 1 }),
+        task("T-B", { title: "Zeta", status: "ready", priority: 100, deps: ["T-A"] }),
+        task("T-C", { title: "Beta", status: "ready", priority: 50 }),
+    ]
+    const state = readyState({ tasks, filter: "eta", sort: topologicalSortState() })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    const ready = projected.columns.find((column) => column.id === "ready")
+    assert.deepEqual(
+        ready?.items.map((item) => item.id),
+        ["T-C", "T-B"],
+    )
+})
+
+test("boardModel reports a cycle warning while topological sort is active", () => {
+    // Arrange
+    const tasks = [
+        task("T-A", { status: "ready", priority: 1, deps: ["T-B"] }),
+        task("T-B", { status: "ready", priority: 2, deps: ["T-A"] }),
+    ]
+    const state = readyState({ tasks, sort: topologicalSortState() })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    assert.equal(projected.sortWarning, TOPOLOGICAL_CYCLE_WARNING)
+})
+
+test("boardModel omits the cycle warning for non-topological sorts", () => {
+    // Arrange
+    const tasks = [
+        task("T-A", { status: "ready", priority: 1, deps: ["T-B"] }),
+        task("T-B", { status: "ready", priority: 2, deps: ["T-A"] }),
+    ]
+    const state = readyState({ tasks })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    assert.equal(projected.sortWarning, "")
+})
+
+test("taskOrder follows the full-snapshot topological order across lanes", () => {
+    // Arrange
+    const tasks = [
+        task("T-A", { status: "done", priority: 1 }),
+        task("T-B", { status: "ready", priority: 100, deps: ["T-A"] }),
+        task("T-C", { status: "ready", priority: 50 }),
+    ]
+    const state = readyState({ tasks, sort: topologicalSortState() })
+
+    // Act
+    const order = model.taskOrder(state)
+
+    // Assert
+    assert.deepEqual(order, ["T-C", "T-B", "T-A"])
+})
+
+test("sortTasks topological ignores a descending direction", () => {
+    // Arrange
+    const tasks = [
+        task("T-B", { priority: 100, deps: ["T-A"] }),
+        task("T-A", { priority: 1 }),
+        task("T-C", { priority: 50 }),
+    ]
+
+    // Act
+    const actual = model.sortTasks(tasks, { key: "topological", direction: "desc" }).map((entry) => entry.id)
+
+    // Assert
+    assert.deepEqual(actual, ["T-C", "T-A", "T-B"])
+})
+
+test("parity: shared sortTasks topological ignores a descending direction", () => {
+    // Arrange
+    const tasks = [
+        task("T-B", { priority: 100, deps: ["T-A"] }),
+        task("T-A", { priority: 1 }),
+        task("T-C", { priority: 50 }),
+    ].map((entry) => ({ ...entry, size: entry.size ?? "" }))
+
+    // Act
+    const actual = sharedSortTasks(tasks, { key: "topological", direction: "desc" }).map((entry) => entry.id)
+
+    // Assert
+    assert.deepEqual(actual, ["T-C", "T-A", "T-B"])
+})
+
+const warningCases: Array<{
+    name: string
+    tasks: BoardTask[]
+    sorts: Parameters<typeof sharedTopologicalSortWarning>[1]
+    expected: string
+}> = [
+    {
+        name: "topological active with cycle",
+        tasks: [
+            task("T-A", { status: "ready", priority: 1, deps: ["T-B"] }),
+            task("T-B", { status: "ready", priority: 2, deps: ["T-A"] }),
+        ],
+        sorts: { ready: { key: "topological", direction: "asc" } },
+        expected: TOPOLOGICAL_CYCLE_WARNING,
+    },
+    {
+        name: "non-topological active with cycle",
+        tasks: [
+            task("T-A", { status: "ready", priority: 1, deps: ["T-B"] }),
+            task("T-B", { status: "ready", priority: 2, deps: ["T-A"] }),
+        ],
+        sorts: { ready: { key: "priority", direction: "desc" } },
+        expected: "",
+    },
+    {
+        name: "topological active without cycle",
+        tasks: [task("T-A", { status: "ready", priority: 1 })],
+        sorts: { ready: { key: "topological", direction: "asc" } },
+        expected: "",
+    },
+    {
+        name: "cycle without sorts",
+        tasks: [
+            task("T-A", { status: "ready", priority: 1, deps: ["T-B"] }),
+            task("T-B", { status: "ready", priority: 2, deps: ["T-A"] }),
+        ],
+        sorts: undefined,
+        expected: "",
+    },
+]
+
+for (const entry of warningCases) {
+    test(`topologicalSortWarning: ${entry.name}`, () => {
+        // Arrange
+        const input = { tasks: entry.tasks, sorts: entry.sorts }
+
+        // Act
+        const actual = sharedTopologicalSortWarning(input.tasks, input.sorts)
+
+        // Assert
+        assert.equal(actual, entry.expected)
+    })
+}
+
+test("topologicalOrder keeps duplicate ids", () => {
+    // Arrange
+    const tasks = [
+        task("T-A", { priority: 5, deps: ["T-A"] }),
+        task("T-A", { priority: 5 }),
+        task("T-B", { priority: 5, deps: ["T-A"] }),
+    ]
+
+    // Act
+    const actual = model.topologicalOrder(tasks)
+
+    // Assert
+    assert.deepEqual(actual, { ids: ["T-A", "T-A", "T-B"], hasCycle: true })
+})
+
+test("parity: shared topologicalOrder keeps duplicate ids", () => {
+    // Arrange
+    const tasks = [
+        task("T-A", { priority: 5, deps: ["T-A"] }),
+        task("T-A", { priority: 5 }),
+        task("T-B", { priority: 5, deps: ["T-A"] }),
+    ]
+
+    // Act
+    const actual = sharedTopologicalOrder(tasks)
+
+    // Assert
+    assert.deepEqual(actual, { ids: ["T-A", "T-A", "T-B"], hasCycle: true })
+})
+
+test("sortTasks keeps duplicate ids in topological order", () => {
+    // Arrange
+    const tasks = [
+        task("T-A", { priority: 5, deps: ["T-A"] }),
+        task("T-A", { priority: 5 }),
+        task("T-B", { priority: 5, deps: ["T-A"] }),
+    ]
+
+    // Act
+    const actual = model.sortTasks(tasks, { key: "topological", direction: "desc" }).map((entry) => entry.id)
+
+    // Assert
+    assert.deepEqual(actual, ["T-A", "T-A", "T-B"])
+})
+
+test("topologicalOrder handles an empty snapshot", () => {
+    // Arrange
+    const empty: BoardTask[] = []
+
+    // Act
+    const actual = model.topologicalOrder(empty)
+
+    // Assert
+    assert.deepEqual(actual, { ids: [], hasCycle: false })
+})
+
+test("parity: shared topologicalOrder handles an empty snapshot", () => {
+    // Arrange
+    const empty: BoardTask[] = []
+
+    // Act
+    const actual = sharedTopologicalOrder(empty)
+
+    // Assert
+    assert.deepEqual(actual, { ids: [], hasCycle: false })
+})
+
+test("topologicalOrder breaks independent priority ties by ordinal id", () => {
+    // Arrange
+    const independent = [
+        task("T-E", { priority: 20 }),
+        task("T-A", { priority: 10 }),
+        task("T-D", { priority: 30 }),
+        task("T-B", { priority: 10 }),
+        task("T-C", { priority: 20 }),
+    ]
+
+    // Act
+    const actual = model.topologicalOrder(independent)
+
+    // Assert
+    assert.deepEqual(actual, {
+        ids: ["T-D", "T-C", "T-E", "T-A", "T-B"],
+        hasCycle: false,
+    })
+})
+
+test("parity: shared topologicalOrder breaks independent priority ties by ordinal id", () => {
+    // Arrange
+    const independent = [
+        task("T-E", { priority: 20 }),
+        task("T-A", { priority: 10 }),
+        task("T-D", { priority: 30 }),
+        task("T-B", { priority: 10 }),
+        task("T-C", { priority: 20 }),
+    ]
+
+    // Act
+    const actual = sharedTopologicalOrder(independent)
+
+    // Assert
+    assert.deepEqual(actual, {
+        ids: ["T-D", "T-C", "T-E", "T-A", "T-B"],
+        hasCycle: false,
+    })
+})
+
+test("topologicalOrder collapses duplicate edges between strongly connected components", () => {
+    // Arrange
+    const tasks = [
+        task("T-X", { priority: 1 }),
+        task("T-A", { priority: 5, deps: ["T-X", "T-B"] }),
+        task("T-B", { priority: 5, deps: ["T-X", "T-A"] }),
+    ]
+
+    // Act
+    const actual = model.topologicalOrder(tasks)
+
+    // Assert
+    assert.deepEqual(actual, { ids: ["T-X", "T-A", "T-B"], hasCycle: true })
+})
+
+test("parity: shared topologicalOrder collapses duplicate edges between strongly connected components", () => {
+    // Arrange
+    const tasks = [
+        task("T-X", { priority: 1 }),
+        task("T-A", { priority: 5, deps: ["T-X", "T-B"] }),
+        task("T-B", { priority: 5, deps: ["T-X", "T-A"] }),
+    ]
+
+    // Act
+    const actual = sharedTopologicalOrder(tasks)
+
+    // Assert
+    assert.deepEqual(actual, { ids: ["T-X", "T-A", "T-B"], hasCycle: true })
+})
+
+test("toggledColumnSorts leaves a topological column unchanged", () => {
+    // Arrange
+    const sorts = { ready: { key: "topological" as const, direction: "asc" as const } }
+
+    // Act
+    const toggled = sharedToggledColumnSorts(sorts, "ready")
+
+    // Assert
+    assert.equal(toggled, sorts)
+})
+
+test("shared flipColumnSort leaves a topological column unchanged", () => {
+    // Arrange
+    const sorts = { ready: { key: "topological" as const, direction: "asc" as const } }
+    const state = { sync: true, active: sorts.ready, columns: sorts }
+
+    // Act
+    const flipped = sharedFlip(state, "ready")
+
+    // Assert
+    assert.equal(flipped.columns.ready, sorts.ready)
+})
+
+test("shared defaultDirection for topological sort is ascending", () => {
+    // Arrange
+    const key = "topological"
+
+    // Act
+    const direction = sharedDefaultDirection(key)
+
+    // Assert
+    assert.equal(direction, "asc")
+})
+
+test("parity: shared applyColumnSort fixes topological direction to ascending", () => {
+    // Arrange
+    const state = defaultSortFixture() as unknown as Parameters<typeof sharedApply>[0]
+    const expected = { key: "topological", direction: "asc" }
+
+    // Act
+    const applied = sharedApply(state, "ready", "topological", "desc")
+
+    // Assert
+    assert.deepEqual(applied.active, expected)
+    assert.deepEqual(applied.columns.ready, expected)
+    assert.deepEqual(applied.columns.backlog, expected)
+})
+
+test("laneTasksFor orders topological lanes from the full snapshot including archived tasks", () => {
+    // Arrange
+    const tasks = [
+        task("T-A", { status: "done", priority: 1, archived_at: "2026-01-01T00:00:00Z" }),
+        task("T-B", { status: "ready", priority: 100, deps: ["T-A"] }),
+        task("T-C", { status: "ready", priority: 50 }),
+    ]
+    const sorts = { ready: { key: "topological" as const, direction: "asc" as const } }
+
+    // Act
+    const ordered = laneTasksFor(tasks as never, "ready", "", sorts)
+
+    // Assert
+    assert.deepEqual(
+        ordered.map((entry) => entry.id),
+        ["T-C", "T-B"],
+    )
 })

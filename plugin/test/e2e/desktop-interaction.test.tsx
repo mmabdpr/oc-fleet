@@ -247,6 +247,26 @@ describe(
             expect(await host.exists("host-select-dialog")).toBe(false)
         })
 
+        it("applies the topological sort chosen with a mouse click and orders prerequisites first", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/`)
+            await host.clickKey("fleet-sort")
+            await host.waitForKey("host-select-option-8")
+            expect(await host.text("host-select-option-8")).toBe("Topological sort")
+
+            // Act
+            await host.clickKey("host-select-option-8")
+
+            // Assert
+            expect(await waitForCards(host, "backlog", ["T-0102", "T-0101", "T-0103"])).toEqual([
+                "T-0102",
+                "T-0101",
+                "T-0103",
+            ])
+            expect(await host.text("fleet-sort")).toBe("Topological sort")
+            expect(await host.exists("fleet-sort-flip-backlog")).toBe(false)
+        })
+
         it("does not change backlog sort on mouse press before release", async () => {
             // Arrange
             await openPanel(host, `${server.url}/`)
@@ -581,11 +601,11 @@ describe(
             // Arrange
             await openPanel(host, `${server.url}/`)
             await host.clickKey("fleet-sort")
-            await host.waitForKey("host-select-option-9")
-            expect(await host.text("host-select-option-9")).toBe("Link sorts: on")
+            await host.waitForKey("host-select-option-10")
+            expect(await host.text("host-select-option-10")).toBe("Link sorts: on")
 
             // Act
-            await host.clickKey("host-select-option-9")
+            await host.clickKey("host-select-option-10")
 
             // Assert
             expect(await waitForMissing(host, "host-select-dialog")).toBe(true)

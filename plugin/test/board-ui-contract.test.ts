@@ -291,3 +291,104 @@ test("red: mobile detail tabs meet 44px touch targets", () => {
         assert.equal(findUiNode(rendered, `fleet-detail-tab-${tab}`)?.props.minW, 44, tab)
     }
 })
+
+test("red: topological cycle warning renders alongside a board read error and hides flip", () => {
+    // Arrange
+    const columns = Object.fromEntries(
+        ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"].map((column) => [
+            column,
+            { key: "topological", direction: "asc" },
+        ]),
+    )
+    const model = modelForState({
+        error: "read offline",
+        sort: { sync: true, active: { key: "topological", direction: "asc" }, columns },
+        tasks: [
+            {
+                id: "T-0001",
+                title: "Cycle ready",
+                status: "ready",
+                priority: 1,
+                size: "S",
+                risk: "standard",
+                deps: ["T-0002"],
+            },
+            {
+                id: "T-0002",
+                title: "Cycle doing",
+                status: "doing",
+                priority: 2,
+                size: "S",
+                risk: "standard",
+                deps: ["T-0001"],
+            },
+        ],
+    })
+
+    // Act
+    const rendered = viewModule
+        .createView(modelModule.PANEL_DESIGN_TOKENS)
+        .renderBoard(createFakeUi(), createFakeView().view, model, redHandlers())
+
+    // Assert
+    assert.equal(findUiNode(rendered, "fleet-error-banner")?.type, "row")
+    assert.equal(findUiNode(rendered, "fleet-error-text")?.text, "read offline")
+    assert.equal(findUiNode(rendered, "fleet-sort-warning")?.type, "row")
+    assert.equal(
+        findUiNode(rendered, "fleet-sort-warning-text")?.text,
+        "Dependency cycle detected; order within the cycle uses priority",
+    )
+    assert.equal(findUiNode(rendered, "fleet-sort-flip-ready"), undefined)
+    assert.equal(findUiNode(rendered, "fleet-sort-ready")?.props.text, "Topological sort")
+})
+
+test("red: topological sort without a cycle omits the warning and flip controls", () => {
+    // Arrange
+    const columns = {
+        ready: { key: "topological", direction: "asc" },
+        doing: { key: "priority", direction: "desc" },
+    }
+    const model = modelForState({
+        sort: { sync: false, active: { key: "topological", direction: "asc" }, columns },
+        tasks: [
+            {
+                id: "T-0001",
+                title: "Prerequisite",
+                status: "ready",
+                priority: 1,
+                size: "S",
+                risk: "standard",
+                deps: [],
+            },
+            {
+                id: "T-0002",
+                title: "Dependent",
+                status: "ready",
+                priority: 2,
+                size: "S",
+                risk: "standard",
+                deps: ["T-0001"],
+            },
+            {
+                id: "T-0003",
+                title: "Working task",
+                status: "doing",
+                priority: 3,
+                size: "S",
+                risk: "standard",
+                deps: [],
+            },
+        ],
+    })
+
+    // Act
+    const rendered = viewModule
+        .createView(modelModule.PANEL_DESIGN_TOKENS)
+        .renderBoard(createFakeUi(), createFakeView().view, model, redHandlers())
+
+    // Assert
+    assert.equal(findUiNode(rendered, "fleet-sort-warning"), undefined)
+    assert.equal(findUiNode(rendered, "fleet-sort-flip-ready"), undefined)
+    assert.equal(findUiNode(rendered, "fleet-sort-flip-doing")?.type, "button")
+    assert.equal(findUiNode(rendered, "fleet-sort-flip-doing")?.props.text, "Desc ↓")
+})

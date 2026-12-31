@@ -22,20 +22,20 @@ public sealed class BoardSortModelTests
         Assert.Equal(expected, state.Active);
         Assert.Equal(8, state.Columns.Count);
         Assert.All(state.Columns.Values, sort => Assert.Equal(expected, sort));
-        Assert.Equal(8, BoardSortModel.All.Count);
+        Assert.Equal(9, BoardSortModel.All.Count);
     }
 
     // Test kind: state-based unit/microtest.
     [Theory]
-    [InlineData("backlog", new[] { "default", "priority", "created", "updated", "title", "size" })]
-    [InlineData("ready", new[] { "default", "priority", "created", "updated", "title", "size" })]
-    [InlineData("doing", new[] { "default", "priority", "created", "updated", "started", "title", "size" })]
-    [InlineData("review", new[] { "default", "priority", "created", "updated", "started", "title", "size" })]
-    [InlineData("blocked", new[] { "default", "priority", "created", "updated", "started", "title", "size" })]
-    [InlineData("cancelled", new[] { "default", "priority", "created", "updated", "started", "title", "size" })]
-    [InlineData("done", new[] { "default", "priority", "created", "updated", "completed", "started", "title", "size" })]
-    [InlineData("archived", new[] { "default", "priority", "created", "updated", "completed", "started", "title", "size" })]
-    [InlineData("unknown-column", new[] { "default", "priority", "created", "updated", "completed", "started", "title", "size" })]
+    [InlineData("backlog", new[] { "default", "priority", "created", "updated", "title", "size", "topological" })]
+    [InlineData("ready", new[] { "default", "priority", "created", "updated", "title", "size", "topological" })]
+    [InlineData("doing", new[] { "default", "priority", "created", "updated", "started", "title", "size", "topological" })]
+    [InlineData("review", new[] { "default", "priority", "created", "updated", "started", "title", "size", "topological" })]
+    [InlineData("blocked", new[] { "default", "priority", "created", "updated", "started", "title", "size", "topological" })]
+    [InlineData("cancelled", new[] { "default", "priority", "created", "updated", "started", "title", "size", "topological" })]
+    [InlineData("done", new[] { "default", "priority", "created", "updated", "completed", "started", "title", "size", "topological" })]
+    [InlineData("archived", new[] { "default", "priority", "created", "updated", "completed", "started", "title", "size", "topological" })]
+    [InlineData("unknown-column", new[] { "default", "priority", "created", "updated", "completed", "started", "title", "size", "topological" })]
     public void ChoicesForFiltersOptionsByColumn(string column, string[] expectedKeys)
     {
         // Arrange
@@ -57,6 +57,7 @@ public sealed class BoardSortModelTests
     [InlineData("updated", "desc")]
     [InlineData("completed", "desc")]
     [InlineData("started", "desc")]
+    [InlineData("topological", "asc")]
     public void DefaultDirectionMatchesTheSharedSortTable(string key, string expected)
     {
         // Arrange
@@ -811,6 +812,332 @@ public sealed class BoardSortModelTests
         Assert.IsType<ArgumentException>(exception);
     }
 
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplyTopologicalSortUsesFixedAscendingDirection()
+    {
+        // Arrange
+        BoardSortState state = BoardSortModel.Default();
+
+        // Act
+        BoardSortState updated = BoardSortModel.Apply(state, "doing", "topological");
+
+        // Assert
+        Assert.Equal(new BoardSort("topological", "asc"), updated.Active);
+        Assert.All(updated.Columns.Values, sort => Assert.Equal(new BoardSort("topological", "asc"), sort));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplyTopologicalSortRejectsADescendingDirection()
+    {
+        // Arrange
+        BoardSortState state = BoardSortModel.Default();
+
+        // Act
+        Exception exception = Record.Exception(() => BoardSortModel.Apply(state, "doing", "topological", "desc"));
+
+        // Assert
+        ArgumentException failure = Assert.IsType<ArgumentException>(exception);
+        Assert.Contains("fixed", failure.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplySharedTopologicalSortRejectsTheCliDescendingDirection()
+    {
+        // Arrange
+        BoardSortState state = BoardSortModel.Default();
+
+        // Act
+        Exception exception = Record.Exception(() => BoardSortModel.ApplyShared(state, "topological", "desc"));
+
+        // Assert
+        ArgumentException failure = Assert.IsType<ArgumentException>(exception);
+        Assert.Contains("fixed", failure.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void FlipTopologicalSortIsANoOp()
+    {
+        // Arrange
+        var sort = new BoardSort("topological", "asc");
+        var state = new BoardSortState(
+            true,
+            sort,
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal) { ["doing"] = sort });
+
+        // Act
+        BoardSortState updated = BoardSortModel.Flip(state, "doing");
+
+        // Assert
+        Assert.Same(state, updated);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsTopologicalDirectDependencyPlacesPrerequisiteFirst()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("dependent", priority: 100, dependencies: ["prerequisite"]),
+            Card("prerequisite", priority: 1),
+        };
+
+        // Act
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("topological", "asc"));
+
+        // Assert
+        Assert.Equal(["prerequisite", "dependent"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsTopologicalTransitiveChainOrdersEveryDependency()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("third", priority: 100, dependencies: ["second"]),
+            Card("second", priority: 90, dependencies: ["first"]),
+            Card("first", priority: 1),
+        };
+
+        // Act
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("topological", "asc"));
+
+        // Assert
+        Assert.Equal(["first", "second", "third"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsTopologicalDiamondUsesPriorityForReadyComponents()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("d", priority: 100, dependencies: ["b", "c"]),
+            Card("b", priority: 10, dependencies: ["a"]),
+            Card("c", priority: 20, dependencies: ["a"]),
+            Card("a", priority: 1),
+        };
+
+        // Act
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("topological", "asc"));
+
+        // Assert
+        Assert.Equal(["a", "c", "b", "d"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsTopologicalLetsUnrelatedHigherPriorityTasksPrecedePrerequisites()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("dependent", priority: 50, dependencies: ["prerequisite"]),
+            Card("prerequisite", priority: 1),
+            Card("high", priority: 100),
+            Card("medium", priority: 75),
+        };
+
+        // Act
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("topological", "asc"));
+
+        // Assert
+        Assert.Equal(["high", "medium", "prerequisite", "dependent"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsTopologicalBreaksTiesByOrdinalTaskId()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("c", priority: 99, dependencies: ["b"]),
+            Card("b", priority: 5),
+            Card("a", priority: 5),
+        };
+
+        // Act
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("topological", "asc"));
+
+        // Assert
+        Assert.Equal(["a", "b", "c"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsTopologicalIgnoresMissingDependencies()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("a", priority: 5, dependencies: ["missing"]),
+            Card("b", priority: 10),
+        };
+
+        // Act
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("topological", "asc"));
+
+        // Assert
+        Assert.Equal(["b", "a"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void TopologicalOrderRetainsSelfLoopAndFlagsCycle()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("self", priority: 5, dependencies: ["self"]),
+            Card("other", priority: 10),
+        };
+
+        // Act
+        TopologicalSortResult result = BoardSortModel.TopologicalOrder(cards);
+
+        // Assert
+        Assert.True(result.HasCycle);
+        Assert.Equal(["other", "self"], result.Ids);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsTopologicalRetainsSelfLoop()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("self", priority: 5, dependencies: ["self"]),
+            Card("other", priority: 10),
+        };
+
+        // Act
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("topological", "asc"));
+
+        // Assert
+        Assert.Equal(["other", "self"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void TopologicalOrderOrdersCycleMembersByPriorityAndId()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("a", priority: 1, dependencies: ["b"]),
+            Card("b", priority: 10, dependencies: ["a"]),
+            Card("x", priority: 5),
+        };
+
+        // Act
+        TopologicalSortResult result = BoardSortModel.TopologicalOrder(cards);
+
+        // Assert
+        Assert.True(result.HasCycle);
+        Assert.Equal(["b", "a", "x"], result.Ids);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsTopologicalOrdersCycleMembersByPriorityAndId()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("a", priority: 1, dependencies: ["b"]),
+            Card("b", priority: 10, dependencies: ["a"]),
+            Card("x", priority: 5),
+        };
+
+        // Act
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("topological", "asc"));
+
+        // Assert
+        Assert.Equal(["b", "a", "x"], sorted.Select(card => card.Id));
+        Assert.Equal(cards.Length, sorted.Count);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void TopologicalOrderEmptyCardsReturnsEmptyWithoutCycle()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = [];
+
+        // Act
+        TopologicalSortResult result = BoardSortModel.TopologicalOrder(cards);
+
+        // Assert
+        Assert.Empty(result.Ids);
+        Assert.False(result.HasCycle);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void TopologicalOrderUpdatesMinimumComponentIdAcrossCycleMembers()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[]
+        {
+            Card("b", priority: 10, dependencies: ["a"]),
+            Card("a", priority: 1, dependencies: ["b"]),
+        };
+
+        // Act
+        TopologicalSortResult result = BoardSortModel.TopologicalOrder(cards);
+
+        // Assert
+        Assert.True(result.HasCycle);
+        Assert.Equal(["b", "a"], result.Ids);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsByTopologicalKeepsCardsMissingFromTheOrderLast()
+    {
+        // Arrange
+        BoardCardSnapshot[] cards = new[] { Card("a"), Card("b") };
+        var order = new TopologicalSortResult(["b"], false);
+
+        // Act
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCardsByTopological(cards, order);
+
+        // Assert
+        Assert.Equal(["b", "a"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsTopologicalHandlesALongChainIteratively()
+    {
+        // Arrange
+        const int count = 2500;
+        BoardCardSnapshot[] cards = Enumerable.Range(0, count)
+            .Reverse()
+            .Select(index => Card(
+                $"T-{index:D4}",
+                priority: count - index,
+                dependencies: index == 0 ? [] : [$"T-{index - 1:D4}"]))
+            .ToArray();
+
+        // Act
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("topological", "asc"));
+
+        // Assert
+        Assert.Equal(
+            Enumerable.Range(0, count).Select(index => $"T-{index:D4}"),
+            sorted.Select(card => card.Id));
+    }
+
     private static BoardCardSnapshot Card(
         string id,
         int priority = 10,
@@ -819,7 +1146,8 @@ public sealed class BoardSortModelTests
         string createdAt = "2026-01-01T08:00:00Z",
         string updatedAt = "2026-01-01T12:00:00Z",
         string? completedAt = null,
-        string? startedAt = null) =>
+        string? startedAt = null,
+        IReadOnlyList<string>? dependencies = null) =>
         new(
             id,
             title,
@@ -828,7 +1156,7 @@ public sealed class BoardSortModelTests
             priority,
             0,
             1,
-            [],
+            dependencies ?? [],
             null,
             false,
             false,

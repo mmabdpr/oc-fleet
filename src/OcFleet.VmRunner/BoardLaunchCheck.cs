@@ -98,19 +98,65 @@ internal sealed partial class BoardLaunchCheck(
                 ReadyExpectation.DetailPayload,
                 detail: true);
 
+            var topologicalReady = Path.Combine(runDirectory, "ready-topological.json");
+            var topologicalScreenshot = Path.Combine(runDirectory, "board-topological.png");
+            LaunchAndValidate(
+                topologicalReady,
+                topologicalScreenshot,
+                [
+                    app,
+                    "--root",
+                    root,
+                    "--ready-file",
+                    topologicalReady,
+                    "--screenshot",
+                    topologicalScreenshot,
+                    "--exit-after-ms",
+                    "900",
+                    "--sort",
+                    "topological",
+                ],
+                ReadyExpectation.DefaultPayload,
+                detail: false);
+
+            var cycleRoot = Path.Combine(tempRoot, "oc-fleet-cycle");
+            SeedBoard(fixture, cycleRoot);
+            AddCycle(Path.Combine(cycleRoot, ".fleet", "board.sqlite3"));
+            var cycleReady = Path.Combine(runDirectory, "ready-cycle.json");
+            var cycleScreenshot = Path.Combine(runDirectory, "board-cycle.png");
+            LaunchAndValidate(
+                cycleReady,
+                cycleScreenshot,
+                [
+                    app,
+                    "--root",
+                    cycleRoot,
+                    "--ready-file",
+                    cycleReady,
+                    "--screenshot",
+                    cycleScreenshot,
+                    "--exit-after-ms",
+                    "900",
+                    "--sort",
+                    "topological",
+                ],
+                ReadyExpectation.DefaultPayloadForRoot(cycleRoot),
+                detail: false);
+
             var defaultBytes = File.ReadAllBytes(defaultScreenshot);
             var detailBytes = File.ReadAllBytes(detailScreenshot);
-            if (defaultBytes.AsSpan().SequenceEqual(detailBytes))
-            {
-                throw new BoardException("default and detail screenshots are identical");
-            }
+            var topologicalBytes = File.ReadAllBytes(topologicalScreenshot);
+            var cycleBytes = File.ReadAllBytes(cycleScreenshot);
+            RequireDifferent(defaultBytes, detailBytes, "default", "detail");
+            RequireDifferent(topologicalBytes, defaultBytes, "topological", "default");
+            RequireDifferent(cycleBytes, topologicalBytes, "cycle warning", "topological");
 
             RefreshSmoke(fixture, app, tempRoot);
             RunStatusItemContract(appDirectory, evidenceDirectory);
 
             if (evidenceDirectory is not null)
             {
-                WriteEvidence(evidenceDirectory, defaultBytes, detailBytes);
+                WriteEvidence(evidenceDirectory, defaultBytes, detailBytes, topologicalBytes, cycleBytes);
             }
 
             output.WriteLine("board launch check evidence verified");
@@ -284,11 +330,39 @@ internal sealed partial class BoardLaunchCheck(
         }
     }
 
-    private static void WriteEvidence(string directory, byte[] defaultScreenshot, byte[] detailScreenshot)
+    private static void AddCycle(string databasePath)
+    {
+        using var connection = new SqliteConnection($"Data Source={databasePath}");
+        connection.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "INSERT OR IGNORE INTO deps (task_id, depends_on) VALUES ('example-task-01', 'example-task-02')";
+        var inserted = command.ExecuteNonQuery();
+        if (inserted != 1)
+        {
+            throw new BoardException($"expected to add one cycle dependency, added {inserted}");
+        }
+    }
+
+    private static void RequireDifferent(byte[] first, byte[] second, string firstLabel, string secondLabel)
+    {
+        if (first.AsSpan().SequenceEqual(second))
+        {
+            throw new BoardException($"{firstLabel} and {secondLabel} screenshots are identical");
+        }
+    }
+
+    private static void WriteEvidence(
+        string directory,
+        byte[] defaultScreenshot,
+        byte[] detailScreenshot,
+        byte[] topologicalScreenshot,
+        byte[] cycleScreenshot)
     {
         Directory.CreateDirectory(directory);
         WriteIfChanged(Path.Combine(directory, "board-prototype.png"), defaultScreenshot);
         WriteIfChanged(Path.Combine(directory, "board-prototype-detail.png"), detailScreenshot);
+        WriteIfChanged(Path.Combine(directory, "board-prototype-topological.png"), topologicalScreenshot);
+        WriteIfChanged(Path.Combine(directory, "board-prototype-cycle-warning.png"), cycleScreenshot);
         WriteIfChanged(Path.Combine(directory, "ready.json"), ReadyPayload.NormalizedEvidence());
     }
 

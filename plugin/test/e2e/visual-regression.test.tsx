@@ -170,6 +170,64 @@ async function waitForGuiText(host: DesktopGuiHost, key: string, expected: strin
     throw new Error(`browser text mismatch for ${key}: expected ${expected}, got ${last}`)
 }
 
+async function waitForGuiCardOrder(
+    host: DesktopGuiHost,
+    columnId: string,
+    expected: string[],
+    timeoutMs = 5000,
+): Promise<string[]> {
+    const deadline = Date.now() + timeoutMs
+    let last = await host.cardOrder(columnId)
+    while (JSON.stringify(last) !== JSON.stringify(expected) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        last = await host.cardOrder(columnId)
+    }
+    if (JSON.stringify(last) !== JSON.stringify(expected)) {
+        throw new Error(`timed out waiting for ${columnId} card order ${expected.join(", ")}; got ${last.join(", ")}`)
+    }
+    return last
+}
+
+async function waitForTuiCardOrder(
+    host: Awaited<ReturnType<typeof launchTuiHost>>,
+    ids: readonly string[],
+    timeoutMs = 15000,
+): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+        await host.screen.flush()
+        const rows = ids.map((id) => host.findText(id)?.row)
+        if (rows.every((row): row is number => row !== undefined)) {
+            const ordered = rows.every((row, index) => index === 0 || rows[index - 1] < row)
+            if (ordered && new Set(rows).size === ids.length) return
+        }
+        if (Date.now() >= deadline) {
+            throw new Error(`timed out waiting for card order ${ids.join(", ")}.\n${host.text()}`)
+        }
+        await host.wait(20)
+    }
+}
+
+async function selectTopologicalSortFromBacklog(
+    host: Awaited<ReturnType<typeof launchTuiHost>>,
+    expectedIds: readonly string[] = ["T-0102", "T-0101", "T-0103"],
+): Promise<void> {
+    await host.sync()
+    const sortLabel = host.findText("Last changed", 0)
+    if (!sortLabel) throw new Error(`missing Last changed header.\n${host.text()}`)
+    host.press(sortLabel)
+    await host.sync()
+    host.release(sortLabel)
+    await host.sync()
+    await host.waitForText("Sort Backlog")
+    const option = host.findText("Topological sort", 0)
+    if (!option) throw new Error(`missing Topological sort option.\n${host.text()}`)
+    host.click(option)
+    await host.waitForTextGone("Sort Backlog")
+    await host.waitForText("Topological sort 3")
+    await waitForTuiCardOrder(host, expectedIds)
+}
+
 async function openGlossaryFromFleetActions(host: DesktopGuiHost, server: PluginHostServer): Promise<void> {
     await host.clickKey("fleet-fleet-actions")
     await host.waitForKey("host-select-dialog")
@@ -187,7 +245,7 @@ function expectOnlyGlossaryRpc(server: PluginHostServer): void {
 type TuiCaptureOptions = {
     cols: number
     rows: number
-    state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tag-overflow"
+    state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tag-overflow" | "cyclic"
     viewMode: "panel" | "popup"
     overlay?: boolean
     action?: string
@@ -201,7 +259,7 @@ function tuiAnalysisOptions(options: TuiCaptureOptions): TuiLayoutOptions {
         rows: options.rows,
         viewMode: options.viewMode,
         overlay: options.overlay,
-        expectCards: state === "populated" || state === "blocked" || state === "tag-overflow",
+        expectCards: state === "populated" || state === "blocked" || state === "tag-overflow" || state === "cyclic",
     }
 }
 
@@ -252,6 +310,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     let emptyServer: PluginHostServer
     let blockedServer: PluginHostServer
     let tokenServer: PluginHostServer
+    let cyclicServer: PluginHostServer
     let longServer: PluginHostServer
     let wideHost: DesktopGuiHost
     let narrowHost: DesktopGuiHost
@@ -261,13 +320,23 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         emptyServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "empty" }) })
         blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
         tokenServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "tokens" }) })
+        cyclicServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "cyclic" }) })
         longServer = await startPluginHostServer({ boardPort: createBoardDataPort({ long: true }) })
         wideHost = await launchChromeGuiHost({ timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
         narrowHost = await launchChromeGuiHost({ width: 600, height: 1600, timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
     }, HOOK_TIMEOUT_MS)
 
     afterAll(async () => {
-        await closeAll([wideHost, narrowHost, populatedServer, emptyServer, blockedServer, tokenServer, longServer])
+        await closeAll([
+            wideHost,
+            narrowHost,
+            populatedServer,
+            emptyServer,
+            blockedServer,
+            tokenServer,
+            cyclicServer,
+            longServer,
+        ])
     }, HOOK_TIMEOUT_MS)
 
     it(
@@ -395,6 +464,56 @@ describe("Desktop Fleet GUI visual layout regression", () => {
 
             // Assert
             await expectGuiBaseline("gui-sort-dialog", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures topological sort ordering with the dependent below its prerequisite",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-sort")
+                await host.waitForKey("host-select-option-8")
+                await host.clickKey("host-select-option-8")
+                await waitForGuiText(host, "fleet-sort", "Topological sort")
+                await waitForGuiCardOrder(host, "backlog", ["T-0102", "T-0101", "T-0103"])
+            })
+
+            // Assert
+            expect(await wideHost.cardOrder("backlog")).toEqual(["T-0102", "T-0101", "T-0103"])
+            expect(await wideHost.exists("fleet-sort-flip-backlog")).toBe(false)
+            await expectGuiBaseline("gui-topological-sort", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the topological cycle warning by the sorted cyclic board",
+        async () => {
+            // Arrange
+            const url = `${cyclicServer.url}/?mode=side`
+            const warning = "Dependency cycle detected; order within the cycle uses priority"
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-sort")
+                await host.waitForKey("host-select-option-8")
+                await host.clickKey("host-select-option-8")
+                await waitForGuiText(host, "fleet-sort", "Topological sort")
+                await host.waitForKey("fleet-sort-warning")
+                await waitForGuiText(host, "fleet-sort-warning-text", warning)
+                await waitForGuiCardOrder(host, "backlog", ["T-0102", "T-0103", "T-0101"])
+            })
+
+            // Assert
+            expect(await wideHost.cardOrder("backlog")).toEqual(["T-0102", "T-0103", "T-0101"])
+            expect(await wideHost.text("fleet-sort-warning-text")).toBe(warning)
+            expect(await wideHost.exists("fleet-error-banner")).toBe(false)
+            await expectGuiBaseline("gui-topological-cycle-warning", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -1095,6 +1214,49 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
 
             // Assert
             await expectTuiBaseline("tui-sort-dialog", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures topological sort ordering with the dependent below its prerequisite",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, viewMode: "panel" }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102"], selectTopologicalSortFromBacklog)
+
+            // Assert
+            expect(frame).toContain("Topological sort 3")
+            expect(frame).not.toContain("Asc ↑")
+            expect(frame).not.toContain("Desc ↓")
+            const lines = frame.split("\n")
+            const rowOf = (id: string) => lines.findIndex((line) => line.includes(id))
+            expect(rowOf("T-0102")).toBeLessThan(rowOf("T-0101"))
+            expect(rowOf("T-0101")).toBeLessThan(rowOf("T-0103"))
+            await expectTuiBaseline("tui-topological-sort", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the topological cycle warning by the sorted cyclic board",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, state: "cyclic", viewMode: "panel" }
+            const warning = "Dependency cycle detected; order within the cycle uses priority"
+
+            // Act
+            const frame = await captureTui(options, ["T-0102"], async (host) => {
+                await selectTopologicalSortFromBacklog(host, ["T-0102", "T-0103", "T-0101"])
+                await host.waitForText(warning)
+            })
+
+            // Assert
+            expect(frame).toContain(warning)
+            expect(frame).toContain("Topological sort 3")
+            await expectTuiBaseline("tui-topological-cycle-warning", frame, options)
         },
         TEST_TIMEOUT_MS,
     )

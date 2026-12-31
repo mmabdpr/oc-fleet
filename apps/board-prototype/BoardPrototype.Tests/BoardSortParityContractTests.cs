@@ -101,6 +101,71 @@ public sealed partial class BoardSortParityContractTests
     }
 
     // Test kind: contract test (cross-surface parity).
+    [Theory]
+    [InlineData("direct")]
+    [InlineData("transitive")]
+    [InlineData("diamond")]
+    [InlineData("unrelated priority")]
+    [InlineData("ties")]
+    [InlineData("missing dependency")]
+    [InlineData("self loop")]
+    [InlineData("cycle")]
+    public void TopologicalOrderMatchesTheSharedParityCases(string name)
+    {
+        // Arrange
+        (BoardCardSnapshot[] Cards, string[] Ids, bool Cycle) entry = TopologicalParityCase(name);
+
+        // Act
+        TopologicalSortResult actual = BoardSortModel.TopologicalOrder(entry.Cards);
+
+        // Assert
+        Assert.Equal(entry.Ids, actual.Ids.ToArray());
+        Assert.Equal(entry.Cycle, actual.HasCycle);
+    }
+
+    private static (BoardCardSnapshot[] Cards, string[] Ids, bool Cycle) TopologicalParityCase(string name)
+    {
+        BoardCardSnapshot Card(string id, int priority, params string[] dependencies) =>
+            new(
+                id,
+                id,
+                "M",
+                "standard",
+                priority,
+                0,
+                0,
+                dependencies,
+                null,
+                false,
+                false,
+                null,
+                [],
+                "2026-01-01T08:00:00Z",
+                "2026-01-01T12:00:00Z",
+                null,
+                null);
+        Dictionary<string, (BoardCardSnapshot[] Cards, string[] Ids, bool Cycle)> cases =
+            new(StringComparer.Ordinal)
+            {
+                ["direct"] = ([Card("b", 100, "a"), Card("a", 1)], ["a", "b"], false),
+                ["transitive"] = ([Card("c", 100, "b"), Card("b", 90, "a"), Card("a", 1)], ["a", "b", "c"], false),
+                ["diamond"] = (
+                    [Card("d", 100, "b", "c"), Card("b", 10, "a"), Card("c", 20, "a"), Card("a", 1)],
+                    ["a", "c", "b", "d"],
+                    false),
+                ["unrelated priority"] = (
+                    [Card("b", 50, "a"), Card("a", 1), Card("x", 100), Card("y", 75)],
+                    ["x", "y", "a", "b"],
+                    false),
+                ["ties"] = ([Card("c", 99, "b"), Card("b", 5), Card("a", 5)], ["a", "b", "c"], false),
+                ["missing dependency"] = ([Card("a", 5, "missing"), Card("b", 10)], ["b", "a"], false),
+                ["self loop"] = ([Card("s", 5, "s"), Card("x", 10)], ["x", "s"], true),
+                ["cycle"] = ([Card("a", 1, "b"), Card("b", 10, "a"), Card("x", 5)], ["b", "a", "x"], true),
+            };
+        return cases[name];
+    }
+
+    // Test kind: contract test (cross-surface parity).
     [Fact]
     public void SortDialogTitlesMatchTheSharedUiModel()
     {

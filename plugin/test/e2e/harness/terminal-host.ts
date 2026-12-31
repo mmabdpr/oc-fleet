@@ -34,7 +34,7 @@ export type TuiHostScenario = "orchestrator-open" | "orchestrator-return"
 export type TuiTerminalHostOptions = {
     cols?: number
     rows?: number
-    state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tag-overflow"
+    state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tag-overflow" | "cyclic"
     scenario?: TuiHostScenario
     timeoutMs?: number
     gracefulExitMs?: number

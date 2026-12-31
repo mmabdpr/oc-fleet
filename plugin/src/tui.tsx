@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { spawn } from "node:child_process"
 import { readFile, stat } from "node:fs/promises"
 import { basename } from "node:path"
@@ -60,6 +60,9 @@ import {
     sortDialogTitle,
     sortKeyLabel,
     sortLinkLabel,
+    topologicalRank,
+    topologicalSortActive,
+    topologicalSortWarning,
     statsView,
     syncView,
     toggleSortSync,
@@ -641,6 +644,7 @@ function BoardPanel(props: {
     // a backstop for panes narrower than the action itself.
     const retryLabel = "[ retry ]"
     const errorWidth = () => Math.max(1, contentWidth() - displayWidth(retryLabel) - 1)
+    const sortWarning = () => topologicalSortWarning(board().tasks, sortState().columns)
     const tickColor = () => {
         const tone = needsTickTone(board().status)
         return tone === "success" ? successColor : tone === "warning" ? warningColor : muted
@@ -742,6 +746,8 @@ function BoardPanel(props: {
                         </box>
                     )}
                 </Show>
+
+                <Show when={sortWarning()}>{(warning) => <text fg={warningColor}>{line(warning())}</text>}</Show>
 
                 <Show when={board().detail}>
                     <box flexDirection="column" gap={1} flexGrow={1} minHeight={0}>
@@ -904,6 +910,9 @@ function BoardColumns(props: {
     const muted = tokens.muted
     const accent = tokens.accent
     const [scroller, setScroller] = createSignal<ScrollBoxRenderable | undefined>(undefined)
+    const topologyRank = createMemo(() =>
+        topologicalSortActive(props.sorts) ? topologicalRank(props.tasks) : undefined,
+    )
 
     createEffect(() => {
         const element = scroller()!
@@ -913,7 +922,7 @@ function BoardColumns(props: {
         const selected = props.tasks.find((item) => item.id === props.selectedId)
         const lane = selected ? sortLaneFor("all", selected) : undefined
         if (!lane) return
-        const items = laneTasksFor(props.tasks, lane, props.query, props.sorts, props.tagFilters)
+        const items = laneTasksFor(props.tasks, lane, props.query, props.sorts, props.tagFilters, topologyRank())
         const top = selectedCardScrollTop(
             items,
             props.selectedId,
@@ -939,7 +948,14 @@ function BoardColumns(props: {
                     {(lane) => {
                         const sort = () => columnSort(props.sorts, lane.id)
                         const items = () =>
-                            laneTasksFor(props.tasks, lane.id, props.query, props.sorts, props.tagFilters)
+                            laneTasksFor(
+                                props.tasks,
+                                lane.id,
+                                props.query,
+                                props.sorts,
+                                props.tagFilters,
+                                topologyRank(),
+                            )
                         return (
                             <box
                                 flexDirection="column"
@@ -959,9 +975,14 @@ function BoardColumns(props: {
                                     <box flexDirection="row" gap={1}>
                                         <Show when={sort()}>
                                             {(current) => (
-                                                <text fg={accent} onMouseDown={() => props.onToggleDirection(lane.id)}>
-                                                    {directionHint(current().direction)}
-                                                </text>
+                                                <Show when={current().key !== "topological"}>
+                                                    <text
+                                                        fg={accent}
+                                                        onMouseDown={() => props.onToggleDirection(lane.id)}
+                                                    >
+                                                        {directionHint(current().direction)}
+                                                    </text>
+                                                </Show>
                                             )}
                                         </Show>
                                         {/* Open the host dialog on release: a dialog opened

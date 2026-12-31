@@ -490,7 +490,7 @@ function createBoardController(ports) {
             value: item.id,
             label: item.id === activeKey ? `${item.label} ✓` : item.label,
         }))
-        if (active) {
+        if (active && active.key !== "topological") {
             options.push({ value: "reverse", label: `Reverse direction (${directionHint(active.direction)})` })
         }
         options.push({ value: "link", label: sortLinkLabel(sort.sync) })

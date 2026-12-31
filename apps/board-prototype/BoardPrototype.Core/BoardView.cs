@@ -16,7 +16,8 @@ public sealed record BoardView(
     bool HasFilter,
     string? Error,
     IReadOnlyList<BoardColumnView> Columns,
-    BoardTaskDetailView? Detail);
+    BoardTaskDetailView? Detail,
+    string? SortWarning = null);
 
 /// <summary>
 /// One column of the board view.
@@ -29,7 +30,8 @@ public sealed record BoardColumnView(
     string SortLabel,
     string SortDirectionHint,
     IReadOnlyList<BoardSortOptionView> SortOptions,
-    IReadOnlyList<BoardCardView> Cards);
+    IReadOnlyList<BoardCardView> Cards,
+    bool CanFlipSort = true);
 
 /// <summary>
 /// One selectable sort option shown in a column header.

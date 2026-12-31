@@ -20,7 +20,7 @@
  needs tick: no                              ┃ ▪ Last changed
  loop idle · ticks 0 · next — · failures 0 ·     Title
                                                  Size
- [ refresh ] [ actions ] [ filter ] [ tags ]
+ [ refresh ] [ actions ] [ filter ] [ tags ]     Topological sort
 
   Backlog       Desc ↓ Last changed 3   Ready         Desc ↓ Last changed 3   In progress   Desc ↓ Last changed 0   Review        Desc ↓ Last change█
   ▌ ◌ T-0102  Backlog beta                ○ T-0202  Ready beta                —                                     —                               █

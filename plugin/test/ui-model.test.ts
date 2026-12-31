@@ -842,6 +842,7 @@ const SORT_EXPECTATIONS: Record<SortKey, { asc: string[]; desc: string[] }> = {
     started: { asc: ["T-c", "T-a", "T-b", "T-d"], desc: ["T-a", "T-c", "T-b", "T-d"] },
     title: { asc: ["T-b", "T-a", "T-d", "T-c"], desc: ["T-c", "T-d", "T-a", "T-b"] },
     size: { asc: ["T-d", "T-b", "T-a", "T-c"], desc: ["T-c", "T-a", "T-b", "T-d"] },
+    topological: { asc: ["T-c", "T-a", "T-d", "T-b"], desc: ["T-c", "T-a", "T-d", "T-b"] },
 }
 
 for (const key of Object.keys(SORT_EXPECTATIONS) as SortKey[]) {
@@ -954,7 +955,7 @@ test("toggledColumnSorts leaves a default column unchanged", () => {
 test("defaultDirection sorts priority and time keys descending and the rest ascending", () => {
     // Arrange
     const descendingKeys: SortKey[] = ["priority", "created", "updated", "completed", "started"]
-    const ascendingKeys: SortKey[] = ["title", "size"]
+    const ascendingKeys: SortKey[] = ["title", "size", "topological"]
 
     // Act
     const descendingDirections = descendingKeys.map(defaultDirection)
@@ -962,7 +963,7 @@ test("defaultDirection sorts priority and time keys descending and the rest asce
 
     // Assert
     assert.deepEqual(descendingDirections, ["desc", "desc", "desc", "desc", "desc"])
-    assert.deepEqual(ascendingDirections, ["asc", "asc"])
+    assert.deepEqual(ascendingDirections, ["asc", "asc", "asc"])
 })
 
 test("sort control labels and options are shared", () => {
@@ -994,11 +995,21 @@ test("sort control labels and options are shared", () => {
     assert.equal(labels.missingColumn, undefined)
     assert.deepEqual(
         labels.choices.map((choice) => choice.id),
-        ["default", "priority", "created", "updated", "completed", "started", "title", "size"],
+        ["default", "priority", "created", "updated", "completed", "started", "title", "size", "topological"],
     )
     assert.deepEqual(
         labels.choices.map((choice) => choice.label),
-        ["Default order", "Priority", "Created", "Last changed", "Completed", "Started", "Title", "Size"],
+        [
+            "Default order",
+            "Priority",
+            "Created",
+            "Last changed",
+            "Completed",
+            "Started",
+            "Title",
+            "Size",
+            "Topological sort",
+        ],
     )
     assert.deepEqual(
         labels.directions.map((direction) => direction.id),
@@ -1121,14 +1132,14 @@ test("sortTasks keeps duplicate ids in a stable order", () => {
 test("column sort options filter to choices that make sense for each board column", () => {
     // Arrange
     const expected: Record<string, string[]> = {
-        backlog: ["default", "priority", "created", "updated", "title", "size"],
-        ready: ["default", "priority", "created", "updated", "title", "size"],
-        doing: ["default", "priority", "created", "updated", "started", "title", "size"],
-        review: ["default", "priority", "created", "updated", "started", "title", "size"],
-        blocked: ["default", "priority", "created", "updated", "started", "title", "size"],
-        done: ["default", "priority", "created", "updated", "completed", "started", "title", "size"],
-        cancelled: ["default", "priority", "created", "updated", "started", "title", "size"],
-        archived: ["default", "priority", "created", "updated", "completed", "started", "title", "size"],
+        backlog: ["default", "priority", "created", "updated", "title", "size", "topological"],
+        ready: ["default", "priority", "created", "updated", "title", "size", "topological"],
+        doing: ["default", "priority", "created", "updated", "started", "title", "size", "topological"],
+        review: ["default", "priority", "created", "updated", "started", "title", "size", "topological"],
+        blocked: ["default", "priority", "created", "updated", "started", "title", "size", "topological"],
+        done: ["default", "priority", "created", "updated", "completed", "started", "title", "size", "topological"],
+        cancelled: ["default", "priority", "created", "updated", "started", "title", "size", "topological"],
+        archived: ["default", "priority", "created", "updated", "completed", "started", "title", "size", "topological"],
     }
 
     // Act
@@ -1153,7 +1164,17 @@ test("column sort options filter to choices that make sense for each board colum
 
 test("column sort options allow every choice for an unknown column", () => {
     // Arrange
-    const expected = ["default", "priority", "created", "updated", "completed", "started", "title", "size"]
+    const expected = [
+        "default",
+        "priority",
+        "created",
+        "updated",
+        "completed",
+        "started",
+        "title",
+        "size",
+        "topological",
+    ]
 
     // Act
     const options = sortChoiceOptions("custom-view")

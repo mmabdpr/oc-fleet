@@ -25,8 +25,9 @@ public static class BoardViewBuilder
         var filterQuery = filter ?? string.Empty;
         var trimmedFilter = filterQuery.Trim();
         var hasFilter = trimmedFilter.Length > 0;
+        (TopologicalSortResult? topological, string? sortWarning) = BuildTopologicalOrdering(snapshot, sort);
         BoardColumnView[] columns = snapshot.Columns
-            .Select(column => BuildColumn(column, sort, filter))
+            .Select(column => BuildColumn(column, sort, filter, topological))
             .ToArray();
         var visibleCount = columns.Sum(static column => column.Count);
         var totalCount = snapshot.Columns.Sum(static column => column.Cards.Count);
@@ -50,7 +51,26 @@ public static class BoardViewBuilder
             hasFilter,
             string.IsNullOrWhiteSpace(error) ? null : error,
             columns,
-            detail is null ? null : BuildDetail(detail));
+            detail is null ? null : BuildDetail(detail),
+            sortWarning);
+    }
+
+    private static (TopologicalSortResult? Topological, string? Warning) BuildTopologicalOrdering(
+        BoardSnapshot snapshot,
+        BoardSortState sort)
+    {
+        var anyTopological = sort.Active?.Key == BoardSortModel.TopologicalKey
+            || snapshot.Columns.Any(column =>
+                BoardSortModel.Effective(sort, column.Key)?.Key == BoardSortModel.TopologicalKey);
+        if (!anyTopological)
+        {
+            return (null, null);
+        }
+
+        TopologicalSortResult topological = BoardSortModel.TopologicalOrder(
+            snapshot.Columns.SelectMany(column => column.Cards).ToArray());
+        var warning = topological.HasCycle ? BoardSortModel.TopologicalCycleWarning : null;
+        return (topological, warning);
     }
 
     public static BoardView Placeholder(
@@ -83,14 +103,19 @@ public static class BoardViewBuilder
     private static BoardColumnView BuildColumn(
         BoardColumnSnapshot column,
         BoardSortState sort,
-        string? filter)
+        string? filter,
+        TopologicalSortResult? topological)
     {
         BoardSort? effective = BoardSortModel.Effective(sort, column.Key);
         IReadOnlyList<BoardCardSnapshot> visible = BoardFilter.Cards(column.Cards, filter);
-        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(visible, effective);
+        IReadOnlyList<BoardCardSnapshot> sorted = effective?.Key == BoardSortModel.TopologicalKey
+            && topological is not null
+            ? BoardSortModel.SortCardsByTopological(visible, topological)
+            : BoardSortModel.SortCards(visible, effective);
         var selectedKey = effective?.Key ?? BoardSortModel.DefaultChoice;
         var sortLabel = effective is null ? "Sort" : BoardSortModel.Label(effective.Key);
-        var directionHint = effective is null
+        var fixedDirection = effective is not null && BoardSortModel.IsFixedDirection(effective.Key);
+        var directionHint = effective is null || fixedDirection
             ? string.Empty
             : BoardSortModel.DirectionHint(effective.Direction);
         BoardSortOptionView[] options = BoardSortModel.ChoicesFor(column.Key)
@@ -108,7 +133,8 @@ public static class BoardViewBuilder
             sortLabel,
             directionHint,
             options,
-            sorted.Select(Card).ToArray());
+            sorted.Select(Card).ToArray(),
+            !fixedDirection);
     }
 
     private static BoardCardView Card(BoardCardSnapshot card)
@@ -151,6 +177,11 @@ public static class BoardViewBuilder
         if (sort.Active is null)
         {
             return $"Sort: {BoardSortModel.Label(BoardSortModel.DefaultChoice)}";
+        }
+
+        if (BoardSortModel.IsFixedDirection(sort.Active.Key))
+        {
+            return $"Sort: {BoardSortModel.Label(sort.Active.Key)}";
         }
 
         return $"Sort: {BoardSortModel.Label(sort.Active.Key)} {BoardSortModel.DirectionHint(sort.Active.Direction)}";

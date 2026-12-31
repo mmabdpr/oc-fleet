@@ -877,6 +877,133 @@ public sealed class BoardClientTests
         }
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public void ChooseSharedSortTopologicalOrdersFullSnapshotAndMakesNoWrites()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(TopologicalSnapshot());
+        var details = new ScriptedDetailReadPort();
+        BoardClient client = LoadedClient(snapshots: snapshots, details: details);
+
+        // Act
+        BoardView view = client.ChooseSharedSort("topological");
+
+        // Assert
+        Assert.Equal("Sort: Topological sort", view.SortSummary);
+        Assert.Null(view.SortWarning);
+        Assert.Equal(["sample-task-03", "sample-task-02"], view.Columns[1].Cards.Select(card => card.Id));
+        Assert.Equal(["sample-task-01"], view.Columns[2].Cards.Select(card => card.Id));
+        Assert.All(view.Columns, column =>
+        {
+            Assert.Equal("Topological sort", column.SortLabel);
+            Assert.Equal(string.Empty, column.SortDirectionHint);
+            Assert.False(column.CanFlipSort);
+        });
+        Assert.Equal(1, snapshots.ReadCalls);
+        Assert.Empty(details.TaskIds);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ChooseSharedSortTopologicalRejectsDescendingDirection()
+    {
+        // Arrange
+        BoardClient client = LoadedClient();
+
+        // Act
+        Exception exception = Record.Exception(() => client.ChooseSharedSort("topological", "desc"));
+
+        // Assert
+        ArgumentException failure = Assert.IsType<ArgumentException>(exception);
+        Assert.Contains("fixed", failure.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void FlipSortTopologicalLeavesTheOrderUnchanged()
+    {
+        // Arrange
+        BoardClient client = LoadedClient(snapshots: new ScriptedSnapshotReadPort(TopologicalSnapshot()));
+        _ = client.ChooseSharedSort("topological");
+
+        // Act
+        BoardView view = client.FlipSort("ready");
+
+        // Assert
+        Assert.Equal("Sort: Topological sort", view.SortSummary);
+        Assert.Equal(["sample-task-03", "sample-task-02"], view.Columns[1].Cards.Select(card => card.Id));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ChooseSharedSortSwitchesBackFromTopologicalToADirectionSort()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(TopologicalSnapshot());
+        BoardClient client = LoadedClient(snapshots: snapshots);
+        _ = client.ChooseSharedSort("topological");
+
+        // Act
+        BoardView view = client.ChooseSharedSort("priority", "desc");
+
+        // Assert
+        Assert.Equal("Sort: Priority Desc ↓", view.SortSummary);
+        Assert.Null(view.SortWarning);
+        Assert.Equal("Priority", view.Columns[1].SortLabel);
+        Assert.Equal("Desc ↓", view.Columns[1].SortDirectionHint);
+        Assert.True(view.Columns[1].CanFlipSort);
+        Assert.Equal(1, snapshots.ReadCalls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void TopologicalCycleWarningStaysVisibleWithReadError()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(
+            TopologicalSnapshot(cycle: true),
+            new FleetException("board offline", "board_read_failed"));
+        BoardClient client = LoadedClient(snapshots: snapshots);
+        _ = client.ChooseSharedSort("topological");
+
+        // Act
+        BoardView view = client.Refresh();
+
+        // Assert
+        Assert.Equal("board offline", view.Error);
+        Assert.Equal(BoardSortModel.TopologicalCycleWarning, view.SortWarning);
+        Assert.Equal(2, snapshots.ReadCalls);
+    }
+
+    private static BoardSnapshot TopologicalSnapshot(bool cycle = false) =>
+        new(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot("doing", "DOING", []),
+                new BoardColumnSnapshot(
+                    "ready",
+                    "READY",
+                    [
+                        Card(
+                            "sample-task-02",
+                            "Dependent",
+                            priority: 100,
+                            dependencies: cycle ? ["sample-task-03"] : ["sample-task-01"]),
+                        Card(
+                            "sample-task-03",
+                            "Unrelated",
+                            priority: 50,
+                            dependencies: cycle ? ["sample-task-02"] : []),
+                    ]),
+                new BoardColumnSnapshot(
+                    "archived",
+                    "ARCHIVED",
+                    [Card("sample-task-01", "Archived prerequisite", priority: 1)]),
+            ]);
+
     private static BoardClient LoadedClient(
         ScriptedSnapshotReadPort? snapshots = null,
         ScriptedDetailReadPort? details = null)
@@ -939,7 +1066,8 @@ public sealed class BoardClientTests
         string title,
         int priority,
         string owner,
-        string updatedAt) =>
+        string updatedAt,
+        IReadOnlyList<string>? dependencies = null) =>
         new(
             id,
             title,
@@ -948,7 +1076,7 @@ public sealed class BoardClientTests
             priority,
             0,
             1,
-            [],
+            dependencies ?? [],
             null,
             false,
             false,
@@ -958,6 +1086,13 @@ public sealed class BoardClientTests
             updatedAt,
             null,
             null);
+
+    private static BoardCardSnapshot Card(
+        string id,
+        string title,
+        int priority,
+        IReadOnlyList<string>? dependencies = null) =>
+        Card(id, title, priority, "worker-a", "2026-01-01T12:00:00Z", dependencies);
 
     private static BoardTaskDetailSnapshot Detail(string id, string title) =>
         new(
