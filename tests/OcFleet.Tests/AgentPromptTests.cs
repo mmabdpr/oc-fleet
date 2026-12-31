@@ -2421,8 +2421,60 @@ public sealed partial class AgentPromptTests
         Assert.DoesNotContain("may be added under `docs/design/`", workflow, StringComparison.Ordinal);
     }
 
-    // Contract kind: the worker stages explicit paths only, checks branch
-    // commits before submitting, and treats a committed run artifact as S1.
+    // Contract kind: retained design docs label previously tracked mockups and
+    // board-app evidence as historical and direct future inputs and evidence
+    // to task attachments or ignored artifact output.
+    [Fact]
+    public void RetainedDesignDocsLabelTrackedMockupsAndEvidenceHistorical()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var designReadme = NormalizeWhitespace(
+            File.ReadAllText(Path.Combine(root, "docs", "design", "README.md")));
+        var visualGuide = NormalizeWhitespace(
+            File.ReadAllText(Path.Combine(root, "docs", "testing-visual-regression.md")));
+        var boardApp = NormalizeWhitespace(
+            File.ReadAllText(Path.Combine(root, "docs", "BOARD_APP.md")));
+        var requiredDesignReadmePhrases = new[]
+        {
+            "pre-policy, historical reference-only design inputs",
+            "Future reference screenshots, mockups, or design-input updates from any source are archived as board/task attachments or ignored artifact output, never committed to the product repository",
+            "design inputs, not acceptance evidence",
+        };
+        var requiredVisualGuidePhrases = new[]
+        {
+            "pre-policy, historical design inputs",
+            "Future mockups and reference screenshots from any source are design inputs under the same boundary, archived as board/task attachments or ignored artifact output, never committed to the product repository",
+            "design inputs, not acceptance evidence",
+        };
+        var requiredBoardAppPhrases = new[]
+        {
+            "are historical committed evidence from before run artifacts were excluded from the product repository",
+            "New runs direct evidence to board/task attachments or ignored artifact output",
+            "leave existing evidence files unchanged",
+        };
+
+        // Act
+        var missingPhrases = requiredDesignReadmePhrases
+            .Where(phrase => !designReadme.Contains(phrase, StringComparison.Ordinal))
+            .Concat(requiredVisualGuidePhrases
+                .Where(phrase => !visualGuide.Contains(phrase, StringComparison.Ordinal)))
+            .Concat(requiredBoardAppPhrases
+                .Where(phrase => !boardApp.Contains(phrase, StringComparison.Ordinal)))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(missingPhrases);
+        Assert.DoesNotContain("tracked verbatim", designReadme, StringComparison.Ordinal);
+        Assert.DoesNotContain("authoritative design inputs", designReadme, StringComparison.Ordinal);
+        Assert.DoesNotContain("tracked verbatim", visualGuide, StringComparison.Ordinal);
+        Assert.DoesNotContain("authoritative design inputs", visualGuide, StringComparison.Ordinal);
+        Assert.DoesNotContain("Committed evidence lives in", boardApp, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the worker stages explicit paths only, checks the task
+    // branch range before submitting, and treats a committed run artifact as
+    // S1 while allowing maintained fixtures and forbidding force-push.
     [Fact]
     public void WorkerPromptStagesExplicitPathsAndChecksBranchCommitsForArtifacts()
     {
@@ -2435,15 +2487,16 @@ public sealed partial class AgentPromptTests
         // Assert
         Assert.Contains("Stage explicit paths only (`git add <path>`)", prompt, StringComparison.Ordinal);
         Assert.Contains("never with `git add -A` or `git add .`", prompt, StringComparison.Ordinal);
-        Assert.Contains("check every commit on the task branch (`git log --name-status`)", prompt, StringComparison.Ordinal);
+        Assert.Contains("inspect the task branch range (`git log --name-status <base>..HEAD`) and confirm no run artifacts were committed, excluding intentional maintained test fixtures read by maintained tests or builds", prompt, StringComparison.Ordinal);
         Assert.Contains("A committed testing, verification, review, or mockup artifact is S1", prompt, StringComparison.Ordinal);
         Assert.Contains("Remove it by rewriting only your own unpushed task commits", prompt, StringComparison.Ordinal);
         Assert.Contains("If the branch or any affected commit was already pushed, do not rewrite it: block the task with the commit and paths instead of submitting", prompt, StringComparison.Ordinal);
-        Assert.Contains("Do not rewrite published history (amend, rebase, or force-push only your own unpushed task commits), and never push", prompt, StringComparison.Ordinal);
+        Assert.Contains("Do not rewrite published history: amend or rebase only your own unpushed task commits; never push or force-push", prompt, StringComparison.Ordinal);
     }
 
-    // Contract kind: the reviewer checks every commit's changed paths and lists
-    // a committed run artifact in the S1 block list.
+    // Contract kind: the reviewer checks the task branch range with a
+    // maintained-fixture exception and lists a committed run artifact in the
+    // S1 block list with the same exception.
     [Fact]
     public void ReviewerPromptChecksBranchCommitsAndBlocksCommittedArtifactsAsS1()
     {
@@ -2453,25 +2506,25 @@ public sealed partial class AgentPromptTests
         var lines = raw.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         var start = Array.FindIndex(lines, line => line.StartsWith("Only these are **S1**", StringComparison.Ordinal));
         var end = Array.FindIndex(lines, line => line.StartsWith("Everything else is a note.", StringComparison.Ordinal));
-        var s1Lines = lines.Skip(start + 1).Take(end - start - 1).ToArray();
+        var s1Text = NormalizeWhitespace(string.Join(" ", lines.Skip(start + 1).Take(end - start - 1)));
 
         // Act
         var prompt = NormalizeWhitespace(raw);
 
         // Assert
         Assert.Contains(
-            "check every commit's changed paths (`git log --name-status`) for committed testing, verification, review, mockup, or reference design artifacts",
+            "run-artifact hygiene: inspect the task branch range's changed paths (`git log --name-status <base>..HEAD`) for committed testing, verification, review, mockup, or reference design artifacts, excluding intentional maintained test fixtures read by maintained tests or builds; a committed run artifact is S1",
             prompt,
             StringComparison.Ordinal);
         Assert.Contains(
-            s1Lines,
-            line => line.Contains(
-                "a committed testing, verification, review, mockup, or reference design artifact",
-                StringComparison.Ordinal));
+            "a committed testing, verification, review, mockup, or reference design artifact, including interim screenshots, VM captures, logs, evidence, or reference design inputs, excluding intentional maintained test fixtures read by maintained tests or builds",
+            s1Text,
+            StringComparison.Ordinal);
     }
 
-    // Contract kind: the verifier fails a committed run artifact by inspecting
-    // the branch with git log --name-status.
+    // Contract kind: the verifier fails a committed run artifact in the task
+    // branch range using git log --name-status and preserves the
+    // maintained-fixture exception.
     [Fact]
     public void VerifierPromptFailsOnCommittedArtifactsUsingGitLogNameStatus()
     {
@@ -2483,11 +2536,14 @@ public sealed partial class AgentPromptTests
 
         // Assert
         Assert.Contains(
-            "FAIL if any commit on the task branch contains a testing, verification, review, or reference design artifact",
+            "FAIL if any commit in the task branch range (`git log --name-status <base>..HEAD`) contains a testing, verification, review, or reference design artifact",
             prompt,
             StringComparison.Ordinal);
-        Assert.Contains("including mockups, screenshots, VM captures, logs, or evidence", prompt, StringComparison.Ordinal);
-        Assert.Contains("inspect the branch with `git log --name-status`", prompt, StringComparison.Ordinal);
+        Assert.Contains(
+            "including mockups, screenshots, VM captures, logs, or evidence, excluding intentional maintained test fixtures read by maintained tests or builds",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("cite the commit and paths", prompt, StringComparison.Ordinal);
     }
 
     // Contract kind: the architect folds UI constraints, tests, risks, and

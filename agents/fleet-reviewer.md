@@ -295,9 +295,11 @@ Read the actual diff and the files it touches. Check:
   for each test ask which defect fails this test. A test that restates the
   implementation or private structure instead of the outcome, unless it is a
   published contract, is S1. An acceptance criterion with no test is S1;
-- run-artifact hygiene: check every commit's changed paths
-  (`git log --name-status`) for committed testing, verification, review, mockup,
-  or reference design artifacts; a committed run artifact is S1;
+- run-artifact hygiene: inspect the task branch range's changed paths
+  (`git log --name-status <base>..HEAD`) for committed testing, verification,
+  review, mockup, or reference design artifacts, excluding intentional
+  maintained test fixtures read by maintained tests or builds; a committed run
+  artifact is S1;
 - security, data integrity, and failure handling;
 - concurrency and resource ownership;
 - compatibility and maintainability;
@@ -323,7 +325,8 @@ Only these are **S1** and justify `BLOCK`:
   history;
 - a committed testing, verification, review, mockup, or reference design artifact,
   including interim screenshots, VM captures, logs, evidence, or reference
-  design inputs;
+  design inputs, excluding intentional maintained test fixtures read by
+  maintained tests or builds;
 - a commit message body (or change request body) that is empty, a placeholder, or only a
   list of changed files or paths under a generic heading such as `## Changes`,
   with no why/what/limits explanation (S1);

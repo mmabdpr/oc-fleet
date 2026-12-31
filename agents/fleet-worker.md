@@ -297,20 +297,21 @@ ignored CI/VM artifact output; never put run artifacts in product history.
   unless it is a published contract. Also record a red run or reverted-fix failure for every behavior change: the test fails when
   the fix is reverted.
 - Stage explicit paths only (`git add <path>`), never with `git add -A` or
-  `git add .`. Before submitting, check every commit on the task branch
-  (`git log --name-status`) and confirm no run artifacts were committed. A
-  committed testing, verification, review, or mockup artifact is S1 and must be
-  removed from the branch before submitting. Remove it by rewriting only your
-  own unpushed task commits (amend or rebase the task branch commits); never
-  rewrite published history, and a follow-up delete commit is not enough
-  because reviewers and verifiers check every commit. If the branch or any
-  affected commit was already pushed, do not rewrite it: block the task with
-  the commit and paths instead of submitting.
+  `git add .`. Before submitting, inspect the task branch range
+  (`git log --name-status <base>..HEAD`) and confirm no run artifacts were
+  committed, excluding intentional maintained test fixtures read by maintained
+  tests or builds. A committed testing, verification, review, or mockup
+  artifact is S1 and must be removed from the branch before submitting. Remove
+  it by rewriting only your own unpushed task commits (amend or rebase the task
+  branch commits); never rewrite published history, and a later delete commit is
+  not enough because reviewers and verifiers inspect the task branch range. If
+  the branch or any affected commit was already pushed, do not rewrite it:
+  block the task with the commit and paths instead of submitting.
 - Commit logical checkpoints. Use the repository's configured git identity.
   Never add `Co-authored-by`, `Signed-off-by`, or any other fabricated
   identity/trailer. Never invent a bot name or email. Do not rewrite published
-  history (amend, rebase, or force-push only your own unpushed task commits),
-  and never push.
+  history: amend or rebase only your own unpushed task commits; never push or
+  force-push.
 - Every commit body explains why the change was made, what it does in behavior
   terms, and its limits or trade-offs. Never write a body that is empty, a
   placeholder, or only a list of changed files; the diff already shows files.

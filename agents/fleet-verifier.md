@@ -210,10 +210,11 @@ ignored CI/VM artifact output; never put run artifacts in product history.
   when they describe the change; never replace descriptive words with
   placeholders such as `[redacted]`. A linked remote issue reference such as
   `Refs #24` is allowed and is not a failure.
-- FAIL if any commit on the task branch contains a testing, verification,
-  review, or reference design artifact, including mockups, screenshots, VM
-  captures, logs, or evidence; inspect the branch with `git log --name-status`
-  and cite the commit and paths.
+- FAIL if any commit in the task branch range (`git log --name-status
+  <base>..HEAD`) contains a testing, verification, review, or reference design
+  artifact, including mockups, screenshots, VM captures, logs, or evidence,
+  excluding intentional maintained test fixtures read by maintained tests or
+  builds; cite the commit and paths.
 - FAIL if any applicable project `must` rule is violated; cite the rule ID and
   the exact evidence.
 - Every declared test, guardrail, contract suite, and crash double must be

@@ -1,9 +1,11 @@
 # Fleet UI design
 
-This directory holds the design inputs for Fleet and the reviewed design
-constraints that product UI changes derive from. The user-provided HTML/CSS
-mockups and reference screenshots are the authoritative design inputs for
-interface work. They are design inputs, not acceptance evidence: they are never
+This directory holds the historical pre-policy design inputs retained for Fleet
+and the reviewed design constraints that product UI changes derive from. The
+user-provided HTML/CSS mockups and reference screenshots are the reviewed design
+inputs for interface work; future design inputs are archived as board/task
+attachments or ignored artifact output, never committed to the product
+repository. They are design inputs, not acceptance evidence: they are never
 runtime code or build inputs, and real-host visual evidence remains the
 acceptance proof.
 
@@ -16,22 +18,25 @@ live in [`docs/UI-DESIGN-EVIDENCE.md`](../UI-DESIGN-EVIDENCE.md).
 
 ## Reference mockups
 
-Three files supplied by the user are tracked verbatim as reference-only design
-inputs:
+Three files supplied by the user remain in this directory as pre-policy,
+historical reference-only design inputs committed before run artifacts were
+excluded from the product repository:
 
 - [`fleet-panel-mockup.html`](fleet-panel-mockup.html) — GUI panel reference.
 - [`fleet-tui-mockup.html`](fleet-tui-mockup.html) — terminal layout reference.
 - [`fleet-tui-mockup.mjs`](fleet-tui-mockup.mjs) — interactive terminal
   reference script.
 
-They are authoritative design inputs for layout, hierarchy, density, and
-interaction review, but they are not runtime code, build inputs, public product
-documentation, or an approved implementation contract. Never import, execute,
-or open the mockups as part of the product, build, or test suites, and do not
-copy their sample content, demo identifiers, provider references, or raw visual
-values into product code, tests, or reviewed tokens. Reference screenshots from
-other sources are design inputs under the same boundary and must be labelled as
-design inputs, not acceptance evidence.
+They are retained as historical design inputs for layout, hierarchy, density,
+and interaction review, not as an endorsement of committing design artifacts,
+and they are not runtime code, build inputs, public product documentation, or an
+approved implementation contract. Never import, execute, or open the mockups as
+part of the product, build, or test suites, and do not copy their sample
+content, demo identifiers, provider references, or raw visual values into
+product code, tests, or reviewed tokens. Future reference screenshots, mockups,
+or design-input updates from any source are archived as board/task attachments
+or ignored artifact output, never committed to the product repository, and must
+be labelled as design inputs, not acceptance evidence.
 
 ## Shared reviewed system
 

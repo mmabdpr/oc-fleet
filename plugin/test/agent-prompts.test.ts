@@ -968,6 +968,41 @@ test("the design workflow archives reviewed design inputs without committing the
     assert.equal(staleWording, false)
 })
 
+test("retained design docs label tracked mockups and evidence historical", () => {
+    // Arrange
+    const designReadme = normalizedText(
+        readFileSync(fileURLToPath(new URL("../../docs/design/README.md", import.meta.url)), "utf8"),
+    )
+    const visualGuide = normalizedText(
+        readFileSync(fileURLToPath(new URL("../../docs/testing-visual-regression.md", import.meta.url)), "utf8"),
+    )
+    const boardApp = normalizedText(
+        readFileSync(fileURLToPath(new URL("../../docs/BOARD_APP.md", import.meta.url)), "utf8"),
+    )
+    const requiredPhrases = [
+        "pre-policy, historical reference-only design inputs",
+        "Future reference screenshots, mockups, or design-input updates from any source are archived as board/task attachments or ignored artifact output, never committed to the product repository",
+        "pre-policy, historical design inputs",
+        "Future mockups and reference screenshots from any source are design inputs under the same boundary, archived as board/task attachments or ignored artifact output, never committed to the product repository",
+        "are historical committed evidence from before run artifacts were excluded from the product repository",
+        "New runs direct evidence to board/task attachments or ignored artifact output",
+        "leave existing evidence files unchanged",
+    ]
+
+    // Act
+    const documents = [designReadme, visualGuide, boardApp]
+    const missingPhrases = requiredPhrases.filter((phrase) => !documents.some((doc) => doc.includes(phrase)))
+    const staleWording = [
+        ...documents.filter((doc) => doc.includes("tracked verbatim")),
+        ...documents.filter((doc) => doc.includes("authoritative design inputs")),
+        ...documents.filter((doc) => doc.includes("Committed evidence lives in")),
+    ]
+
+    // Assert
+    assert.deepEqual(missingPhrases, [])
+    assert.deepEqual(staleWording, [])
+})
+
 test("fleet-worker prompt stages explicit paths and checks branch commits for artifacts", () => {
     // Arrange
     const prompt = normalizedText(readPrompt("fleet-worker.md"))
@@ -976,11 +1011,11 @@ test("fleet-worker prompt stages explicit paths and checks branch commits for ar
     const missingPhrases = [
         "Stage explicit paths only (`git add <path>`)",
         "never with `git add -A` or `git add .`",
-        "check every commit on the task branch (`git log --name-status`)",
+        "inspect the task branch range (`git log --name-status <base>..HEAD`) and confirm no run artifacts were committed, excluding intentional maintained test fixtures read by maintained tests or builds",
         "A committed testing, verification, review, or mockup artifact is S1",
         "Remove it by rewriting only your own unpushed task commits",
         "If the branch or any affected commit was already pushed, do not rewrite it: block the task with the commit and paths instead of submitting",
-        "Do not rewrite published history (amend, rebase, or force-push only your own unpushed task commits), and never push",
+        "Do not rewrite published history: amend or rebase only your own unpushed task commits; never push or force-push",
     ].filter((phrase) => !prompt.includes(phrase))
 
     // Assert
@@ -993,19 +1028,18 @@ test("fleet-reviewer prompt checks branch commits and blocks committed artifacts
     const lines = raw.replace(/\r\n/g, "\n").split("\n")
     const start = lines.findIndex((line) => line.startsWith("Only these are **S1**"))
     const end = lines.findIndex((line) => line.startsWith("Everything else is a note."))
-    const s1Lines = lines.slice(start + 1, end)
+    const s1Text = normalizedText(lines.slice(start + 1, end).join(" "))
 
     // Act
     const prompt = normalizedText(raw)
     const requiredCommitCheck =
-        "check every commit's changed paths (`git log --name-status`) for committed testing, verification, review, mockup, or reference design artifacts"
-    const s1Listed = s1Lines.some((line) =>
-        line.includes("a committed testing, verification, review, mockup, or reference design artifact"),
-    )
+        "run-artifact hygiene: inspect the task branch range's changed paths (`git log --name-status <base>..HEAD`) for committed testing, verification, review, mockup, or reference design artifacts, excluding intentional maintained test fixtures read by maintained tests or builds; a committed run artifact is S1"
+    const requiredS1Text =
+        "a committed testing, verification, review, mockup, or reference design artifact, including interim screenshots, VM captures, logs, evidence, or reference design inputs, excluding intentional maintained test fixtures read by maintained tests or builds"
 
     // Assert
     assert.ok(prompt.includes(requiredCommitCheck))
-    assert.equal(s1Listed, true)
+    assert.ok(s1Text.includes(requiredS1Text))
 })
 
 test("fleet-verifier prompt fails on committed artifacts using git log --name-status", () => {
@@ -1014,9 +1048,9 @@ test("fleet-verifier prompt fails on committed artifacts using git log --name-st
 
     // Act
     const missingPhrases = [
-        "FAIL if any commit on the task branch contains a testing, verification, review, or reference design artifact",
-        "including mockups, screenshots, VM captures, logs, or evidence",
-        "inspect the branch with `git log --name-status`",
+        "FAIL if any commit in the task branch range (`git log --name-status <base>..HEAD`) contains a testing, verification, review, or reference design artifact",
+        "including mockups, screenshots, VM captures, logs, or evidence, excluding intentional maintained test fixtures read by maintained tests or builds",
+        "cite the commit and paths",
     ].filter((phrase) => !prompt.includes(phrase))
 
     // Assert
