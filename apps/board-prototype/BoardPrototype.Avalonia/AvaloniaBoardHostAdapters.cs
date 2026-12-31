@@ -13,7 +13,7 @@ namespace BoardPrototype.Desktop;
 /// when the view changes and restores focus, caret/selection, and scroll
 /// offsets so interactive filtering and refresh keep the user's place.
 /// </summary>
-internal sealed class AvaloniaBoardHostSurface(Window window) : IBoardHostSurface
+internal sealed class AvaloniaBoardHostSurface(Window window, Action? close = null) : IBoardHostSurface
 {
     private sealed record FocusState(
         string Tag,
@@ -49,7 +49,7 @@ internal sealed class AvaloniaBoardHostSurface(Window window) : IBoardHostSurfac
         bitmap.Save(fullPath, new PngBitmapEncoderOptions());
     }
 
-    public void Close() => window.Close();
+    public void Close() => (close ?? window.Close)();
 
     private FocusState? CaptureFocus()
     {
@@ -134,6 +134,38 @@ internal sealed class AvaloniaBoardHostSurface(Window window) : IBoardHostSurfac
                 yield return descendant;
             }
         }
+    }
+}
+
+/// <summary>
+/// Owned window lifecycle for the status item host. It coordinates showing the
+/// board window, explicit surface exits, and the user-close hide policy so a
+/// visible status item survives closing the window while Quit and timed exits
+/// still close and dispose the host.
+/// </summary>
+internal sealed class AvaloniaBoardWindowLifecycle(Window window) : IBoardHostWindowPort
+{
+    public bool Quitting { get; private set; }
+
+    public void OpenBoard() => ShowBoardWindow(window);
+
+    public void CloseSurface() => Quit();
+
+    public void Quit()
+    {
+        Quitting = true;
+        window.Close();
+    }
+
+    internal static void ShowBoardWindow(Window window)
+    {
+        window.Show();
+        if (window.WindowState == WindowState.Minimized)
+        {
+            window.WindowState = WindowState.Normal;
+        }
+
+        window.Activate();
     }
 }
 

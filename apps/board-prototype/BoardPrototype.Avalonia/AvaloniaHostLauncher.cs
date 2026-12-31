@@ -24,5 +24,5 @@ internal sealed class AvaloniaHostLauncher : IBoardHostLauncher
     internal AvaloniaBoardHost.DesktopStarter Start { get; }
 
     public int Launch(string[] args, BoardHostStartup startup) =>
-        AvaloniaBoardHost.Run(args, startup.Client, startup.InitialView, startup.Options, Start);
+        AvaloniaBoardHost.Run(args, startup, Start);
 }

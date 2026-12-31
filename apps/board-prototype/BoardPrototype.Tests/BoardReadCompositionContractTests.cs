@@ -165,6 +165,126 @@ public sealed class BoardReadCompositionContractTests
         }
     }
 
+    // Test kind: contract/guardrail test.
+    [Fact]
+    public void PauseReadIsSemanticAndLeavesBoardAndLoopFilesByteIdentical()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        Directory.CreateDirectory(FleetRoot.LoopDir(temp.Root));
+        File.WriteAllText(
+            FleetRoot.PausePath(temp.Root),
+            "{\"paused\":true,\"reason\":\"maintenance\"}");
+        BoardReadComposition composition = BoardReadComposition.Create(temp.Root);
+        _ = composition.Client.LoadInitial();
+        var before = temp.DirectorySnapshot();
+
+        // Act
+        BoardStatusItemView status = PresentStatus(composition, temp.Root);
+
+        // Assert
+        Assert.Equal(BoardStatusItemState.Paused, status.State);
+        Assert.Equal(new BoardStatusCounts(2, 2, 1, 2), status.Counts);
+        Assert.Equal(before, temp.DirectorySnapshot());
+    }
+
+    // Test kind: contract/guardrail test.
+    [Fact]
+    public void LoopPauseReadIsSemanticForAPausedMarker()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        Directory.CreateDirectory(FleetRoot.LoopDir(temp.Root));
+        File.WriteAllText(
+            FleetRoot.PausePath(temp.Root),
+            "{\"paused\":true,\"reason\":\"maintenance\"}");
+        BoardReadComposition composition = BoardReadComposition.Create(temp.Root);
+
+        // Act
+        LoopPauseState pause = composition.LoopPause.Read();
+
+        // Assert
+        Assert.True(pause.Paused);
+        Assert.Equal("maintenance", pause.Reason);
+    }
+
+    // Test kind: contract/guardrail test.
+    [Fact]
+    public void PauseReadWithoutAMarkerDoesNotCreateOrModifyFiles()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        BoardReadComposition composition = BoardReadComposition.Create(temp.Root);
+        _ = composition.Client.LoadInitial();
+        var before = temp.DirectorySnapshot();
+
+        // Act
+        _ = composition.LoopPause.Read();
+
+        // Assert
+        Assert.Equal(before, temp.DirectorySnapshot());
+    }
+
+    private static BoardStatusItemView PresentStatus(BoardReadComposition composition, string root) =>
+        BoardStatusPresenter.Present(
+            composition.Client.Snapshot,
+            composition.Client.Error,
+            composition.LoopPause.Read(),
+            root,
+            lastGoodAt: null);
+
+    // Test kind: contract test.
+    [Fact]
+    public void CreateNoWorkspaceInitialReadFailsExplicitly()
+    {
+        // Arrange
+        BoardReadComposition composition = BoardReadComposition.CreateNoWorkspace();
+
+        // Act
+        bool loaded = composition.Client.TryLoadInitial();
+
+        // Assert
+        Assert.False(loaded);
+        Assert.Null(composition.Client.Snapshot);
+        Assert.Contains("no workspace is open", composition.Client.Error, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void CreateNoWorkspaceOpenDetailReturnsARenderableErrorInsteadOfThrowing()
+    {
+        // Arrange
+        BoardReadComposition composition = BoardReadComposition.CreateNoWorkspace();
+
+        // Act
+        BoardView view = composition.Client.OpenDetail("example-task-01");
+
+        // Assert
+        Assert.Equal("Board read failed", view.StatusLine);
+        Assert.Contains("no workspace is open", view.Error, StringComparison.Ordinal);
+        Assert.Empty(view.Columns);
+        Assert.Null(view.Detail);
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void CreateNoWorkspaceLoopPauseIsIdle()
+    {
+        // Arrange
+        BoardReadComposition composition = BoardReadComposition.CreateNoWorkspace();
+
+        // Act
+        LoopPauseState pause = composition.LoopPause.Read();
+
+        // Assert
+        Assert.False(pause.Paused);
+        Assert.Null(pause.Reason);
+        Assert.Null(pause.Source);
+    }
+
     // Test kind: state-based unit/microtest.
     [Fact]
     public void CreateRejectsNullRoot()

@@ -4,6 +4,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
+using Avalonia.Threading;
 using BoardPrototype.Core;
 
 namespace BoardPrototype.Desktop;
@@ -23,68 +24,169 @@ internal static class AvaloniaBoardHost
 
     public static int Run(
         string[] args,
-        BoardClient client,
-        BoardView initialView,
-        BoardHostOptions options,
+        BoardHostStartup startup,
         DesktopStarter start)
     {
-        var factory = new BoardApplicationFactory(client, initialView, options);
+        using MacStatusItemAdapter statusItem = MacStatusItemAdapter.CreateDefault();
+        var extras = new BoardHostExtras(startup.LoopPause, statusItem);
+        var factory = new BoardApplicationFactory(startup, extras);
         var builder = AppBuilder.Configure(factory.Create);
         builder.UsePlatformDetect();
         builder.WithInterFont();
         return start(builder, args, null);
     }
 
-    public static Window CreateWindow(
-        BoardClient client,
-        BoardView initialView,
-        BoardHostOptions options)
+    public static Window CreateWindow(BoardHostStartup startup, BoardHostExtras? extras)
     {
-        var window = new Window
-        {
-            Width = 1440,
-            Height = 900,
-            MinWidth = 960,
-            MinHeight = 600,
-            Background = Brush.Parse("#11131A"),
-        };
-        var surface = new AvaloniaBoardHostSurface(window);
+        ArgumentNullException.ThrowIfNull(startup);
+        Window window = CreateEmptyWindow();
+        var lifecycle = new AvaloniaBoardWindowLifecycle(window);
+        var surface = new AvaloniaBoardHostSurface(window, lifecycle.CloseSurface);
         var controller = new BoardHostController(
-            client,
-            initialView,
-            options,
+            startup.Client,
+            startup.InitialPlaceholderView,
+            startup.Options,
             surface,
             new AvaloniaBoardHostScheduler(),
             new SystemBoardHostEnvironment(),
             new SystemBoardHostDiagnostics(Console.Error));
+        controller.WorkspaceRoot = startup.WorkspaceRoot;
+        controller.WorkspaceOpen = startup.WorkspaceOpen;
         controller.Attach();
-        window.Opened += (_, _) => controller.Start();
-        window.Closed += (_, _) => controller.Stop();
+        if (extras is not null)
+        {
+            controller.AttachStatusItem(extras.StatusItem, extras.LoopPause, lifecycle);
+        }
+
+        bool initialReadStarted = false;
+        window.Opened += (_, _) =>
+        {
+            if (initialReadStarted)
+            {
+                return;
+            }
+
+            initialReadStarted = true;
+            StartInitialRead(startup, controller);
+        };
+        WireWindowEvents(window, lifecycle, controller);
         return window;
+    }
+
+    internal static void AttachReopenHandler(
+        IActivatableLifetime? activatable,
+        IClassicDesktopStyleApplicationLifetime desktop)
+    {
+        if (activatable is null)
+        {
+            return;
+        }
+
+        activatable.Activated += (_, args) =>
+        {
+            if (args.Kind == ActivationKind.Reopen && desktop.MainWindow is Window main)
+            {
+                AvaloniaBoardWindowLifecycle.ShowBoardWindow(main);
+            }
+        };
+    }
+
+    private static Window CreateEmptyWindow() => new()
+    {
+        Width = 1440,
+        Height = 900,
+        MinWidth = 960,
+        MinHeight = 600,
+        Background = Brush.Parse("#11131A"),
+    };
+
+    private static void StartInitialRead(BoardHostStartup startup, BoardHostController controller)
+    {
+        if (!startup.WorkspaceOpen)
+        {
+            if (controller.ApplyInitialRead(startup.TryLoadInitialView()))
+            {
+                controller.Start();
+            }
+
+            return;
+        }
+
+        _ = LoadInitialAsync(startup, controller);
+    }
+
+    private static async Task LoadInitialAsync(BoardHostStartup startup, BoardHostController controller)
+    {
+        BoardView view = await Task.Run(startup.TryLoadInitialView).ConfigureAwait(false);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (controller.ApplyInitialRead(view))
+            {
+                controller.Start();
+            }
+        });
+    }
+
+    private static void WireWindowEvents(
+        Window window,
+        AvaloniaBoardWindowLifecycle lifecycle,
+        BoardHostController controller)
+    {
+        window.Closing += (_, args) =>
+        {
+            if (!lifecycle.Quitting
+                && controller.StatusItemInstalled
+                && args.CloseReason == WindowCloseReason.WindowClosing)
+            {
+                args.Cancel = true;
+                window.Hide();
+            }
+        };
+        window.Closed += (_, _) => controller.Stop();
     }
 }
 
+/// <summary>Owned status item and loop pause projection wired into the host.</summary>
+internal sealed record BoardHostExtras(
+    ILoopPauseReadPort LoopPause,
+    IStatusItemPort StatusItem);
+
 /// <summary>
-/// Creates the Avalonia application for one board client and initial view.
-/// The factory method group is the application builder's configuration seam.
+/// Creates the Avalonia application for one startup composition. The factory
+/// method group is the application builder's configuration seam.
 /// </summary>
-internal sealed class BoardApplicationFactory(
-    BoardClient client,
-    BoardView initialView,
-    BoardHostOptions options)
+internal sealed class BoardApplicationFactory
 {
-    public BoardApplication Create() => new(client, initialView, options);
+    private readonly BoardHostStartup startup;
+    private readonly BoardHostExtras? extras;
+
+    public BoardApplicationFactory(BoardHostStartup startup, BoardHostExtras? extras)
+    {
+        ArgumentNullException.ThrowIfNull(startup);
+        this.startup = startup;
+        this.extras = extras;
+    }
+
+    public BoardApplication Create() => new(startup, extras);
 }
 
 /// <summary>
 /// Avalonia application adapter. It adds the framework theme, then hands the
-/// initial view to the native window host.
+/// initial view to the native window host and reopens a hidden window when
+/// macOS asks the application to reopen from the Dock.
 /// </summary>
-internal sealed class BoardApplication(
-    BoardClient client,
-    BoardView initialView,
-    BoardHostOptions options) : Application
+internal sealed class BoardApplication : Application
 {
+    private readonly BoardHostStartup startup;
+    private readonly BoardHostExtras? extras;
+
+    public BoardApplication(BoardHostStartup startup, BoardHostExtras? extras)
+    {
+        ArgumentNullException.ThrowIfNull(startup);
+        this.startup = startup;
+        this.extras = extras;
+    }
+
     public override void Initialize()
     {
         Styles.Add(new FluentTheme());
@@ -95,7 +197,11 @@ internal sealed class BoardApplication(
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            desktop.MainWindow = AvaloniaBoardHost.CreateWindow(client, initialView, options);
+            Window window = AvaloniaBoardHost.CreateWindow(startup, extras);
+            desktop.MainWindow = window;
+            AvaloniaBoardHost.AttachReopenHandler(
+                TryGetFeature(typeof(IActivatableLifetime)) as IActivatableLifetime,
+                desktop);
         }
 
         base.OnFrameworkInitializationCompleted();

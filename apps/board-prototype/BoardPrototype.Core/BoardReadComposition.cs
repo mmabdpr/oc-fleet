@@ -9,12 +9,15 @@ namespace BoardPrototype.Core;
 /// </summary>
 public sealed class BoardReadComposition
 {
-    private BoardReadComposition(BoardClient client)
+    private BoardReadComposition(BoardClient client, ILoopPauseReadPort loopPause)
     {
         Client = client;
+        LoopPause = loopPause;
     }
 
     public BoardClient Client { get; }
+
+    public ILoopPauseReadPort LoopPause { get; }
 
     public static BoardReadComposition Create(string root)
     {
@@ -38,6 +41,30 @@ public sealed class BoardReadComposition
         var details = new BoardFileDetailReadGuard(
             new BoardQueryDetailReadAdapter(queries),
             root);
-        return new BoardReadComposition(new BoardClient(snapshots, details));
+        ILoopPauseReadPort loopPause = new FleetLoopPauseReadAdapter(
+            new FleetLoop(root, clock, files));
+        return new BoardReadComposition(new BoardClient(snapshots, details), loopPause);
+    }
+
+    public static BoardReadComposition CreateNoWorkspace() =>
+        new(
+            new BoardClient(new UnavailableSnapshotPort(), new UnavailableDetailPort()),
+            new NoWorkspacePauseReadPort());
+
+    private sealed class UnavailableSnapshotPort : IBoardSnapshotReadPort
+    {
+        public BoardSnapshot Read() =>
+            throw new InvalidOperationException("no workspace is open");
+    }
+
+    private sealed class UnavailableDetailPort : IBoardTaskDetailReadPort
+    {
+        public BoardTaskDetailSnapshot Read(string taskId) =>
+            throw new InvalidOperationException("no workspace is open");
+    }
+
+    private sealed class NoWorkspacePauseReadPort : ILoopPauseReadPort
+    {
+        public LoopPauseState Read() => new();
     }
 }

@@ -18,16 +18,24 @@ public sealed record BoardReadyPayload(
     string? Error,
     int Pid,
     string ReadyAt,
-    string? Screenshot)
+    string? Screenshot,
+    string? Status,
+    string? StatusLabel,
+    int? Ready,
+    int? InProgress,
+    int? Review,
+    int? Blocked)
 {
     public static BoardReadyPayload Create(
         BoardView view,
         int processId,
         DateTimeOffset readyAt,
-        string? screenshotPath)
+        string? screenshotPath,
+        BoardStatusItemView? status = null)
     {
         ArgumentNullException.ThrowIfNull(view);
 
+        BoardStatusFields fields = ProjectStatus(status);
         return new BoardReadyPayload(
             view.BoardName,
             view.Columns.Count,
@@ -38,7 +46,30 @@ public sealed record BoardReadyPayload(
             view.Error,
             processId,
             readyAt.ToString("O", CultureInfo.InvariantCulture),
-            screenshotPath is null ? null : Path.GetFileName(screenshotPath));
+            screenshotPath is null ? null : Path.GetFileName(screenshotPath),
+            fields.Status,
+            fields.StatusLabel,
+            fields.Ready,
+            fields.InProgress,
+            fields.Review,
+            fields.Blocked);
+    }
+
+    private static BoardStatusFields ProjectStatus(BoardStatusItemView? status)
+    {
+        if (status is null)
+        {
+            return default;
+        }
+
+        BoardStatusCounts? counts = status.Counts;
+        return new BoardStatusFields(
+            status.State.ToString().ToLowerInvariant(),
+            status.StatusLabel,
+            counts?.Ready,
+            counts?.InProgress,
+            counts?.Review,
+            counts?.Blocked);
     }
 
     public string ToJson() =>
@@ -54,5 +85,19 @@ public sealed record BoardReadyPayload(
             pid = Pid,
             readyAt = ReadyAt,
             screenshot = Screenshot,
+            status = Status,
+            statusLabel = StatusLabel,
+            ready = Ready,
+            inProgress = InProgress,
+            review = Review,
+            blocked = Blocked,
         });
+
+    private readonly record struct BoardStatusFields(
+        string? Status,
+        string? StatusLabel,
+        int? Ready,
+        int? InProgress,
+        int? Review,
+        int? Blocked);
 }

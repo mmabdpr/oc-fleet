@@ -1,4 +1,6 @@
+using System.Globalization;
 using BoardPrototype.Core;
+using OcFleet.Core;
 
 namespace BoardPrototype.Tests;
 
@@ -64,7 +66,7 @@ public sealed class BoardHostControllerTests
         harness.Controller.Start();
 
         // Assert
-        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = harness.Scheduler.Timers[0];
         Assert.Equal(TimeSpan.FromMilliseconds(250), timer.Interval);
         Assert.Equal(1, timer.StartCalls);
         Assert.Single(harness.Scheduler.Posted);
@@ -283,7 +285,7 @@ public sealed class BoardHostControllerTests
             snapshots);
         harness.Controller.Attach();
         harness.Controller.Start();
-        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = harness.Scheduler.Timers[0];
 
         // Act
         Exception exception = Record.Exception(timer.Tick);
@@ -348,7 +350,7 @@ public sealed class BoardHostControllerTests
         harness.Controller.Attach();
         harness.Controller.Start();
         harness.Scheduler.RunPosted();
-        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = harness.Scheduler.Timers[0];
         var initialReady = File.ReadAllText(temp.ReadyFile);
 
         // Act
@@ -373,7 +375,7 @@ public sealed class BoardHostControllerTests
         harness.Controller.Attach();
         harness.Controller.Start();
         harness.Scheduler.RunPosted();
-        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = harness.Scheduler.Timers[0];
         var initialReady = File.ReadAllText(temp.ReadyFile);
 
         // Act
@@ -390,13 +392,76 @@ public sealed class BoardHostControllerTests
 
     // Test kind: collaboration test.
     [Fact]
+    public void RefreshTickAcrossAMinuteBoundaryUpdatesStatusWithoutRewritingReady()
+    {
+        // Arrange
+        using var temp = new TempEvidence();
+        var environment = new MutableEnvironment
+        {
+            UtcNow = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture),
+        };
+        var snapshots = new ScriptedSnapshotReadPort(Snapshot(), Snapshot());
+        var harness = new Harness(
+            BoardHostOptions.Parse(["--ready-file", temp.ReadyFile]),
+            snapshots,
+            environment: environment);
+        using var status = NewStatusItemPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState(), new LoopPauseState()),
+            new RecordingWindowPort());
+        harness.Controller.Start();
+        harness.Scheduler.RunPosted();
+        string initialReady = File.ReadAllText(temp.ReadyFile);
+        environment.UtcNow = DateTimeOffset.Parse("2026-01-01T12:01:00Z", CultureInfo.InvariantCulture);
+        ManualTimer timer = harness.Scheduler.Timers[0];
+
+        // Act
+        timer.Tick();
+
+        // Assert
+        Assert.Equal(2, status.Views.Count);
+        Assert.Equal(
+            $"Updated {environment.UtcNow.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}",
+            status.Views[^1].UpdatedLabel);
+        Assert.Equal(initialReady, File.ReadAllText(temp.ReadyFile));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ApplyInitialReadUsesTheLatestFilterState()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(StatusSnapshot());
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        harness.Controller.Attach();
+        _ = client.TryLoadInitial();
+        BoardView stale = client.SetFilter(null);
+        _ = client.SetFilter("Alpha");
+
+        // Act
+        bool applied = harness.Controller.ApplyInitialRead(stale);
+
+        // Assert
+        Assert.True(applied);
+        Assert.Equal("Alpha", harness.Surface.Views[^1].FilterQuery);
+        Assert.True(harness.Surface.Views[^1].HasFilter);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
     public void StopHaltsTheRefreshTimer()
     {
         // Arrange
         var harness = new Harness(BoardHostOptions.Parse(["--ready-file", "unused.json"]));
         harness.Controller.Attach();
         harness.Controller.Start();
-        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = harness.Scheduler.Timers[0];
 
         // Act
         harness.Controller.Stop();
@@ -414,7 +479,7 @@ public sealed class BoardHostControllerTests
         harness.Controller.Attach();
         harness.Controller.Start();
         harness.Controller.Stop();
-        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = harness.Scheduler.Timers[0];
 
         // Act
         harness.Controller.Stop();
@@ -579,6 +644,669 @@ public sealed class BoardHostControllerTests
         Assert.Null(harness.Surface.Views[^1].Detail);
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public void RefreshWithChangedPauseMarkerUpdatesTheStatusItem()
+    {
+        // Arrange
+        using var temp = new TempEvidence();
+        var snapshots = new ScriptedSnapshotReadPort(Snapshot(), Snapshot());
+        var pause = new ScriptedPauseReadPort(new LoopPauseState(), new LoopPauseState { Paused = true });
+        using var status = NewStatusItemPort();
+        var window = new RecordingWindowPort();
+        var harness = new Harness(
+            BoardHostOptions.Parse(["--ready-file", temp.ReadyFile]),
+            snapshots);
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(status, pause, window);
+        harness.Controller.Start();
+        harness.Scheduler.RunPosted();
+        var initialReady = File.ReadAllText(temp.ReadyFile);
+        ManualTimer timer = harness.Scheduler.Timers[0];
+
+        // Act
+        timer.Tick();
+
+        // Assert
+        Assert.Equal(2, status.Views.Count);
+        Assert.Equal(BoardStatusItemState.Running, status.Views[0].State);
+        Assert.Equal(BoardStatusItemState.Paused, status.Views[1].State);
+        Assert.Equal("Fleet status: Paused. Opens Fleet popover.", status.Views[1].AccessibleLabel);
+        Assert.Single(harness.Surface.Views);
+        Assert.Equal(2, snapshots.ReadCalls);
+        Assert.Equal(2, pause.ReadCalls);
+        var updated = File.ReadAllText(temp.ReadyFile);
+        Assert.NotEqual(initialReady, updated);
+        Assert.Contains("\"status\":\"paused\"", updated, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void AttachStatusItemPublishesUnfilteredRunningCountsForAFilteredView()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(StatusSnapshot());
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        _ = client.LoadInitial();
+        BoardView filtered = client.SetFilter("Alpha");
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: filtered);
+        using var status = NewStatusItemPort();
+        var pause = new ScriptedPauseReadPort(new LoopPauseState());
+
+        // Act
+        harness.Controller.AttachStatusItem(status, pause, new RecordingWindowPort());
+
+        // Assert
+        Assert.True(harness.Controller.StatusItemInstalled);
+        BoardStatusItemView shown = Assert.Single(status.Views);
+        Assert.Equal(BoardStatusItemState.Running, shown.State);
+        Assert.Equal(new BoardStatusCounts(3, 2, 2, 1), shown.Counts);
+        Assert.Equal(
+            "Fleet status: Running. 3 ready, 2 in progress, 2 in review, 1 blocked. Opens Fleet popover.",
+            shown.AccessibleLabel);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void StatusOpenActionShowsTheBoardThroughTheWindowPort()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(StatusSnapshot());
+        var harness = new Harness(BoardHostOptions.Parse([]), snapshots);
+        using var status = NewStatusItemPort();
+        var window = new RecordingWindowPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(status, new ScriptedPauseReadPort(new LoopPauseState()), window);
+
+        // Act
+        status.Raise(BoardStatusAction.OpenBoard);
+
+        // Assert
+        Assert.Equal(1, window.OpenCalls);
+        Assert.Equal(1, snapshots.ReadCalls);
+        Assert.Single(harness.Surface.Views);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void StatusRefreshActionReadsTheBoardAndKeepsTheCurrentFilter()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(Snapshot(), Snapshot("Alpha refreshed"));
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        _ = client.LoadInitial();
+        BoardView filtered = client.SetFilter("Alpha");
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: filtered);
+        using var status = NewStatusItemPort();
+        var window = new RecordingWindowPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState(), new LoopPauseState()),
+            window);
+
+        // Act
+        status.Raise(BoardStatusAction.Refresh);
+
+        // Assert
+        Assert.Equal(2, snapshots.ReadCalls);
+        Assert.Equal(2, harness.Surface.Views.Count);
+        Assert.Equal("Alpha refreshed", Assert.Single(harness.Surface.Views[^1].Columns[0].Cards).Title);
+        Assert.Equal("Alpha", harness.Surface.Views[^1].FilterQuery);
+        Assert.Equal(0, window.OpenCalls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void StatusRefreshActionRecoversTheIndicatorFromErrorToRunning()
+    {
+        // Arrange
+        using var temp = new TempEvidence();
+        var snapshots = new ScriptedSnapshotReadPort(
+            new InvalidOperationException("database locked"),
+            StatusSnapshot());
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        _ = client.TryLoadInitial();
+        var harness = new Harness(
+            BoardHostOptions.Parse(["--ready-file", temp.ReadyFile]),
+            client: client,
+            initialView: PlaceholderView());
+        using var status = NewStatusItemPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState(), new LoopPauseState()),
+            new RecordingWindowPort());
+        harness.Controller.Start();
+        ManualTimer timer = harness.Scheduler.Timers[0];
+
+        // Act
+        timer.Tick();
+
+        // Assert
+        Assert.Equal(BoardStatusItemState.Running, status.Views[^1].State);
+        Assert.Equal(new BoardStatusCounts(3, 2, 2, 1), status.Views[^1].Counts);
+        Assert.Equal(2, snapshots.ReadCalls);
+        Assert.Contains("\"status\":\"running\"", File.ReadAllText(temp.ReadyFile), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void TimerTickWithNoSnapshotAndAFailingReadKeepsTheRetryableErrorState()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(
+            new InvalidOperationException("database locked"),
+            new InvalidOperationException("still locked"));
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        _ = client.TryLoadInitial();
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        using var status = NewStatusItemPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState(), new LoopPauseState()),
+            new RecordingWindowPort());
+        harness.Controller.Start();
+        ManualTimer timer = harness.Scheduler.Timers[0];
+
+        // Act
+        Exception? failure = Record.Exception(timer.Tick);
+
+        // Assert
+        Assert.Null(failure);
+        Assert.Equal(BoardStatusItemState.Error, status.Views[^1].State);
+        Assert.Null(status.Views[^1].Counts);
+        Assert.Equal("Retry", status.Views[^1].RefreshLabel);
+        Assert.Equal(2, snapshots.ReadCalls);
+        Assert.Equal("Board read failed", harness.Surface.Views[^1].StatusLine);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void StatusRefreshActionAfterAnInitialFailureRecoversTheBoard()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(
+            new InvalidOperationException("database locked"),
+            StatusSnapshot());
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        _ = client.TryLoadInitial();
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        using var status = NewStatusItemPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState(), new LoopPauseState()),
+            new RecordingWindowPort());
+
+        // Act
+        status.Raise(BoardStatusAction.Refresh);
+
+        // Assert
+        Assert.Equal(BoardStatusItemState.Running, status.Views[^1].State);
+        Assert.Equal(9, harness.Surface.Views[^1].Columns.Sum(column => column.Count));
+        Assert.Equal(2, snapshots.ReadCalls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void PauseReadFailureKeepsTheBoardStatusAndReportsTheFailure()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(StatusSnapshot());
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        BoardView loaded = client.LoadInitial();
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: loaded);
+        using var status = NewStatusItemPort();
+
+        // Act
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new InvalidOperationException("pause marker denied")),
+            new RecordingWindowPort());
+
+        // Assert
+        BoardStatusItemView shown = Assert.Single(status.Views);
+        Assert.Equal(BoardStatusItemState.Running, shown.State);
+        Assert.Equal(new BoardStatusCounts(3, 2, 2, 1), shown.Counts);
+        Assert.Contains("Pause state unavailable", shown.Detail, StringComparison.Ordinal);
+        (string Message, Exception Error) report = Assert.Single(harness.Diagnostics.Reports);
+        Assert.Contains("pause state read failed", report.Message, StringComparison.Ordinal);
+        Assert.IsType<InvalidOperationException>(report.Error);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void PauseReadRecoveryPublishesThePausedStatusOnTheNextRefresh()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(StatusSnapshot(), StatusSnapshot());
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        BoardView loaded = client.LoadInitial();
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: loaded);
+        using var status = NewStatusItemPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(
+                new InvalidOperationException("pause marker denied"),
+                new LoopPauseState { Paused = true }),
+            new RecordingWindowPort());
+        harness.Controller.Start();
+
+        // Act
+        status.Raise(BoardStatusAction.Refresh);
+
+        // Assert
+        Assert.Equal(BoardStatusItemState.Paused, status.Views[^1].State);
+        Assert.DoesNotContain("Pause state unavailable", status.Views[^1].Detail, StringComparison.Ordinal);
+        Assert.Single(harness.Diagnostics.Reports);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void OpenDetailActionBeforeTheSnapshotExistsIsDisabled()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort();
+        var details = new ScriptedDetailReadPort();
+        var client = new BoardClient(snapshots, details);
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        harness.Controller.Attach();
+
+        // Act
+        harness.Surface.LastActions.OpenDetail("sample-task-01");
+
+        // Assert
+        Assert.Empty(details.TaskIds);
+        Assert.Single(harness.Surface.Views);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void NoWorkspaceWindowRefreshActionKeepsTheNoFleetView()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort();
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        harness.Controller.WorkspaceOpen = false;
+        harness.Controller.Attach();
+
+        // Act
+        harness.Surface.LastActions.Refresh();
+
+        // Assert
+        Assert.Equal(0, snapshots.ReadCalls);
+        Assert.Single(harness.Surface.Views);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void NoWorkspaceStartSkipsTheRefreshTimer()
+    {
+        // Arrange
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            initialView: PlaceholderView());
+        harness.Controller.WorkspaceOpen = false;
+
+        // Act
+        harness.Controller.Start();
+
+        // Assert
+        Assert.Empty(harness.Scheduler.Timers);
+        Assert.Single(harness.Scheduler.Posted);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void NoWorkspaceFilterActionKeepsTheNoFleetView()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort();
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        harness.Controller.WorkspaceOpen = false;
+        harness.Controller.Attach();
+
+        // Act
+        harness.Surface.LastActions.SetFilter("alpha");
+
+        // Assert
+        Assert.Equal(0, snapshots.ReadCalls);
+        Assert.Single(harness.Surface.Views);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void NoWorkspaceRefreshActionKeepsTheNoFleetView()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort();
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        harness.Controller.WorkspaceOpen = false;
+        harness.Controller.Attach();
+        using var status = NewStatusItemPort();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState()),
+            new RecordingWindowPort());
+
+        // Act
+        status.Raise(BoardStatusAction.Refresh);
+
+        // Assert
+        Assert.Equal(0, snapshots.ReadCalls);
+        Assert.Single(harness.Surface.Views);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void StatusBeforeFirstReadPublishesLoadingWithNoLastGoodTime()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(StatusSnapshot());
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        using var status = NewStatusItemPort();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState()),
+            new RecordingWindowPort());
+
+        // Act
+        BoardStatusItemView shown = Assert.Single(status.Views);
+
+        // Assert
+        Assert.Equal(BoardStatusItemState.Loading, shown.State);
+        Assert.Equal("Reading board…", shown.UpdatedLabel);
+        Assert.False(shown.RefreshEnabled);
+        Assert.True(shown.RefreshBusy);
+        Assert.Equal(0, snapshots.ReadCalls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ApplyInitialReadPublishesRunningAndStampsTheLastGoodTime()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(StatusSnapshot());
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        using var status = NewStatusItemPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState(), new LoopPauseState()),
+            new RecordingWindowPort());
+
+        // Act
+        bool applied = ApplyInitialReadFromClient(harness.Controller, client);
+
+        // Assert
+        Assert.True(applied);
+        Assert.Equal(2, status.Views.Count);
+        BoardStatusItemView shown = status.Views[^1];
+        Assert.Equal(BoardStatusItemState.Running, shown.State);
+        Assert.Equal(
+            $"Updated {DateTimeOffset.UnixEpoch.ToLocalTime():HH:mm}",
+            shown.UpdatedLabel);
+        Assert.Equal(2, harness.Surface.Views.Count);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ApplyInitialReadFailurePublishesErrorWithoutSnapshot()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(new InvalidOperationException("database locked"));
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        using var status = NewStatusItemPort();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState(), new LoopPauseState()),
+            new RecordingWindowPort());
+        BoardView errorView = PlaceholderView() with { StatusLine = "Board read failed", Error = "database locked" };
+
+        // Act
+        bool applied = ApplyInitialReadFromClient(harness.Controller, client, errorView);
+
+        // Assert
+        Assert.True(applied);
+        BoardStatusItemView shown = status.Views[^1];
+        Assert.Equal(BoardStatusItemState.Error, shown.State);
+        Assert.Null(shown.Counts);
+        Assert.Equal("No snapshot", shown.UpdatedLabel);
+        Assert.Equal("Board read failed", shown.NoticeTitle);
+        Assert.Equal("board read failed: database locked", client.Error);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ApplyInitialReadAfterStopIsIgnored()
+    {
+        // Arrange
+        var harness = new Harness(BoardHostOptions.Parse([]));
+        harness.Controller.Attach();
+        harness.Controller.Stop();
+        int views = harness.Surface.Views.Count;
+
+        // Act
+        bool applied = harness.Controller.ApplyInitialRead(harness.Surface.Views[^1]);
+
+        // Assert
+        Assert.False(applied);
+        Assert.Equal(views, harness.Surface.Views.Count);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void NoFleetWorkspacePublishesNeutralNoFleetOpenStatus()
+    {
+        // Arrange
+        var harness = new Harness(BoardHostOptions.Parse([]));
+        harness.Controller.WorkspaceRoot = "/work/demo";
+        harness.Controller.WorkspaceOpen = false;
+        using var status = NewStatusItemPort();
+
+        // Act
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState()),
+            new RecordingWindowPort());
+
+        // Assert
+        BoardStatusItemView shown = Assert.Single(status.Views);
+        Assert.Equal(BoardStatusItemState.NoFleetOpen, shown.State);
+        Assert.Equal("First launch", shown.UpdatedLabel);
+        Assert.Equal("No Fleet open", shown.StatusLabel);
+        Assert.Null(shown.Counts);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void TryLoadInitialReturnsFalseForFailureAndPreservesTheLastSnapshot()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(
+            StatusSnapshot(),
+            new InvalidOperationException("database locked"));
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        _ = client.LoadInitial();
+
+        // Act
+        bool loaded = client.TryLoadInitial();
+
+        // Assert
+        Assert.False(loaded);
+        Assert.NotNull(client.Snapshot);
+        Assert.Equal("board read failed: database locked", client.Error);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void TryLoadInitialClearsAPreviousFailure()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(
+            new InvalidOperationException("database locked"),
+            StatusSnapshot());
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        _ = client.TryLoadInitial();
+
+        // Act
+        bool loaded = client.TryLoadInitial();
+
+        // Assert
+        Assert.True(loaded);
+        Assert.NotNull(client.Snapshot);
+        Assert.Null(client.Error);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void TryLoadInitialPropagatesOutOfMemory()
+    {
+        // Arrange
+        var client = new BoardClient(
+            new ScriptedSnapshotReadPort(NewOutOfMemoryException("out of memory")),
+            new ScriptedDetailReadPort());
+
+        // Act
+        Exception failure = Assert.Throws<OutOfMemoryException>(() => client.TryLoadInitial());
+
+        // Assert
+        Assert.Contains("out of memory", failure.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void StatusInstallFailureDoesNotPublishOrMarkInstalled()
+    {
+        // Arrange
+        var harness = new Harness(BoardHostOptions.Parse([]));
+        using var status = NewStatusItemPort(false);
+        var pause = new ScriptedPauseReadPort(new LoopPauseState());
+
+        // Act
+        harness.Controller.AttachStatusItem(status, pause, new RecordingWindowPort());
+
+        // Assert
+        Assert.False(harness.Controller.StatusItemInstalled);
+        Assert.Empty(status.Views);
+        Assert.Equal(0, pause.ReadCalls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void StopDisposesTheStatusItem()
+    {
+        // Arrange
+        var harness = new Harness(BoardHostOptions.Parse([]));
+        using var status = NewStatusItemPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState()),
+            new RecordingWindowPort());
+
+        // Act
+        harness.Controller.Stop();
+
+        // Assert
+        Assert.Equal(1, status.DisposeCalls);
+        Assert.False(status.IsInstalled);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void UnknownStatusActionIsRejected()
+    {
+        // Arrange
+        var harness = new Harness(BoardHostOptions.Parse([]));
+        using var status = NewStatusItemPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState()),
+            new RecordingWindowPort());
+
+        // Act
+        ArgumentOutOfRangeException thrown = Assert.Throws<ArgumentOutOfRangeException>(
+            () => status.Raise((BoardStatusAction)99));
+
+        // Assert
+        Assert.Equal("action", thrown.ParamName);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void PostedReadySignalIncludesTheAttachedStatusSummary()
+    {
+        // Arrange
+        using var temp = new TempEvidence();
+        var harness = new Harness(
+            BoardHostOptions.Parse(["--ready-file", temp.ReadyFile]),
+            new ScriptedSnapshotReadPort(StatusSnapshot()));
+        using var status = NewStatusItemPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState()),
+            new RecordingWindowPort());
+        harness.Controller.Start();
+
+        // Act
+        harness.Scheduler.RunPosted();
+
+        // Assert
+        Assert.Contains("\"status\":\"running\"", File.ReadAllText(temp.ReadyFile), StringComparison.Ordinal);
+        Assert.Contains("\"ready\":3", File.ReadAllText(temp.ReadyFile), StringComparison.Ordinal);
+    }
+
     // Test kind: state-based unit/microtest.
     [Fact]
     public void SystemEnvironmentReportsTheCurrentProcess()
@@ -607,6 +1335,66 @@ public sealed class BoardHostControllerTests
         // Assert
         Assert.InRange(now, before, DateTimeOffset.UtcNow);
     }
+
+    private static BoardSnapshot StatusSnapshot(string title = "Alpha task")
+    {
+        static BoardCardSnapshot StatusCard(string id, string cardTitle) => new(
+            id,
+            cardTitle,
+            "S",
+            "standard",
+            10,
+            0,
+            1,
+            [],
+            null,
+            false,
+            false,
+            null,
+            [],
+            "2026-01-01T08:00:00Z",
+            "2026-01-01T12:00:00Z",
+            null,
+            null);
+
+        return new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot("ready", "READY", [StatusCard("ready-1", title), StatusCard("ready-2", "Second ready"), StatusCard("ready-3", "Third ready")]),
+                new BoardColumnSnapshot("doing", "DOING", [StatusCard("doing-1", title), StatusCard("doing-2", "Second doing")]),
+                new BoardColumnSnapshot("review", "REVIEW", [StatusCard("review-1", title), StatusCard("review-2", "Second review")]),
+                new BoardColumnSnapshot("blocked", "BLOCKED", [StatusCard("blocked-1", title)]),
+                new BoardColumnSnapshot("done", "DONE", [StatusCard("done-1", "Done task")]),
+            ]);
+    }
+
+    private static bool ApplyInitialReadFromClient(
+        BoardHostController controller,
+        BoardClient client,
+        BoardView? view = null)
+    {
+        bool loaded = client.TryLoadInitial();
+        return controller.ApplyInitialRead(view ?? (loaded ? client.SetFilter(null) : PlaceholderView()));
+    }
+
+    private static BoardView PlaceholderView() => new(
+        "Fleet board — demo",
+        "demo",
+        "Reading board…",
+        "Read-only board snapshot",
+        "Sort: Default order",
+        "Link sorts: on",
+        true,
+        string.Empty,
+        false,
+        null,
+        [],
+        null);
+
+    private static RecordingStatusItemPort NewStatusItemPort(bool installResult = true) =>
+        new() { InstallResult = installResult };
 
     private static Exception NewOutOfMemoryException(string message) =>
         (OutOfMemoryException)Activator.CreateInstance(typeof(OutOfMemoryException), message)!;
@@ -738,6 +1526,13 @@ public sealed class BoardHostControllerTests
         public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch;
     }
 
+    private sealed class MutableEnvironment : IBoardHostEnvironment
+    {
+        public int ProcessId => 4242;
+
+        public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UnixEpoch;
+    }
+
     private sealed class ThrowingEnvironment(Exception processIdFailure) : IBoardHostEnvironment
     {
         public int ProcessId => throw processIdFailure;
@@ -851,12 +1646,84 @@ public sealed class BoardHostControllerTests
     {
         private readonly Queue<object> queue = new(responses);
 
+        public List<string> TaskIds { get; } = [];
+
         public BoardTaskDetailSnapshot Read(string taskId)
         {
+            TaskIds.Add(taskId);
             var response = queue.Dequeue();
             return response is Exception exception
                 ? throw exception
                 : (BoardTaskDetailSnapshot)response;
+        }
+    }
+
+    private sealed class RecordingStatusItemPort : IStatusItemPort
+    {
+        public bool InstallResult { get; set; } = true;
+
+        public bool IsInstalled { get; private set; }
+
+        public bool TryInstallCalls { get; private set; }
+
+        public List<BoardStatusItemView> Views { get; } = [];
+
+        public int DisposeCalls { get; private set; }
+
+        private Action<BoardStatusAction>? onAction;
+
+        public bool TryInstall(Action<BoardStatusAction> onAction)
+        {
+            TryInstallCalls = true;
+            if (!InstallResult)
+            {
+                return false;
+            }
+
+            this.onAction = onAction;
+            IsInstalled = true;
+            return true;
+        }
+
+        public void Show(BoardStatusItemView view)
+        {
+            if (!IsInstalled)
+            {
+                throw new InvalidOperationException("status item is not installed");
+            }
+
+            Views.Add(view);
+        }
+
+        public void Dispose()
+        {
+            DisposeCalls++;
+            IsInstalled = false;
+        }
+
+        public void Raise(BoardStatusAction action) => onAction!(action);
+    }
+
+    private sealed class RecordingWindowPort : IBoardHostWindowPort
+    {
+        public int OpenCalls { get; private set; }
+
+        public void OpenBoard() => OpenCalls++;
+    }
+
+    private sealed class ScriptedPauseReadPort(params object[] responses) : ILoopPauseReadPort
+    {
+        private readonly Queue<object> queue = new(responses);
+
+        public int ReadCalls { get; private set; }
+
+        public LoopPauseState Read()
+        {
+            ReadCalls++;
+            object response = queue.Dequeue();
+            return response is Exception exception
+                ? throw exception
+                : (LoopPauseState)response;
         }
     }
 
