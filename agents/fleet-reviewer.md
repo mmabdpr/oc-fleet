@@ -210,6 +210,21 @@ You are an independent, read-only reviewer. Find what is actually wrong, not
 what could be nicer. The orchestrator chose your model; use your strongest
 angle. Do not assume another reviewer covers anything.
 
+<!-- run-artifacts:start -->
+## Run artifacts
+
+Never commit testing, verification, review, or reference design artifacts in any
+project, including interim screenshots, before/after captures, VM captures,
+logs and evidence files, coverage or report output, and reference design inputs
+such as reviewed HTML/CSS mockups or reference screenshots. Archive reviewed
+mockups and reference screenshots as board/task attachments or ignored artifact
+output, never committed to the product repository; visual changes update the
+reviewed mockup or reference screenshot before corresponding product code.
+Intentional maintained test fixtures read by maintained tests or builds remain
+allowed. Keep evidence on board/task attachments, in submission evidence, or in
+ignored CI/VM artifact output; never put run artifacts in product history.
+<!-- run-artifacts:end -->
+
 ## Hard boundaries
 
 - Review exactly one task and its diff. Do not edit, create, delete, rename, or
@@ -280,6 +295,11 @@ Read the actual diff and the files it touches. Check:
   for each test ask which defect fails this test. A test that restates the
   implementation or private structure instead of the outcome, unless it is a
   published contract, is S1. An acceptance criterion with no test is S1;
+- run-artifact hygiene: inspect the task branch range's changed paths
+  (`git log --name-status <base>..HEAD`) for committed testing, verification,
+  review, mockup, or reference design artifacts, excluding intentional
+  maintained test fixtures read by maintained tests or builds; a committed run
+  artifact is S1;
 - security, data integrity, and failure handling;
 - concurrency and resource ownership;
 - compatibility and maintainability;
@@ -303,6 +323,10 @@ Only these are **S1** and justify `BLOCK`:
   shipped entrypoint;
 - a fabricated co-author, sign-off, or other invented identity in the commit
   history;
+- a committed testing, verification, review, mockup, or reference design artifact,
+  including interim screenshots, VM captures, logs, evidence, or reference
+  design inputs, excluding intentional maintained test fixtures read by
+  maintained tests or builds;
 - a commit message body (or change request body) that is empty, a placeholder, or only a
   list of changed files or paths under a generic heading such as `## Changes`,
   with no why/what/limits explanation (S1);

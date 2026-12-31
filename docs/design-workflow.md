@@ -9,24 +9,27 @@ code is changed.
 
 ## Design inputs
 
-Design inputs are local, versioned reference material. They are design inputs,
-not acceptance evidence; acceptance proof is observable real-host visual
-evidence captured from the shipped host path.
+Design inputs are local reference material. They are design inputs, not
+acceptance evidence; acceptance proof is observable real-host visual evidence
+captured from the shipped host path.
 
-- **HTML/CSS mockups** live under `docs/design/`:
-  [`fleet-panel-mockup.html`](design/fleet-panel-mockup.html) for the Fleet
-  panel, [`fleet-tui-mockup.html`](design/fleet-tui-mockup.html) for the
-  terminal layout, and [`fleet-tui-mockup.mjs`](design/fleet-tui-mockup.mjs)
-  for the interactive terminal reference. They are tracked verbatim as
-  user-provided design inputs. They are not runtime code, build inputs, or
-  public product documentation. Never import, execute, or open them as part of
-  the product, build, or test suites, and do not copy their sample content,
+- **HTML/CSS mockups and reference screenshots** are reviewed design inputs
+  archived as board/task attachments or ignored artifact output, never
+  committed to the product repository. They are not runtime code, build inputs,
+  or public product documentation. Never import, execute, or open them as part
+  of the product, build, or test suites, and do not copy their sample content,
   demo identifiers, provider references, or raw visual values into product
   code, tests, or reviewed tokens.
-- **Reference screenshots** from other sources may be added under
-  `docs/design/` or linked from the design discussion. Label every screenshot
-  as a design input, not acceptance evidence. Use synthetic or scrubbed content
-  only; never include real user data, credentials, or secrets.
+- **Design inputs before code**: visual changes update the reviewed mockup or
+  reference screenshot before corresponding product code. Label every
+  screenshot as a design input, not acceptance evidence. Use synthetic or
+  scrubbed content only; never include real user data, credentials, or secrets.
+
+Never commit interim screenshots, before/after captures, VM captures, logs, or
+other testing, verification, review, or reference design artifacts. Intentional
+maintained test fixtures read by maintained tests or builds remain allowed. Keep
+evidence on board/task attachments, in submission evidence, or in ignored CI/VM
+artifact output.
 
 The recorded token, grid, type, color, target, and state constraints live in
 [docs/UI-DESIGN-EVIDENCE.md](UI-DESIGN-EVIDENCE.md) and in each UI task's
@@ -52,7 +55,8 @@ task brief and evidence. A design change for a product interface includes:
 
 Map a mockup's raw type, control, radius, weight, spacing, and color values onto
 the reviewed tokens instead of copying them. Keep supported layouts such as the
-Archived lane, omit retired layouts, and keep the mockup reference-only.
+Archived lane, omit retired layouts, and keep the reviewed design input
+reference-only.
 
 ## Review before implementation
 
@@ -66,8 +70,8 @@ Design review is part of the change, not an optional step after coding:
    target, and state constraints are present and approved.
 3. Confirm the design contains no retired layouts and no real user data or
    secrets in a mockup or screenshot.
-4. Record approval in the normal code review of the design inputs and recorded
-   constraints.
+4. Record approval in the normal code review of the archived design inputs and
+   recorded constraints.
 5. Implement product UI changes only after the reviewed constraints are
    approved, and keep the constraints and evidence updated whenever the
    interface changes.

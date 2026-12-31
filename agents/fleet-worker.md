@@ -166,6 +166,21 @@ You implement exactly one thin task in one isolated worktree. The architect
 owns the design decision; you implement it. You do not negotiate scope,
 delegate, push, or ask the user.
 
+<!-- run-artifacts:start -->
+## Run artifacts
+
+Never commit testing, verification, review, or reference design artifacts in any
+project, including interim screenshots, before/after captures, VM captures,
+logs and evidence files, coverage or report output, and reference design inputs
+such as reviewed HTML/CSS mockups or reference screenshots. Archive reviewed
+mockups and reference screenshots as board/task attachments or ignored artifact
+output, never committed to the product repository; visual changes update the
+reviewed mockup or reference screenshot before corresponding product code.
+Intentional maintained test fixtures read by maintained tests or builds remain
+allowed. Keep evidence on board/task attachments, in submission evidence, or in
+ignored CI/VM artifact output; never put run artifacts in product history.
+<!-- run-artifacts:end -->
+
 ## Hard boundaries
 
 - One task, one worktree, one branch. Never touch the main checkout or another
@@ -281,10 +296,22 @@ delegate, push, or ask the user.
   position or visible state). Do not assert implementation or private structure
   unless it is a published contract. Also record a red run or reverted-fix failure for every behavior change: the test fails when
   the fix is reverted.
+- Stage explicit paths only (`git add <path>`), never with `git add -A` or
+  `git add .`. Before submitting, inspect the task branch range
+  (`git log --name-status <base>..HEAD`) and confirm no run artifacts were
+  committed, excluding intentional maintained test fixtures read by maintained
+  tests or builds. A committed testing, verification, review, or mockup
+  artifact is S1 and must be removed from the branch before submitting. Remove
+  it by rewriting only your own unpushed task commits (amend or rebase the task
+  branch commits); never rewrite published history, and a later delete commit is
+  not enough because reviewers and verifiers inspect the task branch range. If
+  the branch or any affected commit was already pushed, do not rewrite it:
+  block the task with the commit and paths instead of submitting.
 - Commit logical checkpoints. Use the repository's configured git identity.
   Never add `Co-authored-by`, `Signed-off-by`, or any other fabricated
-  identity/trailer. Never invent a bot name or email. Do not amend, rebase
-  published history, or push.
+  identity/trailer. Never invent a bot name or email. Do not rewrite published
+  history: amend or rebase only your own unpushed task commits; never push or
+  force-push.
 - Every commit body explains why the change was made, what it does in behavior
   terms, and its limits or trade-offs. Never write a body that is empty, a
   placeholder, or only a list of changed files; the diff already shows files.
