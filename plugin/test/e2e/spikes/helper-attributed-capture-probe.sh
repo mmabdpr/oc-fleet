@@ -96,6 +96,7 @@ SETTINGS_LAUNCH_TOKEN=""
 SETTINGS_LAUNCH_SEQ=0
 REGRESSION_FOREIGN_SETTINGS_PID=""
 REGRESSION_FOREIGN_SETTINGS_START=""
+REGRESSION_FOREIGN_SETTINGS_TOKEN=""
 CANDIDATE_ADMIN_BASELINE=0
 CANDIDATE_DEMOTED=0
 CANDIDATE_SHELL_BASELINE=""
@@ -473,6 +474,13 @@ verify_settings_pid_owned() {
     [ -n "$start" ] && [ "$start" = "$SETTINGS_START" ]
 }
 
+require_owned_settings_pid() {
+    case "${SETTINGS_PID:-}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    verify_settings_pid_owned
+}
+
 verify_consent_alert_owned() {
     [ -n "${CONSENT_ALERT_PID:-}" ] && [ -n "${CONSENT_ALERT_START:-}" ] || return 1
     pid_alive "$CONSENT_ALERT_PID" || return 1
@@ -617,10 +625,16 @@ collect_attribution() {
 }
 
 settings_checkboxes() {
-    run_as_console /usr/bin/osascript <<'EOF' 2>/dev/null
+    require_owned_settings_pid || return 1
+    run_as_console /usr/bin/osascript <<EOF 2>/dev/null
 tell application "System Events"
+  set targetPID to $SETTINGS_PID
+  set matchingProcs to (every application process whose unix id is targetPID)
+  if (count of matchingProcs) is not 1 then return ""
+  set targetProc to item 1 of matchingProcs
+  if ((name of targetProc) as text) is not "System Settings" then return ""
   try
-    tell process "System Settings"
+    tell targetProc
       set outputText to ""
       if (count of windows) is 0 then return ""
       set warmup to entire contents of window 1
@@ -643,10 +657,19 @@ EOF
 
 inspect_sheet() {
     local out="$1"
-    run_as_console /usr/bin/osascript > "$out" 2>&1 <<'EOF'
+    if ! require_owned_settings_pid; then
+        printf 'ERROR:target_unverified pid=%s\n' "${SETTINGS_PID:-none}" > "$out"
+        return 1
+    fi
+    run_as_console /usr/bin/osascript > "$out" 2>&1 <<EOF
 tell application "System Events"
+  set targetPID to $SETTINGS_PID
+  set matchingProcs to (every application process whose unix id is targetPID)
+  if (count of matchingProcs) is not 1 then return "ERROR:target_pid_ambiguous"
+  set targetProc to item 1 of matchingProcs
+  if ((name of targetProc) as text) is not "System Settings" then return "ERROR:target_pid_name_mismatch"
   try
-    tell process "System Settings"
+    tell targetProc
       if (count of windows) is 0 then return "NO_WINDOW"
       if (count of sheets of window 1) is 0 then return "NO_SHEET"
       set t to ""
@@ -678,23 +701,57 @@ submit_operator_auth() {
         log "operator_auth refused candidate_processes_present=$(candidate_matching_pids | tr '\n' ',')"
         return 1
     fi
+    if ! require_owned_settings_pid; then
+        log "operator_auth refused reason=settings_target_unverified pid=${SETTINGS_PID:-none} sheet_expected=privacy_authorization"
+        return 1
+    fi
+    local target_pid="$SETTINGS_PID"
     local escaped_user escaped_pass
     escaped_user=$(printf '%s' "$op_user" | sed 's/\\/\\\\/g; s/"/\\"/g')
     escaped_pass=$(printf '%s' "$op_pass" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    log "operator_auth credential_source=ephemeral-operator-admin printed=0 candidate_processes=0 candidate_stopped=1 route=console_uid_osascript_stdin system_events_synthetic_keystrokes=1"
+    log "operator_auth credential_source=ephemeral-operator-admin printed=0 candidate_processes=0 candidate_stopped=1 route=console_uid_osascript_stdin system_events_synthetic_keystrokes=1 target_pid=$target_pid target_owned=1 sheet_expected=privacy_authorization pid_bound=1"
     # Feed the AppleScript through a root-shell builtin printf pipeline so the
     # credential is not written to a temp file, process arguments, or env; it
     # exists transiently in root-shell memory and the osascript stdin stream,
     # and System Events then sends it as synthetic keystroke events into the
     # console GUI session's authorization fields while the candidate is
-    # stopped and verified absent.
+    # stopped and verified absent. The script resolves System Settings by its
+    # verified unix PID (never by process name), requires the expected Privacy
+    # authorization sheet and exactly two fields, and aborts before entering
+    # any credential if the target is ambiguous or changes.
     {
         printf '%s\n' 'tell application "System Events"'
-        printf '%s\n' '  tell process "System Settings"'
+        printf '  set targetPID to %s\n' "$target_pid"
+        printf '%s\n' '  set matchingProcs to (every application process whose unix id is targetPID)'
+        printf '%s\n' '  if (count of matchingProcs) is not 1 then error "target_pid_ambiguous count=" & (count of matchingProcs)'
+        printf '%s\n' '  set targetProc to item 1 of matchingProcs'
+        printf '%s\n' '  if ((name of targetProc) as text) is not "System Settings" then error "target_pid_name_mismatch"'
+        printf '%s\n' '  tell targetProc'
         printf '%s\n' '    set frontmost to true'
+        printf '%s\n' '    if (count of windows) is not 1 then error "expected_single_window count=" & (count of windows)'
+        printf '%s\n' '    if (count of sheets of window 1) is not 1 then error "expected_single_sheet count=" & (count of sheets of window 1)'
         printf '%s\n' '    set targetSheet to sheet 1 of window 1'
         printf '%s\n' '    set warm to entire contents of targetSheet'
         printf '%s\n' '    delay 0.5'
+        printf '%s\n' '    if (unix id of targetProc) is not targetPID then error "target_pid_changed_after_warm"'
+        printf '%s\n' '    if ((name of targetProc) as text) is not "System Settings" then error "target_name_changed_after_warm"'
+        printf '%s\n' '    if (count of windows of targetProc) is not 1 then error "expected_single_window_after_warm"'
+        printf '%s\n' '    if (count of sheets of window 1 of targetProc) is not 1 then error "expected_single_sheet_after_warm"'
+        printf '%s\n' '    set targetSheet to sheet 1 of window 1 of targetProc'
+        printf '%s\n' '    set sheetText to ""'
+        printf '%s\n' '    repeat with s in (every static text of targetSheet)'
+        printf '%s\n' '      try'
+        printf '%s\n' '        set sheetText to sheetText & (value of s as text) & "|"'
+        printf '%s\n' '      end try'
+        printf '%s\n' '    end repeat'
+        printf '%s\n' '    if not (sheetText contains "Privacy") then error "target_sheet_not_privacy_authorization text=" & sheetText'
+        printf '%s\n' '    set sheetButtonNames to ""'
+        printf '%s\n' '    repeat with b in (every button of targetSheet)'
+        printf '%s\n' '      try'
+        printf '%s\n' '        set sheetButtonNames to sheetButtonNames & (name of b as text) & "|"'
+        printf '%s\n' '      end try'
+        printf '%s\n' '    end repeat'
+        printf '%s\n' '    if not (sheetButtonNames contains "Modify Settings") then error "target_sheet_missing_modify_button buttons=" & sheetButtonNames'
         printf '%s\n' '    set sheetEls to entire contents of targetSheet'
         printf '%s\n' '    set fieldEls to {}'
         printf '%s\n' '    set rolesText to ""'
@@ -713,7 +770,26 @@ submit_operator_auth() {
         printf '%s\n' '        end if'
         printf '%s\n' '      end try'
         printf '%s\n' '    end repeat'
-        printf '%s\n' '    if (count of fieldEls) < 2 then error "expected administrator username and password fields roles=" & rolesText'
+        printf '%s\n' '    if (count of fieldEls) is not 2 then error "expected_authorization_fields count=" & (count of fieldEls) & " roles=" & rolesText'
+        printf '%s\n' '    if (unix id of targetProc) is not targetPID then error "target_pid_changed_before_credential_entry"'
+        printf '%s\n' '    if ((name of targetProc) as text) is not "System Settings" then error "target_name_changed_before_credential_entry"'
+        printf '%s\n' '    if (count of windows of targetProc) is not 1 then error "target_window_changed_before_credential_entry"'
+        printf '%s\n' '    if (count of sheets of window 1 of targetProc) is not 1 then error "target_sheet_changed_before_credential_entry"'
+        printf '%s\n' '    set preEntrySheet to sheet 1 of window 1 of targetProc'
+        printf '%s\n' '    set preEntryText to ""'
+        printf '%s\n' '    repeat with s in (every static text of preEntrySheet)'
+        printf '%s\n' '      try'
+        printf '%s\n' '        set preEntryText to preEntryText & (value of s as text) & "|"'
+        printf '%s\n' '      end try'
+        printf '%s\n' '    end repeat'
+        printf '%s\n' '    if not (preEntryText contains "Privacy") then error "target_sheet_changed_before_credential_entry text=" & preEntryText'
+        printf '%s\n' '    set preEntryButtons to ""'
+        printf '%s\n' '    repeat with b in (every button of preEntrySheet)'
+        printf '%s\n' '      try'
+        printf '%s\n' '        set preEntryButtons to preEntryButtons & (name of b as text) & "|"'
+        printf '%s\n' '      end try'
+        printf '%s\n' '    end repeat'
+        printf '%s\n' '    if not (preEntryButtons contains "Modify Settings") then error "target_sheet_changed_before_credential_entry buttons=" & preEntryButtons'
         printf '%s\n' '    set userField to item 1 of fieldEls'
         printf '%s\n' '    set passField to item 2 of fieldEls'
         printf '%s\n' '    try'
@@ -723,6 +799,25 @@ submit_operator_auth() {
         printf '%s\n' '    delay 0.4'
         printf '    keystroke "%s"\n' "$escaped_user"
         printf '%s\n' '    delay 0.4'
+        printf '%s\n' '    if (unix id of targetProc) is not targetPID then error "target_pid_changed_before_password"'
+        printf '%s\n' '    if ((name of targetProc) as text) is not "System Settings" then error "target_name_changed_before_password"'
+        printf '%s\n' '    if (count of windows of targetProc) is not 1 then error "target_window_changed_before_password"'
+        printf '%s\n' '    if (count of sheets of window 1 of targetProc) is not 1 then error "target_sheet_changed_before_password"'
+        printf '%s\n' '    set prePassSheet to sheet 1 of window 1 of targetProc'
+        printf '%s\n' '    set prePassText to ""'
+        printf '%s\n' '    repeat with s in (every static text of prePassSheet)'
+        printf '%s\n' '      try'
+        printf '%s\n' '        set prePassText to prePassText & (value of s as text) & "|"'
+        printf '%s\n' '      end try'
+        printf '%s\n' '    end repeat'
+        printf '%s\n' '    if not (prePassText contains "Privacy") then error "target_sheet_changed_before_password text=" & prePassText'
+        printf '%s\n' '    set prePassButtons to ""'
+        printf '%s\n' '    repeat with b in (every button of prePassSheet)'
+        printf '%s\n' '      try'
+        printf '%s\n' '        set prePassButtons to prePassButtons & (name of b as text) & "|"'
+        printf '%s\n' '      end try'
+        printf '%s\n' '    end repeat'
+        printf '%s\n' '    if not (prePassButtons contains "Modify Settings") then error "target_sheet_changed_before_password buttons=" & prePassButtons'
         printf '%s\n' '    try'
         printf '%s\n' '      set focused of passField to true'
         printf '%s\n' '    end try'
@@ -734,7 +829,7 @@ submit_operator_auth() {
         printf '%s\n' '      try'
         printf '%s\n' '        if (name of b as text) contains "Modify Settings" then'
         printf '%s\n' '          click b'
-        printf '%s\n' '          return "clicked_modify_settings fields=" & (count of fieldEls) & " roles=" & rolesText & " names=" & namesText'
+        printf '%s\n' '          return "clicked_modify_settings fields=" & (count of fieldEls) & " roles=" & rolesText & " names=" & namesText & " target_pid=" & targetPID & " sheet_checked=privacy_authorization"'
         printf '%s\n' '        end if'
         printf '%s\n' '      end try'
         printf '%s\n' '    end repeat'
@@ -742,7 +837,7 @@ submit_operator_auth() {
         printf '%s\n' '      try'
         printf '%s\n' '        if (name of b as text) contains "Modify Settings" then'
         printf '%s\n' '          click b'
-        printf '%s\n' '          return "clicked_modify_settings fields=" & (count of fieldEls) & " roles=" & rolesText & " names=" & namesText'
+        printf '%s\n' '          return "clicked_modify_settings fields=" & (count of fieldEls) & " roles=" & rolesText & " names=" & namesText & " target_pid=" & targetPID & " sheet_checked=privacy_authorization"'
         printf '%s\n' '        end if'
         printf '%s\n' '      end try'
         printf '%s\n' '    end repeat'
@@ -795,14 +890,24 @@ revoke_consent_ui() {
         return 1
     fi
     log "revoke_ui checkbox_before=1"
+    if ! require_owned_settings_pid; then
+        log "revoke_ui checkbox_click_failed=1 reason=settings_target_unverified"
+        return 1
+    fi
 
     local click_ok=0
     for i in $(seq 1 10); do
         run_as_console /usr/bin/osascript > "$WORK/revoke-click.out" 2>&1 <<EOF
 tell application "System Events"
+  set targetPID to $SETTINGS_PID
+  set matchingProcs to (every application process whose unix id is targetPID)
+  if (count of matchingProcs) is not 1 then return "click_error:target_pid_ambiguous"
+  set targetProc to item 1 of matchingProcs
+  if ((name of targetProc) as text) is not "System Settings" then return "click_error:target_pid_name_mismatch"
   try
-    tell process "System Settings"
+    tell targetProc
       set frontmost to true
+      if (count of windows) is 0 then return "click_error:no_window"
       set targetBase to "$CHECKBOX_NAME"
       set warm to entire contents of window 1
       delay 0.3
@@ -1094,7 +1199,6 @@ close_consent_prompt() {
         log "ui_close app=consent-alert pid=$pid owned=0 reason=identity_changed signalled=0"
         return 1
     fi
-    local prompt_window=1
     if ! inspect_consent_alert "$WORK/close-prompt-inspect.out"; then
         log "ui_close app=consent-alert pid=$pid owned=0 reason=inspect_failed signalled=0"
         return 1
@@ -1104,8 +1208,10 @@ close_consent_prompt() {
         return 1
     fi
     if grep -qx "$pid|NO_WINDOW" "$WORK/close-prompt-inspect.out"; then
-        prompt_window=0
-    elif ! grep -q 'Screen Recording' "$WORK/close-prompt-inspect.out" \
+        log "ui_close app=consent-alert pid=$pid owned=0 reason=prompt_window_absent signalled=0 remaining=1 result=incomplete"
+        return 1
+    fi
+    if ! grep -q 'Screen Recording' "$WORK/close-prompt-inspect.out" \
         || ! grep -qF "$CHECKBOX_NAME" "$WORK/close-prompt-inspect.out" \
         || ! grep -q 'Open System Settings' "$WORK/close-prompt-inspect.out"; then
         log "ui_close app=consent-alert pid=$pid owned=0 reason=prompt_identity_changed signalled=0"
@@ -1118,14 +1224,14 @@ close_consent_prompt() {
     kill -TERM "$pid" >/dev/null 2>&1 || true
     for i in $(seq 1 20); do
         if ! pid_alive "$pid"; then
-            log "ui_close app=consent-alert pid=$pid owner=verified prompt_names_run_bundle=1 prompt_window=$prompt_window action=term remaining=0"
+            log "ui_close app=consent-alert pid=$pid owner=verified prompt_names_run_bundle=1 action=term remaining=0"
             CONSENT_ALERT_PID=""
             CONSENT_ALERT_START=""
             return 0
         fi
         sleep 0.2
     done
-    log "ui_close app=consent-alert pid=$pid owner=verified prompt_names_run_bundle=1 prompt_window=$prompt_window action=term remaining=1 escalation=0"
+    log "ui_close app=consent-alert pid=$pid owner=verified prompt_names_run_bundle=1 action=term remaining=1 escalation=0"
     return 1
 }
 
@@ -1183,53 +1289,67 @@ close_settings_ui() {
 }
 
 ui_ownership_regression_launch_foreign_settings() {
-    local marker="$1" i pids count pid start
+    local marker="$1" fixture_token="$2" probe_token="$3" i pids count pid start
+    if [ -z "$fixture_token" ] || [ -z "$probe_token" ]; then
+        log "ui_ownership_regression launch failed=1 reason=missing_launch_token"
+        return 1
+    fi
     pids=""
     count=0
     for i in $(seq 1 100); do
-        pids=$(settings_pids)
+        pids=$(settings_pids_for_token "$fixture_token")
         count=$(printf '%s\n' "$pids" | awk 'NF {n++} END {print n+0}')
         [ "$count" -ge 1 ] && break
         sleep 0.2
     done
     if [ "$count" -ne 1 ]; then
-        log "ui_ownership_regression launch failed=1 process_count=$count"
+        log "ui_ownership_regression launch failed=1 process_count=$count reason=fixture_launch_token_process_count"
         return 1
     fi
     pid="$pids"
-    start=$(process_start_epoch "$pid" || true)
-    if [ -z "$start" ] || [ "$start" -lt "$marker" ]; then
-        log "ui_ownership_regression launch failed=1 pid=$pid start_epoch=${start:-unknown} open_marker=$marker"
+    if ! pid_has_env_token "$pid" "$fixture_token"; then
+        log "ui_ownership_regression launch failed=1 pid=$pid reason=fixture_launch_token_missing"
         return 1
     fi
-    if ps eww -p "$pid" 2>/dev/null | grep -Fq "OCFLEET_PROBE_SETTINGS_TOKEN="; then
-        log "ui_ownership_regression launch failed=1 pid=$pid reason=foreign_has_launch_token"
+    if ! ps -p "$pid" -o command= 2>/dev/null | grep -Fq "System Settings.app/Contents/MacOS/System Settings"; then
+        log "ui_ownership_regression launch failed=1 pid=$pid reason=fixture_command_mismatch"
+        return 1
+    fi
+    start=$(process_start_epoch "$pid" || true)
+    if [ -z "$start" ] || [ "$start" -lt "$marker" ]; then
+        log "ui_ownership_regression launch failed=1 pid=$pid start_epoch=${start:-unknown} open_marker=$marker reason=fixture_start_before_marker"
+        return 1
+    fi
+    if pid_has_env_token "$pid" "$probe_token"; then
+        log "ui_ownership_regression launch failed=1 pid=$pid reason=foreign_has_probe_launch_token"
         return 1
     fi
     REGRESSION_FOREIGN_SETTINGS_PID="$pid"
     REGRESSION_FOREIGN_SETTINGS_START="$start"
-    log "ui_ownership_regression foreign=settings pid=$pid start_epoch=$start open_marker=$marker launch_token=absent old_predicate_would_claim=1"
+    REGRESSION_FOREIGN_SETTINGS_TOKEN="$fixture_token"
+    log "ui_ownership_regression foreign=settings pid=$pid start_epoch=$start open_marker=$marker launch_token=fixture_verified probe_launch_token=absent old_predicate_would_claim=1"
     return 0
 }
 
 ui_ownership_regression() {
     log "ui_ownership_regression_begin"
-    local marker reg_token foreign_pid foreign_start now_start
+    local marker reg_token fixture_token foreign_pid foreign_start now_start
     if [ -n "$(settings_pids)" ]; then
         log "ui_ownership_regression existing_settings=1 result=fail"
         return 1
     fi
     marker=$(date +%s)
-    if ! run_as_console /usr/bin/open -a "System Settings" > "$WORK/regression-open-settings.out" 2>&1; then
+    fixture_token="ocfleet-probe-fixture-settings-$RUN_TAG-regression-1"
+    reg_token="ocfleet-probe-settings-$RUN_TAG-regression"
+    if ! run_as_console /usr/bin/open -n --env "OCFLEET_PROBE_FIXTURE_SETTINGS_TOKEN=$fixture_token" -a "System Settings" > "$WORK/regression-open-settings.out" 2>&1; then
         log "ui_ownership_regression open_command_failed=1 result=fail"
         return 1
     fi
-    if ! ui_ownership_regression_launch_foreign_settings "$marker"; then
+    if ! ui_ownership_regression_launch_foreign_settings "$marker" "$fixture_token" "$reg_token"; then
         return 1
     fi
     foreign_pid="$REGRESSION_FOREIGN_SETTINGS_PID"
     foreign_start="$REGRESSION_FOREIGN_SETTINGS_START"
-    reg_token="ocfleet-probe-settings-$RUN_TAG-regression"
     SETTINGS_LAUNCH_TOKEN="$reg_token"
     SETTINGS_PID=""
     SETTINGS_START=""
@@ -1254,11 +1374,11 @@ ui_ownership_regression() {
         return 1
     fi
     now_start=$(process_start_epoch "$foreign_pid" || true)
-    if [ "$now_start" != "$foreign_start" ] || ! ps -p "$foreign_pid" -o command= 2>/dev/null | grep -Fq "System Settings.app/Contents/MacOS/System Settings"; then
+    if [ "$now_start" != "$foreign_start" ] || ! pid_has_env_token "$foreign_pid" "$REGRESSION_FOREIGN_SETTINGS_TOKEN" || ! ps -p "$foreign_pid" -o command= 2>/dev/null | grep -Fq "System Settings.app/Contents/MacOS/System Settings"; then
         log "ui_ownership_regression foreign_identity_changed=1 pid=$foreign_pid result=fail"
         return 1
     fi
-    log "ui_ownership_regression foreign=settings pid=$foreign_pid claim_refused=1 open_refused=1 close_signalled=0 alive_after=1 result=pass"
+    log "ui_ownership_regression foreign=settings pid=$foreign_pid launch_token=fixture_verified claim_refused=1 open_refused=1 close_signalled=0 alive_after=1 result=pass"
     SETTINGS_LAUNCH_TOKEN=""
     SETTINGS_PID=""
     SETTINGS_START=""
@@ -1267,30 +1387,40 @@ ui_ownership_regression() {
 }
 
 ui_ownership_regression_fixture_cleanup() {
-    local pid="${REGRESSION_FOREIGN_SETTINGS_PID:-}" start="${REGRESSION_FOREIGN_SETTINGS_START:-}" i now_start
+    local pid="${REGRESSION_FOREIGN_SETTINGS_PID:-}" start="${REGRESSION_FOREIGN_SETTINGS_START:-}" token="${REGRESSION_FOREIGN_SETTINGS_TOKEN:-}" i now_start
     [ -n "$pid" ] || return 0
     if ! pid_alive "$pid"; then
         log "ui_ownership_regression_fixture_cleanup pid=$pid already_gone=1 remaining=0 result=pass"
         REGRESSION_FOREIGN_SETTINGS_PID=""
         REGRESSION_FOREIGN_SETTINGS_START=""
+        REGRESSION_FOREIGN_SETTINGS_TOKEN=""
         return 0
+    fi
+    if [ -z "$token" ] || ! pid_has_env_token "$pid" "$token"; then
+        log "ui_ownership_regression_fixture_cleanup pid=$pid launch_token_verified=0 remaining=1 signalled=0 result=fail"
+        return 1
     fi
     now_start=$(process_start_epoch "$pid" || true)
     if [ -z "$now_start" ] || [ "$now_start" != "$start" ] || ! ps -p "$pid" -o command= 2>/dev/null | grep -Fq "System Settings.app/Contents/MacOS/System Settings"; then
-        log "ui_ownership_regression_fixture_cleanup pid=$pid identity_mismatch=1 remaining=1 signalled=0 result=fail"
+        log "ui_ownership_regression_fixture_cleanup pid=$pid identity_mismatch=1 launch_token_verified=1 remaining=1 signalled=0 result=fail"
+        return 1
+    fi
+    if ! pid_has_env_token "$pid" "$token"; then
+        log "ui_ownership_regression_fixture_cleanup pid=$pid launch_token_verified=0 reason=changed_before_signal remaining=1 signalled=0 result=fail"
         return 1
     fi
     kill -TERM "$pid" >/dev/null 2>&1 || true
     for i in $(seq 1 50); do
         if ! pid_alive "$pid"; then
-            log "ui_ownership_regression_fixture_cleanup pid=$pid identity_verified=1 action=term remaining=0 result=pass"
+            log "ui_ownership_regression_fixture_cleanup pid=$pid identity_verified=1 launch_token_verified=1 action=term remaining=0 result=pass"
             REGRESSION_FOREIGN_SETTINGS_PID=""
             REGRESSION_FOREIGN_SETTINGS_START=""
+            REGRESSION_FOREIGN_SETTINGS_TOKEN=""
             return 0
         fi
         sleep 0.2
     done
-    log "ui_ownership_regression_fixture_cleanup pid=$pid identity_verified=1 action=term remaining=1 escalation=0 result=fail"
+    log "ui_ownership_regression_fixture_cleanup pid=$pid identity_verified=1 launch_token_verified=1 action=term remaining=1 escalation=0 result=fail"
     return 1
 }
 
@@ -2228,10 +2358,19 @@ else
     log "settings_baseline_grants_observed=1"
 fi
 
+if ! require_owned_settings_pid; then
+    die "System Settings target unverified before toggle click"
+fi
 run_as_console /usr/bin/osascript > "$WORK/click-toggle.out" 2>&1 <<EOF
 tell application "System Events"
-  tell process "System Settings"
+  set targetPID to $SETTINGS_PID
+  set matchingProcs to (every application process whose unix id is targetPID)
+  if (count of matchingProcs) is not 1 then error "target_pid_ambiguous"
+  set targetProc to item 1 of matchingProcs
+  if ((name of targetProc) as text) is not "System Settings" then error "target_pid_name_mismatch"
+  tell targetProc
     set frontmost to true
+    if (count of windows) is not 1 then error "expected_single_window"
     set targetBase to "$CHECKBOX_NAME"
     repeat 10 times
       try
