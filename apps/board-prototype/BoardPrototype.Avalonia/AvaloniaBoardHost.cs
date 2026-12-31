@@ -28,13 +28,29 @@ internal static class AvaloniaBoardHost
         DesktopStarter start)
     {
         using MacStatusItemAdapter statusItem = MacStatusItemAdapter.CreateDefault();
-        var extras = new BoardHostExtras(startup.LoopPause, statusItem);
+        var extras = new BoardHostExtras(startup.LoopPause!, statusItem);
         var factory = new BoardApplicationFactory(startup, extras);
         var builder = AppBuilder.Configure(factory.Create);
         builder.UsePlatformDetect();
         builder.WithInterFont();
         return start(builder, args, null);
     }
+
+    public static int RunOpenWorkflow(
+        string[] args,
+        FleetOpenServices services,
+        BoardHostOptions options,
+        DesktopStarter start)
+    {
+        var factory = new FleetOpenApplicationFactory(services, options);
+        var builder = AppBuilder.Configure(factory.Create);
+        builder.UsePlatformDetect();
+        builder.WithInterFont();
+        return start(builder, args, null);
+    }
+
+    public static Window CreateOpenWindow(FleetOpenServices services, BoardHostOptions options) =>
+        new AvaloniaFleetOpenWindow(services, options).Window;
 
     public static Window CreateWindow(BoardHostStartup startup, BoardHostExtras? extras)
     {
@@ -43,7 +59,7 @@ internal static class AvaloniaBoardHost
         var lifecycle = new AvaloniaBoardWindowLifecycle(window);
         var surface = new AvaloniaBoardHostSurface(window, lifecycle.CloseSurface);
         var controller = new BoardHostController(
-            startup.Client,
+            startup.Client!,
             startup.InitialPlaceholderView,
             startup.Options,
             surface,
@@ -51,7 +67,6 @@ internal static class AvaloniaBoardHost
             new SystemBoardHostEnvironment(),
             new SystemBoardHostDiagnostics(Console.Error));
         controller.WorkspaceRoot = startup.WorkspaceRoot;
-        controller.WorkspaceOpen = startup.WorkspaceOpen;
         controller.Attach();
         if (extras is not null)
         {
@@ -102,16 +117,6 @@ internal static class AvaloniaBoardHost
 
     private static void StartInitialRead(BoardHostStartup startup, BoardHostController controller)
     {
-        if (!startup.WorkspaceOpen)
-        {
-            if (controller.ApplyInitialRead(startup.TryLoadInitialView()))
-            {
-                controller.Start();
-            }
-
-            return;
-        }
-
         _ = LoadInitialAsync(startup, controller);
     }
 

@@ -16,12 +16,15 @@ public sealed class BoardLaunchCheckTests
         public FakeHostGuard Guard { get; set; } = new();
         public StringWriter Output { get; } = new();
         public List<string> Launches { get; } = [];
+        public List<IReadOnlyDictionary<string, string>> LaunchEnvironments { get; } = [];
         public List<string> SeedRoots { get; } = [];
         public bool SeedRow { get; set; } = true;
         public bool PrepopulateCycle { get; set; }
         public bool SameScreenshot { get; set; }
         public bool RecreateDatabase { get; set; }
         public bool MutateReadyDuringSleep { get; set; }
+        public bool MutatePreviewRoot { get; set; }
+        public byte[]? PreviewScreenshotOverride { get; set; }
         public bool? IsMacOS { get; set; }
         public bool WriteValidReady { get; set; } = true;
         public string? RefreshBoardOverride { get; set; }
@@ -116,14 +119,32 @@ public sealed class BoardLaunchCheckTests
         private FakeProcessHandle HandleStart(ProcessRequest request)
         {
             var args = request.Arguments.ToList();
-            var readyIndex = args.IndexOf("--ready-file");
-            var ready = args[readyIndex + 1];
-            var screenshotIndex = args.IndexOf("--screenshot");
-            var screenshot = screenshotIndex >= 0 ? args[screenshotIndex + 1] : null;
-            var rootIndex = args.IndexOf("--root");
-            var root = args[rootIndex + 1];
-            var board = BoardFromRoot(root);
+            var environment = request.Environment ?? new Dictionary<string, string>();
+            var ready = ArgumentValue(args, "--ready-file")!;
+            var screenshot = ArgumentValue(args, "--screenshot");
             Launches.Add(string.Join(' ', args));
+            LaunchEnvironments.Add(environment);
+            var preferences = environment.TryGetValue("BOARD_PROTOTYPE_PREFERENCES", out var preferencePath)
+                ? preferencePath
+                : null;
+            var lastRoot = preferences is not null && File.Exists(preferences)
+                ? ReadLastRoot(preferences)
+                : null;
+            if (lastRoot is null || !File.Exists(Path.Combine(lastRoot, ".fleet", "board.sqlite3")))
+            {
+                return WritePreviewReady(ready, screenshot, lastRoot);
+            }
+
+            return WriteBoardReady(args, ready, screenshot, lastRoot);
+        }
+
+        private FakeProcessHandle WriteBoardReady(
+            List<string> args,
+            string ready,
+            string? screenshot,
+            string root)
+        {
+            var board = BoardFromRoot(root);
             var detail = args.Contains("--detail");
             var refresh = args.Contains("--refresh-ms");
             if (screenshot is not null)
@@ -155,6 +176,61 @@ public sealed class BoardLaunchCheckTests
             }
 
             return new FakeProcessHandle { Id = 55 };
+        }
+
+        private static string? ArgumentValue(List<string> args, string flag)
+        {
+            var index = args.IndexOf(flag);
+            return index >= 0 ? args[index + 1] : null;
+        }
+
+        private FakeProcessHandle WritePreviewReady(string ready, string? screenshot, string? lastRoot)
+        {
+            var validation = lastRoot is not null;
+            if (validation && MutatePreviewRoot)
+            {
+                File.WriteAllText(Path.Combine(lastRoot!, "written.txt"), "unexpected");
+            }
+
+            if (screenshot is not null)
+            {
+                File.WriteAllBytes(screenshot, PreviewScreenshotOverride ?? BoardTestData.DefaultPng);
+            }
+
+            if (WriteValidReady)
+            {
+                var page = validation ? "FolderValidation" : "Welcome";
+                File.WriteAllBytes(ready, PreviewReadyJson(page, screenshot, ReadyAt));
+            }
+
+            return new FakeProcessHandle { Id = 66 };
+        }
+
+        private static string? ReadLastRoot(string preferences)
+        {
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(preferences));
+            return document.RootElement.GetProperty("lastOpenedRoot").GetString();
+        }
+
+        private static byte[] PreviewReadyJson(string page, string? screenshot, DateTimeOffset readyAt)
+        {
+            var payload = new Dictionary<string, object?>
+            {
+                ["board"] = page,
+                ["columns"] = 0,
+                ["cards"] = 0,
+                ["filter"] = null,
+                ["detail"] = null,
+                ["sync"] = false,
+                ["error"] = null,
+                ["pid"] = 88,
+                ["readyAt"] = readyAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                ["screenshot"] = screenshot is null ? null : Path.GetFileName(screenshot),
+                ["page"] = page,
+                ["heading"] = page == "Welcome" ? "Welcome to Fleet" : "Can’t open “non-fleet”",
+                ["focus"] = "open-folder",
+            };
+            return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
         }
 
         private byte[] ScreenshotBytes(List<string> args, bool detail, string root)
@@ -281,22 +357,35 @@ public sealed class BoardLaunchCheckTests
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(5, fixture.Launches.Count);
+        Assert.Equal(7, fixture.Launches.Count);
         Assert.Equal(
             ["oc-fleet-demo", "oc-fleet-cycle", "refresh-root"],
             fixture.SeedRoots.Select(Path.GetFileName));
-        Assert.Contains($"--root {fixture.SeedRoots[0]}", fixture.Launches[0], StringComparison.Ordinal);
-        Assert.Contains($"--root {fixture.SeedRoots[0]}", fixture.Launches[1], StringComparison.Ordinal);
+        Assert.All(
+            fixture.Launches,
+            launch => Assert.DoesNotContain("--root", launch, StringComparison.Ordinal));
+        Assert.Equal(7, fixture.LaunchEnvironments.Count);
+        Assert.All(
+            fixture.LaunchEnvironments,
+            environment =>
+            {
+                Assert.True(environment.ContainsKey("BOARD_PROTOTYPE_PREFERENCES"));
+                Assert.Contains("preferences", environment["BOARD_PROTOTYPE_PREFERENCES"], StringComparison.Ordinal);
+            });
+        Assert.Contains("--screenshot", fixture.Launches[0], StringComparison.Ordinal);
+        Assert.Contains("--screenshot", fixture.Launches[1], StringComparison.Ordinal);
         Assert.Contains("--sort topological", fixture.Launches[2], StringComparison.Ordinal);
-        Assert.Contains($"--root {fixture.SeedRoots[1]}", fixture.Launches[3], StringComparison.Ordinal);
         Assert.Contains("--sort topological", fixture.Launches[3], StringComparison.Ordinal);
-        Assert.Contains($"--root {fixture.SeedRoots[2]}", fixture.Launches[4], StringComparison.Ordinal);
+        Assert.Contains("--refresh-ms", fixture.Launches[4], StringComparison.Ordinal);
+        Assert.DoesNotContain("--filter", fixture.Launches[4], StringComparison.Ordinal);
         Assert.Contains("board launch check evidence verified", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.Contains("macOS status item contract: passed=14 skipped=0", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-detail.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-topological.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-cycle-warning.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-welcome.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-validation.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "ready.json")));
         Assert.Equal("launch-check", fixture.Guard.Surface);
         Assert.Contains(
@@ -618,5 +707,50 @@ public sealed class BoardLaunchCheckTests
 
         // Assert
         Assert.Contains("did not signal ready", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for invalid preview screenshot length.
+    [Fact]
+    public void LaunchCheckRejectsShortPreviewScreenshot()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { PreviewScreenshotOverride = [1, 2, 3] };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("preview screenshot welcome.png is not a valid PNG artifact", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for invalid preview screenshot signature.
+    [Fact]
+    public void LaunchCheckRejectsInvalidPreviewScreenshotSignature()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { PreviewScreenshotOverride = new byte[8] };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("preview screenshot welcome.png is not a valid PNG artifact", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for preview validation writes.
+    [Fact]
+    public void LaunchCheckRejectsPreviewValidationThatWritesIntoTheWorkspace()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { MutatePreviewRoot = true };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("preview validation wrote into the selected workspace", error.Message, StringComparison.Ordinal);
     }
 }

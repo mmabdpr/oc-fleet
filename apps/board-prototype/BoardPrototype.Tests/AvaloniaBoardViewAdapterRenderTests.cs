@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -39,6 +40,12 @@ public sealed class HeadlessTestApplication : Application
 /// </summary>
 public sealed partial class AvaloniaBoardViewAdapterRenderTests
 {
+    private static readonly string[] OpenSheetButtonKeys =
+    [
+        "cancel", "back", "choose-folder", "choose-archive", "restore-last", "try-again",
+        "open-read-only", "change-destination", "confirm-import", "open-imported", "done", "unknown",
+    ];
+
     private static readonly HeadlessUnitTestSession Session =
         HeadlessUnitTestSession.StartNew(
             typeof(HeadlessTestApplication),
@@ -1495,5 +1502,1366 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Refresh: () => RefreshCalls++,
             OpenDetail: taskId => OpenDetailCalls.Add(taskId),
             CloseDetail: () => CloseDetailCalls++);
+    }
+
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Fact]
+    public void OpenAdapterRendersWelcomeChoicesRestoreCardAndEmptyRecents()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenWelcomeView(restoreEnabled: false, []);
+
+            // Act
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Assert
+            Grid root = Assert.IsType<Grid>(content);
+            Assert.Same(AvaloniaThemePalettes.Dark.Canvas, root.Background);
+            Assert.Equal("Welcome to Fleet", ByTag<TextBlock>(content, "welcome-heading").Text);
+            Assert.Contains("No last Fleet yet", ByTag<TextBlock>(content, "restore-description").Text, StringComparison.Ordinal);
+            Assert.NotNull(ByTag<Border>(content, "recent-empty"));
+            Assert.NotNull(ByTag<Border>(content, "restore-card"));
+            Button preferences = ByTag<Button>(content, "preferences");
+            Assert.True(preferences.IsEnabled);
+            Button chooseFolder = ByTag<Button>(content, "open-folder");
+            Assert.Equal("Choose Folder…", chooseFolder.Content);
+            Assert.Equal("Choose Archive…", ByTag<Button>(content, "choose-archive").Content);
+
+            // Act
+            Click(preferences);
+            Click(chooseFolder);
+            Click(ByTag<Button>(content, "choose-archive"));
+
+            // Assert
+            Assert.Equal(1, recorder.ShowPreferencesCalls);
+            Assert.Equal(1, recorder.ChooseFolderCalls);
+            Assert.Equal(1, recorder.ChooseArchiveCalls);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Fact]
+    public void OpenAdapterRendersEnabledRestoreAndRecentStatusRowsWithMatchingActions()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenRecentView available = new("/workspace/alder", "Alder", "~/alder", "4 tasks", "Available", FleetOpenTone.Info, true, false);
+            FleetOpenRecentView empty = new("/workspace/empty", "Empty", "~/empty", "0 tasks", "Empty board", FleetOpenTone.Neutral, true, false);
+            FleetOpenRecentView readOnly = new("/workspace/ro", "RO", "~/ro", "1 tasks · Read-only", "Read-only", FleetOpenTone.Warning, true, false);
+            FleetOpenRecentView missing = new("/workspace/missing", "Missing", "~/missing", "no board", "Folder missing", FleetOpenTone.Danger, false, true);
+            FleetOpenRecentView corrupt = new("/workspace/corrupt", "Corrupt", "~/corrupt", "bad", "Board unreadable", FleetOpenTone.Danger, false, false);
+            FleetOpenView view = OpenWelcomeView(
+                restoreEnabled: true,
+                [available, empty, readOnly, missing, corrupt]);
+
+            // Act
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Assert
+            Assert.Contains("Reopen the workspace", ByTag<TextBlock>(content, "restore-description").Text, StringComparison.Ordinal);
+            Assert.Equal("Restore Alder", ByTag<Button>(content, "restore-last").Content);
+            Assert.Equal("● Available", Descendants(content).OfType<TextBlock>().Single(text => text.Text == "● Available").Text);
+            Assert.Equal("○ Empty board", Descendants(content).OfType<TextBlock>().Single(text => text.Text == "○ Empty board").Text);
+            Assert.Equal("▲ Read-only", Descendants(content).OfType<TextBlock>().Single(text => text.Text == "▲ Read-only").Text);
+            Assert.Equal("! Folder missing", Descendants(content).OfType<TextBlock>().Single(text => text.Text == "! Folder missing").Text);
+            Assert.NotNull(ByTag<TextBlock>(content, "recent-note:/workspace/missing"));
+            Assert.NotNull(ByTag<TextBlock>(content, "recent-path:/workspace/alder"));
+            Assert.NotNull(ByTag<Button>(content, "recent-open:/workspace/alder"));
+            Assert.DoesNotContain(Descendants(content).OfType<Button>(), button => Equals(button.Tag, "recent-remove:/workspace/alder"));
+            Assert.NotNull(ByTag<Button>(content, "recent-remove:/workspace/missing"));
+            Assert.NotNull(ByTag<Button>(content, "recent-locate:/workspace/missing"));
+            Assert.NotNull(ByTag<Button>(content, "recent-remove:/workspace/corrupt"));
+            Assert.NotNull(ByTag<Button>(content, "recent-locate:/workspace/corrupt"));
+            Assert.Same(AvaloniaThemePalettes.Dark.StatusDanger, ByTag<Border>(content, "recent-row:/workspace/missing").BorderBrush);
+            Assert.Same(AvaloniaThemePalettes.Dark.BorderSubtle, ByTag<Border>(content, "recent-row:/workspace/alder").BorderBrush);
+
+            // Act
+            Click(ByTag<Button>(content, "restore-last"));
+            Click(ByTag<Button>(content, "recent-open:/workspace/alder"));
+            Click(ByTag<Button>(content, "recent-remove:/workspace/missing"));
+            Click(ByTag<Button>(content, "recent-locate:/workspace/missing"));
+
+            // Assert
+            Assert.Equal(1, recorder.RestoreLastCalls);
+            Assert.Equal(["/workspace/alder"], recorder.OpenRecentCalls);
+            Assert.Equal(["/workspace/missing"], recorder.RemoveRecentCalls);
+            Assert.Equal(["/workspace/missing"], recorder.LocateRecentCalls);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Fact]
+    public void OpenAdapterRendersOpeningLoadingWithIndeterminateProgressAndDisabledActions()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = new(
+                FleetOpenPage.Opening,
+                "Fleet",
+                "Open Folder · Opening",
+                "Opening Alder…",
+                "Reading the workspace without upgrading its schema. Nothing is written.",
+                true,
+                false,
+                [],
+                [],
+                DisabledOpenRestore(),
+                [],
+                null,
+                [
+                    OpenButton("cancel", "Cancel", FleetOpenButtonKind.Secondary, false, false, false),
+                    OpenButton("opening", "Opening…", FleetOpenButtonKind.Primary, false, true, false),
+                ],
+                string.Empty,
+                null);
+
+            // Act
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Assert
+            Assert.Equal("Opening Alder…", ByTag<TextBlock>(content, "opening-heading").Text);
+            ProgressBar progress = ByTag<ProgressBar>(content, "opening-progress");
+            Assert.True(progress.IsIndeterminate);
+            Assert.False(ByTag<Button>(content, "cancel").IsEnabled);
+            Button busy = ByTag<Button>(content, "opening");
+            Assert.Equal("◌ Opening…", busy.Content);
+            Assert.False(busy.IsEnabled);
+            Assert.False(ByTag<Button>(content, "preferences").IsEnabled);
+            Click(busy);
+            Assert.Equal(0, recorder.CancelCalls);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Fact]
+    public void OpenAdapterRendersEverySheetPageToneNoticeSummaryAndProgressState()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView importing = OpenSheetView(
+                FleetOpenPage.Importing,
+                "Import Archive · In progress",
+                "Importing alder.zip…",
+                isBusy: true,
+                notices:
+                [
+                    new FleetOpenNotice(FleetOpenTone.Info, "Info", "info text"),
+                    new FleetOpenNotice(FleetOpenTone.Success, "Success", "success text"),
+                    new FleetOpenNotice(FleetOpenTone.Warning, "Warning", "warning text"),
+                    new FleetOpenNotice(FleetOpenTone.Danger, "Danger", "danger text"),
+                    new FleetOpenNotice(FleetOpenTone.Neutral, "Neutral", "neutral text"),
+                ],
+                summary:
+                [
+                    new FleetOpenSummaryRow("Destination", "/tmp/alder", "New folder"),
+                    new FleetOpenSummaryRow("Writes", "Creates files"),
+                ],
+                import: new FleetOpenImportView(
+                    "alder.zip",
+                    "/tmp/alder.zip",
+                    "schema 1 · 1 manifest entries, including .fleet/board.sqlite3.",
+                    "/tmp/alder",
+                    "New folder",
+                    "Creates files",
+                    false,
+                    [],
+                    [".fleet/board.sqlite3"],
+                    "Importing archive into a new Fleet workspace…",
+                    "Cancel is disabled while applying."),
+                actionNote: "Cancel is disabled while applying.");
+
+            // Act
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(importing, recorder.Actions);
+
+            // Assert
+            Assert.Equal("Importing alder.zip…", ByTag<TextBlock>(content, "sheet-heading").Text);
+            Assert.Equal("◌ Importing archive into a new Fleet workspace…", ByTag<TextBlock>(content, "progress-label").Text);
+            Assert.True(ByTag<ProgressBar>(content, "import-progress").IsIndeterminate);
+            Assert.Equal("Cancel is disabled while applying.", ByTag<TextBlock>(content, "action-note").Text);
+            Assert.Equal(5, Descendants(content).OfType<Border>().Count(border => border.Tag is string tag && tag.StartsWith("banner:", StringComparison.Ordinal)));
+            Assert.NotNull(ByTag<Border>(content, "badge:Destination"));
+            Assert.Equal(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Destination").FontFamily);
+            Assert.NotEqual(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Writes").FontFamily);
+
+            // Act
+            FleetOpenView confirm = OpenSheetView(
+                FleetOpenPage.ImportConfirm,
+                "Import Archive · Confirm",
+                "Import “alder.zip”?",
+                isBusy: false,
+                notices: [],
+                summary: [],
+                import: new FleetOpenImportView(
+                    "alder.zip",
+                    "/tmp/alder.zip",
+                    "contents",
+                    "/tmp/alder",
+                    "New folder",
+                    "writes",
+                    false,
+                    [],
+                    [],
+                    string.Empty,
+                    null));
+            Control confirmContent = AvaloniaFleetOpenAdapter.BuildContent(confirm, recorder.Actions);
+
+            // Assert
+            Assert.DoesNotContain(Descendants(confirmContent).OfType<TextBlock>(), text => Equals(text.Tag, "progress-label"));
+            Assert.DoesNotContain(Descendants(confirmContent).OfType<Border>(), border => border.Tag is string tag && tag.StartsWith("banner:", StringComparison.Ordinal));
+            Assert.DoesNotContain(Descendants(confirmContent).OfType<TextBlock>(), text => Equals(text.Tag, "action-note"));
+            Assert.DoesNotContain(Descendants(confirmContent).OfType<Border>(), border => Equals(border.Tag, "badge:Destination"));
+        });
+    }
+
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Theory]
+    [InlineData(FleetOpenPage.Preferences)]
+    [InlineData(FleetOpenPage.ReadOnly)]
+    [InlineData(FleetOpenPage.ImportSuccess)]
+    [InlineData(FleetOpenPage.FolderValidation)]
+    public void OpenAdapterRendersSheetPageTonesAndPreferencesCopy(FleetOpenPage page)
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenSheetView(page, "Eyebrow", "Heading", false, [], [], null);
+
+            // Act
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Assert
+            Assert.Equal("Heading", ByTag<TextBlock>(content, "sheet-heading").Text);
+            Assert.False(ByTag<Button>(content, "preferences").IsEnabled);
+            Assert.Equal(
+                page == FleetOpenPage.Preferences,
+                Descendants(content).OfType<TextBlock>().Any(text => text.Text == "Saved outside every workspace repository."));
+        });
+    }
+
+    // Test kind: collaboration test (open/import button wiring).
+    [Fact]
+    public void OpenAdapterWiresEverySheetButtonKeyAndFocusRingLifecycle()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenSheetView(
+                FleetOpenPage.FolderValidation,
+                "Eyebrow",
+                "Validation",
+                false,
+                [],
+                [],
+                null) with
+            {
+                Buttons =
+                [
+                    OpenButton("cancel", "Cancel", FleetOpenButtonKind.Secondary, true, false, false),
+                    OpenButton("back", "Back", FleetOpenButtonKind.Secondary, true, false, false),
+                    OpenButton("choose-folder", "Another folder", FleetOpenButtonKind.Primary, true, false, false),
+                    OpenButton("choose-archive", "Another archive", FleetOpenButtonKind.Secondary, true, false, false),
+                    OpenButton("restore-last", "Restore", FleetOpenButtonKind.Secondary, true, false, false),
+                    OpenButton("try-again", "Retry", FleetOpenButtonKind.Primary, true, false, false),
+                    OpenButton("open-read-only", "Open read-only", FleetOpenButtonKind.Primary, true, false, false),
+                    OpenButton("change-destination", "Change", FleetOpenButtonKind.Secondary, true, false, false),
+                    OpenButton("confirm-import", "Import", FleetOpenButtonKind.Primary, true, false, false),
+                    OpenButton("open-imported", "Open", FleetOpenButtonKind.Primary, true, false, false),
+                    OpenButton("done", "Done", FleetOpenButtonKind.Secondary, true, false, false),
+                    OpenButton("unknown", "Unknown", FleetOpenButtonKind.Secondary, true, false, false),
+                ],
+            };
+            var window = new Window { Width = 900, Height = 800, Content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions) };
+            window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            // Act
+            Button cancel = ByTag<Button>(window, "cancel");
+            cancel.Focus();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Same(AvaloniaThemePalettes.Dark.FocusRing, cancel.BorderBrush);
+            Assert.Equal(2, cancel.BorderThickness.Left);
+            ByTag<Button>(window, "back").Focus();
+            Dispatcher.UIThread.RunJobs();
+
+            // Assert
+            Assert.Same(AvaloniaThemePalettes.Dark.BorderControl, cancel.BorderBrush);
+            Assert.Equal(1, cancel.BorderThickness.Left);
+            foreach (string key in OpenSheetButtonKeys)
+            {
+                Click(ByTag<Button>(window, key));
+            }
+
+            Assert.Equal(1, recorder.CancelCalls);
+            Assert.Equal(1, recorder.BackCalls);
+            Assert.Equal(1, recorder.ChooseAnotherFolderCalls);
+            Assert.Equal(1, recorder.ChooseAnotherArchiveCalls);
+            Assert.Equal(1, recorder.RestoreLastCalls);
+            Assert.Equal(1, recorder.RetryImportCalls);
+            Assert.Equal(0, recorder.TryAgainCalls);
+            Assert.Equal(1, recorder.OpenReadOnlyCalls);
+            Assert.Equal(1, recorder.ChangeDestinationCalls);
+            Assert.Equal(1, recorder.ConfirmImportCalls);
+            Assert.Equal(1, recorder.OpenImportedCalls);
+            Assert.Equal(1, recorder.DoneCalls);
+            window.Close();
+        });
+    }
+
+    // Test kind: collaboration test (open/import button wiring).
+    [Fact]
+    public void OpenAdapterRoutesReadFailureTryAgainAndTreeFallback()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenSheetView(
+                FleetOpenPage.BoardReadFailure,
+                "Open · Read failed",
+                "Couldn’t read",
+                false,
+                [],
+                [],
+                null) with
+            {
+                Buttons = [OpenButton("try-again", "Try Again", FleetOpenButtonKind.Primary, true, false, false)],
+            };
+
+            // Act
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+            Click(ByTag<Button>(content, "try-again"));
+
+            // Assert
+            Assert.Equal(1, recorder.TryAgainCalls);
+            Assert.Equal(0, recorder.RetryImportCalls);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (light parity and palette conversion).
+    [Fact]
+    public void OpenAdapterRendersWithTheLightPaletteAndOklchConversionProducesRgb()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenWelcomeView(restoreEnabled: false, []);
+
+            // Act
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions, AvaloniaThemePalettes.Light);
+
+            // Assert
+            Grid root = Assert.IsType<Grid>(content);
+            Assert.Same(AvaloniaThemePalettes.Light.Canvas, root.Background);
+            var color = Assert.IsType<SolidColorBrush>(AvaloniaThemePalettes.Light.TextBase).Color;
+            Assert.InRange(color.R, (byte)1, (byte)254);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (picker adapters).
+    [Fact]
+    public async Task AvaloniaFleetPickerMapsCancelledSelectedAndNonLocalOutcomes()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                var window = new Window();
+                window.Show();
+                var picker = new AvaloniaFleetPicker(window);
+                FleetPickResult folder = await picker.PickFolderAsync(null);
+                FleetPickResult archive = await picker.PickArchiveAsync("/tmp");
+                Assert.Equal(FleetPickOutcome.Cancelled, folder.Outcome);
+                Assert.Equal(FleetPickOutcome.Cancelled, archive.Outcome);
+                window.Close();
+                return true;
+            },
+            CancellationToken.None);
+
+        var selectedPicker = new AvaloniaFleetPicker(
+            _ => Task.FromResult<IReadOnlyList<string?>>(["/tmp/alder"]),
+            _ => Task.FromResult<IReadOnlyList<string?>>([null]));
+        FleetPickResult selected = await selectedPicker.PickFolderAsync("/tmp");
+        FleetPickResult notLocal = await selectedPicker.PickArchiveAsync("/tmp");
+        Assert.Equal(FleetPickOutcome.Selected, selected.Outcome);
+        Assert.Equal("/tmp/alder", selected.Path);
+        Assert.Equal(FleetPickOutcome.NotLocal, notLocal.Outcome);
+
+        var cancelledPicker = new AvaloniaFleetPicker(
+            _ => Task.FromResult<IReadOnlyList<string?>>([]),
+            _ => Task.FromResult<IReadOnlyList<string?>>([string.Empty]));
+        FleetPickResult folderCancelled = await cancelledPicker.PickFolderAsync(null);
+        FleetPickResult archiveNotLocal = await cancelledPicker.PickArchiveAsync(null);
+        Assert.Equal(FleetPickOutcome.Cancelled, folderCancelled.Outcome);
+        Assert.Equal(FleetPickOutcome.NotLocal, archiveNotLocal.Outcome);
+    }
+
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowPicksAFolderInspectsOffThreadAndShowsTheBoard()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var temp = new TestBoardRoot();
+                temp.SeedWithFixture();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(FleetPreferences.Empty, null);
+                harness.Picker.QueueFolder(FleetPickResult.Selected(temp.Root));
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "open-folder"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.NotNull(ByTag<TextBox>(host.Window, "filter"));
+                Assert.Equal(1440, host.Window.Width);
+                Assert.StartsWith("Fleet board", host.Window.Title, StringComparison.Ordinal);
+                Assert.Single(harness.Preferences.Saved);
+                Assert.Equal(temp.Root, harness.Preferences.Saved[0].LastOpenedRoot);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowValidationEscapePreferencesAndChooseAnotherFolderFlow()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing/workspace", withBoard: false);
+                harness.Picker.QueueFolder(FleetPickResult.Selected("/missing/workspace"));
+                harness.Picker.QueueFolder(FleetPickResult.Cancelled);
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "open-folder"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.FolderValidation, host.Workflow.View.Page);
+                Assert.Equal("Can’t open “workspace”", ByTag<TextBlock>(host.Window, "sheet-heading").Text);
+                Assert.False(ByTag<Button>(host.Window, "preferences").IsEnabled);
+
+                // Act
+                Click(ByTag<Button>(host.Window, "choose-folder"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.FolderValidation, host.Workflow.View.Page);
+
+                // Act
+                host.Window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.Welcome, host.Workflow.View.Page);
+                Click(ByTag<Button>(host.Window, "preferences"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.Preferences, host.Workflow.View.Page);
+                Click(ByTag<Button>(host.Window, "back"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.Welcome, host.Workflow.View.Page);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowImportConfirmBlocksCloseWhileApplyingThenSuccessOpensBoard()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                temp.SeedWithFixture();
+                var archive = new FleetImportPreview(
+                    "/tmp/alder.zip",
+                    "alder.zip",
+                    1,
+                    "oc-fleet-backup",
+                    false,
+                    [],
+                    [".fleet/board.sqlite3"],
+                    [],
+                    1);
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Picker.QueueArchive(FleetPickResult.Selected("/tmp/alder.zip"));
+                harness.Import.PreviewResult = archive;
+                harness.Import.CheckResult = new FleetDestinationCheck(FleetDestinationStatus.New, "New folder", []);
+                harness.Import.ImportGate = new ManualResetEventSlim(false);
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "choose-archive"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal("Import “alder.zip”?", ByTag<TextBlock>(host.Window, "sheet-heading").Text);
+                Click(ByTag<Button>(host.Window, "confirm-import"));
+                Assert.True(harness.Import.ImportStarted.Wait(TimeSpan.FromSeconds(5)));
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.Importing, host.Workflow.View.Page);
+                Assert.NotNull(ByTag<TextBlock>(host.Window, "progress-label"));
+                Assert.False(ByTag<Button>(host.Window, "cancel").IsEnabled);
+                host.Window.Close();
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(host.Window.IsVisible);
+                harness.Import.ImportGate.Set();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.ImportSuccess, host.Workflow.View.Page);
+                Click(ByTag<Button>(host.Window, "open-imported"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.NotNull(ByTag<TextBox>(host.Window, "filter"));
+                Assert.Equal(1440, host.Window.Width);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowImportFailureShowsErrorAndCancelReturnsWelcome()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing", withBoard: false);
+                harness.Picker.QueueArchive(FleetPickResult.Selected("/tmp/bad.zip"));
+                harness.Import.PreviewResult = new FleetImportPreview(
+                    "/tmp/bad.zip", "bad.zip", 1, "oc-fleet-backup", false, [], [], [], 0);
+                harness.Import.CheckResult = new FleetDestinationCheck(FleetDestinationStatus.New, "New folder", []);
+                harness.Import.ImportFailure = new FleetException("checksum mismatch", "backup_checksum_mismatch");
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "choose-archive"));
+                await host.ActiveOperation;
+                Click(ByTag<Button>(host.Window, "confirm-import"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.ImportError, host.Workflow.View.Page);
+                Assert.Equal("Import failed — destination untouched", ByTag<TextBlock>(host.Window, "sheet-heading").Text);
+                Click(ByTag<Button>(host.Window, "cancel"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.Welcome, host.Workflow.View.Page);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowRestoreLastReadsReadOnlyWithoutWritingAndQueuesBoard()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var temp = new TestBoardRoot();
+                temp.SeedWithFixture();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(temp.Root, [temp.Root]),
+                    null);
+                harness.Inspector.ReadOnly = true;
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.ReadOnly, host.Workflow.View.Page);
+                Click(ByTag<Button>(host.Window, "open-read-only"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.NotNull(ByTag<TextBox>(host.Window, "filter"));
+                Assert.Equal(temp.Root, Assert.Single(harness.Preferences.Saved).LastOpenedRoot);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window preview evidence).
+    [Fact]
+    public async Task OpenWindowPreviewWritesReadyAndScreenshotAndExitAfterFires()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                string directory = Path.Combine(Path.GetTempPath(), "fleet-open-preview-" + Guid.NewGuid().ToString("N"));
+                string readyFile = Path.Combine(directory, "welcome-ready.json");
+                string screenshot = Path.Combine(directory, "welcome.png");
+                var harness = new OpenWindowHarness("/missing", withBoard: false);
+                var scheduler = new CapturingHostScheduler();
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse(["--ready-file", readyFile, "--screenshot", screenshot, "--exit-after-ms", "25"]),
+                    harness.Picker,
+                    scheduler);
+                host.Window.Show();
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Single(scheduler.Posted);
+                Assert.Single(scheduler.Delayed);
+                scheduler.RunPosted();
+                Dispatcher.UIThread.RunJobs();
+                try
+                {
+                    // Assert
+                    Assert.True(File.Exists(readyFile));
+                    Assert.True(File.Exists(screenshot));
+                    using JsonDocument ready = JsonDocument.Parse(await File.ReadAllTextAsync(readyFile));
+                    Assert.Equal("Welcome", ready.RootElement.GetProperty("page").GetString());
+                    Assert.Equal("Welcome to Fleet", ready.RootElement.GetProperty("heading").GetString());
+                    Assert.Equal("welcome.png", ready.RootElement.GetProperty("screenshot").GetString());
+                    byte[] png = await File.ReadAllBytesAsync(screenshot);
+                    Assert.Equal([0x89, 0x50, 0x4E, 0x47], png[..4]);
+                    string before = await File.ReadAllTextAsync(readyFile);
+                    Click(ByTag<Button>(host.Window, "preferences"));
+                    await host.ActiveOperation;
+                    scheduler.RunPosted();
+                    Assert.Equal(before, await File.ReadAllTextAsync(readyFile));
+                    scheduler.RunDelayed();
+                    Dispatcher.UIThread.RunJobs();
+                }
+                finally
+                {
+                    if (Directory.Exists(directory))
+                    {
+                        Directory.Delete(directory, recursive: true);
+                    }
+                }
+
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window preview evidence).
+    [Fact]
+    public void OpenWindowPreviewWithoutScreenshotWritesReadyOnlyAndExitOnlyCloses()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            string directory = Path.Combine(Path.GetTempPath(), "fleet-open-preview-" + Guid.NewGuid().ToString("N"));
+            string readyFile = Path.Combine(directory, "ready.json");
+            var harness = new OpenWindowHarness("/missing", withBoard: false);
+            var scheduler = new CapturingHostScheduler();
+            AvaloniaFleetOpenWindow readyHost = new(
+                harness.Services,
+                BoardHostOptions.Parse(["--ready-file", readyFile]),
+                harness.Picker,
+                scheduler);
+            readyHost.Window.Show();
+            readyHost.Window.UpdateLayout();
+            scheduler.RunPosted();
+            try
+            {
+                Assert.True(File.Exists(readyFile));
+                using JsonDocument ready = JsonDocument.Parse(File.ReadAllText(readyFile));
+                Assert.Equal(JsonValueKind.Null, ready.RootElement.GetProperty("screenshot").ValueKind);
+            }
+            finally
+            {
+                readyHost.Window.Close();
+            }
+
+            // Arrange
+            var closeScheduler = new CapturingHostScheduler();
+            AvaloniaFleetOpenWindow closeHost = new(
+                harness.Services,
+                BoardHostOptions.Parse(["--exit-after-ms", "10"]),
+                harness.Picker,
+                closeScheduler);
+            closeHost.Window.Show();
+            closeHost.Window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Single(closeScheduler.Delayed);
+            closeScheduler.RunDelayed();
+            Assert.False(closeHost.Window.IsVisible);
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        });
+    }
+
+    // Test kind: collaboration test (headless open window close during inspect).
+    [Fact]
+    public async Task OpenWindowClosedDuringInspectionDoesNotRenderAfterClose()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/workspace/slow", withBoard: true);
+                harness.Picker.QueueFolder(FleetPickResult.Selected("/workspace/slow"));
+                using var gate = new ManualResetEventSlim(false);
+                harness.Inspector.Gate = gate;
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "open-folder"));
+                Assert.True(harness.Inspector.Started.Wait(TimeSpan.FromSeconds(5)));
+                host.Window.Close();
+                gate.Set();
+                await host.ActiveOperation;
+
+                // Assert
+                Assert.False(host.Window.IsVisible);
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowImportSuccessDoneReturnsToWelcome()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing", withBoard: false);
+                harness.Picker.QueueArchive(FleetPickResult.Selected("/tmp/alder.zip"));
+                harness.Import.PreviewResult = new FleetImportPreview(
+                    "/tmp/alder.zip", "alder.zip", 1, "oc-fleet-backup", false, [], [".fleet/board.sqlite3"], [], 1);
+                harness.Import.CheckResult = new FleetDestinationCheck(FleetDestinationStatus.New, "New folder", []);
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "choose-archive"));
+                await host.ActiveOperation;
+                Click(ByTag<Button>(host.Window, "confirm-import"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.ImportSuccess, host.Workflow.View.Page);
+                Click(ByTag<Button>(host.Window, "done"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.Welcome, host.Workflow.View.Page);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window restore options).
+    [Fact]
+    public async Task OpenWindowRestoreAppliesInitialFilterSortAndDetailOptions()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                temp.SeedWithFixture();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(temp.Root, [temp.Root]),
+                    null);
+                var options = BoardHostOptions.Parse(
+                [
+                    "--filter", "sample-task-01",
+                    "--sort", "title",
+                    "--sort-direction", "asc",
+                    "--detail", "sample-task-01",
+                ]);
+                AvaloniaFleetOpenWindow host = new(harness.Services, options, harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal("sample-task-01", ByTag<TextBox>(host.Window, "filter").Text);
+                Assert.Contains("Sort: Title Asc", ByTag<TextBlock>(host.Window, "sort-summary").Text, StringComparison.Ordinal);
+                Assert.NotNull(ByTag<TextBlock>(host.Window, "error-banner"));
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: state-based unit/microtest (open application composition).
+    [Fact]
+    public void OpenApplicationFactoryAndApplicationComposeMainWindowAndTheme()
+    {
+        RunUi(() =>
+        {
+            var harness = new OpenWindowHarness("/missing", withBoard: false);
+            var options = BoardHostOptions.Parse([]);
+            var factory = new FleetOpenApplicationFactory(harness.Services, options);
+            FleetOpenApplication application = factory.Create();
+            application.Initialize();
+            Assert.Contains(application.Styles, style => style is FluentTheme);
+            Assert.Equal(ThemeVariant.Dark, application.RequestedThemeVariant);
+
+            using var lifetime = new ClassicDesktopStyleApplicationLifetime();
+            application.ApplicationLifetime = lifetime;
+            application.OnFrameworkInitializationCompleted();
+            Window window = Assert.IsType<Window>(lifetime.MainWindow);
+            Assert.Equal("Fleet", window.Title);
+            Assert.Equal(700, window.Width);
+
+            var noLifetime = factory.Create();
+            noLifetime.Initialize();
+            Assert.Null(Record.Exception(noLifetime.OnFrameworkInitializationCompleted));
+        });
+    }
+
+    private static FleetOpenButtonView OpenButton(
+        string key,
+        string label,
+        FleetOpenButtonKind kind,
+        bool enabled,
+        bool busy,
+        bool focused) => new(key, label, kind, enabled, busy, focused);
+
+    private static FleetOpenRestoreView DisabledOpenRestore() =>
+        new(false, string.Empty, string.Empty, "No Fleet to restore", "No last Fleet yet.");
+
+    private static FleetOpenView OpenWelcomeView(
+        bool restoreEnabled,
+        IReadOnlyList<FleetOpenRecentView> recents) => new(
+        FleetOpenPage.Welcome,
+        "Fleet",
+        "Welcome",
+        "Welcome to Fleet",
+        "Open a Fleet workspace to view its board, or import a portable archive into a new folder. No terminal commands required.",
+        false,
+        false,
+        [],
+        [],
+        restoreEnabled
+            ? new FleetOpenRestoreView(true, "Alder", "4 tasks · ~/alder", "Restore Alder", string.Empty)
+            : new FleetOpenRestoreView(
+                false,
+                string.Empty,
+                string.Empty,
+                "No Fleet to restore",
+                "No last Fleet yet. Choose a folder or import an archive to get started."),
+        recents,
+        null,
+        [
+            OpenButton(
+                "restore-last",
+                restoreEnabled ? "Restore Alder" : "No Fleet to restore",
+                FleetOpenButtonKind.Primary,
+                restoreEnabled,
+                false,
+                restoreEnabled),
+            OpenButton(
+                "choose-folder",
+                "Choose Folder…",
+                restoreEnabled ? FleetOpenButtonKind.Secondary : FleetOpenButtonKind.Primary,
+                true,
+                false,
+                !restoreEnabled),
+            OpenButton("choose-archive", "Choose Archive…", FleetOpenButtonKind.Secondary, true, false, false),
+        ],
+        restoreEnabled ? "restore-last" : "open-folder",
+        null);
+
+    private static FleetOpenView OpenSheetView(
+        FleetOpenPage page,
+        string eyebrow,
+        string heading,
+        bool isBusy,
+        IReadOnlyList<FleetOpenNotice> notices,
+        IReadOnlyList<FleetOpenSummaryRow> summary,
+        FleetOpenImportView? import,
+        string? actionNote = null) => new(
+        page,
+        "Fleet",
+        eyebrow,
+        heading,
+        "Description text.",
+        isBusy,
+        true,
+        notices,
+        summary,
+        DisabledOpenRestore(),
+        [],
+        import,
+        [
+            OpenButton("cancel", "Cancel", FleetOpenButtonKind.Secondary, true, false, false),
+            OpenButton("close-action", "Close", FleetOpenButtonKind.Primary, true, isBusy, false),
+        ],
+        "cancel",
+        actionNote);
+
+    private sealed class FleetOpenActionRecorder
+    {
+        public int ShowPreferencesCalls { get; private set; }
+
+        public int RestoreLastCalls { get; private set; }
+
+        public int ChooseFolderCalls { get; private set; }
+
+        public int ChooseArchiveCalls { get; private set; }
+
+        public List<string> OpenRecentCalls { get; } = [];
+
+        public List<string> RemoveRecentCalls { get; } = [];
+
+        public List<string> LocateRecentCalls { get; } = [];
+
+        public int CancelCalls { get; private set; }
+
+        public int TryAgainCalls { get; private set; }
+
+        public int ChooseAnotherFolderCalls { get; private set; }
+
+        public int ChooseAnotherArchiveCalls { get; private set; }
+
+        public int OpenReadOnlyCalls { get; private set; }
+
+        public int ConfirmImportCalls { get; private set; }
+
+        public int ChangeDestinationCalls { get; private set; }
+
+        public int RetryImportCalls { get; private set; }
+
+        public int OpenImportedCalls { get; private set; }
+
+        public int DoneCalls { get; private set; }
+
+        public int BackCalls { get; private set; }
+
+        public FleetOpenActions Actions => new(
+            ShowPreferences: () => ShowPreferencesCalls++,
+            RestoreLast: () => RestoreLastCalls++,
+            ChooseFolder: () => ChooseFolderCalls++,
+            ChooseArchive: () => ChooseArchiveCalls++,
+            OpenRecent: root => OpenRecentCalls.Add(root),
+            RemoveRecent: root => RemoveRecentCalls.Add(root),
+            LocateRecent: root => LocateRecentCalls.Add(root),
+            Cancel: () => CancelCalls++,
+            TryAgain: () => TryAgainCalls++,
+            ChooseAnotherFolder: () => ChooseAnotherFolderCalls++,
+            ChooseAnotherArchive: () => ChooseAnotherArchiveCalls++,
+            OpenReadOnly: () => OpenReadOnlyCalls++,
+            ConfirmImport: () => ConfirmImportCalls++,
+            ChangeDestination: () => ChangeDestinationCalls++,
+            RetryImport: () => RetryImportCalls++,
+            OpenImported: () => OpenImportedCalls++,
+            Done: () => DoneCalls++,
+            Back: () => BackCalls++);
+    }
+
+    private sealed class OpenWindowHarness
+    {
+        public OpenWindowHarness(string root, bool withBoard)
+        {
+            Root = root;
+            Inspector = new OpenInspectorFake(root, withBoard);
+        }
+
+        public string Root { get; set; }
+
+        public OpenPreferencesFake Preferences { get; } = new();
+
+        public OpenInspectorFake Inspector { get; }
+
+        public OpenImportFake Import { get; } = new();
+
+        public OpenPickerFake Picker { get; } = new();
+
+        public FleetOpenServices Services => new(Preferences, Inspector, Import);
+    }
+
+    private sealed class OpenPreferencesFake : IFleetPreferences
+    {
+        public FleetPreferencesLoad LoadResult { get; set; } = new(FleetPreferences.Empty, null);
+
+        public List<FleetPreferences> Saved { get; } = [];
+
+        public string Location => "/tmp/fleet-preferences.json";
+
+        public FleetPreferencesLoad Load() => LoadResult;
+
+        public void Save(FleetPreferences preferences) => Saved.Add(preferences);
+    }
+
+    private sealed class OpenInspectorFake : IFleetInspector
+    {
+        public OpenInspectorFake(string root, bool withBoard)
+        {
+            Root = root;
+            WithBoard = withBoard;
+        }
+
+        public string Root { get; set; }
+
+        public bool WithBoard { get; }
+
+        public bool ReadOnly { get; set; }
+
+        public string? MissingRoot { get; set; }
+
+        public FleetInspectionStatus? StatusOverride { get; set; }
+
+        public ManualResetEventSlim? Gate { get; set; }
+
+        public ManualResetEventSlim Started { get; } = new(false);
+
+        public FleetInspection Inspect(string root)
+        {
+            Started.Set();
+            Gate?.Wait();
+            if (root == MissingRoot || !WithBoard || (StatusOverride is not null && root == Root))
+            {
+                string name = Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar));
+                return new FleetInspection(
+                    StatusOverride ?? FleetInspectionStatus.Missing,
+                    root,
+                    string.IsNullOrEmpty(name) ? root : name,
+                    "not a fleet workspace",
+                    null);
+            }
+
+            var client = new BoardClient(
+                new HostSnapshotPort(
+                    new BoardSnapshot(
+                        root,
+                        Path.GetFileName(root),
+                        "summary",
+                        [
+                            new BoardColumnSnapshot(
+                                "doing",
+                                "DOING",
+                                [HostCard("sample-task-01", "Alpha task")]),
+                        ])),
+                new HostDetailPort());
+            BoardView view = client.LoadInitial();
+            return new FleetInspection(
+                ReadOnly ? FleetInspectionStatus.ReadOnly : FleetInspectionStatus.Available,
+                root,
+                Path.GetFileName(root),
+                null,
+                new FleetBoardSession(root, Path.GetFileName(root), client, view, false, ReadOnly));
+        }
+    }
+
+    private sealed class OpenImportFake : IFleetImport
+    {
+        public FleetImportPreview? PreviewResult { get; set; }
+
+        public FleetDestinationCheck CheckResult { get; set; } =
+            new(FleetDestinationStatus.New, "New folder", []);
+
+        public Exception? ImportFailure { get; set; }
+
+        public ManualResetEventSlim? ImportGate { get; set; }
+
+        public ManualResetEventSlim ImportStarted { get; } = new(false);
+
+        public FleetImportPreview Preview(string archive) =>
+            PreviewResult ?? new FleetImportPreview(
+                archive,
+                Path.GetFileName(archive),
+                1,
+                "oc-fleet-backup",
+                false,
+                [],
+                [".fleet/board.sqlite3"],
+                [],
+                1);
+
+        public FleetDestinationCheck CheckDestination(string destinationRoot) => CheckResult;
+
+        public ImportFleetResult Import(string archive, string destinationRoot)
+        {
+            ImportStarted.Set();
+            ImportGate?.Wait();
+            if (ImportFailure is not null)
+            {
+                throw ImportFailure;
+            }
+
+            return new ImportFleetResult
+            {
+                Archive = archive,
+                Schema = 1,
+                Format = "oc-fleet-backup",
+                Entries =
+                [
+                    new BackupManifestEntry
+                    {
+                        Path = ".fleet/board.sqlite3",
+                        ByteSize = 1,
+                        Sha256 = new string('a', 64),
+                    },
+                ],
+            };
+        }
+    }
+
+    private sealed class OpenPickerFake : IFleetPicker
+    {
+        private readonly Queue<FleetPickResult> _folder = new();
+        private readonly Queue<FleetPickResult> _archive = new();
+
+        public void QueueFolder(FleetPickResult result) => _folder.Enqueue(result);
+
+        public void QueueArchive(FleetPickResult result) => _archive.Enqueue(result);
+
+        public Task<FleetPickResult> PickFolderAsync(string? startingDirectory) =>
+            Task.FromResult(_folder.Count == 0 ? FleetPickResult.Cancelled : _folder.Dequeue());
+
+        public Task<FleetPickResult> PickArchiveAsync(string? startingDirectory) =>
+            Task.FromResult(_archive.Count == 0 ? FleetPickResult.Cancelled : _archive.Dequeue());
+    }
+
+    private sealed class CapturingHostScheduler : IBoardHostScheduler
+    {
+        public List<Action> Posted { get; } = [];
+
+        public List<Action> Delayed { get; } = [];
+
+        public IBoardHostTimer Schedule(TimeSpan interval, Action tick) => new NoOpTimer();
+
+        public void Post(Action action) => Posted.Add(action);
+
+        public void RunOnce(TimeSpan delay, Action action) => Delayed.Add(action);
+
+        public void RunPosted()
+        {
+            foreach (Action action in Posted.ToArray())
+            {
+                Posted.Clear();
+                action();
+            }
+        }
+
+        public void RunDelayed()
+        {
+            foreach (Action action in Delayed.ToArray())
+            {
+                Delayed.Clear();
+                action();
+            }
+        }
+    }
+
+    // Test kind: state-based unit/microtest (theme tokens).
+    [Fact]
+    public void ThemeTokenPropertiesExposeEverySemanticRoleForBothPalettes()
+    {
+        // Arrange
+        AvaloniaThemeTokens[] palettes = [AvaloniaThemePalettes.Dark, AvaloniaThemePalettes.Light];
+
+        // Act
+        IBrush[] values = palettes.SelectMany(palette => new[]
+        {
+            palette.Canvas, palette.Panel, palette.Raised, palette.Hover, palette.Inset,
+            palette.BorderSubtle, palette.BorderControl, palette.BorderStrong, palette.TextBase,
+            palette.TextWeak, palette.TextMuted, palette.TextInverse, palette.Accent,
+            palette.AccentHover, palette.AccentSoft, palette.FocusRing, palette.StatusInfo,
+            palette.StatusSuccess, palette.StatusDanger, palette.StatusWarn, palette.StatusNeutral,
+            palette.StatusInfoBg, palette.StatusSuccessBg, palette.StatusDangerBg,
+            palette.StatusWarnBg, palette.StatusOnFill, palette.Scrim,
+        }).ToArray();
+
+        // Assert
+        Assert.Equal(54, values.Length);
+        Assert.All(values, value => Assert.IsType<SolidColorBrush>(value));
+    }
+
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowWelcomeRecentRestoreAndImportRecoveryActionsAreWired()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var temp = new TestBoardRoot();
+                temp.SeedWithFixture();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(null, [temp.Root, "/missing/recent"]),
+                    null);
+                harness.Inspector.MissingRoot = "/missing/recent";
+                harness.Picker.QueueFolder(FleetPickResult.Selected(temp.Root));
+                harness.Picker.QueueFolder(FleetPickResult.Cancelled);
+                harness.Picker.QueueFolder(FleetPickResult.Selected("/tmp/other-destination"));
+                harness.Picker.QueueArchive(FleetPickResult.Selected("/tmp/bad.zip"));
+                harness.Import.PreviewResult = new FleetImportPreview(
+                    "/tmp/bad.zip", "bad.zip", 1, "oc-fleet-backup", false, [], [".fleet/board.sqlite3"], [], 1);
+                harness.Import.CheckResult = new FleetDestinationCheck(FleetDestinationStatus.New, "New folder", []);
+                harness.Import.ImportFailure = new FleetException("disk full", "backup_import_failed");
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Act: recent open + cancel back to welcome via preferences
+                Click(ByTag<Button>(host.Window, "recent-open:" + temp.Root));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.NotNull(ByTag<TextBox>(host.Window, "filter"));
+                host.Window.Close();
+
+                // Arrange fresh host for missing-recent locate/remove/restore/error paths
+                var second = new OpenWindowHarness("/missing/recent", withBoard: false);
+                second.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences("/missing/recent", ["/missing/recent"]),
+                    null);
+                second.Inspector.MissingRoot = "/missing/recent";
+                second.Inspector.StatusOverride = FleetInspectionStatus.Unreadable;
+                second.Picker.QueueFolder(FleetPickResult.Selected("/missing/located"));
+                second.Picker.QueueFolder(FleetPickResult.Cancelled);
+                second.Picker.QueueArchive(FleetPickResult.Selected("/tmp/bad.zip"));
+                second.Import.PreviewResult = new FleetImportPreview(
+                    "/tmp/bad.zip", "bad.zip", 1, "oc-fleet-backup", false, [], [".fleet/board.sqlite3"], [], 1);
+                second.Import.CheckResult = new FleetDestinationCheck(FleetDestinationStatus.New, "New folder", []);
+                second.Import.ImportFailure = new FleetException("disk full", "backup_import_failed");
+                AvaloniaFleetOpenWindow secondHost = new(second.Services, BoardHostOptions.Parse([]), second.Picker, new ManualHostScheduler());
+                secondHost.Window.Show();
+                await secondHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.BoardReadFailure, secondHost.Workflow.View.Page);
+                Click(ByTag<Button>(secondHost.Window, "try-again"));
+                await secondHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.BoardReadFailure, secondHost.Workflow.View.Page);
+                Click(ByTag<Button>(secondHost.Window, "cancel"));
+                await secondHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.Welcome, secondHost.Workflow.View.Page);
+                second.Inspector.StatusOverride = null;
+                Click(ByTag<Button>(secondHost.Window, "recent-locate:/missing/recent"));
+                await secondHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.FolderValidation, secondHost.Workflow.View.Page);
+                Click(ByTag<Button>(secondHost.Window, "cancel"));
+                await secondHost.ActiveOperation;
+                Click(ByTag<Button>(secondHost.Window, "recent-remove:/missing/recent"));
+                await secondHost.ActiveOperation;
+                Assert.Empty(secondHost.Workflow.View.Recents);
+                secondHost.Window.Close();
+
+                // Arrange restore-last and import error recovery/destination/retry/done paths
+                var third = new OpenWindowHarness(temp.Root, withBoard: true);
+                third.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(temp.Root, [temp.Root]),
+                    null);
+                third.Inspector.Root = temp.Root;
+                third.Picker.QueueArchive(FleetPickResult.Selected("/tmp/bad.zip"));
+                third.Picker.QueueFolder(FleetPickResult.Selected("/tmp/other-destination"));
+                third.Import.PreviewResult = new FleetImportPreview(
+                    "/tmp/bad.zip", "bad.zip", 1, "oc-fleet-backup", false, [], [".fleet/board.sqlite3"], [], 1);
+                third.Import.CheckResult = new FleetDestinationCheck(FleetDestinationStatus.New, "New folder", []);
+                third.Import.ImportFailure = new FleetException("disk full", "backup_import_failed");
+                third.Inspector.StatusOverride = FleetInspectionStatus.Missing;
+                AvaloniaFleetOpenWindow thirdHost = new(third.Services, BoardHostOptions.Parse([]), third.Picker, new ManualHostScheduler());
+                thirdHost.Window.Show();
+                await thirdHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.FolderValidation, thirdHost.Workflow.View.Page);
+                Click(ByTag<Button>(thirdHost.Window, "cancel"));
+                await thirdHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                third.Inspector.StatusOverride = null;
+                // start board open path from welcome restore
+                Click(ByTag<Button>(thirdHost.Window, "restore-last"));
+                await thirdHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.NotNull(ByTag<TextBox>(thirdHost.Window, "filter"));
+                thirdHost.Window.Close();
+
+                var fourth = new OpenWindowHarness("/missing", withBoard: false);
+                fourth.Picker.QueueArchive(FleetPickResult.Selected("/tmp/bad.zip"));
+                fourth.Picker.QueueFolder(FleetPickResult.Selected("/tmp/other-destination"));
+                fourth.Import.PreviewResult = new FleetImportPreview(
+                    "/tmp/bad.zip", "bad.zip", 1, "oc-fleet-backup", false, [], [".fleet/board.sqlite3"], [], 1);
+                fourth.Import.CheckResult = new FleetDestinationCheck(FleetDestinationStatus.New, "New folder", []);
+                fourth.Import.ImportFailure = new FleetException("disk full", "backup_import_failed");
+                AvaloniaFleetOpenWindow fourthHost = new(fourth.Services, BoardHostOptions.Parse([]), fourth.Picker, new ManualHostScheduler());
+                fourthHost.Window.Show();
+                await fourthHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Click(ByTag<Button>(fourthHost.Window, "choose-archive"));
+                await fourthHost.ActiveOperation;
+                Click(ByTag<Button>(fourthHost.Window, "change-destination"));
+                await fourthHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.ImportConfirm, fourthHost.Workflow.View.Page);
+                Click(ByTag<Button>(fourthHost.Window, "confirm-import"));
+                await fourthHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.ImportError, fourthHost.Workflow.View.Page);
+                Click(ByTag<Button>(fourthHost.Window, "try-again"));
+                await fourthHost.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(FleetOpenPage.ImportError, fourthHost.Workflow.View.Page);
+                Click(ByTag<Button>(fourthHost.Window, "choose-archive"));
+                await fourthHost.ActiveOperation;
+                // cancelled archive picker -> stays import error, then done path via direct success not reachable; close
+                fourthHost.Window.Close();
+                temp.Dispose();
+                return true;
+            },
+            CancellationToken.None);
     }
 }

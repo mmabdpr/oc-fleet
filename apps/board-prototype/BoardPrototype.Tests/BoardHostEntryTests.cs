@@ -32,26 +32,32 @@ public sealed class BoardHostEntryTests
             view.Columns.Select(column => column.AccentKey));
         Assert.Equal(10, view.Columns.Sum(column => column.Count));
         Assert.NotNull(startup.Client);
+        Assert.NotNull(startup.LoopPause);
+        Assert.Null(startup.FleetOpen);
     }
 
     // Test kind: contract test.
     [Fact]
-    public void CreateFallsBackToTheCurrentDirectoryWhenRootIsAbsent()
+    public void CreateWithoutRootStartsTheOpenWorkflowWithoutReadingOrWritingTheCurrentDirectory()
     {
         // Arrange
         using var temp = new TestBoardRoot();
         temp.SeedWithFixture();
+        string before = temp.DirectorySnapshot();
         string[] args = [];
 
         // Act
         var startup = BoardHostStartup.Create(args, temp.Root);
-        BoardView view = startup.TryLoadInitialView();
 
         // Assert
         Assert.Null(startup.Options.Root);
-        Assert.NotNull(startup.Client);
-        Assert.Equal(Path.GetFileName(temp.Root), view.BoardName);
-        Assert.Equal(10, view.Columns.Sum(column => column.Count));
+        Assert.Null(startup.Client);
+        Assert.Null(startup.LoopPause);
+        Assert.NotNull(startup.FleetOpen);
+        Assert.NotNull(startup.FleetOpen.Preferences);
+        Assert.NotNull(startup.FleetOpen.Inspector);
+        Assert.NotNull(startup.FleetOpen.Import);
+        Assert.Equal(before, temp.DirectorySnapshot());
     }
 
     // Test kind: contract test.
@@ -169,6 +175,31 @@ public sealed class BoardHostEntryTests
         Assert.Equal(2, exitCode);
         Assert.Equal(0, launcher.Calls);
         Assert.Contains("unknown sort choice 'unknown'", error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunWithoutArgumentsLaunchesTheOpenWorkflowWithoutTouchingTheCurrentDirectory()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        string before = temp.DirectorySnapshot();
+        var launcher = new RecordingLauncher(3);
+        using var error = new StringWriter();
+        string[] args = [];
+
+        // Act
+        var exitCode = BoardHostEntry.Run(args, temp.Root, launcher, error);
+
+        // Assert
+        Assert.Equal(3, exitCode);
+        Assert.Same(args, launcher.Args);
+        Assert.NotNull(launcher.Startup);
+        Assert.Null(launcher.Startup!.Client);
+        Assert.NotNull(launcher.Startup.FleetOpen);
+        Assert.Equal(before, temp.DirectorySnapshot());
+        Assert.Equal(string.Empty, error.ToString());
     }
 
     // Test kind: collaboration test.
