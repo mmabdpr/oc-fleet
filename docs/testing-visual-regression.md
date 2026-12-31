@@ -282,13 +282,16 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
 Design inputs are local and untracked: a reviewed HTML/CSS mockup or reference
 screenshot supplies the authoritative layout, hierarchy, density, and
 interaction review material, but mockups and reference screenshots are never
-committed to the repository. Keep them outside version control or in an ignored
-local workspace. They are design inputs, not acceptance evidence; they are not
-runtime code, build inputs, or acceptance requirements, and no runtime file
-imports or executes them. Use synthetic or scrubbed content only; never include
-real user data, credentials, or secrets. Reference screenshots from other
-sources are design inputs under the same boundary and must be labelled as design
-inputs, not acceptance evidence.
+committed to the repository. Keep them outside version control as board/task
+attachments or in ignored artifact output/local workspace. They are design
+inputs, not acceptance evidence; they are not runtime code, build inputs, or
+acceptance requirements, and no runtime file imports or executes them. Use
+synthetic or scrubbed content only; never include real user data, credentials,
+or secrets. Reference screenshots from other sources are design inputs under
+the same boundary and must be labelled as design inputs, not acceptance
+evidence. Future mockups and reference screenshots from any source are archived
+as board/task attachments or ignored artifact output, never committed to the
+product repository.
 
 `docs/design/` tracks authored Markdown design contracts and policy only.
 Maintained test fixtures are intentional tracked inputs: reviewed baseline

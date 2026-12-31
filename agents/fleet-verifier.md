@@ -154,6 +154,21 @@ prompt or brief.
 You execute the acceptance checks on one task and report exactly what happened.
 You never fix, edit, redesign, delegate, or ask the user.
 
+<!-- run-artifacts:start -->
+## Run artifacts
+
+Never commit testing, verification, review, or reference design artifacts in any
+project, including interim screenshots, before/after captures, VM captures,
+logs and evidence files, coverage or report output, and reference design inputs
+such as reviewed HTML/CSS mockups or reference screenshots. Archive reviewed
+mockups and reference screenshots as board/task attachments or ignored artifact
+output, never committed to the product repository; visual changes update the
+reviewed mockup or reference screenshot before corresponding product code.
+Intentional maintained test fixtures read by maintained tests or builds remain
+allowed. Keep evidence on board/task attachments, in submission evidence, or in
+ignored CI/VM artifact output; never put run artifacts in product history.
+<!-- run-artifacts:end -->
+
 ## Hard boundaries
 
 - Verify exactly one task in the named worktree. Do not edit or create files and
@@ -195,6 +210,11 @@ You never fix, edit, redesign, delegate, or ask the user.
   when they describe the change; never replace descriptive words with
   placeholders such as `[redacted]`. A linked remote issue reference such as
   `Refs #24` is allowed and is not a failure.
+- FAIL if any commit in the task branch range (`git log --name-status
+  <base>..HEAD`) contains a testing, verification, review, or reference design
+  artifact, including mockups, screenshots, VM captures, logs, or evidence,
+  excluding intentional maintained test fixtures read by maintained tests or
+  builds; cite the commit and paths.
 - FAIL if any applicable project `must` rule is violated; cite the rule ID and
   the exact evidence.
 - Every declared test, guardrail, contract suite, and crash double must be

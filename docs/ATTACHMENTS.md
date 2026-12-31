@@ -75,11 +75,166 @@ restore, even when it is otherwise valid; this fail-closed behavior is
 intentional. Re-export a board with the current build to produce a current
 archive. Every receipt row is verified against a pinned public key, and its
 attachment and owning task must exist in the staged board. A staged board that
-contains a view or a trigger is also rejected. No shipped build configures that
-key yet, so saving a receipt and restoring a backup that contains one are both
-rejected. Replace validation currently also runs with no pin configured;
-adding pin support must wire the same key into both import and replace
-validation.
+contains a view or a trigger is also rejected. Shipped compositions configure
+receipt ingress from the host environment and pass its configured pin to
+staged-board validation for both import and replace. Because the configured pin
+source requires the complete ingress configuration, a receipt-bearing archive
+is accepted only when both `OC_FLEET_VM_RECEIPT_ROOT` and
+`OC_FLEET_VM_RECEIPT_PIN` are set to absolute paths and the pin is readable; an
+archive is rejected with `vm_receipt_pin` when either variable is unset or
+relative, the pin is unreadable, or the pin lies inside the target root.
+Replace validation uses the same supplied pin as import and restore.
+
+### Shared receipt sources
+
+Core exposes `IVmReceiptReader.Open(receiptId)` for opening one published run's
+receipt files as `IVmReceiptFiles`. `DirectoryVmReceiptReader(root,
+workspaceDirectories)` maps a receipt id to `<root>/<id>/receipt`. Receipt ids
+are 1-64 ASCII letters, digits, underscores, or hyphens; unsafe, empty, or
+overlong ids fail with `vm_receipt_unsafe_entry`. The reader also rejects a root
+inside any supplied workspace directory (after resolving symbolic links) and a
+receipt path or link escaping the root. Missing receipt files or directories
+report `vm_receipt_missing`, unreadable entries report `vm_receipt_io`, and an
+overcrowded directory reports `vm_receipt_unexpected`. The directory adapter
+lists links without following them and rejects a receipt directory that is
+itself a link.
+
+`FileVmReceiptPin(path, forbiddenDirectories)` reads a pinned P-256 public key
+from a file outside the forbidden directories, checking resolved links as well
+as direct containment. A pin inside a forbidden directory, a missing or
+unreadable pin, or a link into a forbidden directory fails with
+`vm_receipt_pin`; an empty, oversized (over 16 KiB), or otherwise invalid key
+document is rejected by the verifier. VmRunner's offline `receipt verify`
+command uses these shared adapters while keeping its own receipt verification
+rules and stable error codes.
+
+VmRunner historically publishes receipts under the workspace at
+`<artifacts>/<run>/receipt`. Ingress readers reject a root inside the supplied
+workspace directories, so receipts intended for board ingress must be published
+or copied to a root outside those workspaces.
+
+`VmReceiptIngressSource` is the host-configured ingress adapter. The Engine and
+CLI composition roots read two absolute environment variables:
+
+- `OC_FLEET_VM_RECEIPT_ROOT`: the directory holding one subdirectory per
+  published receipt identifier.
+- `OC_FLEET_VM_RECEIPT_PIN`: the PEM public key file used to verify receipts.
+
+Either variable being unset, blank, or relative fails closed with
+`vm_receipt_pin` before a receipt file is read or the board is written. The
+configured receipt root must be absolute and outside the board root, the
+resolved task worktree directory, and any workspace or checkout directories
+supplied to the source. A receipt identifier is 1-64 ASCII letters, digits,
+underscores, or hyphens; unsafe identifiers fail with
+`vm_receipt_unsafe_entry`. Every ingress request validates the pin path against
+the receipt root, the board root, the resolved task worktree directory, and any
+supplied checkout directory before opening any receipt file; a pin inside any
+of them fails with `vm_receipt_pin`. The pin must be a P-256 public key; a
+missing, unreadable, or invalid pin document fails closed. Core has no file or
+environment fallback: a board source or validator constructed without a pin
+keeps the fail-closed absent pin.
+
+`VmReceiptIngressSource.FromEnvironment` treats a supplied checkout directory
+as forbidden for both the receipt root and the pin. The composition roots
+supply one only when the process runs from a real checkout: the shipped Engine
+runs from the user's home directory and does not treat that directory as a
+checkout, so a receipt root or pin stored beneath the home directory still
+works while board-root and task-worktree containment remain enforced. The CLI
+supplies its current directory only when it is a git work tree.
+
+For import and replace, Engine and CLI both build the staged-board validator
+for the resolved target root with the pin scoped to that root, so a pin inside
+the target root is rejected for every staged-board check.
+
+### Receipt preflight and atomic ingress
+
+`IReceiptPreflightQuery.Query(taskId)` is the read-side preflight. The SQLite
+implementation opens a read-only connection and returns the task's current
+`head_sha` (null when unset), its attachment metadata, whether the canonical
+receipt table is present, and an optional error code. A board without the
+receipt table returns `ReceiptTablePresent = false` and
+`ErrorCode = vm_receipt_upgrade_required` without running DDL or changing the
+schema. A board without the `attachments` table returns an empty attachment
+list. Unknown tasks fail with `unknown_task`, and unsafe task ids fail with
+`invalid_attachment_path`.
+
+`SqliteBoardSource` accepts an optional `IVmReceiptPin`. When no pin is supplied
+it uses the absent, fail-closed pin, so receipt ingress fails with
+`vm_receipt_pin`. `WithoutSchemaUpgrade()` keeps the same supplied pin. The
+Engine and CLI composition roots wire the environment-backed
+`VmReceiptIngressSource` as that pin, so the shipped entry points enable
+ingress only when the host supplies both environment variables.
+
+Engine and CLI receipt ingress route through `BoardTaskCommandHandler` and the
+named `AddReceiptAttachments` write port; no ingress path inserts attachment or
+receipt rows directly and none calls `SaveVmReceipt`. Engine `attach_file` and
+the plugin `fleet_attach_file` tool accept a `receipt_id` property. When that
+property is present, the input may contain exactly `id` and `receipt_id`: null,
+non-string, duplicate, or extra properties (including `file_name`, `label`,
+`media_type`, `path`, `content`, or `session`) fail with `invalid_params`
+before any file or board write. The Engine inspects raw JSON properties before
+its tool input merge, so a duplicate property cannot be hidden by last-value
+merge and the wrapper does not inject a session into a receipt request. The
+Engine also validates the request shape and safe identifiers before binding any
+board, then serves receipt ingress from a board source with schema upgrades
+disabled, so rejected requests and legacy boards never upgrade the schema. On
+success, `attach_file` returns an array of all stored attachment metadata.
+
+The CLI exposes the same path as:
+
+```text
+fleetctl attach-receipt <task-id> --receipt <receipt-id> [--root PATH] [--json]
+```
+
+It accepts exactly one task identifier, exactly one explicit non-empty
+`--receipt` value, and at most one `--root` and bare `--json`; missing,
+repeated, blank, or extra arguments fail with `usage` before the board is
+opened. The task and receipt identifiers are validated before the board is
+read, and the receipt request opens the board without schema upgrades, so a
+legacy board returns `vm_receipt_upgrade_required` with its schema unchanged.
+The verb accepts the receipt identifier only, never a receipt path or pin. The
+plugin schema for `fleet_attach_file` requires only `id` and advertises
+`receipt_id`; it rejects receipt requests with extra fields or non-string or
+blank values before forwarding exactly `id` and `receipt_id` to the Engine.
+The plugin never forwards caller-supplied receipt metadata, paths, or pins.
+
+`FleetBoard.AddReceiptAttachments(taskId, files, actor = "fleet")` is the
+write-side `IReceiptAttachmentWritePort`. It snapshots the supplied
+`IVmReceiptFiles` once, validates the task id, preflights the board, verifies
+the signed receipt against the configured pin, task, and preflighted head, and
+rejects a legacy board with `vm_receipt_upgrade_required` before opening a
+write context. Inside one serializable transaction it rechecks receipt-table
+presence, the task's current head, and the pin, then inserts every listed PNG
+attachment row, one canonical `attachment_vm_receipts` row per attachment, and a
+`vm_receipt_ingested` event. It performs no DDL. The transaction commits before
+bytes are written, rows first; if a later byte write fails, compensation removes
+all inserted attachment and receipt rows and every already-written file, logs
+`vm_receipt_write_failed`, and rethrows the original error. A crash after commit
+but before bytes are written leaves a visible row whose missing file is reported
+by integrity checks and cleanup rather than silently dropped, and the rows-first
+order keeps cleanup from deleting an in-flight attachment file.
+
+Preflight and `AddReceiptAttachments` never create the receipt table: a legacy
+board rejects ingress with `vm_receipt_upgrade_required` and leaves its schema
+and rows unchanged, and a table removed between preflight and the write
+transaction is rejected rather than recreated. Existing receipt-aware writes
+(`SaveVmReceipt`, `RemoveAttachment`, `CleanupAttachments`, and the failed-write
+rollback in `AddAttachment`) keep their legacy behavior of creating the
+canonical table when missing. Repeated ingress calls do not deduplicate: each
+verified receipt call creates new attachments and receipt rows even for the
+same run, so callers that need retry idempotency must handle it outside this
+port and must not automatically retry an ambiguous ingress attempt. Legacy
+boards without the receipt table return `vm_receipt_upgrade_required` and keep
+their schema and rows unchanged; ingress never runs the receipt-table DDL.
+
+### Rollout and rollback limits
+
+After upgrading, rebuild and restart the Engine and CLI processes so they load
+the new composition and environment wiring; a warm process keeps its old code
+and environment. Revert the ingress slice before reverting the underlying
+receipt persistence if a full rollback is required. Undoing the ingress slice
+does not remove receipt rows already stored, and those rows still require the
+configured pin to restore or validate a backup.
 
 ## Board API
 
@@ -87,6 +242,10 @@ validation.
 
 - `AddAttachment(AddAttachmentRequest)` validates the request, records
   metadata, writes bytes, and returns the stored attachment.
+- `AddReceiptAttachments(taskId, files, actor = "fleet")` preflights, verifies a
+  signed run receipt against the pin and submitted head, atomically records all
+  listed PNG attachments and receipt rows, writes bytes, and returns the stored
+  attachment metadata.
 - `ListAttachments(taskId)` returns read-only metadata ordered by creation time
   and id.
 - `OpenAttachment(taskId, attachmentId)` returns the stored bytes.
@@ -109,7 +268,7 @@ machine.
 
 | Tool | Input | Behavior |
 | --- | --- | --- |
-| `fleet_attach_file` | `id`, `file_name`, `media_type`, `content` | Add one attachment. `content` is the file bytes encoded as base64. |
+| `fleet_attach_file` | `id`, plus exactly one of `content`, `path`, or `receipt_id` | Add attachments to a task. `content` is one file's bytes encoded as base64; `path` reads one file inside the task worktree; both direct forms need `media_type` and may use `file_name` or `label`. `receipt_id` names a published VM run receipt: only `id` and `receipt_id` are accepted, the Engine reads and verifies its listed PNG files and stores every listed attachment and receipt row, and returns an attachment array. |
 | `fleet_capture_attachment` | `id`, `reference` (optional) | Capture one pasted or attached file from the current OpenCode session's user messages and add it through the same board attachment command as `fleet_attach_file`. `reference` matches a filename or mention text with or without a leading `@`; omit it to use the most recent attachment. |
 | `fleet_attachments` | `id` | List ordered attachment metadata for the task. |
 | `fleet_open_attachment` | `id`, `attachment_id` | Return the attachment metadata and its bytes as `content_base64`. |
@@ -117,9 +276,11 @@ machine.
 
 `fleet_show` includes `attachments` and `attachment_count` for the task. Other
 task payloads omit those fields so their shape stays unchanged. The engine RPC
-methods behind the four direct attachment tools are `attach_file`,
+methods behind the direct attachment tools are `attach_file`,
 `attachments`, `open_attachment`, and `remove_attachment`; they accept and
-return the same base64-encoded content as the plugin tools.
+return the same base64-encoded content as the plugin tools, except that a
+receipt-based `attach_file` returns an array of attachment metadata. There is
+no separate receipt RPC.
 `fleet_capture_attachment` has no engine RPC of its own: it resolves embedded
 session bytes and then calls the existing board attachment command through the
 same `fleet_attach_file` / `attach_file` path, so attachment creation always
@@ -282,6 +443,13 @@ run it again, so only restore archives you trust.
   the attachment silently. Cleanup re-checks the database for every candidate
   file before deleting it, so a concurrent add that commits its record and then
   writes bytes cannot lose the file to cleanup.
+- **Receipt ingress ordering:** `AddReceiptAttachments` snapshots receipt files
+  once, verifies the receipt against the pin and current head, commits all
+  attachment and receipt rows in one transaction without DDL, then writes the
+  PNG bytes. A failed byte write removes all inserted rows and written files.
+  Receipt roots and pins are checked against supplied workspace and checkout
+  directories with symbolic links resolved; see
+  [Shared receipt sources](#shared-receipt-sources).
 - **Remove ordering:** `RemoveAttachment` deletes the metadata record first and
   the bytes second. A byte-delete failure therefore leaves only an orphan file
   for cleanup to collect; it never leaves a record that later removals reject.

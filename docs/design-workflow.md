@@ -28,6 +28,14 @@ artifacts to the repository.
   directories, and are never committed. Label every screenshot as a design
   input, not acceptance evidence. Use synthetic or scrubbed content only;
   never include real user data, credentials, or secrets.
+- **Design inputs before code**: visual changes update the reviewed mockup or
+  reference screenshot before corresponding product code.
+
+Never commit interim screenshots, before/after captures, VM captures, logs, or
+other testing, verification, review, or reference design artifacts. Intentional
+maintained test fixtures read by maintained tests or builds remain allowed. Keep
+evidence on board/task attachments, in submission evidence, or in ignored CI/VM
+artifact output.
 
 `docs/design/` tracks authored Markdown design contracts and policy only. The
 recorded token, grid, type, color, target, and state constraints live in
@@ -62,7 +70,8 @@ task brief and evidence. A design change for a product interface includes:
 
 Map a mockup's raw type, control, radius, weight, spacing, and color values onto
 the reviewed tokens instead of copying them. Keep supported layouts such as the
-Archived lane, omit retired layouts, and keep the mockup reference-only.
+Archived lane, omit retired layouts, and keep the reviewed design input
+reference-only.
 
 ## Review before implementation
 
@@ -76,8 +85,8 @@ Design review is part of the change, not an optional step after coding:
    target, and state constraints are present and approved.
 3. Confirm the design contains no retired layouts and no real user data or
    secrets in a mockup or screenshot.
-4. Record approval in the normal code review of the design inputs and recorded
-   constraints.
+4. Record approval in the normal code review of the archived design inputs and
+   recorded constraints.
 5. Implement product UI changes only after the reviewed constraints are
    approved, and keep the constraints and evidence updated whenever the
    interface changes.
