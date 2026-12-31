@@ -4,21 +4,36 @@ using OcFleet.Core;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// State-based unit tests for the SVG allow list, and a contract test showing
-/// that the committed terminal screenshot baselines satisfy it.
+/// State-based unit tests for the SVG allow list, including a contract test
+/// showing that the pinned terminal renderer output satisfies it. Keep the
+/// pinned fixture in step with the renderer contract test in
+/// plugin/test/e2e/visual-harness.test.tsx.
 /// </summary>
 public sealed class SvgAttachmentContentTests
 {
     private const string Open = """<svg xmlns="http://www.w3.org/2000/svg">""";
 
-    public static TheoryData<string> CommittedScreenshots() =>
-        [.. Directory.GetFiles(ScreenshotDirectory(), "*.svg").Select(path => Path.GetFileName(path))];
+    // Exact output of renderTerminalFrameSvg('a & b <c> "d"   \n\nsecond line\n\n\n', { cols: 20, rows: 4 })
+    // pinned by plugin/test/e2e/visual-harness.test.tsx. The renderer ends the
+    // document with a trailing newline; a multi-line raw string literal omits
+    // the newline before its closing delimiter, so it is appended explicitly.
+    private const string PinnedTerminalRendererOutput =
+        """
+        <svg xmlns="http://www.w3.org/2000/svg" width="192" height="96" viewBox="0 0 192 96">
+        <rect width="192" height="96" fill="#0b0f14"/>
+        <g fill="#d7dde5" font-family="Menlo, 'DejaVu Sans Mono', monospace" font-size="14">
+        <text x="12.0 20.4 28.8 37.2 45.6 54.0 62.4 70.8 79.2 87.6 96.0 104.4 112.8" y="26" xml:space="preserve">a &amp; b &lt;c&gt; &quot;d&quot;</text>
+        <text x="12.0" y="44" xml:space="preserve"></text>
+        <text x="12.0 20.4 28.8 37.2 45.6 54.0 62.4 70.8 79.2 87.6 96.0" y="62" xml:space="preserve">second line</text>
+        </g>
+        </svg>
+        """
+        + "\n";
 
-    [Theory]
-    [MemberData(nameof(CommittedScreenshots))]
-    public void ValidateAcceptsCommittedTerminalScreenshots(string fileName)
+    [Fact]
+    public void ValidateAcceptsPinnedTerminalRendererOutput()
     {
-        var content = File.ReadAllBytes(Path.Combine(ScreenshotDirectory(), fileName));
+        var content = Encoding.UTF8.GetBytes(PinnedTerminalRendererOutput);
 
         Exception error = Record.Exception(() => SvgAttachmentContent.Validate(content));
 
@@ -84,16 +99,4 @@ public sealed class SvgAttachmentContentTests
         Assert.DoesNotContain("secretmarker", error.Message, StringComparison.Ordinal);
     }
 
-    private static string ScreenshotDirectory()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return Path.Combine(
-            directory?.FullName ?? throw new InvalidOperationException("could not locate OcFleet.slnx"),
-            "plugin", "test", "e2e", "visual", "baselines", "screenshots", "tui");
-    }
 }

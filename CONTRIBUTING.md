@@ -79,6 +79,35 @@ CI also verifies that installation and tests leave tracked files unchanged.
 The plugin GUI is zero-build CommonJS under `plugin/gui/`; there is no generated
 bundle to commit.
 
+## Repository fixtures and artifacts
+
+Keep intentional test fixtures tracked and keep run, verification, review, and
+design-input artifacts out of the repository:
+
+- Maintained fixtures are reviewed inputs to the test suites: the visual
+  baseline snapshots and manifest under
+  `plugin/test/e2e/visual/baselines/` (GUI JSON, TUI TXT, `review.json`), seeded
+  fixtures under `plugin/test/e2e/visual/fixtures/`, end-to-end host fixtures
+  under `plugin/test/e2e/fixtures/`, and golden or spec fixtures such as
+  `tests/OcFleet.Tests/golden-ingress-batch.v1.json` and `spec/`. The
+  end-to-end `plugin-host.html` is the explicitly allowlisted non-prose fixture
+  asset.
+- Never commit transient testing, verification, or review artifacts: screenshots
+  or captures, before/after review captures, VM or launch evidence, spike probes
+  or reports, temporary verification evidence, or reference mockups and
+  reference screenshots used as design inputs. Keep them in ignored paths such
+  as `artifacts/`, `plugin/test/e2e/visual/artifacts/`,
+  `apps/board-prototype/evidence/`, `plugin/test/e2e/spikes/`, or
+  `docs/spike-*.md`, or outside the repository. `docs/design/` tracks authored
+  Markdown design contracts and policy only; non-Markdown design inputs stay
+  local and untracked.
+- `.gitignore` ignores the common artifact locations, and
+  `tests/OcFleet.Tests/RepositoryArtifactGuardrailTests.cs` classifies the full
+  tracked-file listing so newly tracked artifacts, mockups, or reference design
+  inputs fail the .NET test gate. Adding a new maintained fixture asset requires
+  classifying it intentionally in the guardrail and explaining why it is a
+  reviewed test input.
+
 ## Commit and pull request conventions
 
 - Commit messages and pull request titles must follow

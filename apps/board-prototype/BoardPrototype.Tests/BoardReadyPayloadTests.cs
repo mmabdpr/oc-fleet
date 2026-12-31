@@ -6,8 +6,8 @@ namespace BoardPrototype.Tests;
 
 /// <summary>
 /// State-based unit tests for the runtime ready signal payload written by the
-/// native host. The tracked evidence form is deterministic and lives outside
-/// this runtime payload.
+/// native host. The payload is deterministic and records only the screenshot
+/// file name, not captured evidence.
 /// </summary>
 public sealed class BoardReadyPayloadTests
 {

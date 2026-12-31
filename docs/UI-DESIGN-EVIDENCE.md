@@ -4,10 +4,11 @@ This document maps the reviewed Fleet interface design contract to the seven UI
 design principle groups in [UI-DESIGN-PRINCIPLES.md](UI-DESIGN-PRINCIPLES.md).
 The authoritative design inputs are the user-provided HTML/CSS mockups and
 reference screenshots described in [docs/design/README.md](design/README.md)
-and [docs/design-workflow.md](design-workflow.md). They are design inputs, not
-acceptance evidence: they are never runtime code or build inputs, and they stay
-separate from the observable real-host visual evidence captured from the shipped
-host path through the guarded test VM runner.
+and [docs/design-workflow.md](design-workflow.md). They are local, untracked
+design inputs, not acceptance evidence: they are never committed to the
+repository, runtime code, or build inputs, and they stay separate from the
+observable real-host visual evidence captured from the shipped host path through
+the guarded test VM runner.
 
 The reviewed token, grid, type, color, target, and state constraints are
 recorded in [docs/design/README.md](design/README.md), in UI task briefs, and in
@@ -208,19 +209,22 @@ surviving surfaces:
   filtered detail (active filter with all eight lanes visible and a task detail
   modal overlay), and missing-board read error (last-good board visible with
   Refresh recovery). The native launch check verifies the default, filtered, and
-  missing-board error states, their screenshots, and read-only behavior. The app
+  missing-board error states, their generated screenshots, and read-only behavior;
+  launch screenshots and measurement evidence are written to ignored run
+  artifact paths rather than committed. The app
   contract records the token, state, and target constraints; the current app
   implementation does not implement all reviewed tokens, targets, and states;
   see [docs/BOARD_APP.md](BOARD_APP.md).
 - **Proposed board app priority action** — one write action, designed in
-  [docs/design/README.md](design/README.md#proposed-task-action-change-priority),
-  awaiting review and not implemented, so no launch check or test covers it. Its
-  1 px `border-control` primary button outline is a design constraint; contrast
-  against the accent fill has not been measured.
+  [docs/design/README.md](design/README.md#proposed-task-action-change-priority)
+  as a proposal, not implemented, and with its review status tracked on the
+  board, so no launch check or test covers it. Its 1 px `border-control` primary
+  button outline is a design constraint; contrast against the accent fill has
+  not been measured.
 
 ### Fleet board mockup reconciliation
 
-The board contract derives its dense information architecture from the GUI
+The board contract derives its dense information architecture from the local GUI
 reference mockup while using only the reviewed system. Demo scripts, sample
 data, provider references, branches, task identifiers, and network calls from
 the mockup are not copied.
@@ -262,8 +266,8 @@ the mockup are not copied.
   text and 0.8 px tracking; full-row task/cell hit targets remain cell-based.
   All other surfaces use at least 40 px desktop controls and 44 × 44 px touch
   targets.
-- **No other exceptions:** reference mockups and screenshots remain design
-  inputs; TUI and app annotation notes wider than 75 ch are design-review
+- **No other exceptions:** reference mockups and screenshots remain local,
+  untracked design inputs; TUI and app annotation notes wider than 75 ch are design-review
   commentary, not product body copy; all product-surface body copy is left
   aligned and held to 45–75 ch; the board contract maps all mockup raw type,
   control, radius, weight, and hex values to the reviewed system.
@@ -277,5 +281,5 @@ the mockup are not copied.
   popup, and narrow-popup layouts are rendered in the selected test VM through
   the guarded runner and inspected for hierarchy, spacing, alignment, contrast,
   wrapping, clipping, overflow, and state coverage. Real-host visual evidence,
-  structural assertions, and reviewed baselines remain separate from the
-  HTML/CSS mockups and reference screenshots.
+  structural assertions, and reviewed baselines remain separate from the local,
+  untracked HTML/CSS mockups and reference screenshots.

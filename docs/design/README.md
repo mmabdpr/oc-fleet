@@ -1,10 +1,13 @@
 # Fleet UI design
 
-This directory holds the design inputs for Fleet and the reviewed design
-constraints that product UI changes derive from. The user-provided HTML/CSS
-mockups and reference screenshots are the authoritative design inputs for
-interface work. They are design inputs, not acceptance evidence: they are never
-runtime code or build inputs, and real-host visual evidence remains the
+This directory holds the authored design policy and reviewed design constraints
+for Fleet that product UI changes derive from. Design inputs are local,
+untracked reference material: user-provided HTML/CSS mockups and reference
+screenshots are the reviewed design inputs for interface work, but they are
+never committed to this repository. Future design inputs are archived as
+board/task attachments or ignored artifact output, never committed to the
+product repository. They are design inputs, not acceptance evidence: they are
+never runtime code or build inputs, and real-host visual evidence remains the
 acceptance proof.
 
 The design workflow is described in
@@ -14,24 +17,22 @@ review checklist live in
 constraints, contrast evidence, approved exceptions, and seven-group mapping
 live in [`docs/UI-DESIGN-EVIDENCE.md`](../UI-DESIGN-EVIDENCE.md).
 
-## Reference mockups
+## Local design inputs
 
-Three files supplied by the user are tracked verbatim as reference-only design
-inputs:
-
-- [`fleet-panel-mockup.html`](fleet-panel-mockup.html) — GUI panel reference.
-- [`fleet-tui-mockup.html`](fleet-tui-mockup.html) — terminal layout reference.
-- [`fleet-tui-mockup.mjs`](fleet-tui-mockup.mjs) — interactive terminal
-  reference script.
-
-They are authoritative design inputs for layout, hierarchy, density, and
-interaction review, but they are not runtime code, build inputs, public product
-documentation, or an approved implementation contract. Never import, execute,
-or open the mockups as part of the product, build, or test suites, and do not
-copy their sample content, demo identifiers, provider references, or raw visual
-values into product code, tests, or reviewed tokens. Reference screenshots from
-other sources are design inputs under the same boundary and must be labelled as
-design inputs, not acceptance evidence.
+Reference mockups and reference screenshots are local design inputs only. Keep
+them outside the repository as board/task attachments or in ignored artifact
+output/local workspace; `docs/design/` tracks authored Markdown contracts and
+policy only. They are reviewed design inputs for layout, hierarchy, density,
+and interaction review, but they are not runtime code, build inputs, public
+product documentation, or an approved implementation contract, and they are
+never committed to the repository. Never import, execute, or open a mockup
+as part of the product, build, or test suites, and do not copy its sample
+content, demo identifiers, provider references, or raw visual values into
+product code, tests, or reviewed tokens. Reference screenshots are design inputs
+under the same boundary, must be labelled as design inputs, not acceptance
+evidence, and must not be committed. Future reference screenshots, mockups, or
+design-input updates from any source are archived as board/task attachments or
+ignored artifact output, never committed to the product repository.
 
 ## Shared reviewed system
 
@@ -142,7 +143,7 @@ four reference surfaces:
 
 ### Mockup reconciliation
 
-The reference mockup is a read-only design input; its demo scripts, sample
+The local reference mockup is a read-only design input; its demo scripts, sample
 data, provider references, and network calls are never copied into the reviewed
 contract or product code. The board contract maps the mockup onto the reviewed
 system as follows:
@@ -216,12 +217,12 @@ scales as the board and TUI contracts.
 
 ### Proposed task action: change priority
 
-[`fleet-board-app-priority-action.html`](fleet-board-app-priority-action.html)
-is a repository-authored mockup that is awaiting review. It adds one write
-action, **Change priority**, to the pinned footer of the task detail modal. It is
-a design only: the shipped app is read-only, and
-implementation follows the review. Like the other design inputs, it is not
-acceptance evidence.
+The **Change priority** design is a proposal recorded here. Its reference
+design input stays local and untracked; the proposal's review status is tracked
+on the board. It adds one write action, **Change priority**, to the pinned footer
+of the task detail modal. It is a design only: the shipped app is read-only, and
+implementation is separate from this proposal. Like the other design inputs, it
+is not acceptance evidence.
 
 The flow is **Change priority** in task detail, then a whole number from 0 to
 100 (higher is more urgent), then a confirmation that reads `P<old> to P<new>`

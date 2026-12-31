@@ -24,6 +24,12 @@ internal static class Composition
         var capacity = new FleetCapacityProbe(git, fileSystem, clock);
         var logging = new EngineLoggingRuntime(LogStoreLayout.CreateDefault());
         var configs = new FleetConfigLoader(fileSystem, new EngineConfigReloadLog(logging));
+        var receiptIngress = VmReceiptIngressSource.FromEnvironment(
+            Environment.GetEnvironmentVariable,
+            ReceiptCheckout(
+                git,
+                Environment.CurrentDirectory,
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
         var gate = new RootGate(
             EngineHost.RootComparer(environment),
             RootGate.DefaultBusyWait);
@@ -39,7 +45,14 @@ internal static class Composition
                 capacity,
                 configs,
                 clock,
-                new SqliteBoardSource(git, processRunner, delivery, fileSystem, clock, configs.Load),
+                new SqliteBoardSource(
+                    git,
+                    processRunner,
+                    delivery,
+                    fileSystem,
+                    clock,
+                    configs.Load,
+                    receiptIngress),
                 new SqliteBoardStoreFactory(),
                 new SqliteBoardProbe(fileSystem),
                 git,
@@ -47,10 +60,29 @@ internal static class Composition
                 processRunner,
                 fileSystem,
                 root => FleetEngineFactory.CreateBackupPort(root, fileSystem),
-                root => FleetEngineFactory.CreateImportPort(root, fileSystem),
-                logging),
+                root => FleetEngineFactory.CreateImportPort(root, fileSystem, receiptIngress.PinFor(root)),
+                logging,
+                receiptIngress),
             logging,
             gate,
             ownedGate: gate);
+    }
+
+    /// <summary>
+    /// Returns the current checkout to exclude from receipt roots and pins, or
+    /// null when the shipped Engine runs from the user's home directory or a
+    /// directory that is not a git checkout.
+    /// </summary>
+    internal static string? ReceiptCheckout(IGitProbe git, string currentDirectory, string homeDirectory)
+    {
+        if (string.Equals(
+            CanonicalPath.Resolve(currentDirectory),
+            CanonicalPath.Resolve(homeDirectory),
+            StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return git.IsInsideWorkTree(currentDirectory) ? currentDirectory : null;
     }
 }

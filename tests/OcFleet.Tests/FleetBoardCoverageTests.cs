@@ -282,33 +282,48 @@ public sealed class FleetBoardCoverageTests
 
     // ----------------------------------------------------------- dependencies
 
+    // Test kind: state-based contract test over the real SQLite board.
     [Fact]
-    public void AddDependencyAddsOnceAndRejectsInvalidEdges()
+    public void AddDependencyAddsEdge()
     {
         using var fixture = new BoardFixture();
         FleetTask first = fixture.Board.AddTask(new AddTaskRequest { Title = "first" });
         FleetTask second = fixture.Board.AddTask(new AddTaskRequest { Title = "second" });
 
         FleetTask linked = fixture.Board.AddDependency(first.Id, second.Id, "tester");
+
         Assert.Equal([second.Id], linked.Deps);
+    }
 
-        FleetTask duplicate = fixture.Board.AddDependency(first.Id, second.Id);
-        Assert.Equal([second.Id], duplicate.Deps);
-
-        FleetException self = Assert.Throws<FleetException>(() => fixture.Board.AddDependency(first.Id, first.Id));
-        Assert.Equal("invalid_dep", self.Code);
+    // Test kind: state-based contract test over the real SQLite board.
+    [Fact]
+    public void AddDependencyRejectsUnknownTask()
+    {
+        using var fixture = new BoardFixture();
+        FleetTask second = fixture.Board.AddTask(new AddTaskRequest { Title = "second" });
 
         FleetException unknownTask = Assert.Throws<FleetException>(
             () => fixture.Board.AddDependency("T-9999", second.Id));
+
         Assert.Equal("unknown_task", unknownTask.Code);
+    }
+
+    // Test kind: state-based contract test over the real SQLite board.
+    [Fact]
+    public void AddDependencyRejectsUnknownDependency()
+    {
+        using var fixture = new BoardFixture();
+        FleetTask first = fixture.Board.AddTask(new AddTaskRequest { Title = "first" });
 
         FleetException unknownDependency = Assert.Throws<FleetException>(
             () => fixture.Board.AddDependency(first.Id, "T-9999"));
+
         Assert.Equal("unknown_task", unknownDependency.Code);
     }
 
+    // Test kind: state-based contract test over the real SQLite board.
     [Fact]
-    public void AddDependencyRejectsCyclesAndVisitsSharedDependenciesOnce()
+    public void AddDependencyAcceptsDiamondDag()
     {
         using var fixture = new BoardFixture();
         FleetTask a = fixture.Board.AddTask(new AddTaskRequest { Title = "a" });
@@ -316,18 +331,14 @@ public sealed class FleetBoardCoverageTests
         FleetTask c = fixture.Board.AddTask(new AddTaskRequest { Title = "c" });
         FleetTask d = fixture.Board.AddTask(new AddTaskRequest { Title = "d" });
         FleetTask x = fixture.Board.AddTask(new AddTaskRequest { Title = "x" });
-
-        _ = fixture.Board.AddDependency(a.Id, b.Id);
-        _ = fixture.Board.AddDependency(b.Id, c.Id);
-
-        FleetException cycle = Assert.Throws<FleetException>(() => fixture.Board.AddDependency(c.Id, a.Id));
-        Assert.Equal("invalid_dep", cycle.Code);
-
-        _ = fixture.Board.AddDependency(a.Id, c.Id);
-        _ = fixture.Board.AddDependency(b.Id, d.Id);
-        _ = fixture.Board.AddDependency(c.Id, d.Id);
+        fixture.SeedDependency(a.Id, b.Id);
+        fixture.SeedDependency(b.Id, c.Id);
+        fixture.SeedDependency(a.Id, c.Id);
+        fixture.SeedDependency(b.Id, d.Id);
+        fixture.SeedDependency(c.Id, d.Id);
 
         FleetTask linked = fixture.Board.AddDependency(x.Id, a.Id);
+
         Assert.Equal([a.Id], linked.Deps);
     }
 

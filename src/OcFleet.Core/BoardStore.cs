@@ -845,6 +845,8 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                     "unsupported_board_schema");
             }
 
+            DependencyEdgeReader.EnsureAcyclic(connection);
+
             BackupArchiveEntry[] attachments = plan.Entries
                 .Where(static entry => BackupPaths.IsAttachmentEntryPath(entry.Path))
                 .ToArray();
@@ -1430,13 +1432,18 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
             {
                 DataSource = boardPath,
                 Mode = SqliteOpenMode.ReadWrite,
-                // These writes follow validation, so no foreign key action may change a validated row.
+                // Migration writes and validation share one transaction; foreign key actions
+                // must not change the graph that validation inspects.
                 ForeignKeys = false,
                 Pooling = false,
             }.ToString();
             using var connection = new SqliteConnection(connectionString);
             connection.Open();
-            using SqliteTransaction transaction = connection.BeginTransaction();
+            using SqliteTransaction transaction = connection.BeginTransaction(deferred: false);
+            // Validate the original staged graph inside the same write transaction
+            // before any migration statement can alter it, so a migration cannot
+            // hide a pre-existing cycle from the post-migration check.
+            DependencyEdgeReader.EnsureAcyclic(connection, transaction);
             Execute(connection, transaction, CreateAttachmentsTableSql);
             Execute(connection, transaction, CreateAttachmentsIndexSql);
             TaskTagsColumn.Ensure(connection, transaction);
@@ -1445,12 +1452,21 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
                 connection,
                 transaction,
                 $"INSERT INTO meta (key, value) VALUES ('schema', '{FleetInitializer.SchemaVersion.ToString(CultureInfo.InvariantCulture)}') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+            DependencyEdgeReader.EnsureAcyclic(connection, transaction);
             transaction.Commit();
         }
         catch (SqliteException exception)
         {
             throw new FleetException($"cannot migrate staged board: {exception.Message}", "backup_import_failed");
         }
+    }
+
+    internal static void EnsureStagedBoardAcyclic(string stagingRoot)
+    {
+        var boardPath = Path.Combine(stagingRoot, FleetBackupFormat.BoardSnapshotPath);
+        using var connection = new SqliteConnection(SqliteBoardSnapshotPort.ReadOnlyConnectionString(boardPath));
+        connection.Open();
+        DependencyEdgeReader.EnsureAcyclic(connection);
     }
 
     private static void Execute(SqliteConnection connection, SqliteTransaction transaction, string sql)
@@ -1632,15 +1648,24 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     public void ApplyReplace(string root, string stagingRoot, BackupImportPlan plan)
     {
         List<(string Path, string Source)> entries = ValidatePlan(stagingRoot, plan);
+        (string MigrationRoot, List<(string Path, string Source)> Entries) migrated =
+            CreateMigratedStagingCopy(stagingRoot, entries);
         try
         {
-            _migrator.Migrate(stagingRoot);
+            ApplyReplacement(root, plan, migrated.MigrationRoot, migrated.Entries);
         }
-        catch (FleetException exception)
+        finally
         {
-            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
+            TryDeleteMigrationCopy(migrated.MigrationRoot);
         }
+    }
 
+    private void ApplyReplacement(
+        string root,
+        BackupImportPlan plan,
+        string migrationRoot,
+        List<(string Path, string Source)> entries)
+    {
         var rollbackPath = RollbackPath(root);
         List<string> managedPaths = ManagedPaths(plan);
         var journal = new BackupRestoreJournal
@@ -1674,7 +1699,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             }
 
             journal = AdvanceAndWrite(root, journal, RestorePhase.Stashed);
-            Install(root, stagingRoot, entries, createdDirectories);
+            Install(root, migrationRoot, entries, createdDirectories);
             journal = AdvanceAndWrite(root, journal, RestorePhase.Installed);
             _validator.Validate(FleetRoot.FleetDirPath(root), plan);
             journal = AdvanceAndWrite(root, journal, RestorePhase.Verified);
@@ -1707,6 +1732,64 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             }
 
             throw RestoreFailed(exception);
+        }
+    }
+
+    private (string MigrationRoot, List<(string Path, string Source)> Entries) CreateMigratedStagingCopy(
+        string stagingRoot,
+        List<(string Path, string Source)> entries)
+    {
+        var migrationRoot = _files.NewTemporaryPath("oc-fleet-replace-staging-", string.Empty);
+        try
+        {
+            SqliteBoardImportTarget.EnsureStagedBoardAcyclic(stagingRoot);
+            _files.CreatePrivateDirectory(migrationRoot);
+            foreach ((string path, string source) in entries)
+            {
+                var destination = BackupPathResolver.RequireContainedPath(migrationRoot, path);
+                EnsureDirectory(Path.GetDirectoryName(destination)!);
+                _files.WriteAllBytes(destination, _files.ReadAllBytes(source));
+            }
+
+            _migrator.Migrate(migrationRoot);
+            SqliteBoardImportTarget.EnsureStagedBoardAcyclic(migrationRoot);
+            return (
+                migrationRoot,
+                entries
+                    .Select(entry => (entry.Path, BackupPathResolver.RequireContainedPath(migrationRoot, entry.Path)))
+                    .ToList());
+        }
+        catch (FleetException exception) when (exception.Code == "dependency_cycle")
+        {
+            TryDeleteMigrationCopy(migrationRoot);
+            throw;
+        }
+        catch (FleetException exception)
+        {
+            TryDeleteMigrationCopy(migrationRoot);
+            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
+        }
+        catch (SqliteException exception)
+        {
+            TryDeleteMigrationCopy(migrationRoot);
+            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            TryDeleteMigrationCopy(migrationRoot);
+            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
+        }
+    }
+
+    private void TryDeleteMigrationCopy(string migrationRoot)
+    {
+        try
+        {
+            _files.DeleteDirectory(migrationRoot, recursive: true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // A leftover private migration copy is harmless; never mask the restore result.
         }
     }
 
@@ -1962,6 +2045,115 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             SqliteBackupStagedBoardValidator.ValidateTree(files, stagingRoot, plan, new AbsentVmReceiptPin());
     }
 
+}
+
+/// <summary>
+/// Reads the persisted dependency graph without opening a writable board or
+/// running schema changes. A missing or empty board is reported as absent;
+/// unreadable data raises a rejection instead of looking like an empty graph.
+/// </summary>
+public interface IDependencyQuery
+{
+    /// <summary>
+    /// Returns all persisted dependency edges, or <see langword="null"/> when
+    /// the root has no board. Unreadable board data throws
+    /// <see cref="FleetException"/> with code <c>board_unreadable</c>.
+    /// </summary>
+    IReadOnlyList<DependencyEdge>? Read(string root);
+}
+
+public sealed class SqliteDependencyQuery(IFleetFileSystem files) : IDependencyQuery
+{
+    public IReadOnlyList<DependencyEdge>? Read(string root)
+    {
+        var path = FleetRoot.BoardPath(root);
+        try
+        {
+            if (files.GetFileLength(path) == 0)
+            {
+                return null;
+            }
+
+            return ReadEdges(path);
+        }
+        catch (Exception exception) when (IsMissing(exception))
+        {
+            return null;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw new FleetException($"cannot read board dependencies: {exception.Message}", "board_unreadable");
+        }
+    }
+
+    private List<DependencyEdge>? ReadEdges(string path)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadOnly,
+            // Unpooled so a later replace import is never masked by a
+            // cached handle on the previous file.
+            Pooling = false,
+        }.ToString();
+        using var connection = new SqliteConnection(connectionString);
+        try
+        {
+            connection.Open();
+        }
+        catch (SqliteException)
+        {
+            if (IsAbsentAfterOpenFailure(path))
+            {
+                return null;
+            }
+
+            throw;
+        }
+
+        return DependencyEdgeReader.Read(connection);
+    }
+
+    private bool IsAbsentAfterOpenFailure(string path)
+    {
+        try
+        {
+            _ = files.GetFileLength(path);
+            return false;
+        }
+        catch (Exception exception) when (IsMissing(exception))
+        {
+            return true;
+        }
+    }
+
+    private static bool IsMissing(Exception exception) =>
+        exception is FileNotFoundException or DirectoryNotFoundException;
+}
+
+internal static class DependencyEdgeReader
+{
+    public static List<DependencyEdge> Read(
+        SqliteConnection connection,
+        SqliteTransaction? transaction = null)
+    {
+        using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT task_id, depends_on FROM deps ORDER BY task_id, depends_on";
+        using SqliteDataReader reader = command.ExecuteReader();
+        var edges = new List<DependencyEdge>();
+        while (reader.Read())
+        {
+            edges.Add(new DependencyEdge(reader.GetString(0), reader.GetString(1)));
+        }
+
+        return edges;
+    }
+
+    public static void EnsureAcyclic(
+        SqliteConnection connection,
+        SqliteTransaction? transaction = null) =>
+        DependencyGraph.EnsureAcyclic(Read(connection, transaction));
 }
 
 /// <summary>

@@ -21,6 +21,32 @@ public sealed partial class AgentPromptTests
     private const string ArchitectDispatchEnd = "<!-- architect-dispatch:end -->";
     private const string RedGreenStart = "<!-- red-green:start -->";
     private const string RedGreenEnd = "<!-- red-green:end -->";
+    private const string RunArtifactsStart = "<!-- run-artifacts:start -->";
+    private const string RunArtifactsEnd = "<!-- run-artifacts:end -->";
+    private static readonly (string Start, string End)[] ExistingMarkedBlocks =
+        [
+            ("<!-- fleet-skills:start -->", "<!-- fleet-skills:end -->"),
+            (BoundaryStart, BoundaryEnd),
+            (ArchitectDispatchStart, ArchitectDispatchEnd),
+            (RedGreenStart, RedGreenEnd),
+        ];
+    private static readonly string[] RunArtifactsRequiredPhrases =
+        [
+            "## Run artifacts",
+            "Never commit testing, verification, review, or reference design artifacts",
+            "interim screenshots",
+            "before/after captures",
+            "VM captures",
+            "logs and evidence files",
+            "reference design inputs",
+            "reviewed HTML/CSS mockups or reference screenshots",
+            "Archive reviewed mockups and reference screenshots as board/task attachments or ignored artifact output, never committed to the product repository",
+            "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+            "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
+            "board/task attachments",
+            "submission evidence",
+            "ignored CI/VM artifact output",
+        ];
     private static readonly string[] RootAgentPromptPaths = ["agents/fleet.md", "agents/fleet-loop.md"];
     private static readonly string[] ArchitectBoundPromptPaths =
         ["agents/fleet-architect.md", "agents/fleet.md", "agents/fleet-loop.md"];
@@ -2102,14 +2128,12 @@ public sealed partial class AgentPromptTests
         Assert.All(AllAgentPromptPaths, (path, index) => Assert.False(
             RetiredDesignReferencePattern.IsMatch(prompts[index]),
             $"{path} still references retired design tooling or artifacts"));
-        Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-panel-mockup.html")));
-        Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-tui-mockup.html")));
-        Assert.True(File.Exists(Path.Combine(designDirectory, "fleet-tui-mockup.mjs")));
         Assert.Empty(retiredArtifacts);
     }
 
     // Contract kind: each retired preview basename and any .fig artifact is
-    // rejected independently while new reference screenshots are allowed.
+    // rejected independently. New reference design inputs are untracked; the
+    // repository artifact guardrail rejects them when tracked.
     [Theory]
     [InlineData("fleet-board-app-components.png")]
     [InlineData("fleet-board-app-default.png")]
@@ -2141,28 +2165,9 @@ public sealed partial class AgentPromptTests
         Assert.True(retired, $"{fileName} must be rejected as a retired design artifact");
     }
 
-    [Theory]
-    [InlineData("reference-panel.png")]
-    [InlineData("fleet-panel-reference.png")]
-    [InlineData("fleet-board-side-panel-reference.png")]
-    [InlineData("design-review.png")]
-    public void NewReferenceScreenshotsAreAllowed(string fileName)
-    {
-        // Arrange
-        var candidate = fileName;
-
-        // Act
-        var retired = IsRetiredDesignArtifact(candidate);
-        var referenced = RetiredDesignReferencePattern.IsMatch(candidate);
-
-        // Assert
-        Assert.False(retired, $"{fileName} must be allowed as a reference screenshot");
-        Assert.False(referenced, $"{fileName} must not match the retired reference pattern");
-    }
-
     // Contract kind: the retired design-artifact scan covers files at every
-    // depth, including hidden directories, matches basenames, and ignores
-    // reference screenshots and directories.
+    // depth, including hidden directories, and matches basenames. New reference
+    // design inputs are local and untracked, not scanned as retired artifacts.
     [Fact]
     public void RetiredDesignArtifactScanFindsRetiredFilesAtEveryDepth()
     {
@@ -2259,6 +2264,265 @@ public sealed partial class AgentPromptTests
         {
             Assert.Contains(threshold, direction, StringComparison.Ordinal);
         }
+    }
+
+    // Contract kind: all seven shipped prompts carry one identical run-artifacts
+    // rule outside every existing marked block, so every role refuses to commit
+    // interim testing, verification, review, or design-input artifacts.
+    [Fact]
+    public void AllAgentPromptsCarryIdenticalRunArtifactsBlockOutsideExistingMarkedBlocks()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var prompts = AllAgentPromptPaths
+            .Select(relativePath => File.ReadAllText(Path.Combine(root, relativePath)))
+            .ToArray();
+
+        // Act
+        var blocks = prompts
+            .Select(prompt => NormalizeWhitespace(
+                ExtractMarkedBlock(prompt, RunArtifactsStart, RunArtifactsEnd, "run-artifacts")))
+            .ToArray();
+        var misplaced = AllAgentPromptPaths
+            .Where((_, index) =>
+                IsMarkerInsideExistingMarkedBlock(prompts[index], RunArtifactsStart)
+                || IsMarkerInsideExistingMarkedBlock(prompts[index], RunArtifactsEnd))
+            .ToArray();
+        var missingPhrases = RunArtifactsRequiredPhrases
+            .Where(phrase => !blocks[0].Contains(phrase, StringComparison.Ordinal))
+            .ToArray();
+
+        // Assert
+        Assert.Equal(AllAgentPromptPaths.Length, blocks.Length);
+        Assert.All(blocks, block => Assert.NotEmpty(block));
+        Assert.All(blocks, block => Assert.Equal(blocks[0], block));
+        Assert.Empty(misplaced);
+        Assert.Empty(missingPhrases);
+    }
+
+    // Contract kind: the testing skill carries its own run-artifact rule
+    // against committing run artifacts and keeps evidence outside product
+    // history.
+    [Fact]
+    public void FleetTestingSkillCarriesRunArtifactCommitRule()
+    {
+        // Arrange
+        var testingSkill = NormalizeWhitespace(SkillBody(
+            File.ReadAllText(Path.Combine(RepositoryRoot(), "skills", "fleet-testing", "SKILL.md"))));
+        var requiredPhrases = new[]
+        {
+            "## Run artifacts",
+            "Never commit interim testing, verification, or review artifacts",
+            "logs and evidence files",
+            "before/after visual captures",
+            "VM captures",
+            "reference design inputs",
+            "reviewed mockups and reference screenshots",
+            "Archive reviewed mockups and reference screenshots as task attachments or ignored artifact output, never committed to the product repository",
+            "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+            "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
+            "board task attachments",
+            "submission evidence",
+            "ignored CI/VM artifact output",
+        };
+
+        // Act
+        var missingPhrases = requiredPhrases
+            .Where(phrase => !testingSkill.Contains(phrase, StringComparison.Ordinal))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(missingPhrases);
+    }
+
+    // Contract kind: the UI-design skill carries its distinct run-artifact rule
+    // and stays free of product-specific terms.
+    [Fact]
+    public void FleetUiDesignSkillCarriesRunArtifactCommitRule()
+    {
+        // Arrange
+        var uiDesignSkill = NormalizeWhitespace(SkillBody(
+            File.ReadAllText(Path.Combine(RepositoryRoot(), "skills", "fleet-ui-design", "SKILL.md"))));
+        var requiredPhrases = new[]
+        {
+            "## Run artifacts",
+            "Never commit reference mockups or reference screenshots",
+            "interim screenshots",
+            "before/after visual evidence",
+            "VM captures",
+            "logs and evidence files",
+            "testing, verification, and review artifacts",
+            "Archive reviewed HTML/CSS mockups or reference screenshots as task attachments or ignored artifact output, never committed to the product repository",
+            "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+            "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
+            "task attachments",
+            "ignored CI/VM artifact output",
+        };
+
+        // Act
+        var missingPhrases = requiredPhrases
+            .Where(phrase => !uiDesignSkill.Contains(phrase, StringComparison.Ordinal))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(missingPhrases);
+    }
+
+    // Contract kind: the design workflow archives reviewed design inputs as
+    // board/task attachments or ignored artifact output without committing
+    // them, allows intentional maintained test fixtures, and keeps evidence
+    // out of product history while preserving guarded-VM real-host evidence.
+    [Fact]
+    public void DesignWorkflowArchivesDesignInputsWithoutCommittingThem()
+    {
+        // Arrange
+        var workflow = NormalizeWhitespace(File.ReadAllText(
+            Path.Combine(RepositoryRoot(), "docs", "design-workflow.md")));
+        var requiredPhrases = new[]
+        {
+            "reviewed HTML/CSS mockups or reference screenshots",
+            "archived as board/task attachments or ignored artifact output, never committed to the product repository",
+            "visual changes update the reviewed mockup or reference screenshot before corresponding product code",
+            "Never commit interim screenshots, before/after captures, VM captures, logs, or other testing, verification, review, or reference design artifacts",
+            "Intentional maintained test fixtures read by maintained tests or builds remain allowed",
+            "board/task attachments, in submission evidence, or in ignored CI/VM artifact output",
+            "guarded test VM runner",
+        };
+
+        // Act
+        var missingPhrases = requiredPhrases
+            .Where(phrase => !workflow.Contains(phrase, StringComparison.Ordinal))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(missingPhrases);
+        Assert.DoesNotContain("mockups stay tracked", workflow, StringComparison.Ordinal);
+        Assert.DoesNotContain("reference screenshots stay tracked", workflow, StringComparison.Ordinal);
+        Assert.DoesNotContain("may be added under `docs/design/`", workflow, StringComparison.Ordinal);
+    }
+
+    // Contract kind: live design docs direct future inputs and evidence to
+    // board/task attachments or ignored artifact output and keep removed
+    // reference mockups and board-app evidence out of product history.
+    [Fact]
+    public void DesignDocsDirectFutureInputsAndEvidenceToAttachments()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var designReadme = NormalizeWhitespace(
+            File.ReadAllText(Path.Combine(root, "docs", "design", "README.md")));
+        var visualGuide = NormalizeWhitespace(
+            File.ReadAllText(Path.Combine(root, "docs", "testing-visual-regression.md")));
+        var boardApp = NormalizeWhitespace(
+            File.ReadAllText(Path.Combine(root, "docs", "BOARD_APP.md")));
+        var requiredDesignReadmePhrases = new[]
+        {
+            "Future reference screenshots, mockups, or design-input updates from any source are archived as board/task attachments or ignored artifact output, never committed to the product repository",
+            "design inputs, not acceptance evidence",
+        };
+        var requiredVisualGuidePhrases = new[]
+        {
+            "Future mockups and reference screenshots from any source are design inputs under the same boundary, archived as board/task attachments or ignored artifact output, never committed to the product repository",
+            "design inputs, not acceptance evidence",
+        };
+        var requiredBoardAppPhrases = new[]
+        {
+            "Generated launch and measurement evidence is local run output and is never tracked",
+            "New runs direct evidence to board/task attachments or ignored artifact output",
+            "leave existing evidence files unchanged",
+        };
+
+        // Act
+        var missingPhrases = requiredDesignReadmePhrases
+            .Where(phrase => !designReadme.Contains(phrase, StringComparison.Ordinal))
+            .Concat(requiredVisualGuidePhrases
+                .Where(phrase => !visualGuide.Contains(phrase, StringComparison.Ordinal)))
+            .Concat(requiredBoardAppPhrases
+                .Where(phrase => !boardApp.Contains(phrase, StringComparison.Ordinal)))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(missingPhrases);
+        Assert.DoesNotContain("tracked verbatim", designReadme, StringComparison.Ordinal);
+        Assert.DoesNotContain("authoritative design inputs", designReadme, StringComparison.Ordinal);
+        Assert.DoesNotContain("tracked verbatim", visualGuide, StringComparison.Ordinal);
+        Assert.DoesNotContain("authoritative design inputs", visualGuide, StringComparison.Ordinal);
+        Assert.DoesNotContain("Committed evidence lives in", boardApp, StringComparison.Ordinal);
+        Assert.DoesNotContain("historical committed evidence", boardApp, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the worker stages explicit paths only, checks the task
+    // branch range before submitting, and treats a committed run artifact as
+    // S1 while allowing maintained fixtures and forbidding force-push.
+    [Fact]
+    public void WorkerPromptStagesExplicitPathsAndChecksBranchCommitsForArtifacts()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-worker.md");
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Stage explicit paths only (`git add <path>`)", prompt, StringComparison.Ordinal);
+        Assert.Contains("never with `git add -A` or `git add .`", prompt, StringComparison.Ordinal);
+        Assert.Contains("inspect the task branch range (`git log --name-status <base>..HEAD`) and confirm no run artifacts were committed, excluding intentional maintained test fixtures read by maintained tests or builds", prompt, StringComparison.Ordinal);
+        Assert.Contains("A committed testing, verification, review, or mockup artifact is S1", prompt, StringComparison.Ordinal);
+        Assert.Contains("Remove it by rewriting only your own unpushed task commits", prompt, StringComparison.Ordinal);
+        Assert.Contains("If the branch or any affected commit was already pushed, do not rewrite it: block the task with the commit and paths instead of submitting", prompt, StringComparison.Ordinal);
+        Assert.Contains("Do not rewrite published history: amend or rebase only your own unpushed task commits; never push or force-push", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the reviewer checks the task branch range with a
+    // maintained-fixture exception and lists a committed run artifact in the
+    // S1 block list with the same exception.
+    [Fact]
+    public void ReviewerPromptChecksBranchCommitsAndBlocksCommittedArtifactsAsS1()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-reviewer.md");
+        var raw = File.ReadAllText(path);
+        var lines = raw.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var start = Array.FindIndex(lines, line => line.StartsWith("Only these are **S1**", StringComparison.Ordinal));
+        var end = Array.FindIndex(lines, line => line.StartsWith("Everything else is a note.", StringComparison.Ordinal));
+        var s1Text = NormalizeWhitespace(string.Join(" ", lines.Skip(start + 1).Take(end - start - 1)));
+
+        // Act
+        var prompt = NormalizeWhitespace(raw);
+
+        // Assert
+        Assert.Contains(
+            "run-artifact hygiene: inspect the task branch range's changed paths (`git log --name-status <base>..HEAD`) for committed testing, verification, review, mockup, or reference design artifacts, excluding intentional maintained test fixtures read by maintained tests or builds; a committed run artifact is S1",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a committed testing, verification, review, mockup, or reference design artifact, including interim screenshots, VM captures, logs, evidence, or reference design inputs, excluding intentional maintained test fixtures read by maintained tests or builds",
+            s1Text,
+            StringComparison.Ordinal);
+    }
+
+    // Contract kind: the verifier fails a committed run artifact in the task
+    // branch range using git log --name-status and preserves the
+    // maintained-fixture exception.
+    [Fact]
+    public void VerifierPromptFailsOnCommittedArtifactsUsingGitLogNameStatus()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents", "fleet-verifier.md");
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            "FAIL if any commit in the task branch range (`git log --name-status <base>..HEAD`) contains a testing, verification, review, or reference design artifact",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "including mockups, screenshots, VM captures, logs, or evidence, excluding intentional maintained test fixtures read by maintained tests or builds",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("cite the commit and paths", prompt, StringComparison.Ordinal);
     }
 
     // Contract kind: the architect folds UI constraints, tests, risks, and
@@ -2544,6 +2808,17 @@ public sealed partial class AgentPromptTests
 
     private static string ExtractBoundary(string prompt) =>
         ExtractMarkedBlock(prompt, BoundaryStart, BoundaryEnd, "root-agent-boundary");
+
+    private static bool IsMarkerInsideExistingMarkedBlock(string prompt, string marker)
+    {
+        var position = prompt.IndexOf(marker, StringComparison.Ordinal);
+        return position >= 0 && Array.Exists(ExistingMarkedBlocks, block =>
+        {
+            var start = prompt.IndexOf(block.Start, StringComparison.Ordinal);
+            var end = prompt.IndexOf(block.End, StringComparison.Ordinal);
+            return start >= 0 && end > start && position > start && position < end;
+        });
+    }
 
     private static string ExtractMarkedBlock(
         string prompt,
