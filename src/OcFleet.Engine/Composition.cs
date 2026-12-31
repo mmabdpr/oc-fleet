@@ -26,7 +26,10 @@ internal static class Composition
         var configs = new FleetConfigLoader(fileSystem, new EngineConfigReloadLog(logging));
         var receiptIngress = VmReceiptIngressSource.FromEnvironment(
             Environment.GetEnvironmentVariable,
-            Environment.CurrentDirectory);
+            ReceiptCheckout(
+                git,
+                Environment.CurrentDirectory,
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
         var gate = new RootGate(
             EngineHost.RootComparer(environment),
             RootGate.DefaultBusyWait);
@@ -63,5 +66,23 @@ internal static class Composition
             logging,
             gate,
             ownedGate: gate);
+    }
+
+    /// <summary>
+    /// Returns the current checkout to exclude from receipt roots and pins, or
+    /// null when the shipped Engine runs from the user's home directory or a
+    /// directory that is not a git checkout.
+    /// </summary>
+    internal static string? ReceiptCheckout(IGitProbe git, string currentDirectory, string homeDirectory)
+    {
+        if (string.Equals(
+            CanonicalPath.Resolve(currentDirectory),
+            CanonicalPath.Resolve(homeDirectory),
+            StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return git.IsInsideWorkTree(currentDirectory) ? currentDirectory : null;
     }
 }

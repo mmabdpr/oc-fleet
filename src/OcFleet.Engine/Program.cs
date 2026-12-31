@@ -865,7 +865,15 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable),
                 _loggingHealth,
                 new AtomicConfigWriter(_fileSystem),
-                new OpenCodeModelCatalog(_processes, _configs)),
+                new OpenCodeModelCatalog(_processes, _configs),
+                new FleetBoardSource(
+                    _paths,
+                    _queryBoards,
+                    _clock,
+                    _fileSystem,
+                    _boardGit,
+                    _processRunner,
+                    _receiptIngress)),
             new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()),
             _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)),
             _refreshes.GetOrAdd(root, _ => new LoopRefreshTracker(_clock)),
@@ -959,7 +967,8 @@ internal sealed record EnginePorts(
     IOpenCodeOverrideReader? Overrides = null,
     IEngineLoggingHealth? LoggingHealth = null,
     IEngineConfigWritePort? ConfigWriter = null,
-    IModelCatalogPort? ModelCatalog = null);
+    IModelCatalogPort? ModelCatalog = null,
+    IEngineBoardSource? ReceiptBoards = null);
 
 /// <summary>
 /// How a dispatch route relates to the board. Zero is deliberately
@@ -1018,6 +1027,7 @@ internal sealed class FleetEngine(
     private readonly LoopRefreshTracker _refresh = sharedRefresh ?? new(ports.Clock);
     private readonly LoopLeaseTracker _lease = sharedLease ?? new(ports.Clock, LoopLeaseTtl);
     private readonly AttachmentSourceResolver _attachmentSources = attachmentSources;
+    private readonly IEngineBoardSource _receiptBoards = ports.ReceiptBoards ?? ports.Boards;
     private readonly LoopLifecycle _lifecycle = sharedLifecycle ?? OpenMemoryLifecycle();
     private LoopStallLogEntry? _stallEntry;
 
@@ -2410,13 +2420,12 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
 
     private object AttachFile(JsonElement parameters)
     {
-        var receiptId = ReceiptId(parameters);
-        var taskId = Required(parameters, "id");
-        if (receiptId is not null)
+        if (ParseReceiptRequest(parameters) is { } receipt)
         {
-            return AttachReceipt(taskId, receiptId);
+            return AttachReceipt(receipt.Task, receipt.Receipt);
         }
 
+        var taskId = Required(parameters, "id");
         var path = Param(parameters, "path");
         var encoded = Param(parameters, "content");
         if ((path is null) == (encoded is null))
@@ -2454,8 +2463,28 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
         });
     }
 
-    private IReadOnlyList<FleetAttachment> AttachReceipt(string taskId, string receiptId) =>
-        AttachReceipt(Board(), taskId, receiptId);
+    private IReadOnlyList<FleetAttachment> AttachReceipt(string taskId, string receiptId)
+    {
+        IEngineBoard board = _receiptBoards.Open(_root)
+            ?? throw new FleetException($"fleet is not initialized at {_root}", "not_initialized");
+        return AttachReceipt(board, taskId, receiptId);
+    }
+
+    private sealed record ReceiptAttachmentRequest(string Task, string Receipt);
+
+    private static ReceiptAttachmentRequest? ParseReceiptRequest(JsonElement parameters)
+    {
+        var receiptId = ReceiptId(parameters);
+        if (receiptId is null)
+        {
+            return null;
+        }
+
+        var taskId = VmReceiptIngressSource.ValidateTaskId(
+            parameters.GetProperty("id").GetString());
+        DirectoryVmReceiptReader.ValidateIdentifier(receiptId);
+        return new ReceiptAttachmentRequest(taskId, receiptId);
+    }
 
     internal static IReadOnlyList<FleetAttachment> AttachReceipt(
         IEngineBoard board,
@@ -3355,6 +3384,26 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
     /// </summary>
     private void PrepareRequest(BoardLifecycle lifecycle, string method, JsonElement parameters)
     {
+        // A receipt request opens its own read-only board through the receipt port,
+        // after the shape and identifiers have been validated, so a malformed or
+        // legacy-board request never opens a schema-upgrading board.
+        if (method == "attach_file" && ParseReceiptRequest(parameters) is not null)
+        {
+            return;
+        }
+
+        ValidateRequestInput(method, parameters);
+        if (lifecycle is BoardLifecycle.Bound
+            || (lifecycle is BoardLifecycle.BoundForTask
+                && Param(parameters, "task") is not null
+                && ParamInt(parameters, "for_review") is not null))
+        {
+            OpenBoard();
+        }
+    }
+
+    private static void ValidateRequestInput(string method, JsonElement parameters)
+    {
         switch (method)
         {
             case "list":
@@ -3371,14 +3420,6 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
                 }
 
                 break;
-        }
-
-        if (lifecycle is BoardLifecycle.Bound
-            || (lifecycle is BoardLifecycle.BoundForTask
-                && Param(parameters, "task") is not null
-                && ParamInt(parameters, "for_review") is not null))
-        {
-            OpenBoard();
         }
     }
 

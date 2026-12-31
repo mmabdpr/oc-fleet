@@ -119,19 +119,28 @@ CLI composition roots read two absolute environment variables:
 Either variable being unset, blank, or relative fails closed with
 `vm_receipt_pin` before a receipt file is read or the board is written. The
 configured receipt root must be absolute and outside the board root, the
-resolved task worktree directory, and any workspace directories supplied to
-the source. A receipt identifier is 1-64 ASCII letters, digits, underscores, or
-hyphens; unsafe identifiers fail with `vm_receipt_unsafe_entry`. Every ingress
-request validates the pin path against the receipt root, the board root, the
-resolved task worktree directory, and the current checkout before opening any
-receipt file; a pin inside any of them fails with `vm_receipt_pin`. The pin
-must be a P-256 public key; a missing, unreadable, or invalid pin document
-fails closed. Core has no file or environment fallback: a board source or
-validator constructed without a pin keeps the fail-closed absent pin.
+resolved task worktree directory, and any workspace or checkout directories
+supplied to the source. A receipt identifier is 1-64 ASCII letters, digits,
+underscores, or hyphens; unsafe identifiers fail with
+`vm_receipt_unsafe_entry`. Every ingress request validates the pin path against
+the receipt root, the board root, the resolved task worktree directory, and any
+supplied checkout directory before opening any receipt file; a pin inside any
+of them fails with `vm_receipt_pin`. The pin must be a P-256 public key; a
+missing, unreadable, or invalid pin document fails closed. Core has no file or
+environment fallback: a board source or validator constructed without a pin
+keeps the fail-closed absent pin.
 
-For CLI import and replace, the staged-board pin check covers the receipt root
-and the CLI's current checkout; the target root is additionally covered when
-the Engine builds its import port for a requested root.
+`VmReceiptIngressSource.FromEnvironment` treats a supplied checkout directory
+as forbidden for both the receipt root and the pin. The composition roots
+supply one only when the process runs from a real checkout: the shipped Engine
+runs from the user's home directory and does not treat that directory as a
+checkout, so a receipt root or pin stored beneath the home directory still
+works while board-root and task-worktree containment remain enforced. The CLI
+supplies its current directory only when it is a git work tree.
+
+For import and replace, Engine and CLI both build the staged-board validator
+for the resolved target root with the pin scoped to that root, so a pin inside
+the target root is rejected for every staged-board check.
 
 ### Receipt preflight and atomic ingress
 
@@ -161,7 +170,10 @@ non-string, duplicate, or extra properties (including `file_name`, `label`,
 `media_type`, `path`, `content`, or `session`) fail with `invalid_params`
 before any file or board write. The Engine inspects raw JSON properties before
 its tool input merge, so a duplicate property cannot be hidden by last-value
-merge and the wrapper does not inject a session into a receipt request. On
+merge and the wrapper does not inject a session into a receipt request. The
+Engine also validates the request shape and safe identifiers before binding any
+board, then serves receipt ingress from a board source with schema upgrades
+disabled, so rejected requests and legacy boards never upgrade the schema. On
 success, `attach_file` returns an array of all stored attachment metadata.
 
 The CLI exposes the same path as:
@@ -170,7 +182,13 @@ The CLI exposes the same path as:
 fleetctl attach-receipt <task-id> --receipt <receipt-id> [--root PATH] [--json]
 ```
 
-It accepts the receipt identifier only, never a receipt path or pin. The
+It accepts exactly one task identifier, exactly one explicit non-empty
+`--receipt` value, and at most one `--root` and bare `--json`; missing,
+repeated, blank, or extra arguments fail with `usage` before the board is
+opened. The task and receipt identifiers are validated before the board is
+read, and the receipt request opens the board without schema upgrades, so a
+legacy board returns `vm_receipt_upgrade_required` with its schema unchanged.
+The verb accepts the receipt identifier only, never a receipt path or pin. The
 plugin schema for `fleet_attach_file` requires only `id` and advertises
 `receipt_id`; it rejects receipt requests with extra fields or non-string or
 blank values before forwarding exactly `id` and `receipt_id` to the Engine.

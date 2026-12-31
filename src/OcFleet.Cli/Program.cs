@@ -283,15 +283,17 @@ internal sealed class CliHost(
 
     private int AttachReceipt(Parsed parsed)
     {
-        IBoard board = OpenBoard(parsed);
-        var taskId = parsed.Positional(0, "id");
-        var receiptId = parsed.Required("receipt");
-        if (board is not IBoardReceiptIngress ingress)
+        var (rawTaskId, receiptId, root) = parsed.RequireAttachReceiptArguments();
+        var taskId = VmReceiptIngressSource.ValidateTaskId(rawTaskId);
+        DirectoryVmReceiptReader.ValidateIdentifier(receiptId);
+        if (boards is not IReceiptBoardSource source)
         {
             throw new FleetException("receipt ingress is not configured", "vm_receipt_pin");
         }
 
-        IReadOnlyList<FleetAttachment> attachments = ingress.AttachReceipt(taskId, receiptId);
+        IReadOnlyList<FleetAttachment> attachments = source
+            .OpenReceipt(root)
+            .AttachReceipt(taskId, receiptId);
         Emit(parsed, attachments, $"attached {attachments.Count} receipt files to {taskId}");
         return 0;
     }
@@ -842,6 +844,7 @@ internal sealed class CliHost(
     private static Parsed Parse(string[] args)
     {
         var options = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
+        List<RawOption> rawOptions = [];
         var positionals = new List<string>();
         string? command = null;
         var index = 0;
@@ -875,9 +878,10 @@ internal sealed class CliHost(
             }
 
             AddOption(options, entry.Name, entry.Value);
+            rawOptions.Add(new RawOption(entry.Name, entry.Value));
         }
 
-        return new Parsed(command, options, positionals);
+        return new Parsed(command, options, positionals, rawOptions);
     }
 
     private static ParseEntry ReadEntry(string arg, string[] args, int index)
@@ -917,6 +921,8 @@ internal sealed class CliHost(
 
     private readonly record struct ParseEntry(string Name, string? Value, bool ConsumesNext);
 
+    private readonly record struct RawOption(string Name, string? Value);
+
     private void PrintHelp() =>
         console.WriteLine(
             """
@@ -941,7 +947,8 @@ internal sealed class CliHost(
     private sealed class Parsed(
         string? command,
         Dictionary<string, List<string?>> options,
-        List<string> positionals)
+        List<string> positionals,
+        List<RawOption> rawOptions)
     {
         public string? Command { get; } = command;
 
@@ -949,6 +956,75 @@ internal sealed class CliHost(
             positionals.Count > index
                 ? positionals[index]
                 : throw new FleetException($"missing {name}", "usage");
+
+        public (string TaskId, string ReceiptId, string? Root) RequireAttachReceiptArguments()
+        {
+            var taskId = RequireSinglePositional();
+            (int count, string? value, string? root) = ReadAttachReceiptOptions();
+            if (count == 0)
+            {
+                throw new FleetException("missing --receipt", "usage");
+            }
+
+            if (count > 1)
+            {
+                throw new FleetException("--receipt may be provided exactly once", "usage");
+            }
+
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                throw new FleetException("--receipt requires a value", "usage");
+            }
+
+            return (taskId, value, root);
+        }
+
+        private string RequireSinglePositional() => positionals.Count switch
+        {
+            0 => throw new FleetException("missing id", "usage"),
+            1 => positionals[0],
+            _ => throw new FleetException($"unexpected argument {positionals[1]}", "usage"),
+        };
+
+        private (int Count, string? Value, string? Root) ReadAttachReceiptOptions()
+        {
+            var receiptCount = 0;
+            string? receiptValue = null;
+            var rootSeen = false;
+            string? root = null;
+            var jsonSeen = false;
+            foreach (RawOption option in rawOptions)
+            {
+                switch (option.Name)
+                {
+                    case "receipt":
+                        receiptCount++;
+                        receiptValue = option.Value;
+                        break;
+                    case "root":
+                        if (rootSeen || string.IsNullOrWhiteSpace(option.Value))
+                        {
+                            throw new FleetException("attach-receipt accepts a single non-empty --root value", "usage");
+                        }
+
+                        rootSeen = true;
+                        root = option.Value;
+                        break;
+                    case "json":
+                        if (jsonSeen || option.Value is not null)
+                        {
+                            throw new FleetException("attach-receipt accepts a single bare --json flag", "usage");
+                        }
+
+                        jsonSeen = true;
+                        break;
+                    default:
+                        throw new FleetException($"attach-receipt does not accept --{option.Name}", "usage");
+                }
+            }
+
+            return (receiptCount, receiptValue, root);
+        }
 
         public string? Get(string name) =>
             options.TryGetValue(name, out List<string?>? values) ? values[^1] : null;
@@ -1034,18 +1110,30 @@ internal interface IBoardSource
     IBoard Open(string? explicitRoot);
 }
 
+internal interface IReceiptBoardSource
+{
+    IBoardReceiptIngress OpenReceipt(string? explicitRoot);
+}
+
 internal sealed class FleetBoardSource(
     IRootLocator roots,
     OcFleet.Core.IBoardSource boards,
     IGit? git = null,
     IProcessRunner? processRunner = null,
     IFleetFileSystem? files = null,
-    IVmReceiptIngressSource? receiptIngress = null) : IBoardSource
+    IVmReceiptIngressSource? receiptIngress = null) : IBoardSource, IReceiptBoardSource
 {
-    public IBoard Open(string? explicitRoot)
+    public IBoard Open(string? explicitRoot) => OpenWith(boards, explicitRoot);
+
+    public IBoardReceiptIngress OpenReceipt(string? explicitRoot) =>
+        OpenWith(
+            boards is SqliteBoardSource sqlite ? sqlite.WithoutSchemaUpgrade() : boards,
+            explicitRoot);
+
+    private FleetBoardAdapter OpenWith(OcFleet.Core.IBoardSource source, string? explicitRoot)
     {
         var root = roots.Find(explicitRoot);
-        FleetBoard board = boards.Open(root);
+        FleetBoard board = source.Open(root);
         var gitPort = git ?? new SystemGitProbe();
         var processPort = processRunner ?? new SystemProcessRunner();
         var filePort = files ?? new SystemFleetFileSystem();
@@ -1187,6 +1275,14 @@ internal sealed class FleetBackupCommandAdapter(
             archive,
             new RestoreFleetQuery { Root = root, Replace = true },
             replace);
+}
+
+internal sealed class RootScopedBackupCommandAdapter(Func<string, IBackupCommandPort> forRoot)
+    : IBackupCommandPort
+{
+    public ImportFleetResult Import(string root, string archive) => forRoot(root).Import(root, archive);
+
+    public ImportFleetResult Replace(string root, string archive) => forRoot(root).Replace(root, archive);
 }
 
 internal interface IBoard

@@ -132,8 +132,8 @@ public sealed class DirectoryReceiptFiles(string directory) : IVmReceiptFiles
 public sealed class DirectoryVmReceiptReader(string root, IReadOnlyList<string> workspaceDirectories)
     : IVmReceiptReader
 {
-    /// <inheritdoc />
-    public IVmReceiptFiles Open(string receiptId)
+    /// <summary>Validates a receipt identifier before any receipt or board access.</summary>
+    public static void ValidateIdentifier(string? receiptId)
     {
         if (!IsSafeIdentifier(receiptId))
         {
@@ -141,6 +141,12 @@ public sealed class DirectoryVmReceiptReader(string root, IReadOnlyList<string> 
                 "the receipt identifier must be 1-64 letters, digits, underscores, or hyphens",
                 "vm_receipt_unsafe_entry");
         }
+    }
+
+    /// <inheritdoc />
+    public IVmReceiptFiles Open(string receiptId)
+    {
+        ValidateIdentifier(receiptId);
 
         var fullRoot = Path.GetFullPath(root);
         if (workspaceDirectories.Any(directory => CanonicalPath.IsWithin(fullRoot, directory)))
@@ -180,7 +186,7 @@ public sealed class FileVmReceiptPin(string path, IReadOnlyList<string> forbidde
             if (forbiddenDirectories.Any(directory => CanonicalPath.IsWithin(fullPath, directory)))
             {
                 throw new FleetException(
-                    "the pin must be kept outside the receipt directory and the current checkout",
+                    "the pin must be kept outside the forbidden directories",
                     "vm_receipt_pin");
             }
 
@@ -258,15 +264,25 @@ public sealed class VmReceiptIngressSource : IVmReceiptIngressSource
         _pinForbiddenDirectories = [.. pinForbiddenDirectories];
     }
 
-    /// <summary>Reads the two receipt environment variables at the composition root.</summary>
+    /// <summary>Validates a task identifier before opening receipt files or a board.</summary>
+    public static string ValidateTaskId(string? taskId) =>
+        AttachmentRules.ValidateSegment(taskId, "task id");
+
+    /// <summary>
+    /// Reads the two receipt environment variables at the composition root.
+    /// A supplied checkout directory is excluded from both the receipt root and the pin.
+    /// </summary>
     public static VmReceiptIngressSource FromEnvironment(
         Func<string, string?> readVariable,
-        string currentDirectory) =>
-        new(
+        string? checkoutDirectory)
+    {
+        string[] forbidden = string.IsNullOrWhiteSpace(checkoutDirectory) ? [] : [checkoutDirectory];
+        return new(
             readVariable(RootVariable),
             readVariable(PinVariable),
-            [],
-            [currentDirectory]);
+            forbidden,
+            forbidden);
+    }
 
     /// <inheritdoc />
     public IVmReceiptPin PinFor(params string[] forbiddenDirectories)
@@ -286,7 +302,7 @@ public sealed class VmReceiptIngressSource : IVmReceiptIngressSource
         Func<string, string> worktreePath,
         string receiptId)
     {
-        var safeTask = AttachmentRules.ValidateSegment(taskId, "task id");
+        var safeTask = ValidateTaskId(taskId);
         return Open(receiptId, boardRoot, worktreePath(safeTask));
     }
 
