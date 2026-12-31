@@ -1942,6 +1942,426 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             CancellationToken.None);
     }
 
+    // Test kind: collaboration test (headless open window status lifecycle).
+    [Fact]
+    public async Task OpenWindowWelcomeDoesNotInstallAStatusItem()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing", withBoard: false);
+                var status = new OpenStatusPort();
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse([]),
+                    harness.Picker,
+                    new ManualHostScheduler(),
+                    status);
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.Welcome, host.Workflow.View.Page);
+                Assert.Equal(0, status.TryInstallCalls);
+                Assert.False(status.IsInstalled);
+                Assert.Empty(status.Views);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window status lifecycle).
+    [Fact]
+    public async Task OpenWindowValidationDoesNotInstallAStatusItem()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing/workspace", withBoard: false);
+                harness.Picker.QueueFolder(FleetPickResult.Selected("/missing/workspace"));
+                var status = new OpenStatusPort();
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse([]),
+                    harness.Picker,
+                    new ManualHostScheduler(),
+                    status);
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "open-folder"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.FolderValidation, host.Workflow.View.Page);
+                Assert.Equal(0, status.TryInstallCalls);
+                Assert.False(status.IsInstalled);
+                Assert.Empty(status.Views);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window status lifecycle).
+    [Fact]
+    public async Task OpenWindowCancelDoesNotInstallAStatusItem()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing/workspace", withBoard: false);
+                harness.Picker.QueueFolder(FleetPickResult.Selected("/missing/workspace"));
+                var status = new OpenStatusPort();
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse([]),
+                    harness.Picker,
+                    new ManualHostScheduler(),
+                    status);
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Click(ByTag<Button>(host.Window, "open-folder"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                host.Window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.Welcome, host.Workflow.View.Page);
+                Assert.Equal(0, status.TryInstallCalls);
+                Assert.False(status.IsInstalled);
+                Assert.Empty(status.Views);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window status lifecycle).
+    [Fact]
+    public async Task OpenWindowRestoreInstallsAStatusItemOnceAndShowsRunningWorkspace()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(temp.Root, [temp.Root]),
+                    null);
+                var status = new OpenStatusPort();
+                var scheduler = new CapturingHostScheduler();
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse(["--exit-after-ms", "25"]),
+                    harness.Picker,
+                    scheduler,
+                    status);
+
+                // Act
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(1, status.TryInstallCalls);
+                Assert.True(status.IsInstalled);
+                BoardStatusItemView shown = Assert.Single(status.Views);
+                Assert.Equal(BoardStatusItemState.Running, shown.State);
+                Assert.Equal(Path.GetFileName(temp.Root), shown.WorkspaceName);
+                Assert.Equal(temp.Root, shown.WorkspacePath);
+                Assert.True(harness.Inspector.Pause.ReadCalls > 0);
+                scheduler.RunDelayed();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(1, status.DisposeCalls);
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window status lifecycle).
+    [Fact]
+    public async Task OpenWindowFolderPickInstallsAStatusItemOnceAndShowsRunningWorkspace()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Picker.QueueFolder(FleetPickResult.Selected(temp.Root));
+                var status = new OpenStatusPort();
+                var scheduler = new CapturingHostScheduler();
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse(["--exit-after-ms", "25"]),
+                    harness.Picker,
+                    scheduler,
+                    status);
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "open-folder"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(1, status.TryInstallCalls);
+                Assert.True(status.IsInstalled);
+                BoardStatusItemView shown = Assert.Single(status.Views);
+                Assert.Equal(BoardStatusItemState.Running, shown.State);
+                Assert.Equal(Path.GetFileName(temp.Root), shown.WorkspaceName);
+                Assert.Equal(temp.Root, shown.WorkspacePath);
+                scheduler.RunDelayed();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(1, status.DisposeCalls);
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window status lifecycle).
+    [Fact]
+    public async Task OpenWindowCloseHidesAndOpenBoardRestoresWhileStatusInstalled()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(temp.Root, [temp.Root]),
+                    null);
+                var status = new OpenStatusPort();
+                var scheduler = new CapturingHostScheduler();
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse(["--exit-after-ms", "25"]),
+                    harness.Picker,
+                    scheduler,
+                    status);
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                bool closed = false;
+                host.Window.Closed += (_, _) => closed = true;
+
+                // Act
+                host.Window.Close();
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.False(host.Window.IsVisible);
+                Assert.False(closed);
+                Assert.True(status.IsInstalled);
+                Assert.Equal(0, status.DisposeCalls);
+
+                // Act
+                status.Raise(BoardStatusAction.OpenBoard);
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.True(host.Window.IsVisible);
+                Assert.False(closed);
+                scheduler.RunDelayed();
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(closed);
+                Assert.Equal(1, status.DisposeCalls);
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window status lifecycle).
+    [Fact]
+    public async Task OpenWindowCloseHidesAndDockReopenRestoresWhileStatusInstalled()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(temp.Root, [temp.Root]),
+                    null);
+                var status = new OpenStatusPort();
+                var scheduler = new CapturingHostScheduler();
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse(["--exit-after-ms", "25"]),
+                    harness.Picker,
+                    scheduler,
+                    status);
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                host.Window.Close();
+                Dispatcher.UIThread.RunJobs();
+                using var lifetime = new ClassicDesktopStyleApplicationLifetime();
+                lifetime.MainWindow = host.Window;
+                IActivatableLifetime activatable = AvaloniaHostLauncherTests.ReopenLifetimeProxy.Create();
+                var proxy = (AvaloniaHostLauncherTests.ReopenLifetimeProxy)(object)activatable;
+                AvaloniaBoardHost.AttachReopenHandler(activatable, lifetime);
+
+                // Act
+                proxy.Raise(ActivationKind.Reopen);
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.True(host.Window.IsVisible);
+                scheduler.RunDelayed();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(1, status.DisposeCalls);
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window status lifecycle).
+    [Fact]
+    public async Task OpenWindowExitTimerClosesThroughTheLifecycleAndDisposesOnce()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(temp.Root, [temp.Root]),
+                    null);
+                var status = new OpenStatusPort();
+                var scheduler = new CapturingHostScheduler();
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse(["--exit-after-ms", "25"]),
+                    harness.Picker,
+                    scheduler,
+                    status);
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                scheduler.RunDelayed();
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.False(host.Window.IsVisible);
+                Assert.False(status.IsInstalled);
+                Assert.Equal(1, status.DisposeCalls);
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window status lifecycle).
+    [Fact]
+    public async Task OpenWindowInstallFailureAllowsCloseAndDisposesOnce()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(temp.Root, [temp.Root]),
+                    null);
+                var status = new OpenStatusPort { InstallResult = false };
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse([]),
+                    harness.Picker,
+                    new ManualHostScheduler(),
+                    status);
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                host.Window.Close();
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(1, status.TryInstallCalls);
+                Assert.False(status.IsInstalled);
+                Assert.Empty(status.Views);
+                Assert.False(host.Window.IsVisible);
+                Assert.Equal(1, status.DisposeCalls);
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window status guardrail).
+    [Fact]
+    public async Task OpenWindowStatusInstallAndRefreshLeaveWorkspaceBytesUnchanged()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                temp.SeedWithFixture();
+                string before = temp.DirectorySnapshot();
+                var preferences = new OpenPreferencesFake
+                {
+                    LoadResult = new FleetPreferencesLoad(
+                        new FleetPreferences(temp.Root, [temp.Root]),
+                        null),
+                };
+                var services = new FleetOpenServices(
+                    preferences,
+                    new SqliteFleetInspector(new SystemFleetFileSystem()),
+                    new OpenImportFake());
+                var status = new OpenStatusPort();
+                var scheduler = new CapturingHostScheduler();
+                AvaloniaFleetOpenWindow host = new(
+                    services,
+                    BoardHostOptions.Parse(["--exit-after-ms", "25"]),
+                    new OpenPickerFake(),
+                    scheduler,
+                    status);
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                status.Raise(BoardStatusAction.Refresh);
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(1, status.TryInstallCalls);
+                Assert.Equal(BoardStatusItemState.Running, status.Views[^1].State);
+                Assert.Equal(Path.GetFileName(temp.Root), status.Views[^1].WorkspaceName);
+                Assert.Equal(before, temp.DirectorySnapshot());
+                scheduler.RunDelayed();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(1, status.DisposeCalls);
+                return true;
+            },
+            CancellationToken.None);
+    }
+
     // Test kind: collaboration test (headless open window).
     [Fact]
     public async Task OpenWindowValidationEscapePreferencesAndChooseAnotherFolderFlow()
@@ -2564,6 +2984,8 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
         public ManualResetEventSlim Started { get; } = new(false);
 
+        public OpenPauseReadPort Pause { get; } = new();
+
         public FleetInspection Inspect(string root)
         {
             Started.Set();
@@ -2598,8 +3020,57 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 root,
                 Path.GetFileName(root),
                 null,
-                new FleetBoardSession(root, Path.GetFileName(root), client, view, false, ReadOnly));
+                new FleetBoardSession(root, Path.GetFileName(root), client, view, false, ReadOnly, Pause));
         }
+    }
+
+    private sealed class OpenPauseReadPort : ILoopPauseReadPort
+    {
+        public int ReadCalls { get; private set; }
+
+        public LoopPauseState Read()
+        {
+            ReadCalls++;
+            return new LoopPauseState();
+        }
+    }
+
+    private sealed class OpenStatusPort : IStatusItemPort
+    {
+        private Action<BoardStatusAction>? _onAction;
+
+        public bool InstallResult { get; init; } = true;
+
+        public bool IsInstalled { get; private set; }
+
+        public int TryInstallCalls { get; private set; }
+
+        public int DisposeCalls { get; private set; }
+
+        public List<BoardStatusItemView> Views { get; } = [];
+
+        public bool TryInstall(Action<BoardStatusAction> onAction)
+        {
+            TryInstallCalls++;
+            if (!InstallResult)
+            {
+                return false;
+            }
+
+            _onAction = onAction;
+            IsInstalled = true;
+            return true;
+        }
+
+        public void Show(BoardStatusItemView view) => Views.Add(view);
+
+        public void Dispose()
+        {
+            DisposeCalls++;
+            IsInstalled = false;
+        }
+
+        public void Raise(BoardStatusAction action) => _onAction!(action);
     }
 
     private sealed class OpenImportFake : IFleetImport

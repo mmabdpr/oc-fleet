@@ -1299,8 +1299,10 @@ internal sealed class AvaloniaFleetOpenWindow
     private readonly BoardHostOptions _options;
     private readonly FleetOpenWorkflow _workflow;
     private readonly IBoardHostScheduler _scheduler;
+    private readonly IStatusItemPort? _statusItem;
     private readonly FleetOpenActions _actions;
     private BoardHostController? _boardController;
+    private bool _started;
     private bool _closed;
     private bool _previewReady;
 
@@ -1308,11 +1310,13 @@ internal sealed class AvaloniaFleetOpenWindow
         FleetOpenServices services,
         BoardHostOptions options,
         IFleetPicker? picker = null,
-        IBoardHostScheduler? scheduler = null)
+        IBoardHostScheduler? scheduler = null,
+        IStatusItemPort? statusItem = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         _options = options;
         _scheduler = scheduler ?? new AvaloniaBoardHostScheduler();
+        _statusItem = statusItem;
         Window = new Window
         {
             Width = 700,
@@ -1363,18 +1367,16 @@ internal sealed class AvaloniaFleetOpenWindow
             view = session.Client.OpenDetail(_options.DetailTaskId);
         }
 
-        var surface = new AvaloniaBoardHostSurface(Window);
-        var controller = new BoardHostController(
+        _boardController = AvaloniaBoardHost.AttachBoardWindow(
+            Window,
             session.Client,
             view,
             _options,
-            surface,
-            new AvaloniaBoardHostScheduler(),
-            new SystemBoardHostEnvironment(),
-            new SystemBoardHostDiagnostics(Console.Error));
-        _boardController = controller;
-        controller.Attach();
-        controller.Start();
+            session.Root,
+            session.LoopPause,
+            _statusItem,
+            _scheduler);
+        _boardController.Start();
     }
 
     private FleetOpenActions CreateActions() => new(
@@ -1399,6 +1401,12 @@ internal sealed class AvaloniaFleetOpenWindow
 
     private void OnOpened()
     {
+        if (_started)
+        {
+            return;
+        }
+
+        _started = true;
         _workflow.Start();
         ActiveOperation = HandlePendingAsync();
     }
@@ -1406,7 +1414,6 @@ internal sealed class AvaloniaFleetOpenWindow
     private void OnClosed()
     {
         _closed = true;
-        _boardController?.Stop();
     }
 
     private void OnClosing(object? sender, WindowClosingEventArgs args)
@@ -1566,15 +1573,17 @@ internal sealed class AvaloniaFleetOpenWindow
 /// <summary>Creates the Avalonia application for the open/import workflow.</summary>
 internal sealed class FleetOpenApplicationFactory(
     FleetOpenServices services,
-    BoardHostOptions options)
+    BoardHostOptions options,
+    IStatusItemPort? statusItem = null)
 {
-    public FleetOpenApplication Create() => new(services, options);
+    public FleetOpenApplication Create() => new(services, options, statusItem);
 }
 
 /// <summary>Avalonia application adapter for a no-root open/import launch.</summary>
 internal sealed class FleetOpenApplication(
     FleetOpenServices services,
-    BoardHostOptions options) : Application
+    BoardHostOptions options,
+    IStatusItemPort? statusItem = null) : Application
 {
     public override void Initialize()
     {
@@ -1586,7 +1595,10 @@ internal sealed class FleetOpenApplication(
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            desktop.MainWindow = AvaloniaBoardHost.CreateOpenWindow(services, options);
+            desktop.MainWindow = AvaloniaBoardHost.CreateOpenWindow(services, options, statusItem);
+            AvaloniaBoardHost.AttachReopenHandler(
+                TryGetFeature(typeof(IActivatableLifetime)) as IActivatableLifetime,
+                desktop);
         }
 
         base.OnFrameworkInitializationCompleted();

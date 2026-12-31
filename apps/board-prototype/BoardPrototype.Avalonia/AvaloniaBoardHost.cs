@@ -42,36 +42,32 @@ internal static class AvaloniaBoardHost
         BoardHostOptions options,
         DesktopStarter start)
     {
-        var factory = new FleetOpenApplicationFactory(services, options);
+        using MacStatusItemAdapter statusItem = MacStatusItemAdapter.CreateDefault();
+        var factory = new FleetOpenApplicationFactory(services, options, statusItem);
         var builder = AppBuilder.Configure(factory.Create);
         builder.UsePlatformDetect();
         builder.WithInterFont();
         return start(builder, args, null);
     }
 
-    public static Window CreateOpenWindow(FleetOpenServices services, BoardHostOptions options) =>
-        new AvaloniaFleetOpenWindow(services, options).Window;
+    public static Window CreateOpenWindow(
+        FleetOpenServices services,
+        BoardHostOptions options,
+        IStatusItemPort? statusItem = null) =>
+        new AvaloniaFleetOpenWindow(services, options, statusItem: statusItem).Window;
 
     public static Window CreateWindow(BoardHostStartup startup, BoardHostExtras? extras)
     {
         ArgumentNullException.ThrowIfNull(startup);
         Window window = CreateEmptyWindow();
-        var lifecycle = new AvaloniaBoardWindowLifecycle(window);
-        var surface = new AvaloniaBoardHostSurface(window, lifecycle.CloseSurface);
-        var controller = new BoardHostController(
+        BoardHostController controller = AttachBoardWindow(
+            window,
             startup.Client!,
             startup.InitialPlaceholderView,
             startup.Options,
-            surface,
-            new AvaloniaBoardHostScheduler(),
-            new SystemBoardHostEnvironment(),
-            new SystemBoardHostDiagnostics(Console.Error));
-        controller.WorkspaceRoot = startup.WorkspaceRoot;
-        controller.Attach();
-        if (extras is not null)
-        {
-            controller.AttachStatusItem(extras.StatusItem, extras.LoopPause, lifecycle);
-        }
+            startup.WorkspaceRoot,
+            extras?.LoopPause,
+            extras?.StatusItem);
 
         bool initialReadStarted = false;
         window.Opened += (_, _) =>
@@ -84,8 +80,38 @@ internal static class AvaloniaBoardHost
             initialReadStarted = true;
             StartInitialRead(startup, controller);
         };
-        WireWindowEvents(window, lifecycle, controller);
         return window;
+    }
+
+    internal static BoardHostController AttachBoardWindow(
+        Window window,
+        BoardClient client,
+        BoardView initialView,
+        BoardHostOptions options,
+        string workspaceRoot,
+        ILoopPauseReadPort? loopPause,
+        IStatusItemPort? statusItem,
+        IBoardHostScheduler? scheduler = null)
+    {
+        var lifecycle = new AvaloniaBoardWindowLifecycle(window);
+        var surface = new AvaloniaBoardHostSurface(window, lifecycle.CloseSurface);
+        var controller = new BoardHostController(
+            client,
+            initialView,
+            options,
+            surface,
+            scheduler ?? new AvaloniaBoardHostScheduler(),
+            new SystemBoardHostEnvironment(),
+            new SystemBoardHostDiagnostics(Console.Error));
+        controller.WorkspaceRoot = workspaceRoot;
+        controller.Attach();
+        if (statusItem is not null)
+        {
+            controller.AttachStatusItem(statusItem, loopPause!, lifecycle);
+        }
+
+        WireWindowEvents(window, lifecycle, controller);
+        return controller;
     }
 
     internal static void AttachReopenHandler(

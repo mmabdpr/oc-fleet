@@ -68,7 +68,8 @@ public sealed record FleetBoardSession(
     BoardClient Client,
     BoardView InitialView,
     bool IsEmpty,
-    bool IsReadOnly)
+    bool IsReadOnly,
+    ILoopPauseReadPort LoopPause)
 {
     public int TaskCount => InitialView.Columns.Sum(column => column.Count);
 }

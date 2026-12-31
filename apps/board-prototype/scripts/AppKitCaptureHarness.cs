@@ -95,8 +95,8 @@ internal static class Program
                 CaptureReadErrorWithLastGood();
                 Progress("error-no-snapshot");
                 CaptureReadErrorWithoutSnapshot();
-                Progress("no-fleet");
-                CaptureNoFleet();
+                Progress("welcome-and-restore");
+                CaptureWelcomeAndRestore();
                 WriteMetadata();
                 Console.WriteLine("CAPTURE_OK");
                 return 0;
@@ -469,30 +469,76 @@ internal static class Program
             CapturePopover(app.Pid, "after-popover-error-no-snapshot.png");
         }
 
-        private void CaptureNoFleet()
+        private void CaptureWelcomeAndRestore()
         {
-            string emptyDirectory = CreateEmptyWorkspaceRoot("nf");
-            string ready = Path.Combine(workspaceBase, "no-fleet-ready.json");
-            using AppSession app = Launch(null, emptyDirectory, ready);
-            WaitReadyStatus(ready, "nofleetopen", 15000);
-            (IntPtr status, string label) = WaitStatusItem(app.Pid, "Fleet status: No Fleet open.", 10000);
-            statusLabels.Add(label);
-            Require(label == "Fleet status: No Fleet open. Opens Fleet popover.", "unexpected No Fleet label: " + label);
-            WaitForBoardWindow(app.Pid);
-            Press(status);
-            WaitPopoverWindow(app.Pid, 5000);
-            Sleep(300);
-            PopoverNode popover = InspectPopover(status, app.Pid);
-            Require(popover.Buttons.Count == 1 && popover.Buttons[0].Label == "Open Board",
-                "No Fleet popover must expose only Open Board");
-            RequireVertex(popover, "No Fleet open");
-            RequireVertex(popover, "No Fleet open yet");
-            RequireVertex(popover, "No workspace open");
-            RequireVertex(popover, "First launch");
-            RequireVertex(popover, "Restoring a Fleet, opening a workspace folder, and importing an archive are not available yet.");
-            RequireVertex(popover, "Status appears here after a workspace is open.");
-            CapturePopover(app.Pid, "after-popover-no-fleet.png");
-            CaptureMenuBar(status, "after-menubar-no-fleet.png");
+            string emptyDirectory = CreateEmptyWorkspaceRoot("welcome");
+            string welcomePreferences = Path.Combine(workspaceBase, "welcome-preferences.json");
+            if (File.Exists(welcomePreferences))
+            {
+                File.Delete(welcomePreferences);
+            }
+
+            string welcomeReady = Path.Combine(workspaceBase, "welcome-ready.json");
+            using (AppSession welcome = LaunchWithPreferences(
+                null,
+                emptyDirectory,
+                welcomeReady,
+                welcomePreferences))
+            {
+                WaitReadyPage(welcomeReady, "Welcome", 15000);
+                WindowInfo window = WaitForWelcomeWindow(welcome.Pid);
+                Sleep(300);
+                Require(!FindStatusItem(welcome.Pid, out _),
+                    "Welcome must not install a menu bar status item");
+                CaptureWindow(window, "after-window-welcome.png");
+                Record("welcome.noStatusItem=true");
+            }
+
+            string root = CreateFixtureRoot("rs");
+            string restoredPreferences = Path.Combine(workspaceBase, "restored-preferences.json");
+            File.WriteAllText(
+                restoredPreferences,
+                JsonSerializer.Serialize(new
+                {
+                    lastOpenedRoot = root,
+                    recentRoots = new[] { root },
+                }));
+            string restoredReady = Path.Combine(workspaceBase, "restored-ready.json");
+            using (AppSession restored = LaunchWithPreferences(
+                null,
+                null,
+                restoredReady,
+                restoredPreferences))
+            {
+                WaitReadyStatus(restoredReady, "running", 15000);
+                (IntPtr status, string label) = WaitStatusItem(
+                    restored.Pid,
+                    "Fleet status: Running.",
+                    10000);
+                statusLabels.Add(label);
+                Require(
+                    label == "Fleet status: Running. 2 ready, 2 in progress, 1 in review, 2 blocked. Opens Fleet popover.",
+                    "unexpected restored status label: " + label);
+                WaitForBoardWindow(restored.Pid);
+                Press(status);
+                WaitPopoverWindow(restored.Pid, 5000);
+                Sleep(300);
+                PopoverNode popover = InspectPopover(status, restored.Pid);
+                Require(popover.Buttons.Count == 2, "restored popover must expose two actions");
+                Require(
+                    popover.Buttons[0].Label == "Open Board" && popover.Buttons[1].Label == "Refresh",
+                    "restored popover actions are not Open Board then Refresh");
+                RequireVertex(popover, "Alder Workspace");
+                RequireVertex(popover, "Running");
+                RequireVertex(popover, "Ready");
+                RequireVertex(popover, "In progress");
+                RequireVertex(popover, "Review");
+                RequireVertex(popover, "Blocked");
+                CapturePopover(restored.Pid, "after-popover-restored.png");
+                CaptureMenuBar(status, "after-menubar-restored.png");
+                Record("restore.statusItemRunning=true");
+                Record("restore.popoverActions=true");
+            }
         }
 
         private static void Progress(string step)
@@ -547,6 +593,11 @@ internal static class Program
         {
             WindowInfo window = PopoverWindow(pid)
                 ?? throw new InvalidOperationException("popover window is missing before capture: " + fileName);
+            CaptureWindow(window, fileName);
+        }
+
+        private void CaptureWindow(WindowInfo window, string fileName)
+        {
             string path = Path.Combine(captureDirectory, fileName);
             RunChecked(
                 "/usr/sbin/screencapture",
@@ -680,6 +731,16 @@ internal static class Program
 
         private static void WaitReadyStatus(string readyFile, string expected, int timeoutMs)
         {
+            WaitReadyField(readyFile, "status", expected, timeoutMs);
+        }
+
+        private static void WaitReadyPage(string readyFile, string expected, int timeoutMs)
+        {
+            WaitReadyField(readyFile, "page", expected, timeoutMs);
+        }
+
+        private static void WaitReadyField(string readyFile, string field, string expected, int timeoutMs)
+        {
             WaitUntil(
                 () =>
                 {
@@ -691,8 +752,8 @@ internal static class Program
                         }
 
                         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(readyFile));
-                        return document.RootElement.TryGetProperty("status", out JsonElement status) &&
-                            string.Equals(status.GetString(), expected, StringComparison.Ordinal);
+                        return document.RootElement.TryGetProperty(field, out JsonElement value) &&
+                            string.Equals(value.GetString(), expected, StringComparison.Ordinal);
                     }
                     catch (IOException)
                     {
@@ -704,7 +765,7 @@ internal static class Program
                     }
                 },
                 timeoutMs,
-                "ready file did not report status " + expected + " in " + readyFile);
+                "ready file did not report " + field + " " + expected + " in " + readyFile);
         }
 
         private static (IntPtr Status, string Label) WaitStatusItem(int pid, string prefix, int timeoutMs)
@@ -958,6 +1019,22 @@ internal static class Program
                 info.Bounds.Width >= 200 && info.Bounds.Height >= 150);
         }
 
+        private static WindowInfo WaitForWelcomeWindow(int pid)
+        {
+            WindowInfo? window = null;
+            WaitUntil(
+                () =>
+                {
+                    window = BoardWindow(pid);
+                    return window is not null &&
+                        window.Bounds.Width >= 680 &&
+                        window.Bounds.Width <= 720;
+                },
+                5000,
+                "the 700px Welcome window did not become visible");
+            return window!;
+        }
+
         private static WindowInfo? FindWindow(int pid, Func<int, bool> layerFilter, Func<WindowInfo, bool> boundsFilter)
         {
             IntPtr list = CgWindowListCopyWindowInfo(17, 0);
@@ -1056,7 +1133,23 @@ internal static class Program
             return new CGRect(Read("X"), Read("Y"), Read("Width"), Read("Height"));
         }
 
-        private AppSession Launch(string? workspaceRoot, string? workingDirectory, string readyFile, params string[] extra)
+        private AppSession Launch(string? workspaceRoot, string? workingDirectory, string readyFile, params string[] extra) =>
+            LaunchCore(workspaceRoot, workingDirectory, readyFile, null, extra);
+
+        private AppSession LaunchWithPreferences(
+            string? workspaceRoot,
+            string? workingDirectory,
+            string readyFile,
+            string preferencesPath,
+            params string[] extra) =>
+            LaunchCore(workspaceRoot, workingDirectory, readyFile, preferencesPath, extra);
+
+        private AppSession LaunchCore(
+            string? workspaceRoot,
+            string? workingDirectory,
+            string readyFile,
+            string? preferencesPath,
+            string[] extra)
         {
             if (File.Exists(readyFile))
             {
@@ -1082,6 +1175,11 @@ internal static class Program
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
+            if (preferencesPath is not null)
+            {
+                start.Environment["BOARD_PROTOTYPE_PREFERENCES"] = preferencesPath;
+            }
+
             foreach (string argument in argumentList)
             {
                 start.ArgumentList.Add(argument);

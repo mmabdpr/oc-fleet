@@ -279,7 +279,8 @@ public sealed class SqliteFleetInspector(IFleetFileSystem files) : IFleetInspect
                 composition.Client,
                 view,
                 isEmpty,
-                isReadOnly);
+                isReadOnly,
+                composition.LoopPause);
             FleetInspectionStatus status = isReadOnly
                 ? FleetInspectionStatus.ReadOnly
                 : FleetInspectionStatus.Available;

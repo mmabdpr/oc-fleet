@@ -205,14 +205,21 @@ surviving surfaces:
   statuses, detail, help, prompts, dialogs, menus, rules, maintenance, sync,
   glossary, restart confirmation, and loop status overlays at panel, popup, and
   narrow widths.
-- **Fleet board app** — default (1440 × 900 read-only eight-lane board),
-  filtered detail (active filter with all eight lanes visible and a task detail
-  modal overlay), and missing-board read error (last-good board visible with
-  Refresh recovery). The native launch check verifies the default, filtered, and
-  missing-board error states, their generated screenshots, and read-only behavior;
-  launch screenshots and measurement evidence are written to ignored run
-  artifact paths rather than committed. The app
-  contract records the token, state, and target constraints; the current app
+- **Fleet board app** — Welcome (no-root launch, ranked restore/open/import
+  choices, native folder and archive picker explanation, and no menu bar status
+  item), default (1440 × 900 read-only eight-lane board after opening or
+  restoring a Fleet with the status item installed), filtered detail (active
+  filter with all eight lanes visible and a task detail modal overlay), and
+  missing-board read error (last-good board visible with Refresh recovery). The
+  native launch check verifies the default, filtered, and missing-board error
+  states, their generated screenshots, Welcome and non-Fleet validation previews,
+  and read-only behavior; the VM capture harness verifies the Welcome window has
+  no status item and the restored Fleet shows the Running status item popover
+  and menu bar actions. Launch screenshots and measurement evidence are written
+  to ignored run artifact paths rather than committed. The retired No Fleet
+  launch/menu-bar baseline is not acceptance evidence and is replaced by the
+  Welcome-without-status-item and restored-Fleet captures. The app contract
+  records the token, state, and target constraints; the current app
   implementation does not implement all reviewed tokens, targets, and states;
   see [docs/BOARD_APP.md](BOARD_APP.md).
 - **Proposed board app priority action** — one write action, designed in

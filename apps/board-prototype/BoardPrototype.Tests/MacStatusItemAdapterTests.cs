@@ -2128,8 +2128,9 @@ public sealed class MacStatusItemAdapterTests
                 "after-popover-read-error.png",
                 "after-menubar-read-error.png",
                 "after-popover-error-no-snapshot.png",
-                "after-popover-no-fleet.png",
-                "after-menubar-no-fleet.png",
+                "after-window-welcome.png",
+                "after-popover-restored.png",
+                "after-menubar-restored.png",
                 "capture-metadata.json",
             ];
             Assert.All(expected, name =>
