@@ -2216,21 +2216,23 @@ public sealed class VmEvidenceTests : IDisposable
 
     // Test kind: collaboration guardrail test that invalid attach-receipt arguments never open or upgrade a board.
     [Theory]
-    [InlineData("missing-receipt")]
-    [InlineData("missing-receipt-before-json")]
-    [InlineData("blank-receipt")]
-    [InlineData("repeated-receipt")]
-    [InlineData("missing-task")]
-    [InlineData("extra-positional")]
-    [InlineData("extra-option")]
-    [InlineData("duplicate-root")]
-    [InlineData("blank-root")]
-    [InlineData("missing-root-value")]
-    [InlineData("json-with-value")]
-    [InlineData("duplicate-json")]
-    [InlineData("unsafe-task")]
-    [InlineData("unsafe-receipt")]
-    public void CliAttachReceiptRejectsInvalidArgumentsBeforeOpeningOrUpgradingBoard(string kind)
+    [InlineData("missing-receipt", "usage")]
+    [InlineData("missing-receipt-before-json", "usage")]
+    [InlineData("blank-receipt", "usage")]
+    [InlineData("repeated-receipt", "usage")]
+    [InlineData("missing-task", "usage")]
+    [InlineData("extra-positional", "usage")]
+    [InlineData("extra-option", "usage")]
+    [InlineData("duplicate-root", "usage")]
+    [InlineData("blank-root", "usage")]
+    [InlineData("missing-root-value", "usage")]
+    [InlineData("json-with-value", "usage")]
+    [InlineData("duplicate-json", "usage")]
+    [InlineData("unsafe-task", "invalid_attachment_path")]
+    [InlineData("unsafe-receipt", "vm_receipt_unsafe_entry")]
+    public void CliAttachReceiptRejectsInvalidArgumentsBeforeOpeningOrUpgradingBoard(
+        string kind,
+        string expectedCode)
     {
         // Arrange
         Execute("DROP TABLE attachment_vm_receipts");
@@ -2248,19 +2250,25 @@ public sealed class VmEvidenceTests : IDisposable
             "duplicate-root" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--root", _root, "--root", _root, "--json"],
             "blank-root" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--root=", "--json"],
             "missing-root-value" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--root", "--json"],
-            "json-with-value" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--json=true"],
+            "json-with-value" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--json=true", "--json"],
             "duplicate-json" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--json", "--json"],
             "unsafe-task" => ["attach-receipt", "../bad", "--receipt", "run-a", "--json"],
             "unsafe-receipt" => ["attach-receipt", _task.Id, "--receipt", "../bad", "--json"],
             _ => throw new InvalidOperationException($"unknown kind {kind}"),
         };
-        var host = CreateCliHost(new NullBoardSource(), new TestCliConsole());
+        var source = new FailingReceiptBoardSource();
+        var console = new TestCliConsole();
+        var host = CreateCliHost(source, console);
 
         // Act
         var code = host.Run(args);
 
         // Assert
         Assert.Equal(1, code);
+        using JsonDocument output = JsonDocument.Parse(console.Output);
+        Assert.Equal(expectedCode, output.RootElement.GetProperty("code").GetString());
+        Assert.Empty(source.OpenCalls);
+        Assert.Empty(source.OpenReceiptCalls);
         Assert.Equal(before, SchemaDump(_root));
         Assert.Equal(0L, Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts'"));
         Assert.Equal(0L, Scalar("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'tags_json'"));
@@ -3027,45 +3035,47 @@ public sealed class VmEvidenceTests : IDisposable
     }
 
     // Test kind: state-based unit test of Engine receipt checkout selection.
-    [Fact]
-    public void EngineReceiptCheckoutSkipsHomeAndNonCheckoutAndKeepsRealCheckout()
+    [Theory]
+    [InlineData("home", true, false)]
+    [InlineData("non-checkout", false, false)]
+    [InlineData("checkout", true, true)]
+    public void EngineReceiptCheckoutSelectsOnlyRealNonHomeCheckouts(
+        string location,
+        bool insideWorkTree,
+        bool expectedCheckout)
     {
         // Arrange
         var home = Path.Combine(_temp, "engine-home");
         var work = Path.Combine(_temp, "engine-work");
         Directory.CreateDirectory(home);
         Directory.CreateDirectory(work);
-        var probe = new FixedGitProbe(insideWorkTree: true);
+        var current = location == "home" ? home : work;
+        var probe = new FixedGitProbe(insideWorkTree);
 
         // Act
-        var fromHome = OcFleet.Engine.Composition.ReceiptCheckout(probe, home, home);
-        var fromNonCheckout = OcFleet.Engine.Composition.ReceiptCheckout(
-            new FixedGitProbe(insideWorkTree: false),
-            work,
-            home);
-        var fromCheckout = OcFleet.Engine.Composition.ReceiptCheckout(probe, work, home);
+        string? checkout = OcFleet.Engine.Composition.ReceiptCheckout(probe, current, home);
 
         // Assert
-        Assert.Null(fromHome);
-        Assert.Null(fromNonCheckout);
-        Assert.Equal(work, fromCheckout);
+        Assert.Equal(expectedCheckout ? work : null, checkout);
     }
 
     // Test kind: state-based unit test of CLI receipt checkout selection.
-    [Fact]
-    public void CliReceiptCheckoutOnlyReturnsRealCheckouts()
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void CliReceiptCheckoutSelectsOnlyRealCheckouts(bool insideWorkTree, bool expectedCheckout)
     {
         // Arrange
         var work = Path.Combine(_temp, "cli-checkout");
         Directory.CreateDirectory(work);
 
         // Act
-        var checkout = OcFleet.Cli.Composition.ReceiptCheckout(new FixedGitProbe(insideWorkTree: true), work);
-        var nonCheckout = OcFleet.Cli.Composition.ReceiptCheckout(new FixedGitProbe(insideWorkTree: false), work);
+        string? checkout = OcFleet.Cli.Composition.ReceiptCheckout(
+            new FixedGitProbe(insideWorkTree),
+            work);
 
         // Assert
-        Assert.Equal(work, checkout);
-        Assert.Null(nonCheckout);
+        Assert.Equal(expectedCheckout ? work : null, checkout);
     }
 
     private JsonElement AttachReceiptParameters(string receiptId) =>
@@ -4021,4 +4031,23 @@ public sealed class VmEvidenceTests : IDisposable
 internal sealed class NullBoardSource : OcFleet.Cli.IBoardSource
 {
     public OcFleet.Cli.IBoard Open(string? explicitRoot) => null!;
+}
+
+internal sealed class FailingReceiptBoardSource : OcFleet.Cli.IBoardSource, OcFleet.Cli.IReceiptBoardSource
+{
+    public List<string?> OpenCalls { get; } = [];
+
+    public List<string?> OpenReceiptCalls { get; } = [];
+
+    public OcFleet.Cli.IBoard Open(string? explicitRoot)
+    {
+        OpenCalls.Add(explicitRoot);
+        throw new InvalidOperationException("board must not open for rejected arguments");
+    }
+
+    public OcFleet.Cli.IBoardReceiptIngress OpenReceipt(string? explicitRoot)
+    {
+        OpenReceiptCalls.Add(explicitRoot);
+        throw new InvalidOperationException("receipt board must not open for rejected arguments");
+    }
 }
