@@ -53,6 +53,33 @@ public static class BoardViewBuilder
             detail is null ? null : BuildDetail(detail));
     }
 
+    public static BoardView Placeholder(
+        string boardName,
+        string statusLine,
+        string? error,
+        BoardSortState? sort = null,
+        string? filter = null)
+    {
+        ArgumentNullException.ThrowIfNull(boardName);
+        ArgumentNullException.ThrowIfNull(statusLine);
+        BoardSortState currentSort = sort ?? BoardSortModel.Default();
+        string filterQuery = filter ?? string.Empty;
+        string trimmedFilter = filterQuery.Trim();
+        return new BoardView(
+            $"Fleet board — {boardName}",
+            boardName,
+            statusLine,
+            "Read-only board snapshot",
+            SortSummary(currentSort),
+            BoardSortModel.LinkSortsLabel(currentSort.Sync),
+            currentSort.Sync,
+            filterQuery,
+            trimmedFilter.Length > 0,
+            string.IsNullOrWhiteSpace(error) ? null : error,
+            [],
+            null);
+    }
+
     private static BoardColumnView BuildColumn(
         BoardColumnSnapshot column,
         BoardSortState sort,

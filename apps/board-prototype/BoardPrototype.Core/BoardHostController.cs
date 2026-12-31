@@ -1,3 +1,5 @@
+using OcFleet.Core;
+
 namespace BoardPrototype.Core;
 
 /// <summary>
@@ -22,7 +24,13 @@ public sealed class BoardHostController
     private BoardView current;
     private IBoardHostTimer? refresh;
     private bool opened;
+    private bool stopped;
     private bool screenshotCaptured;
+    private IStatusItemPort? statusPort;
+    private ILoopPauseReadPort? pausePort;
+    private BoardStatusItemView? currentStatus;
+    private bool statusInstalled;
+    private DateTimeOffset? lastGoodAt;
 
     public BoardHostController(
         BoardClient client,
@@ -40,32 +48,96 @@ public sealed class BoardHostController
         this.scheduler = scheduler;
         this.environment = environment;
         this.diagnostics = diagnostics;
+        WorkspaceRoot = options.Root ?? string.Empty;
+        WorkspaceOpen = true;
         current = initialView;
         actions = new(
-            ChooseSort: (column, choice) => Render(client.ChooseSort(column, choice)),
-            FlipSort: column => Render(client.FlipSort(column)),
-            ToggleSync: () => Render(client.ToggleSync()),
-            SetFilter: query => Render(client.SetFilter(query)),
-            ClearFilter: () => Render(client.ClearFilter()),
-            Refresh: () => Render(client.Refresh()),
-            OpenDetail: taskId => Render(client.OpenDetail(taskId)),
-            CloseDetail: () => Render(client.CloseDetail()));
+            ChooseSort: (column, choice) => Apply(() => client.ChooseSort(column, choice)),
+            FlipSort: column => Apply(() => client.FlipSort(column)),
+            ToggleSync: () => Apply(client.ToggleSync),
+            SetFilter: query => Apply(() => client.SetFilter(query)),
+            ClearFilter: () => Apply(client.ClearFilter),
+            Refresh: () => Render(RefreshBoard()),
+            OpenDetail: taskId =>
+            {
+                if (WorkspaceOpen && client.Snapshot is not null)
+                {
+                    Render(client.OpenDetail(taskId));
+                }
+            },
+            CloseDetail: () => Apply(client.CloseDetail));
     }
+
+    public bool StatusItemInstalled => statusInstalled;
+
+    public string WorkspaceRoot { get; set; }
+
+    public bool WorkspaceOpen { get; set; }
 
     public void Attach() => Render(initialView);
 
+    /// <summary>
+    /// Applies the deferred initial read after the status item is attached and
+    /// returns false when the host has already stopped.
+    /// </summary>
+    public bool ApplyInitialRead(BoardView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        if (stopped)
+        {
+            return false;
+        }
+
+        if (client.Snapshot is not null && client.Error is null)
+        {
+            lastGoodAt = environment.UtcNow;
+        }
+
+        Render(view);
+        return true;
+    }
+
+    public void AttachStatusItem(
+        IStatusItemPort statusItem,
+        ILoopPauseReadPort loopPause,
+        IBoardHostWindowPort window)
+    {
+        ArgumentNullException.ThrowIfNull(statusItem);
+        ArgumentNullException.ThrowIfNull(loopPause);
+        ArgumentNullException.ThrowIfNull(window);
+
+        statusPort = statusItem;
+        pausePort = loopPause;
+        statusInstalled = statusItem.TryInstall(action => HandleStatusAction(action, window));
+        if (!statusInstalled)
+        {
+            return;
+        }
+
+        if (client.Snapshot is not null && client.Error is null)
+        {
+            lastGoodAt = environment.UtcNow;
+        }
+
+        _ = UpdateStatus();
+    }
+
     public void Start()
     {
-        if (opened)
+        if (opened || stopped)
         {
             return;
         }
 
         opened = true;
-        refresh = scheduler.Schedule(
-            TimeSpan.FromMilliseconds(options.EffectiveRefreshMilliseconds),
-            () => Render(client.Refresh()));
-        refresh.Start();
+        if (WorkspaceOpen)
+        {
+            refresh = scheduler.Schedule(
+                TimeSpan.FromMilliseconds(options.EffectiveRefreshMilliseconds),
+                () => Render(RefreshBoard()));
+            refresh.Start();
+        }
+
         scheduler.Post(SignalReady);
         if (options.ExitAfterMilliseconds is int exitAfterMs)
         {
@@ -75,23 +147,112 @@ public sealed class BoardHostController
 
     public void Stop()
     {
+        stopped = true;
         refresh?.Halt();
         refresh = null;
         opened = false;
+        statusPort?.Dispose();
+    }
+
+    private void Apply(Func<BoardView> action)
+    {
+        if (WorkspaceOpen)
+        {
+            Render(action());
+        }
+    }
+
+    private BoardView RefreshBoard()
+    {
+        if (!WorkspaceOpen)
+        {
+            return current;
+        }
+
+        BoardView view = client.Refresh();
+        if (client.Snapshot is not null && client.Error is null)
+        {
+            lastGoodAt = environment.UtcNow;
+        }
+
+        return view;
+    }
+
+    private bool UpdateStatus()
+    {
+        if (statusPort is null || !statusInstalled)
+        {
+            return false;
+        }
+
+        LoopPauseState pause;
+        bool pauseUnavailable = false;
+        try
+        {
+            pause = pausePort!.Read();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            diagnostics.Report("loop pause state read failed", exception);
+            pause = new LoopPauseState();
+            pauseUnavailable = true;
+        }
+
+        BoardStatusItemView next = BoardStatusPresenter.Present(
+            client.Snapshot,
+            client.Error,
+            pause,
+            WorkspaceRoot,
+            lastGoodAt,
+            WorkspaceOpen,
+            pauseUnavailable);
+        bool changed = !Equals(currentStatus, next);
+        currentStatus = next;
+        if (changed)
+        {
+            statusPort.Show(next);
+        }
+
+        return changed;
+    }
+
+    private void HandleStatusAction(BoardStatusAction action, IBoardHostWindowPort window)
+    {
+        switch (action)
+        {
+            case BoardStatusAction.OpenBoard:
+                window.OpenBoard();
+                break;
+            case BoardStatusAction.Refresh:
+                if (WorkspaceOpen)
+                {
+                    Render(RefreshBoard());
+                }
+
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(action), action, "unsupported status item action");
+        }
     }
 
     private void Render(BoardView view)
     {
+        bool statusChanged = UpdateStatus();
         var next = BoardViewFingerprint.Compute(view);
-        if (string.Equals(next, fingerprint, StringComparison.Ordinal))
+        bool viewChanged = !string.Equals(next, fingerprint, StringComparison.Ordinal);
+        if (!viewChanged && !statusChanged)
         {
             return;
         }
 
-        fingerprint = next;
-        current = view;
-        surface.SetTitle(view.Heading);
-        surface.ShowView(view, actions);
+        if (viewChanged)
+        {
+            fingerprint = next;
+            current = view;
+            surface.SetTitle(view.Heading);
+            surface.ShowView(view, actions);
+        }
+
         if (opened)
         {
             WriteReady();
@@ -151,7 +312,8 @@ public sealed class BoardHostController
             current,
             environment.ProcessId,
             environment.UtcNow,
-            options.ScreenshotPath);
+            options.ScreenshotPath,
+            currentStatus);
         File.WriteAllText(path, payload.ToJson());
     }
 }

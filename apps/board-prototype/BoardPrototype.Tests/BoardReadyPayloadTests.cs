@@ -78,6 +78,121 @@ public sealed class BoardReadyPayloadTests
 
     // Test kind: state-based unit/microtest.
     [Fact]
+    public void CreateProjectsAttachedStatusSummaryModeAndCounts()
+    {
+        // Arrange
+        BoardView view = View();
+        var status = new BoardStatusItemView(
+            BoardStatusItemState.Paused,
+            BoardStatusGlyph.TwoBars,
+            "Fleet status: Paused. Opens Fleet popover.",
+            "Paused",
+            "example-board",
+            "/work/example-board",
+            "Updated just now",
+            new BoardStatusCounts(3, 2, 1, 4),
+            "Fleet loop paused by user. No ticks run while paused.",
+            null,
+            null,
+            "Refresh",
+            true,
+            false);
+        var readyAt = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture);
+
+        // Act
+        var payload = BoardReadyPayload.Create(view, 4321, readyAt, null, status);
+
+        // Assert
+        Assert.Equal("paused", payload.Status);
+        Assert.Equal("Paused", payload.StatusLabel);
+        Assert.Equal(3, payload.Ready);
+        Assert.Equal(2, payload.InProgress);
+        Assert.Equal(1, payload.Review);
+        Assert.Equal(4, payload.Blocked);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ToJsonIncludesStatusFieldsAndNullsWhenNoStatusWasAttached()
+    {
+        // Arrange
+        var readyAt = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture);
+        var status = new BoardStatusItemView(
+            BoardStatusItemState.Running,
+            BoardStatusGlyph.FilledCircle,
+            "Fleet status: Running. 3 ready, 2 in progress, 1 in review, 4 blocked. Opens Fleet popover.",
+            "Running",
+            "example-board",
+            "/work/example-board",
+            "Updated just now",
+            new BoardStatusCounts(3, 2, 1, 4),
+            "Fleet loop not paused · 10 tasks",
+            null,
+            null,
+            "Refresh",
+            true,
+            false);
+        var withStatus = BoardReadyPayload.Create(View(), 4321, readyAt, null, status);
+        var withoutStatus = BoardReadyPayload.Create(View(), 4321, readyAt, null);
+
+        // Act
+        using var withDocument = JsonDocument.Parse(withStatus.ToJson());
+        using var withoutDocument = JsonDocument.Parse(withoutStatus.ToJson());
+
+        // Assert
+        JsonElement attached = withDocument.RootElement;
+        Assert.Equal("running", attached.GetProperty("status").GetString());
+        Assert.Equal("Running", attached.GetProperty("statusLabel").GetString());
+        Assert.Equal(3, attached.GetProperty("ready").GetInt32());
+        Assert.Equal(2, attached.GetProperty("inProgress").GetInt32());
+        Assert.Equal(1, attached.GetProperty("review").GetInt32());
+        Assert.Equal(4, attached.GetProperty("blocked").GetInt32());
+        JsonElement detached = withoutDocument.RootElement;
+        Assert.Equal(JsonValueKind.Null, detached.GetProperty("status").ValueKind);
+        Assert.Equal(JsonValueKind.Null, detached.GetProperty("statusLabel").ValueKind);
+        Assert.Equal(JsonValueKind.Null, detached.GetProperty("ready").ValueKind);
+        Assert.Equal(JsonValueKind.Null, detached.GetProperty("inProgress").ValueKind);
+        Assert.Equal(JsonValueKind.Null, detached.GetProperty("review").ValueKind);
+        Assert.Equal(JsonValueKind.Null, detached.GetProperty("blocked").ValueKind);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void CreateProjectsStatusWithoutCountsForLoadingOrErrorState()
+    {
+        // Arrange
+        BoardView view = View();
+        var status = new BoardStatusItemView(
+            BoardStatusItemState.Loading,
+            BoardStatusGlyph.Spinner,
+            "Fleet status: Loading board snapshot. Opens Fleet popover.",
+            "Loading",
+            "example-board",
+            "/work/example-board",
+            "Reading board…",
+            null,
+            "Reading the latest board snapshot…",
+            null,
+            null,
+            "Refresh",
+            false,
+            true);
+        var readyAt = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture);
+
+        // Act
+        var payload = BoardReadyPayload.Create(view, 4321, readyAt, null, status);
+
+        // Assert
+        Assert.Equal("loading", payload.Status);
+        Assert.Equal("Loading", payload.StatusLabel);
+        Assert.Null(payload.Ready);
+        Assert.Null(payload.InProgress);
+        Assert.Null(payload.Review);
+        Assert.Null(payload.Blocked);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
     public void CreateRejectsNullView()
     {
         // Arrange

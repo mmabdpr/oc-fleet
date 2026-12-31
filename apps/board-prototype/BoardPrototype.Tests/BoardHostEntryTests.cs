@@ -20,16 +20,17 @@ public sealed class BoardHostEntryTests
 
         // Act
         var startup = BoardHostStartup.Create(args, "/unused-current-directory");
+        BoardView view = startup.TryLoadInitialView();
 
         // Assert
         Assert.Equal(temp.Root, startup.Options.Root);
         Assert.Equal(250, startup.Options.RefreshMilliseconds);
-        Assert.Equal(Path.GetFileName(temp.Root), startup.InitialView.BoardName);
-        Assert.Equal(8, startup.InitialView.Columns.Count);
+        Assert.Equal(Path.GetFileName(temp.Root), view.BoardName);
+        Assert.Equal(8, view.Columns.Count);
         Assert.Equal(
             ["doing", "ready", "review", "blocked", "backlog", "done", "cancelled", "archived"],
-            startup.InitialView.Columns.Select(column => column.AccentKey));
-        Assert.Equal(10, startup.InitialView.Columns.Sum(column => column.Count));
+            view.Columns.Select(column => column.AccentKey));
+        Assert.Equal(10, view.Columns.Sum(column => column.Count));
         Assert.NotNull(startup.Client);
     }
 
@@ -44,12 +45,13 @@ public sealed class BoardHostEntryTests
 
         // Act
         var startup = BoardHostStartup.Create(args, temp.Root);
+        BoardView view = startup.TryLoadInitialView();
 
         // Assert
         Assert.Null(startup.Options.Root);
         Assert.NotNull(startup.Client);
-        Assert.Equal(Path.GetFileName(temp.Root), startup.InitialView.BoardName);
-        Assert.Equal(10, startup.InitialView.Columns.Sum(column => column.Count));
+        Assert.Equal(Path.GetFileName(temp.Root), view.BoardName);
+        Assert.Equal(10, view.Columns.Sum(column => column.Count));
     }
 
     // Test kind: contract test.
@@ -70,13 +72,14 @@ public sealed class BoardHostEntryTests
 
         // Act
         var startup = BoardHostStartup.Create(args, temp.Root);
+        BoardView view = startup.TryLoadInitialView();
 
         // Assert
-        Assert.Equal("example-task-05", startup.InitialView.FilterQuery);
-        Assert.True(startup.InitialView.HasFilter);
-        Assert.Equal(1, startup.InitialView.Columns.Sum(column => column.Count));
-        Assert.Equal("example-task-05", startup.InitialView.Detail!.Id);
-        Assert.Equal("Sort: Title Asc ↑", startup.InitialView.SortSummary);
+        Assert.Equal("example-task-05", view.FilterQuery);
+        Assert.True(view.HasFilter);
+        Assert.Equal(1, view.Columns.Sum(column => column.Count));
+        Assert.Equal("example-task-05", view.Detail!.Id);
+        Assert.Equal("Sort: Title Asc ↑", view.SortSummary);
     }
 
     // Test kind: contract test.
@@ -94,17 +97,29 @@ public sealed class BoardHostEntryTests
 
         // Act
         var startup = BoardHostStartup.Create(args, temp.Root);
+        BoardView view = startup.TryLoadInitialView();
 
         // Assert
-        Assert.Equal("Sort: Completed Desc ↓", startup.InitialView.SortSummary);
-        Assert.True(startup.InitialView.SyncEnabled);
+        Assert.Equal("Sort: Completed Desc ↓", view.SortSummary);
+        Assert.True(view.SyncEnabled);
         Assert.All(
-            startup.InitialView.Columns,
+            view.Columns,
             column =>
             {
                 Assert.Equal("Completed", column.SortLabel);
                 Assert.Equal("Desc ↓", column.SortDirectionHint);
             });
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void WorkspaceNameFallsBackToFleetWhenTheRootHasNoName()
+    {
+        // Act
+        string name = BoardHostStartup.WorkspaceNameFor("/");
+
+        // Assert
+        Assert.Equal("Fleet", name);
     }
 
     // Test kind: collaboration test.

@@ -23,6 +23,10 @@ public sealed class BoardLaunchCheckTests
         public bool MutateReadyDuringSleep { get; set; }
         public bool WriteValidReady { get; set; } = true;
         public string? RefreshBoardOverride { get; set; }
+        public int StatusContractExitCode { get; set; }
+        public string StatusContractOutput { get; set; } =
+            "Passed!  - Failed:     0, Passed:    14, Skipped:     0, Total:    14, Duration: 2 s";
+        public string RevisionOutput { get; set; } = "0123456789abcdef0123456789abcdef01234567\naabbccddeeff00112233445566778899aabbccdd\n";
         public DateTimeOffset ReadyAt { get; set; } = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         private FakeProcessHandle? _refreshHandle;
         private string? _refreshReady;
@@ -54,6 +58,19 @@ public sealed class BoardLaunchCheckTests
         private ProcessResult HandleRun(ProcessRequest request)
         {
             var args = request.Arguments.ToList();
+            if (request.FileName == "git")
+            {
+                return HandleGitRun(args);
+            }
+
+            if (request.FileName == "dotnet" && args.Exists(arg => arg.EndsWith("BoardPrototype.Tests.csproj", StringComparison.Ordinal)))
+            {
+                return new ProcessResult(
+                    StatusContractExitCode,
+                    StatusContractExitCode == 0 ? Encoding.UTF8.GetBytes(StatusContractOutput) : [],
+                    StatusContractExitCode == 0 ? [] : Encoding.UTF8.GetBytes("status item contract failed"));
+            }
+
             if (request.FileName == "dotnet" && request.Arguments.Count >= 3 && request.Arguments[0].EndsWith("BoardFixture.dll", StringComparison.Ordinal))
             {
                 var rootIndex = args.IndexOf("--root");
@@ -74,6 +91,13 @@ public sealed class BoardLaunchCheckTests
             }
 
             return new ProcessResult(0, [], []);
+        }
+
+        private ProcessResult HandleGitRun(List<string> args)
+        {
+            string[] lines = RevisionOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            string value = args.Contains("HEAD^{tree}") ? lines[1] : lines[0];
+            return new ProcessResult(0, Encoding.UTF8.GetBytes(value + "\n"), []);
         }
 
         private FakeProcessHandle HandleStart(ProcessRequest request)
@@ -234,11 +258,96 @@ public sealed class BoardLaunchCheckTests
         Assert.Contains($"--root {fixture.SeedRoots[0]}", fixture.Launches[0], StringComparison.Ordinal);
         Assert.Contains($"--root {fixture.SeedRoots[0]}", fixture.Launches[1], StringComparison.Ordinal);
         Assert.Contains($"--root {fixture.SeedRoots[1]}", fixture.Launches[2], StringComparison.Ordinal);
-        Assert.Equal("board launch check evidence verified", fixture.Output.ToString().Trim());
+        Assert.Contains("board launch check evidence verified", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("macOS status item contract: passed=14 skipped=0", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-detail.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "ready.json")));
         Assert.Equal("launch-check", fixture.Guard.Surface);
+        Assert.Contains(
+            fixture.Process.Requests,
+            request => request.FileName == "dotnet" &&
+                request.Arguments.Contains("test") &&
+                request.Arguments.Any(argument => argument.Contains("RealAppKitContract", StringComparison.Ordinal)) &&
+                request.Arguments.Any(argument => argument.Contains("ShippedBoardAppLaunches", StringComparison.Ordinal)) &&
+                request.Arguments.Any(argument => argument.Contains("RealAppKitCaptureHarness", StringComparison.Ordinal)) &&
+                request.Environment is not null &&
+                request.Environment["OC_FLEET_UI_ISOLATION"] == "vm" &&
+                request.Environment.ContainsKey("OC_FLEET_CAPTURE_DIR"));
+    }
+
+    // Test kind: collaboration test through the fake native process port for revision metadata.
+    [Fact]
+    public void LaunchCheckPassesStagedRevisionMetadataToTheCaptureHarness()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture();
+        Directory.CreateDirectory(Path.Combine(fixture.Repo.Root, ".git"));
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        var exit = service.Run(fixture.EvidenceDirectory);
+
+        // Assert
+        Assert.Equal(0, exit);
+        ProcessRequest test = fixture.Process.Requests.Single(
+            request => request.FileName == "dotnet" &&
+                request.Arguments.Contains("test") &&
+                request.Arguments.Any(argument => argument.Contains("RealAppKitContract", StringComparison.Ordinal)));
+        Assert.Equal("0123456789abcdef0123456789abcdef01234567", test.Environment!["OC_FLEET_CAPTURE_COMMIT"]);
+        Assert.Equal("aabbccddeeff00112233445566778899aabbccdd", test.Environment["OC_FLEET_CAPTURE_TREE"]);
+    }
+
+    // Test kind: collaboration test through the fake native process port for contract output validation.
+    [Fact]
+    public void LaunchCheckFailsWhenTheStatusItemContractSummaryIsMissing()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { StatusContractOutput = "no test summary" };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("status item contract summary", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test through the fake native process port without evidence capture.
+    [Fact]
+    public void LaunchCheckSucceedsWithoutEvidenceDirectoryAndSkipsCaptureHarness()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture();
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        var exit = service.Run(null);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains(
+            fixture.Process.Requests,
+            request => request.FileName == "dotnet" &&
+                request.Arguments.Contains("test") &&
+                request.Environment is not null &&
+                !request.Environment.ContainsKey("OC_FLEET_CAPTURE_DIR"));
+    }
+
+    // Test kind: collaboration test through the fake native process port for the macOS contract gate.
+    [Fact]
+    public void LaunchCheckFailsWhenTheStatusItemContractFails()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { StatusContractExitCode = 1 };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("run macOS status item contract failed", error.Message, StringComparison.Ordinal);
+        Assert.Contains("status item contract failed", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test through the fake native process port for strict board identity.

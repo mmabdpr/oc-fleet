@@ -1,9 +1,11 @@
+using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 
 namespace OcFleet.VmRunner;
 
-internal sealed class BoardLaunchCheck(
+internal sealed partial class BoardLaunchCheck(
     string repoRoot,
     BoardCommandRunner commands,
     BoardAppLauncher launcher,
@@ -101,6 +103,7 @@ internal sealed class BoardLaunchCheck(
             }
 
             RefreshSmoke(fixture, app, tempRoot);
+            RunStatusItemContract(appDirectory, evidenceDirectory);
 
             if (evidenceDirectory is not null)
             {
@@ -179,6 +182,80 @@ internal sealed class BoardLaunchCheck(
 
         BoardAppLauncher.WaitForExit(handle, 20_000, "refresh smoke");
     }
+
+    private void RunStatusItemContract(string appDirectory, string? evidenceDirectory)
+    {
+        string testProject = Path.Combine(
+            appDirectory,
+            "BoardPrototype.Tests",
+            "BoardPrototype.Tests.csproj");
+        string filter =
+            "FullyQualifiedName~RealAppKitContract|FullyQualifiedName~ShippedBoardAppLaunchesWithTheStatusItemAndReadyRunningStatus";
+        (string commit, string tree) = ReadRevision();
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["OC_FLEET_UI_ISOLATION"] = "vm",
+            ["OC_FLEET_CAPTURE_COMMIT"] = commit,
+            ["OC_FLEET_CAPTURE_TREE"] = tree,
+        };
+        if (evidenceDirectory is not null)
+        {
+            string captureDirectory = Path.GetFullPath(evidenceDirectory, repoRoot);
+            environment["OC_FLEET_CAPTURE_DIR"] = captureDirectory;
+            filter += "|FullyQualifiedName~RealAppKitCaptureHarnessWritesMenuBarScreenshots";
+        }
+
+        ProcessResult result = commands.Run(
+            [
+                "dotnet",
+                "test",
+                testProject,
+                "-c",
+                "Release",
+                "--no-build",
+                "--filter",
+                filter,
+            ],
+            repoRoot,
+            environment: environment,
+            label: "run macOS status item contract");
+        (int passed, int skipped) = ParseContractCounts(result.StdOut + result.StdErr);
+        output.WriteLine($"macOS status item contract: passed={passed} skipped={skipped}");
+    }
+
+    private (string Commit, string Tree) ReadRevision()
+    {
+        if (!Path.Exists(Path.Combine(repoRoot, ".git")))
+        {
+            return ("unknown", "unknown");
+        }
+
+        ProcessResult commit = commands.Run(
+            ["git", "-C", repoRoot, "rev-parse", "HEAD"],
+            repoRoot,
+            label: "read candidate commit");
+        ProcessResult tree = commands.Run(
+            ["git", "-C", repoRoot, "rev-parse", "HEAD^{tree}"],
+            repoRoot,
+            label: "read candidate tree");
+        return (commit.StdOut.Trim(), tree.StdOut.Trim());
+    }
+
+    private static (int Passed, int Skipped) ParseContractCounts(string output)
+    {
+        Match match = ContractCounts().Match(output);
+        if (!match.Success)
+        {
+            throw new BoardException("the macOS status item contract summary is missing pass/skip counts");
+        }
+
+        return (
+            int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture),
+            int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture));
+    }
+
+    [GeneratedRegex(@"Passed:\s*(\d+),\s*Skipped:\s*(\d+)", RegexOptions.CultureInvariant)]
+    private static partial Regex ContractCounts();
 
     private static void RemoveDemoTask(string databasePath)
     {

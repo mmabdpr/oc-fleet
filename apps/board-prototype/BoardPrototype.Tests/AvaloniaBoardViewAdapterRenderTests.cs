@@ -12,6 +12,7 @@ using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
 using BoardPrototype.Core;
 using BoardPrototype.Desktop;
+using OcFleet.Core;
 
 namespace BoardPrototype.Tests;
 
@@ -36,7 +37,7 @@ public sealed class HeadlessTestApplication : Application
 /// controls; these tests assert the control tree and callback wiring without a
 /// native window, and one test captures a rendered headless frame.
 /// </summary>
-public sealed class AvaloniaBoardViewAdapterRenderTests
+public sealed partial class AvaloniaBoardViewAdapterRenderTests
 {
     private static readonly HeadlessUnitTestSession Session =
         HeadlessUnitTestSession.StartNew(
@@ -958,12 +959,10 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         RunUi(() =>
         {
             // Arrange
-            var client = new BoardClient(new HostSnapshotPort(HostSnapshot()), new HostDetailPort());
-            BoardView view = client.LoadInitial();
-            var options = BoardHostOptions.Parse(["--refresh-ms", "50"]);
+            using var fixture = CreateStartupFixture();
 
             // Act
-            Window window = AvaloniaBoardHost.CreateWindow(client, view, options);
+            Window window = AvaloniaBoardHost.CreateWindow(fixture.Startup, extras: null);
             window.Show();
             Dispatcher.UIThread.RunJobs();
 
@@ -972,7 +971,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             Assert.Equal(900, window.Height);
             Assert.Equal(960, window.MinWidth);
             Assert.Equal(600, window.MinHeight);
-            Assert.Equal("Fleet board — demo", window.Title);
+            Assert.Equal($"Fleet board — {Path.GetFileName(fixture.Temp.Root)}", window.Title);
             Assert.NotNull(ByTag<TextBox>(window, "filter"));
             window.Close();
         });
@@ -985,8 +984,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         RunUi(() =>
         {
             // Arrange
-            (BoardClient client, BoardView view, BoardHostOptions options) = HostApplicationInputs();
-            var application = new BoardApplication(client, view, options);
+            using var fixture = CreateStartupFixture();
+            var application = new BoardApplication(fixture.Startup, extras: null);
 
             // Act
             application.Initialize();
@@ -1004,8 +1003,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         RunUi(() =>
         {
             // Arrange
-            (BoardClient client, BoardView view, BoardHostOptions options) = HostApplicationInputs();
-            var application = new BoardApplication(client, view, options);
+            using var fixture = CreateStartupFixture();
+            var application = new BoardApplication(fixture.Startup, extras: null);
             application.Initialize();
             using var lifetime = new ClassicDesktopStyleApplicationLifetime();
             application.ApplicationLifetime = lifetime;
@@ -1015,7 +1014,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
 
             // Assert
             Window window = Assert.IsType<Window>(lifetime.MainWindow);
-            Assert.Equal("Fleet board — demo", window.Title);
+            Assert.Equal($"Fleet board — {Path.GetFileName(fixture.Temp.Root)}", window.Title);
             Assert.NotNull(ByTag<TextBox>(window, "filter"));
         });
     }
@@ -1027,8 +1026,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         RunUi(() =>
         {
             // Arrange
-            (BoardClient client, BoardView view, BoardHostOptions options) = HostApplicationInputs();
-            var application = new BoardApplication(client, view, options);
+            using var fixture = CreateStartupFixture();
+            var application = new BoardApplication(fixture.Startup, extras: null);
             application.Initialize();
 
             // Act
@@ -1047,8 +1046,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         RunUi(() =>
         {
             // Arrange
-            (BoardClient client, BoardView view, BoardHostOptions options) = HostApplicationInputs();
-            var factory = new BoardApplicationFactory(client, view, options);
+            using var fixture = CreateStartupFixture();
+            var factory = new BoardApplicationFactory(fixture.Startup, extras: null);
 
             // Act
             Application application = factory.Create();
@@ -1060,19 +1059,13 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
 
     // Test kind: state-based unit/microtest (application factory).
     [Fact]
-    public void ApplicationFactoryBuildsTheSuppliedBoardWindowForAConfiguredLifetime()
+    public void ApplicationFactoryBuildsTheBoardWindowFromTheStartupComposition()
     {
         RunUi(() =>
         {
             // Arrange
-            (BoardClient client, BoardView view, BoardHostOptions options) = HostApplicationInputs();
-            BoardView supplied = view with
-            {
-                Heading = "Factory board — demo",
-                FilterQuery = "alpha",
-                HasFilter = true,
-            };
-            var factory = new BoardApplicationFactory(client, supplied, options);
+            using var fixture = CreateStartupFixture();
+            var factory = new BoardApplicationFactory(fixture.Startup, extras: null);
             using var lifetime = new ClassicDesktopStyleApplicationLifetime();
             BoardApplication application = factory.Create();
             application.ApplicationLifetime = lifetime;
@@ -1082,16 +1075,29 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
 
             // Assert
             Window window = Assert.IsType<Window>(lifetime.MainWindow);
-            Assert.Equal("Factory board — demo", window.Title);
-            Assert.Equal("alpha", ByTag<TextBox>(window, "filter").Text);
+            Assert.Equal($"Fleet board — {Path.GetFileName(fixture.Temp.Root)}", window.Title);
+            Assert.NotNull(ByTag<TextBox>(window, "filter"));
         });
     }
 
-    private static (BoardClient Client, BoardView View, BoardHostOptions Options) HostApplicationInputs()
+    private static StartupFixture CreateStartupFixture() => new();
+
+    private sealed class StartupFixture : IDisposable
     {
-        var client = new BoardClient(new HostSnapshotPort(HostSnapshot()), new HostDetailPort());
-        BoardView view = client.LoadInitial();
-        return (client, view, BoardHostOptions.Parse([]));
+        public StartupFixture()
+        {
+            Temp = new TestBoardRoot();
+            Temp.SeedWithFixture();
+            Startup = BoardHostStartup.Create(
+                ["--root", Temp.Root, "--refresh-ms", "50"],
+                Temp.Root);
+        }
+
+        public TestBoardRoot Temp { get; }
+
+        public BoardHostStartup Startup { get; }
+
+        public void Dispose() => Temp.Dispose();
     }
 
     private static void RunUi(Action action) =>
