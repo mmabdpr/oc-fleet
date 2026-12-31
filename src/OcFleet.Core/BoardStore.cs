@@ -1428,18 +1428,18 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
         var boardPath = Path.Combine(stagingRoot, FleetBackupFormat.BoardSnapshotPath);
         try
         {
-            EnsureStagedBoardAcyclic(stagingRoot);
             var connectionString = new SqliteConnectionStringBuilder
             {
                 DataSource = boardPath,
                 Mode = SqliteOpenMode.ReadWrite,
-                // These writes follow validation, so no foreign key action may change a validated row.
+                // Migration writes and validation share one transaction; foreign key actions
+                // must not change the graph that validation inspects.
                 ForeignKeys = false,
                 Pooling = false,
             }.ToString();
             using var connection = new SqliteConnection(connectionString);
             connection.Open();
-            using SqliteTransaction transaction = connection.BeginTransaction();
+            using SqliteTransaction transaction = connection.BeginTransaction(deferred: false);
             Execute(connection, transaction, CreateAttachmentsTableSql);
             Execute(connection, transaction, CreateAttachmentsIndexSql);
             TaskTagsColumn.Ensure(connection, transaction);
@@ -1448,6 +1448,7 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
                 connection,
                 transaction,
                 $"INSERT INTO meta (key, value) VALUES ('schema', '{FleetInitializer.SchemaVersion.ToString(CultureInfo.InvariantCulture)}') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+            DependencyEdgeReader.EnsureAcyclic(connection, transaction);
             transaction.Commit();
         }
         catch (SqliteException exception)
@@ -1645,13 +1646,19 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         List<(string Path, string Source)> entries = ValidatePlan(stagingRoot, plan);
         try
         {
+            SqliteBoardImportTarget.EnsureStagedBoardAcyclic(stagingRoot);
             _migrator.Migrate(stagingRoot);
+            SqliteBoardImportTarget.EnsureStagedBoardAcyclic(stagingRoot);
         }
         catch (FleetException exception) when (exception.Code == "dependency_cycle")
         {
             throw;
         }
         catch (FleetException exception)
+        {
+            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
+        }
+        catch (SqliteException exception)
         {
             throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
         }
@@ -2065,9 +2072,12 @@ public sealed class SqliteDependencyQuery(IFleetFileSystem files) : IDependencyQ
 
 internal static class DependencyEdgeReader
 {
-    public static List<DependencyEdge> Read(SqliteConnection connection)
+    public static List<DependencyEdge> Read(
+        SqliteConnection connection,
+        SqliteTransaction? transaction = null)
     {
         using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "SELECT task_id, depends_on FROM deps ORDER BY task_id, depends_on";
         using SqliteDataReader reader = command.ExecuteReader();
         var edges = new List<DependencyEdge>();
@@ -2079,8 +2089,10 @@ internal static class DependencyEdgeReader
         return edges;
     }
 
-    public static void EnsureAcyclic(SqliteConnection connection) =>
-        DependencyGraph.EnsureAcyclic(Read(connection));
+    public static void EnsureAcyclic(
+        SqliteConnection connection,
+        SqliteTransaction? transaction = null) =>
+        DependencyGraph.EnsureAcyclic(Read(connection, transaction));
 }
 
 /// <summary>

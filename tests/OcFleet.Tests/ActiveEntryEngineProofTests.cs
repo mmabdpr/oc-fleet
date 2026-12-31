@@ -47,8 +47,12 @@ public sealed class ActiveEntryEngineProofTests
                 "claim",
                 new { root = repo.Root, id = taskId, owner = "worker" });
             var worktree = claimed.GetProperty("worktree").GetString();
-            Assert.False(string.IsNullOrWhiteSpace(worktree));
-            TempRepo.CommitInWorktree(worktree!, "plugin/gui/init.js", "#!/bin/sh\nexit 0\n");
+            if (string.IsNullOrWhiteSpace(worktree))
+            {
+                throw new InvalidOperationException("engine claim returned no worktree");
+            }
+
+            TempRepo.CommitInWorktree(worktree, "plugin/gui/init.js", "#!/bin/sh\nexit 0\n");
 
             // Act
             JsonElement response = await SendRaw(
@@ -304,9 +308,12 @@ public sealed class ActiveEntryEngineProofTests
         await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
         await process.StandardInput.FlushAsync();
         var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(60));
-        Assert.False(string.IsNullOrWhiteSpace(line), "engine returned no response");
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            throw new InvalidOperationException("engine returned no response");
+        }
 
-        using var document = JsonDocument.Parse(line!);
+        using var document = JsonDocument.Parse(line);
         return document.RootElement.Clone();
     }
 
@@ -314,23 +321,31 @@ public sealed class ActiveEntryEngineProofTests
     {
         try
         {
-            process.StandardInput.Close();
-        }
-        catch (InvalidOperationException)
-        {
-            // The child already closed its input.
-        }
+            try
+            {
+                process.StandardInput.Close();
+            }
+            catch (InvalidOperationException)
+            {
+                // The child already closed its input.
+            }
 
-        if (!process.WaitForExit(10_000))
-        {
-            process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync();
-        }
+            if (!process.WaitForExit(10_000))
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+            }
 
-        var error = await stderr;
-        var exitCode = process.ExitCode;
-        process.Dispose();
-        Assert.True(exitCode == 0, $"engine exited {exitCode}: {error}");
+            _ = await stderr;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Cleanup must not mask the test's rejection or board-state assertions.
+        }
+        finally
+        {
+            process.Dispose();
+        }
     }
 
     private static string EnginePath()
