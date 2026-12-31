@@ -158,10 +158,12 @@ public sealed class RepositoryArtifactGuardrailTests
     [InlineData("plugin/test/e2e/visual/baselines/screenshots/gui/gui-popup.png")]
     [InlineData("plugin/test/e2e/visual/baselines/screenshots/tui/tui-popup.svg")]
     [InlineData("recordings/walkthrough.mp4")]
+    [InlineData("test-output/results.json")]
     [InlineData("test-results/results.json")]
     [InlineData("tests/OcFleet.Tests/verification.coverage")]
     [InlineData("tests/TestResults/coverage.cobertura.xml")]
     [InlineData("tests/TestResults/results.trx")]
+    [InlineData("tests/results.trx")]
     public void ClassifierRejectsArtifactsAndReferenceDesignInputs(string path)
     {
         // Act

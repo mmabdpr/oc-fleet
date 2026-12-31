@@ -19,6 +19,7 @@ plugin/test/e2e/visual/baselines/screenshots/
 plugin/node_modules/
 coverage/
 TestResults/
+test-output/
 test-results/
 playwright-report/
 *.trx
