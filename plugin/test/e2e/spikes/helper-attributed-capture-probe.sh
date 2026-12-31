@@ -92,6 +92,10 @@ CONSENT_ALERT_PID=""
 CONSENT_ALERT_START=""
 SETTINGS_PID=""
 SETTINGS_START=""
+SETTINGS_LAUNCH_TOKEN=""
+SETTINGS_LAUNCH_SEQ=0
+REGRESSION_FOREIGN_SETTINGS_PID=""
+REGRESSION_FOREIGN_SETTINGS_START=""
 CANDIDATE_ADMIN_BASELINE=0
 CANDIDATE_DEMOTED=0
 CANDIDATE_SHELL_BASELINE=""
@@ -109,6 +113,10 @@ LAST_SERVER_EXIT=1
 
 log() {
     printf 'probe: %s\n' "$*"
+}
+
+flat() {
+    tr '\n' ' ' | sed 's/[[:space:]]*$//'
 }
 
 die() {
@@ -334,10 +342,10 @@ EOF
         printf '%s\n' "$printout" >&2
         log "daemon job=$name state=$(printf '%s\n' "$printout" | sed -n 's/^[[:space:]]*state = //p' | head -1) last_exit=$rc"
         if [ -f "$WORK/daemon-stderr-$name.log" ]; then
-            log "daemon stderr: $(tr '\n' ' ' < "$WORK/daemon-stderr-$name.log")"
+            log "daemon stderr: $(flat < "$WORK/daemon-stderr-$name.log")"
         fi
         if [ -f "$WORK/daemon-stdout-$name.log" ]; then
-            log "daemon stdout: $(tr '\n' ' ' < "$WORK/daemon-stdout-$name.log")"
+            log "daemon stdout: $(flat < "$WORK/daemon-stdout-$name.log")"
         fi
         die "helper daemon job $name produced no output file"
     fi
@@ -440,10 +448,26 @@ settings_pids() {
     pgrep -f "System Settings.app/Contents/MacOS/System Settings" 2>/dev/null || true
 }
 
+pid_has_env_token() {
+    local pid="$1" token="$2"
+    [ -n "$pid" ] && [ -n "$token" ] || return 1
+    ps eww -p "$pid" 2>/dev/null | grep -F -- "$token" >/dev/null 2>&1
+}
+
+settings_pids_for_token() {
+    local token="$1" pid
+    for pid in $(settings_pids); do
+        if pid_has_env_token "$pid" "$token"; then
+            printf '%s\n' "$pid"
+        fi
+    done
+}
+
 verify_settings_pid_owned() {
-    [ -n "${SETTINGS_PID:-}" ] && [ -n "${SETTINGS_START:-}" ] || return 1
+    [ -n "${SETTINGS_PID:-}" ] && [ -n "${SETTINGS_START:-}" ] && [ -n "${SETTINGS_LAUNCH_TOKEN:-}" ] || return 1
     pid_alive "$SETTINGS_PID" || return 1
     ps -p "$SETTINGS_PID" -o command= 2>/dev/null | grep -Fq "System Settings.app/Contents/MacOS/System Settings" || return 1
+    pid_has_env_token "$SETTINGS_PID" "$SETTINGS_LAUNCH_TOKEN" || return 1
     local start
     start=$(process_start_epoch "$SETTINGS_PID" || true)
     [ -n "$start" ] && [ "$start" = "$SETTINGS_START" ]
@@ -459,29 +483,34 @@ verify_consent_alert_owned() {
 }
 
 claim_settings_owned() {
-    local marker="$1" i pids count pid start
-    for i in $(seq 1 100); do
-        pids=$(settings_pids)
+    local marker="$1" attempts="${2:-100}" i pids count pid start
+    if [ -z "${SETTINGS_LAUNCH_TOKEN:-}" ]; then
+        log "ui_ownership app=settings verified=0 reason=missing_launch_token"
+        return 1
+    fi
+    for i in $(seq 1 "$attempts"); do
+        pids=$(settings_pids_for_token "$SETTINGS_LAUNCH_TOKEN")
         count=$(printf '%s\n' "$pids" | awk 'NF {n++} END {print n+0}')
         if [ "$count" -eq 1 ]; then
             pid="$pids"
             start=$(process_start_epoch "$pid" || true)
-            if [ -n "$start" ] && [ "$start" -ge "$marker" ]; then
+            if [ -n "$start" ] && [ "$start" -ge "$marker" ] && \
+                ps -p "$pid" -o command= 2>/dev/null | grep -Fq "System Settings.app/Contents/MacOS/System Settings"; then
                 SETTINGS_PID="$pid"
                 SETTINGS_START="$start"
-                log "ui_ownership app=settings pid=$pid start_epoch=$start open_marker=$marker verified=1 method=started_after_probe_open"
+                log "ui_ownership app=settings pid=$pid start_epoch=$start open_marker=$marker verified=1 method=launch_token"
                 return 0
             fi
-            log "ui_ownership app=settings pid=$pid start_epoch=${start:-unknown} open_marker=$marker verified=0 reason=not_started_after_probe_open"
+            log "ui_ownership app=settings pid=$pid start_epoch=${start:-unknown} open_marker=$marker verified=0 reason=launch_token_identity_mismatch"
             return 1
         fi
         if [ "$count" -gt 1 ]; then
-            log "ui_ownership app=settings pids=$(printf '%s' "$pids" | tr '\n' ',') verified=0 reason=multiple_processes"
+            log "ui_ownership app=settings pids=$(printf '%s' "$pids" | tr '\n' ',') verified=0 reason=multiple_launch_token_processes"
             return 1
         fi
         sleep 0.2
     done
-    log "ui_ownership app=settings verified=0 reason=process_not_observed"
+    log "ui_ownership app=settings verified=0 reason=launch_token_not_observed"
     return 1
 }
 
@@ -491,12 +520,17 @@ open_settings_pane_owned() {
         if ! pid_alive "$SETTINGS_PID"; then
             SETTINGS_PID=""
             SETTINGS_START=""
+            SETTINGS_LAUNCH_TOKEN=""
             UI_OPENED=0
         elif ! verify_settings_pid_owned; then
             log "ui_open app=settings pid=$SETTINGS_PID owned=0 reason=identity_changed signalled=0"
             return 1
         else
             run_as_console_quiet /usr/bin/open "$url" || true
+            if ! verify_settings_pid_owned; then
+                log "ui_open app=settings pid=$SETTINGS_PID owned=0 reason=identity_changed_after_reuse signalled=0"
+                return 1
+            fi
             log "ui_open app=settings pid=$SETTINGS_PID owned=1 reused=1"
             return 0
         fi
@@ -507,11 +541,21 @@ open_settings_pane_owned() {
         log "ui_open app=settings refused=1 reason=existing_process pids=$(printf '%s' "$existing" | tr '\n' ',') owned=0 signalled=0"
         return 1
     fi
+    SETTINGS_LAUNCH_SEQ=$((SETTINGS_LAUNCH_SEQ + 1))
+    SETTINGS_LAUNCH_TOKEN="ocfleet-probe-settings-$RUN_TAG-$SETTINGS_LAUNCH_SEQ"
+    SETTINGS_PID=""
+    SETTINGS_START=""
     UI_OPENED=1
     marker=$(date +%s)
-    run_as_console_quiet /usr/bin/open "$url" || true
-    claim_settings_owned "$marker" || return 1
-    log "ui_open app=settings pid=$SETTINGS_PID owned=1 opened=1"
+    if ! run_as_console /usr/bin/open -n --env "OCFLEET_PROBE_SETTINGS_TOKEN=$SETTINGS_LAUNCH_TOKEN" -a "System Settings" "$url" > "$WORK/open-settings.out" 2>&1; then
+        log "ui_open app=settings failed=1 reason=open_command_failed owned=0 signalled=0"
+        return 1
+    fi
+    if ! claim_settings_owned "$marker"; then
+        log "ui_open app=settings owned=0 reason=ownership_unverified signalled=0"
+        return 1
+    fi
+    log "ui_open app=settings pid=$SETTINGS_PID owned=1 opened=1 method=launch_token"
     return 0
 }
 
@@ -1061,8 +1105,14 @@ close_consent_prompt() {
     fi
     if grep -qx "$pid|NO_WINDOW" "$WORK/close-prompt-inspect.out"; then
         prompt_window=0
-    elif ! grep -qF "$CHECKBOX_NAME" "$WORK/close-prompt-inspect.out"; then
+    elif ! grep -q 'Screen Recording' "$WORK/close-prompt-inspect.out" \
+        || ! grep -qF "$CHECKBOX_NAME" "$WORK/close-prompt-inspect.out" \
+        || ! grep -q 'Open System Settings' "$WORK/close-prompt-inspect.out"; then
         log "ui_close app=consent-alert pid=$pid owned=0 reason=prompt_identity_changed signalled=0"
+        return 1
+    fi
+    if ! verify_consent_alert_owned; then
+        log "ui_close app=consent-alert pid=$pid owned=0 reason=identity_changed_before_signal signalled=0"
         return 1
     fi
     kill -TERM "$pid" >/dev/null 2>&1 || true
@@ -1075,15 +1125,7 @@ close_consent_prompt() {
         fi
         sleep 0.2
     done
-    kill -KILL "$pid" >/dev/null 2>&1 || true
-    sleep 0.3
-    if ! pid_alive "$pid"; then
-        log "ui_close app=consent-alert pid=$pid owner=verified prompt_names_run_bundle=1 prompt_window=$prompt_window action=kill remaining=0"
-        CONSENT_ALERT_PID=""
-        CONSENT_ALERT_START=""
-        return 0
-    fi
-    log "ui_close app=consent-alert pid=$pid owner=verified prompt_names_run_bundle=1 prompt_window=$prompt_window action=kill remaining=1"
+    log "ui_close app=consent-alert pid=$pid owner=verified prompt_names_run_bundle=1 prompt_window=$prompt_window action=term remaining=1 escalation=0"
     return 1
 }
 
@@ -1107,6 +1149,7 @@ close_settings_ui() {
         log "ui_close app=settings pid=$pid already_closed=1 owned=1 action=none signalled=0"
         SETTINGS_PID=""
         SETTINGS_START=""
+        SETTINGS_LAUNCH_TOKEN=""
         UI_OPENED=0
         return 0
     fi
@@ -1117,7 +1160,10 @@ close_settings_ui() {
     local others
     others=$(settings_pids | grep -vx "$pid" || true)
     if [ -n "$others" ]; then
-        log "ui_close app=settings pid=$pid owned=0 foreign_pids=$(printf '%s' "$others" | tr '\n' ',') signalled=0"
+        log "ui_close app=settings pid=$pid foreign_pids=$(printf '%s' "$others" | tr '\n' ',') signalled=0"
+    fi
+    if ! verify_settings_pid_owned; then
+        log "ui_close app=settings pid=$pid owned=0 reason=identity_changed_before_signal signalled=0"
         return 1
     fi
     kill -TERM "$pid" >/dev/null 2>&1 || true
@@ -1126,21 +1172,125 @@ close_settings_ui() {
             log "ui_close app=settings pid=$pid owner=verified action=term remaining=0"
             SETTINGS_PID=""
             SETTINGS_START=""
+            SETTINGS_LAUNCH_TOKEN=""
             UI_OPENED=0
             return 0
         fi
         sleep 0.2
     done
-    kill -KILL "$pid" >/dev/null 2>&1 || true
-    sleep 0.3
+    log "ui_close app=settings pid=$pid owner=verified action=term remaining=1 escalation=0"
+    return 1
+}
+
+ui_ownership_regression_launch_foreign_settings() {
+    local marker="$1" i pids count pid start
+    pids=""
+    count=0
+    for i in $(seq 1 100); do
+        pids=$(settings_pids)
+        count=$(printf '%s\n' "$pids" | awk 'NF {n++} END {print n+0}')
+        [ "$count" -ge 1 ] && break
+        sleep 0.2
+    done
+    if [ "$count" -ne 1 ]; then
+        log "ui_ownership_regression launch failed=1 process_count=$count"
+        return 1
+    fi
+    pid="$pids"
+    start=$(process_start_epoch "$pid" || true)
+    if [ -z "$start" ] || [ "$start" -lt "$marker" ]; then
+        log "ui_ownership_regression launch failed=1 pid=$pid start_epoch=${start:-unknown} open_marker=$marker"
+        return 1
+    fi
+    if ps eww -p "$pid" 2>/dev/null | grep -Fq "OCFLEET_PROBE_SETTINGS_TOKEN="; then
+        log "ui_ownership_regression launch failed=1 pid=$pid reason=foreign_has_launch_token"
+        return 1
+    fi
+    REGRESSION_FOREIGN_SETTINGS_PID="$pid"
+    REGRESSION_FOREIGN_SETTINGS_START="$start"
+    log "ui_ownership_regression foreign=settings pid=$pid start_epoch=$start open_marker=$marker launch_token=absent old_predicate_would_claim=1"
+    return 0
+}
+
+ui_ownership_regression() {
+    log "ui_ownership_regression_begin"
+    local marker reg_token foreign_pid foreign_start now_start
+    if [ -n "$(settings_pids)" ]; then
+        log "ui_ownership_regression existing_settings=1 result=fail"
+        return 1
+    fi
+    marker=$(date +%s)
+    if ! run_as_console /usr/bin/open -a "System Settings" > "$WORK/regression-open-settings.out" 2>&1; then
+        log "ui_ownership_regression open_command_failed=1 result=fail"
+        return 1
+    fi
+    if ! ui_ownership_regression_launch_foreign_settings "$marker"; then
+        return 1
+    fi
+    foreign_pid="$REGRESSION_FOREIGN_SETTINGS_PID"
+    foreign_start="$REGRESSION_FOREIGN_SETTINGS_START"
+    reg_token="ocfleet-probe-settings-$RUN_TAG-regression"
+    SETTINGS_LAUNCH_TOKEN="$reg_token"
+    SETTINGS_PID=""
+    SETTINGS_START=""
+    if claim_settings_owned "$marker" 5; then
+        log "ui_ownership_regression foreign_claimed=1 result=fail"
+        return 1
+    fi
+    if [ -n "${SETTINGS_PID:-}" ]; then
+        log "ui_ownership_regression foreign_pid_recorded=1 result=fail"
+        return 1
+    fi
+    if open_settings_pane_owned "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"; then
+        log "ui_ownership_regression foreign_open_owned=1 result=fail"
+        return 1
+    fi
+    if ! close_settings_ui; then
+        log "ui_ownership_regression close_failed=1 result=fail"
+        return 1
+    fi
+    if ! pid_alive "$foreign_pid"; then
+        log "ui_ownership_regression foreign_died=1 pid=$foreign_pid result=fail"
+        return 1
+    fi
+    now_start=$(process_start_epoch "$foreign_pid" || true)
+    if [ "$now_start" != "$foreign_start" ] || ! ps -p "$foreign_pid" -o command= 2>/dev/null | grep -Fq "System Settings.app/Contents/MacOS/System Settings"; then
+        log "ui_ownership_regression foreign_identity_changed=1 pid=$foreign_pid result=fail"
+        return 1
+    fi
+    log "ui_ownership_regression foreign=settings pid=$foreign_pid claim_refused=1 open_refused=1 close_signalled=0 alive_after=1 result=pass"
+    SETTINGS_LAUNCH_TOKEN=""
+    SETTINGS_PID=""
+    SETTINGS_START=""
+    UI_OPENED=0
+    return 0
+}
+
+ui_ownership_regression_fixture_cleanup() {
+    local pid="${REGRESSION_FOREIGN_SETTINGS_PID:-}" start="${REGRESSION_FOREIGN_SETTINGS_START:-}" i now_start
+    [ -n "$pid" ] || return 0
     if ! pid_alive "$pid"; then
-        log "ui_close app=settings pid=$pid owner=verified action=kill remaining=0"
-        SETTINGS_PID=""
-        SETTINGS_START=""
-        UI_OPENED=0
+        log "ui_ownership_regression_fixture_cleanup pid=$pid already_gone=1 remaining=0 result=pass"
+        REGRESSION_FOREIGN_SETTINGS_PID=""
+        REGRESSION_FOREIGN_SETTINGS_START=""
         return 0
     fi
-    log "ui_close app=settings pid=$pid owner=verified action=kill remaining=1"
+    now_start=$(process_start_epoch "$pid" || true)
+    if [ -z "$now_start" ] || [ "$now_start" != "$start" ] || ! ps -p "$pid" -o command= 2>/dev/null | grep -Fq "System Settings.app/Contents/MacOS/System Settings"; then
+        log "ui_ownership_regression_fixture_cleanup pid=$pid identity_mismatch=1 remaining=1 signalled=0 result=fail"
+        return 1
+    fi
+    kill -TERM "$pid" >/dev/null 2>&1 || true
+    for i in $(seq 1 50); do
+        if ! pid_alive "$pid"; then
+            log "ui_ownership_regression_fixture_cleanup pid=$pid identity_verified=1 action=term remaining=0 result=pass"
+            REGRESSION_FOREIGN_SETTINGS_PID=""
+            REGRESSION_FOREIGN_SETTINGS_START=""
+            return 0
+        fi
+        sleep 0.2
+    done
+    log "ui_ownership_regression_fixture_cleanup pid=$pid identity_verified=1 action=term remaining=1 escalation=0 result=fail"
     return 1
 }
 
@@ -1269,7 +1419,8 @@ cleanup() {
             ui_foreign="$ui_foreign $ui_pid"
         done
         if [ -n "$ui_foreign" ]; then
-            log "cleanup ui_foreign_processes=1 pids=$(printf '%s' "$ui_foreign" | tr ' ' ',') signalled=0"
+            ui_foreign=$(printf '%s' "$ui_foreign" | sed 's/^ *//' | tr ' ' ',')
+            log "cleanup ui_foreign_processes=1 pids=$ui_foreign signalled=0"
         else
             log "cleanup ui_foreign_processes=0 signalled=0"
         fi
@@ -1304,7 +1455,7 @@ cleanup() {
             if [ -z "$(tcc_helper_rows_exact)" ]; then
                 log "cleanup tcc_reset_not_needed=1 exit=$reset_rc"
             else
-                log "cleanup tcc_reset_status=$reset_rc output=$(tr '\n' ' ' < "$reset_out" 2>/dev/null)"
+                log "cleanup tcc_reset_status=$reset_rc output=$(flat < "$reset_out" 2>/dev/null)"
                 ok=0
             fi
         fi
@@ -2044,34 +2195,17 @@ done
     cat "$WORK/prompt-inspect.out" >&2 || true
     die "helper-specific Screen Recording consent alert was not observed"
 }
-log "consent_alert_prompt=$(tr '\n' ' ' < "$WORK/prompt-inspect.out")"
+log "consent_alert_prompt=$(flat < "$WORK/prompt-inspect.out")"
 log "ui_ownership app=consent-alert pid=$CONSENT_ALERT_PID start_epoch=$CONSENT_ALERT_START verified=1 method=prompt_names_run_bundle"
 
 EXISTING_SETTINGS=$(settings_pids)
 if [ -n "$EXISTING_SETTINGS" ]; then
     die "System Settings is already running before probe opened it"
 fi
-UI_OPENED=1
-SETTINGS_OPEN_MARKER=$(date +%s)
-run_as_console /usr/bin/osascript > "$WORK/open-settings.out" 2>&1 <<'EOF'
-tell application "System Events"
-  tell process "universalAccessAuthWarn"
-    set frontmost to true
-    repeat with b in (every button of window 1)
-      if (name of b as text) contains "Open System Settings" then
-        click b
-        return "clicked_open_system_settings"
-      end if
-    end repeat
-    error "open system settings button not found"
-  end tell
-end tell
-EOF
-[ $? -eq 0 ] || { cat "$WORK/open-settings.out" >&2; die "failed to open System Settings from consent alert"; }
-if ! claim_settings_owned "$SETTINGS_OPEN_MARKER"; then
-    die "System Settings ownership could not be established after opening from consent alert"
+if ! open_settings_pane_owned "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"; then
+    die "System Settings launch-specific ownership could not be established"
 fi
-log "consent_alert_action=opened_system_settings"
+log "consent_alert_action=opened_system_settings_owned"
 
 CHECKBOX_FOUND=0
 for i in $(seq 1 25); do
@@ -2142,7 +2276,7 @@ if ! submit_operator_auth "$WORK/sheet-auth.out"; then
     cat "$WORK/sheet-auth.out" >&2 || true
     die "authorization sheet submission failed"
 fi
-log "consent_sheet_auth_result=$(tr '\n' ' ' < "$WORK/sheet-auth.out")"
+log "consent_sheet_auth_result=$(flat < "$WORK/sheet-auth.out")"
 grep -q 'clicked_modify_settings' "$WORK/sheet-auth.out" || { cat "$WORK/sheet-auth.out" >&2; die "Modify Settings click not confirmed"; }
 log "consent_sheet_confirm clicked=modify_settings"
 
@@ -2153,13 +2287,13 @@ for i in $(seq 1 15); do
     case "$SHEET_STATE" in
         NO_SHEET*|NO_WINDOW*|ERROR:*)
             SHEET_CLOSED=1
-            log "consent_sheet_after_submit_state=$(printf '%s' "$SHEET_STATE" | tr '\n' ' ')"
+            log "consent_sheet_after_submit_state=$(printf '%s' "$SHEET_STATE" | flat)"
             break
             ;;
     esac
 done
 if [ "$SHEET_CLOSED" -ne 1 ]; then
-    log "consent_sheet_after_submit_state=$(printf '%s' "$SHEET_STATE" | tr '\n' ' ')"
+    log "consent_sheet_after_submit_state=$(printf '%s' "$SHEET_STATE" | flat)"
 fi
 
 GRANT_SEEN=0
@@ -2352,9 +2486,23 @@ fi
 log "after_revoke_capture exit=4 refused=1 sck_attempted=1 sck_denied=1 image_present=0"
 stop_candidate_processes "after-post-revoke-capture" || die "could not stop candidate after post-revocation capture"
 
+# Guarded regression: a foreign System Settings instance launched after the
+# probe's absence check and after the open marker (as another run could do)
+# must never be claimed or signalled by probe ownership or cleanup. The
+# fixture is left alive through cleanup to prove it survives, then its
+# launcher closes it with identity re-verification.
+if ! ui_ownership_regression; then
+    ui_ownership_regression_fixture_cleanup || true
+    die "guarded foreign Settings ownership regression failed"
+fi
+
 # ================================================================== DONE =====
 cleanup
-if [ "$CLEANUP_OK" -ne 1 ]; then
+FIXTURE_CLEANUP_OK=1
+if ! ui_ownership_regression_fixture_cleanup; then
+    FIXTURE_CLEANUP_OK=0
+fi
+if [ "$CLEANUP_OK" -ne 1 ] || [ "$FIXTURE_CLEANUP_OK" -ne 1 ]; then
     log "probe_result=NO-GO cleanup_failed=1 consent_criterion=NO-GO"
     exit 1
 fi
@@ -2362,7 +2510,7 @@ fi
 # consent without relying on pre-existing automation permissions. This harness
 # drives System Settings through scripted System Events automation as the
 # console user, so the consent criterion is not proven and the verdict is
-# NO-GO even though the capture, refusal, attribution, geometry, and cleanup
-# evidence checks passed.
+# NO-GO even though the capture, refusal, attribution, geometry, cleanup, and
+# guarded UI-ownership regression checks passed.
 log "probe_result=NO-GO consent_criterion=unproven reason=scripted_system_events_automation_not_live_operator_consent cleanup=ok"
 exit 1
