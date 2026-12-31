@@ -9,11 +9,11 @@ namespace OcFleet.Tests;
 ///
 /// The guard classifies tracked paths using three rules:
 ///
-/// - artifact locations, mockup names, and standard test-output directories
-///   such as TestResults, test-results, coverage, and playwright-report are
-///   rejected wherever they appear, so screenshots, captures, evidence,
-///   spikes, artifacts, reports, and mockups cannot be checked in under a new
-///   directory;
+/// - artifact locations, VM audit directories, mockup names, and standard
+///   test-output directories such as TestResults, test-results, coverage, and
+///   playwright-report are rejected wherever they appear, so screenshots,
+///   captures, evidence, spikes, artifacts, reports, mockups, and VM audit logs
+///   cannot be checked in under a new directory;
 /// - capture, reference-design, and test-output file types (including
 ///   screenshots, videos, mockups, .trx, .har, .log, .pdf, and .coverage) are
 ///   rejected unless the path is an explicitly listed maintained fixture,
@@ -45,6 +45,7 @@ public sealed class RepositoryArtifactGuardrailTests
         "test-results",
         "testresults",
         "verification",
+        "vm-audit",
     ];
 
     private static readonly string[] CaptureOrImageExtensions =
@@ -129,6 +130,7 @@ public sealed class RepositoryArtifactGuardrailTests
     // directories, mockup names, reference design types, spike reports, and
     // capture files as rejected classifications.
     [Theory]
+    [InlineData(".fleet/vm-audit/20261231T010500Z-0123456789ab.jsonl")]
     [InlineData("apps/board-prototype/evidence/ready.json")]
     [InlineData("apps/board-prototype/evidence/board-prototype.png")]
     [InlineData("artifacts/board-prototype/measurements.json")]
