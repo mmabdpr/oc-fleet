@@ -1,9 +1,12 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using OcFleet.Core;
+using OcFleet.Engine;
 
 namespace OcFleet.Tests;
 
@@ -1492,6 +1495,1718 @@ public sealed class VmEvidenceTests : IDisposable
         Assert.Equal(1L, Scalar(Rows));
     }
 
+    // Test kind: contract test of the configured receipt source over the real filesystem.
+    [Fact]
+    public void ReceiptIngressSourceOpensReceiptForTask()
+    {
+        // Arrange
+        var receiptRoot = Path.Combine(_temp, "direct-receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "direct-pin.pem"));
+        const string receiptId = "direct-run";
+        var directory = WriteReceiptAt(
+            Path.Combine(receiptRoot, receiptId, "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        var work = Path.Combine(_temp, "direct-work");
+        Directory.CreateDirectory(work);
+        var variables = new Dictionary<string, string?>
+        {
+            [VmReceiptIngressSource.RootVariable] = receiptRoot,
+            [VmReceiptIngressSource.PinVariable] = pin,
+        };
+        var source = VmReceiptIngressSource.FromEnvironment(
+            name => variables.GetValueOrDefault(name),
+            work);
+
+        // Act
+        IVmReceiptFiles files = source.OpenForTask(
+            _task.Id,
+            _root,
+            task => Path.Combine(_root, ".fleet", "worktrees", task),
+            receiptId);
+
+        // Assert
+        Assert.Equal(Png, files.Read("files/" + Artifact, VmReceiptContract.MaxFileBytes));
+        Assert.Equal(
+            File.ReadAllBytes(Path.Combine(directory, VmReceiptContract.ReceiptFileName)),
+            files.Read(VmReceiptContract.ReceiptFileName, VmReceiptContract.MaxDocumentBytes));
+    }
+
+    // Test kind: contract test of the configured pin source over the real filesystem.
+    [Fact]
+    public void ReceiptIngressSourceReadsConfiguredPin()
+    {
+        // Arrange
+        var pin = WritePinFile(Path.Combine(_temp, "configured-pin.pem"));
+        var source = new VmReceiptIngressSource(Path.Combine(_temp, "receipts"), pin);
+
+        // Act
+        var pem = source.ReadPublicPem();
+
+        // Assert
+        Assert.Equal(_signer.ReadPublicPem(), pem);
+    }
+
+    // Test kind: state-based unit test of the configured receipt source.
+    [Theory]
+    [InlineData(null, "/abs/pin.pem")]
+    [InlineData("   ", "/abs/pin.pem")]
+    [InlineData("/abs/receipts", null)]
+    [InlineData("/abs/receipts", "   ")]
+    [InlineData("relative/receipts", "/abs/pin.pem")]
+    [InlineData("/abs/receipts", "relative/pin.pem")]
+    public void ReceiptIngressSourceRejectsIncompleteOrRelativeConfiguration(string? root, string? pin)
+    {
+        // Arrange
+        var source = new VmReceiptIngressSource(root, pin);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => source.ReadPublicPem());
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+    }
+
+    // Test kind: state-based unit test of the configured receipt source.
+    [Fact]
+    public void ReceiptIngressSourceOpenRejectsUnsafeTaskBeforeResolvingItsWorktree()
+    {
+        // Arrange
+        var source = new VmReceiptIngressSource(Path.Combine(_temp, "receipts"), Path.Combine(_temp, "pin.pem"));
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => source.OpenForTask(
+            "../bad",
+            _root,
+            _ => throw new InvalidOperationException("worktree must not resolve"),
+            "run-1"));
+
+        // Assert
+        Assert.Equal("invalid_attachment_path", error.Code);
+    }
+
+    // Test kind: contract test of the pin path check over the real filesystem.
+    [Fact]
+    public void ReceiptIngressSourcePinForRejectsPinInsideBoardRoot()
+    {
+        // Arrange
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_root, "source-pin.pem"));
+        var source = new VmReceiptIngressSource(receiptRoot, pin);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => source.PinFor(_root).ReadPublicPem());
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+    }
+
+    // Test kind: contract test of explicit workspace containment for receipt roots.
+    [Fact]
+    public void ReceiptIngressSourceRejectsRootInsideExplicitWorkspace()
+    {
+        // Arrange
+        var workspace = Path.Combine(_temp, "explicit-workspace");
+        var receiptRoot = Path.Combine(workspace, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "explicit-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "run-1", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        var source = new VmReceiptIngressSource(receiptRoot, pin, [workspace]);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => source.Open("run-1", _root, Path.Combine(_root, "worktree")));
+
+        // Assert
+        Assert.Equal("vm_receipt_unsafe_entry", error.Code);
+    }
+
+    // Test kind: contract test through the Engine tool route and real ingress adapters.
+    [Fact]
+    public void EngineToolAttachFileWithReceiptIdReturnsEveryListedAttachment()
+    {
+        // Arrange
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "engine-valid-pin.pem"));
+        const string receiptId = "engine-valid";
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, receiptId, "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png), ("before-panel.png", Png2)]);
+        var source = new VmReceiptIngressSource(receiptRoot, pin);
+        FleetEngine engine = CreateEngine(source);
+        JsonElement parameters = JsonElement.Parse(JsonSerializer.Serialize(new
+        {
+            name = "fleet_attach_file",
+            session = "ses_worker",
+            input = new { id = _task.Id, receipt_id = receiptId },
+        }));
+
+        // Act
+        object result = engine.Dispatch("tool", parameters);
+
+        // Assert
+        using JsonDocument outer = JsonDocument.Parse(JsonSerializer.Serialize(result));
+        using JsonDocument attachments = JsonDocument.Parse(outer.RootElement.GetProperty("content").GetString()!);
+        Assert.Equal(
+            [Artifact, "before-panel.png"],
+            attachments.RootElement.EnumerateArray()
+                .Select(item => item.GetProperty("original_file_name").GetString()!)
+                .ToArray());
+        Assert.Equal(2L, Scalar(Rows));
+        Assert.Equal(3L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM events WHERE kind = 'vm_receipt_ingested'"));
+        Assert.Equal(Png, File.ReadAllBytes(Path.Combine(_root, attachments.RootElement[0].GetProperty("storage_path").GetString()!)));
+        Assert.Equal(Png2, File.ReadAllBytes(Path.Combine(_root, attachments.RootElement[1].GetProperty("storage_path").GetString()!)));
+    }
+
+    // Test kind: true external-boundary integration test of raw receipt property validation through the Engine route and SQLite board.
+    [Theory]
+    [InlineData("""{"id":"TASK","receipt_id":null}""")]
+    [InlineData("""{"id":"TASK","receipt_id":""}""")]
+    [InlineData("""{"id":"TASK","receipt_id":"   "}""")]
+    [InlineData("""{"receipt_id":"validation"}""")]
+    [InlineData("""{"receipt_id":"validation","extra":"x"}""")]
+    [InlineData("""{"id":null,"receipt_id":"validation"}""")]
+    [InlineData("""{"id":7,"receipt_id":"validation"}""")]
+    [InlineData("""{"id":"","receipt_id":"validation"}""")]
+    [InlineData("""{"id":"   ","receipt_id":"validation"}""")]
+    [InlineData("""{"id":"TASK","receipt_id":7}""")]
+    [InlineData("""{"id":"TASK","receipt_id":false}""")]
+    [InlineData("""{"id":"TASK","receipt_id":"validation","media_type":"image/png"}""")]
+    [InlineData("""{"id":"TASK","receipt_id":"validation","file_name":"x.png"}""")]
+    [InlineData("""{"id":"TASK","receipt_id":"validation","label":"x"}""")]
+    [InlineData("""{"id":"TASK","receipt_id":"validation","path":"x.png"}""")]
+    [InlineData("""{"id":"TASK","receipt_id":"validation","content":"aGk="}""")]
+    [InlineData("""{"id":"TASK","receipt_id":"validation","session":"ses"}""")]
+    [InlineData("""{"id":"TASK","receipt_id":"validation","extra":null}""")]
+    [InlineData("""{"id":"TASK","id":"TASK","receipt_id":"validation"}""")]
+    [InlineData("""{"id":"TASK","receipt_id":"validation","receipt_id":"validation"}""")]
+    [InlineData("""{"id":"TASK","receipt_id":null,"receipt_id":"validation"}""")]
+    [InlineData("""[]""")]
+    public void EngineAttachFileRejectsMalformedReceiptProperties(string json)
+    {
+        // Arrange
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "validation-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "validation", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        FleetEngine engine = CreateEngine(new VmReceiptIngressSource(receiptRoot, pin));
+        JsonElement parameters = JsonElement.Parse(
+            json.Replace("TASK", _task.Id, StringComparison.Ordinal));
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch("attach_file", parameters));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal([_attachment.Id], StoredFileIds(_task.Id));
+    }
+
+    // Test kind: true external-boundary integration test of raw JSON property enumeration in the Engine tool route and SQLite board.
+    [Theory]
+    [InlineData("""{"id":"TASK","id":"TASK","receipt_id":"validation"}""")]
+    [InlineData("""{"id":"TASK","receipt_id":"validation","receipt_id":"validation"}""")]
+    public void EngineToolRejectsDuplicateReceiptPropertyBeforeMerge(string input)
+    {
+        // Arrange
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "tool-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "validation", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        FleetEngine engine = CreateEngine(new VmReceiptIngressSource(receiptRoot, pin));
+        var parameters = JsonElement.Parse(
+            "{\"name\":\"fleet_attach_file\",\"session\":\"ses_worker\",\"input\":"
+            + input.Replace("TASK", _task.Id, StringComparison.Ordinal)
+            + "}");
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch("tool", parameters));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: true external-boundary integration test of signed receipt document verification through the Engine route and receipt files.
+    [Theory]
+    [InlineData("bytes", "vm_receipt_digest")]
+    [InlineData("signature", "vm_receipt_signature")]
+    [InlineData("forged", "vm_receipt_signature")]
+    [InlineData("artifact-name", "vm_receipt_name")]
+    [InlineData("invalid-pin", "vm_receipt_pin")]
+    public void EngineAttachFileRejectsInvalidReceiptDocuments(string fault, string code)
+    {
+        // Arrange
+        (IVmReceiptIngressSource source, string receiptId) = ArrangeReceiptDocumentFault(fault);
+        FleetEngine engine = CreateEngine(source);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => engine.Dispatch("attach_file", AttachReceiptParameters(receiptId)));
+
+        // Assert
+        Assert.Equal(code, error.Code);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal([_attachment.Id], StoredFileIds(_task.Id));
+    }
+
+    // Test kind: true external-boundary integration test of receipt task and head binding through the Engine route and SQLite board.
+    [Theory]
+    [InlineData("missing", "vm_receipt_missing")]
+    [InlineData("wrong-task", "vm_receipt_binding")]
+    [InlineData("wrong-head", "vm_receipt_binding")]
+    [InlineData("missing-head", "vm_receipt_binding")]
+    public void EngineAttachFileRejectsMismatchedOrMissingReceipt(string fault, string code)
+    {
+        // Arrange
+        (IVmReceiptIngressSource source, string receiptId) = ArrangeReceiptBindingFault(fault);
+        FleetEngine engine = CreateEngine(source);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => engine.Dispatch("attach_file", AttachReceiptParameters(receiptId)));
+
+        // Assert
+        Assert.Equal(code, error.Code);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal([_attachment.Id], StoredFileIds(_task.Id));
+    }
+
+    // Test kind: true external-boundary integration test of receipt identifier and task validation through the Engine route and receipt files.
+    [Theory]
+    [InlineData("TASK", "../run", "vm_receipt_unsafe_entry")]
+    [InlineData("TASK", "run/sub", "vm_receipt_unsafe_entry")]
+    [InlineData("../TASK", "run", "invalid_attachment_path")]
+    public void EngineAttachFileRejectsUnsafeReceiptIdentifierOrTask(string taskId, string receiptId, string code)
+    {
+        // Arrange
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "unsafe-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "run", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        FleetEngine engine = CreateEngine(new VmReceiptIngressSource(receiptRoot, pin));
+        var parameters = JsonElement.Parse(
+            "{\"id\":\""
+            + taskId.Replace("TASK", _task.Id, StringComparison.Ordinal)
+            + "\",\"receipt_id\":\""
+            + receiptId
+            + "\"}");
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch("attach_file", parameters));
+
+        // Assert
+        Assert.Equal(code, error.Code);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal([_attachment.Id], StoredFileIds(_task.Id));
+    }
+
+    // Test kind: true external-boundary integration test of environment fail-closed behavior through the Engine route and receipt files.
+    [Theory]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, false, true)]
+    public void EngineAttachFileFailsClosedWhenReceiptEnvironmentIsIncompleteOrRelative(
+        bool hasRoot,
+        bool hasPin,
+        bool relativeRoot,
+        bool relativePin)
+    {
+        // Arrange
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "env-real-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "env-run", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        var variables = new Dictionary<string, string?>();
+        if (hasRoot)
+        {
+            variables[VmReceiptIngressSource.RootVariable] = relativeRoot ? "receipts" : receiptRoot;
+        }
+
+        if (hasPin)
+        {
+            variables[VmReceiptIngressSource.PinVariable] = relativePin ? "env-real-pin.pem" : pin;
+        }
+
+        var source = VmReceiptIngressSource.FromEnvironment(
+            name => variables.GetValueOrDefault(name),
+            Path.Combine(_temp, "env-work"));
+        FleetEngine engine = CreateEngine(source);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => engine.Dispatch("attach_file", AttachReceiptParameters("env-run")));
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal([_attachment.Id], StoredFileIds(_task.Id));
+    }
+
+    // Test kind: contract test of pin and receipt-root workspace containment.
+    [Theory]
+    [InlineData("pin-root", "vm_receipt_pin")]
+    [InlineData("pin-worktree", "vm_receipt_pin")]
+    [InlineData("root-root", "vm_receipt_unsafe_entry")]
+    [InlineData("root-worktree", "vm_receipt_unsafe_entry")]
+    [InlineData("pin-linked-worktree", "vm_receipt_pin")]
+    [InlineData("root-linked-worktree", "vm_receipt_unsafe_entry")]
+    public void EngineAttachFileRejectsPinOrRootInWorkspace(string placement, string code)
+    {
+        // Arrange
+        (IVmReceiptIngressSource source, string receiptId) = ArrangeReceiptWorkspaceFault(placement);
+        FleetEngine engine = CreateEngine(source);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => engine.Dispatch("attach_file", AttachReceiptParameters(receiptId)));
+
+        // Assert
+        Assert.Equal(code, error.Code);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal([_attachment.Id], StoredFileIds(_task.Id));
+    }
+
+    // Test kind: collaboration guardrail test of legacy board ingress through the Engine route.
+    [Fact]
+    public void EngineAttachFileOnLegacyBoardRejectsWithoutChangingSchemaOrRows()
+    {
+        // Arrange
+        Execute("DROP TABLE attachment_vm_receipts");
+        Execute("ALTER TABLE tasks DROP COLUMN tags_json");
+        var before = SchemaDump(_root);
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "legacy-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "legacy-run", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        FleetEngine engine = CreateEngine(new VmReceiptIngressSource(receiptRoot, pin));
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => engine.Dispatch("attach_file", AttachReceiptParameters("legacy-run")));
+
+        // Assert
+        Assert.Equal("vm_receipt_upgrade_required", error.Code);
+        Assert.Equal(before, SchemaDump(_root));
+        Assert.Equal(0L, Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts'"));
+        Assert.Equal(0L, Scalar("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'tags_json'"));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+        Assert.Equal([_attachment.Id], StoredFileIds(_task.Id));
+    }
+
+    // Test kind: collaboration guardrail test of malformed receipt input on a cold legacy board.
+    [Fact]
+    public void EngineAttachFileRejectsMalformedReceiptOnColdLegacyBoardWithoutUpgrading()
+    {
+        // Arrange
+        Execute("DROP TABLE attachment_vm_receipts");
+        Execute("ALTER TABLE tasks DROP COLUMN tags_json");
+        var before = SchemaDump(_root);
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "cold-legacy-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "cold-legacy", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        FleetEngine engine = CreateEngine(new VmReceiptIngressSource(receiptRoot, pin));
+        var parameters = JsonElement.Parse(
+            JsonSerializer.Serialize(new { id = _task.Id, receipt_id = "cold-legacy", extra = "x" }));
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch("attach_file", parameters));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+        Assert.Equal(before, SchemaDump(_root));
+        Assert.Equal(0L, Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts'"));
+        Assert.Equal(0L, Scalar("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'tags_json'"));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: true external-boundary integration test of receipt ingress on an uninitialized root.
+    [Fact]
+    public void EngineAttachFileWithReceiptIdRejectsUninitializedRoot()
+    {
+        // Arrange
+        var root = NewRoot("uninitialized");
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "uninitialized-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "uninitialized-run", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        FleetEngine engine = CreateEngineAt(root, new VmReceiptIngressSource(receiptRoot, pin));
+        var parameters = JsonElement.Parse(
+            JsonSerializer.Serialize(new { id = _task.Id, receipt_id = "uninitialized-run" }));
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch("attach_file", parameters));
+
+        // Assert
+        Assert.Equal("not_initialized", error.Code);
+        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(root)));
+    }
+
+    // Test kind: state-based unit test of the Engine receipt ingress guard.
+    [Fact]
+    public void EngineAttachReceiptFailsClosedWithoutAnIngressBoard()
+    {
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => FleetEngine.AttachReceipt(null!, _task.Id, "run-1"));
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+    }
+
+    // Test kind: collaboration test of the Engine receipt command handler routing.
+    [Fact]
+    public void EngineReceiptCommandHandlerDelegatesOnceToNamedWritePort()
+    {
+        // Arrange
+        var port = new RecordingEngineReceiptWritePort(_board);
+        var handler = new OcFleet.Engine.BoardTaskCommandHandler(port);
+        var files = new SentinelReceiptFiles();
+
+        // Act
+        IReadOnlyList<FleetAttachment> result = handler.AddReceiptAttachments(_task.Id, files, "verifier");
+
+        // Assert
+        Assert.Same(port.Result, result);
+        var call = Assert.Single(port.Calls);
+        Assert.Equal(_task.Id, call.TaskId);
+        Assert.Same(files, call.Files);
+        Assert.Equal("verifier", call.Actor);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: collaboration test of the CLI receipt command handler routing.
+    [Fact]
+    public void CliReceiptCommandHandlerDelegatesOnceToNamedWritePort()
+    {
+        // Arrange
+        var port = new RecordingCliReceiptWritePort(_board);
+        var handler = new OcFleet.Cli.BoardTaskCommandHandler(port);
+        var files = new SentinelReceiptFiles();
+
+        // Act
+        IReadOnlyList<FleetAttachment> result = handler.AddReceiptAttachments(_task.Id, files, "verifier");
+
+        // Assert
+        Assert.Same(port.Result, result);
+        var call = Assert.Single(port.Calls);
+        Assert.Equal(_task.Id, call.TaskId);
+        Assert.Same(files, call.Files);
+        Assert.Equal("verifier", call.Actor);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: collaboration guardrail proving the Engine adapter routes receipt
+    // ingress through the command handler's named write port and not directly to the board.
+    [Fact]
+    public void EngineAdapterAttachReceiptRoutesThroughCommandHandler()
+    {
+        // Arrange
+        var port = new RecordingEngineReceiptWritePort(_board);
+        var files = new SentinelReceiptFiles();
+        var ingress = new RecordingReceiptIngressSource(files);
+        var adapter = new OcFleet.Engine.FleetBoardAdapter(
+            _board,
+            new BoardQueryHandler(new FleetBoardReadAdapter(_board)),
+            new BoardCommandHandler(new FleetBoardWriteAdapter(_board)),
+            new DeliveryCommandHandler(_board),
+            new DeliveryQueryHandler(new FleetDeliveries(_root, TestClocks.Real(), TestFiles.FileSystem)),
+            new OcFleet.Engine.BoardTaskCommandHandler(port),
+            new OcFleet.Engine.BoardDetailQueryHandler(new OcFleet.Engine.FleetBoardDetailReadAdapter(_board)),
+            ingress);
+
+        // Act
+        IReadOnlyList<FleetAttachment> result = adapter.AttachReceipt(_task.Id, "run-1", "verifier");
+
+        // Assert
+        Assert.Same(port.Result, result);
+        var call = Assert.Single(port.Calls);
+        Assert.Equal(_task.Id, call.TaskId);
+        Assert.Same(files, call.Files);
+        Assert.Equal("verifier", call.Actor);
+        Assert.Equal(
+            (_task.Id, _root, _board.WorktreePath(_task.Id), "run-1"),
+            Assert.Single(ingress.Opens));
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: collaboration guardrail proving the CLI adapter routes receipt
+    // ingress through the command handler's named write port and not directly to the board.
+    [Fact]
+    public void CliAdapterAttachReceiptRoutesThroughCommandHandler()
+    {
+        // Arrange
+        var port = new RecordingCliReceiptWritePort(_board);
+        var files = new SentinelReceiptFiles();
+        var ingress = new RecordingReceiptIngressSource(files);
+        var adapter = new OcFleet.Cli.FleetBoardAdapter(
+            _board,
+            new BoardQueryHandler(new FleetBoardReadAdapter(_board)),
+            new BoardCommandHandler(new FleetBoardWriteAdapter(_board)),
+            new OcFleet.Cli.BoardTaskCommandHandler(port),
+            new OcFleet.Cli.BoardMetricsQueryHandler(new OcFleet.Cli.FleetBoardMetricsReadAdapter(_board)),
+            ingress);
+
+        // Act
+        IReadOnlyList<FleetAttachment> result = adapter.AttachReceipt(_task.Id, "run-1", "verifier");
+
+        // Assert
+        Assert.Same(port.Result, result);
+        var call = Assert.Single(port.Calls);
+        Assert.Equal(_task.Id, call.TaskId);
+        Assert.Same(files, call.Files);
+        Assert.Equal("verifier", call.Actor);
+        Assert.Equal(
+            (_task.Id, _root, _board.WorktreePath(_task.Id), "run-1"),
+            Assert.Single(ingress.Opens));
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: state-based unit test of the Engine receipt command handler port guard.
+    [Fact]
+    public void EngineReceiptCommandHandlerFailsClosedWithoutNamedWritePort()
+    {
+        // Arrange
+        var parser = new OcFleet.Engine.BoardTaskCommandHandler(null!);
+        var files = new DirectoryReceiptFiles(WriteReceipt("engine-handler"));
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => parser.AddReceiptAttachments(_task.Id, files));
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+    }
+
+    // Test kind: state-based unit test of the CLI receipt command handler port guard.
+    [Fact]
+    public void CliReceiptCommandHandlerFailsClosedWithoutNamedWritePort()
+    {
+        // Arrange
+        var parser = new OcFleet.Cli.BoardTaskCommandHandler(null!);
+        var files = new DirectoryReceiptFiles(WriteReceipt("cli-handler"));
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => parser.AddReceiptAttachments(_task.Id, files));
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+    }
+
+    // Test kind: contract test of the CLI receipt board source with an injected receipt source.
+    [Fact]
+    public void CliBoardSourceWithReceiptIngressIngestsSignedReceipt()
+    {
+        // Arrange
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "cli-source-pin.pem"));
+        const string receiptId = "cli-source";
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, receiptId, "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        var source = new VmReceiptIngressSource(receiptRoot, pin);
+        var git = new SystemGitProbe();
+        var processes = new SystemProcessRunner();
+        var boards = new SqliteBoardSource(
+            git,
+            processes,
+            new SystemDeliveryProcess(processes, git),
+            TestFiles.FileSystem,
+            TestClocks.Real(),
+            receiptPin: source);
+        var boardSource = new OcFleet.Cli.FleetBoardSource(
+            new FixedRootLocator(_root),
+            boards,
+            git,
+            processes,
+            TestFiles.FileSystem,
+            source);
+        var console = new TestCliConsole();
+        var host = new OcFleet.Cli.CliHost(
+            console,
+            null!,
+            null!,
+            boardSource,
+            null!,
+            null!,
+            null!,
+            null!,
+            null!);
+
+        // Act
+        var code = host.Run(["attach-receipt", _task.Id, "--receipt", receiptId, "--json"]);
+
+        // Assert
+        Assert.Equal(0, code);
+        using JsonDocument output = JsonDocument.Parse(console.Output);
+        Assert.Equal(Artifact, Assert.Single(output.RootElement.EnumerateArray()).GetProperty("original_file_name").GetString());
+        Assert.Equal(1L, Scalar(Rows));
+        Assert.Equal(2L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: state-based unit test of the CLI receipt command guard.
+    [Fact]
+    public void CliAttachReceiptFailsClosedWithoutReceiptCapableBoard()
+    {
+        // Arrange
+        var console = new TestCliConsole();
+        var host = new OcFleet.Cli.CliHost(
+            console,
+            null!,
+            null!,
+            new NullBoardSource(),
+            null!,
+            null!,
+            null!,
+            null!,
+            null!);
+
+        // Act
+        var code = host.Run(["attach-receipt", _task.Id, "--receipt", "run-1", "--json"]);
+
+        // Assert
+        Assert.Equal(1, code);
+        using JsonDocument output = JsonDocument.Parse(console.Output);
+        Assert.Equal("vm_receipt_pin", output.RootElement.GetProperty("code").GetString());
+    }
+
+    // Test kind: collaboration guardrail test that invalid attach-receipt arguments never open or upgrade a board.
+    [Theory]
+    [InlineData("missing-receipt", "usage")]
+    [InlineData("missing-receipt-before-json", "usage")]
+    [InlineData("blank-receipt", "usage")]
+    [InlineData("repeated-receipt", "usage")]
+    [InlineData("missing-task", "usage")]
+    [InlineData("extra-positional", "usage")]
+    [InlineData("extra-option", "usage")]
+    [InlineData("duplicate-root", "usage")]
+    [InlineData("blank-root", "usage")]
+    [InlineData("missing-root-value", "usage")]
+    [InlineData("json-with-value", "usage")]
+    [InlineData("duplicate-json", "usage")]
+    [InlineData("unsafe-task", "invalid_attachment_path")]
+    [InlineData("unsafe-receipt", "vm_receipt_unsafe_entry")]
+    public void CliAttachReceiptRejectsInvalidArgumentsBeforeOpeningOrUpgradingBoard(
+        string kind,
+        string expectedCode)
+    {
+        // Arrange
+        Execute("DROP TABLE attachment_vm_receipts");
+        Execute("ALTER TABLE tasks DROP COLUMN tags_json");
+        var before = SchemaDump(_root);
+        string[] args = kind switch
+        {
+            "missing-receipt" => ["attach-receipt", _task.Id, "--json"],
+            "missing-receipt-before-json" => ["attach-receipt", _task.Id, "--receipt", "--json"],
+            "blank-receipt" => ["attach-receipt", _task.Id, "--receipt=", "--json"],
+            "repeated-receipt" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--receipt", "run-b", "--json"],
+            "missing-task" => ["attach-receipt", "--receipt", "run-a", "--json"],
+            "extra-positional" => ["attach-receipt", _task.Id, "extra", "--receipt", "run-a", "--json"],
+            "extra-option" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--force", "--json"],
+            "duplicate-root" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--root", _root, "--root", _root, "--json"],
+            "blank-root" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--root=", "--json"],
+            "missing-root-value" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--root", "--json"],
+            "json-with-value" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--json=true", "--json"],
+            "duplicate-json" => ["attach-receipt", _task.Id, "--receipt", "run-a", "--json", "--json"],
+            "unsafe-task" => ["attach-receipt", "../bad", "--receipt", "run-a", "--json"],
+            "unsafe-receipt" => ["attach-receipt", _task.Id, "--receipt", "../bad", "--json"],
+            _ => throw new InvalidOperationException($"unknown kind {kind}"),
+        };
+        var source = new FailingReceiptBoardSource();
+        var console = new TestCliConsole();
+        var host = CreateCliHost(source, console);
+
+        // Act
+        var code = host.Run(args);
+
+        // Assert
+        Assert.Equal(1, code);
+        using JsonDocument output = JsonDocument.Parse(console.Output);
+        Assert.Equal(expectedCode, output.RootElement.GetProperty("code").GetString());
+        Assert.Empty(source.OpenCalls);
+        Assert.Empty(source.OpenReceiptCalls);
+        Assert.Equal(before, SchemaDump(_root));
+        Assert.Equal(0L, Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachment_vm_receipts'"));
+        Assert.Equal(0L, Scalar("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'tags_json'"));
+    }
+
+    // Test kind: collaboration guardrail test of legacy board ingress through the CLI attach-receipt verb.
+    [Fact]
+    public void CliAttachReceiptOnLegacyBoardRejectsWithoutChangingSchemaOrRows()
+    {
+        // Arrange
+        Execute("DROP TABLE attachment_vm_receipts");
+        Execute("ALTER TABLE tasks DROP COLUMN tags_json");
+        var before = SchemaDump(_root);
+        const string receiptId = "cli-legacy";
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "cli-legacy-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, receiptId, "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        var source = new VmReceiptIngressSource(receiptRoot, pin);
+        var git = new SystemGitProbe();
+        var processes = new SystemProcessRunner();
+        var boards = new SqliteBoardSource(
+            git,
+            processes,
+            new SystemDeliveryProcess(processes, git),
+            TestFiles.FileSystem,
+            TestClocks.Real(),
+            receiptPin: source);
+        var boardSource = new OcFleet.Cli.FleetBoardSource(
+            new FixedRootLocator(_root),
+            boards,
+            git,
+            processes,
+            TestFiles.FileSystem,
+            source);
+        var console = new TestCliConsole();
+        var host = CreateCliHost(boardSource, console);
+
+        // Act
+        var code = host.Run(["attach-receipt", _task.Id, "--receipt", receiptId, "--json"]);
+
+        // Assert
+        Assert.Equal(1, code);
+        using JsonDocument output = JsonDocument.Parse(console.Output);
+        Assert.Equal("vm_receipt_upgrade_required", output.RootElement.GetProperty("code").GetString());
+        Assert.Equal(before, SchemaDump(_root));
+        Assert.Equal(0L, Scalar("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'tags_json'"));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: contract test of the CLI receipt board source with a non-SQLite board source wrapper.
+    [Fact]
+    public void CliReceiptBoardSourceFallsBackToSuppliedSourceWhenNotSqlite()
+    {
+        // Arrange
+        const string receiptId = "wrapper-run";
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "wrapper-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, receiptId, "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        var source = new VmReceiptIngressSource(receiptRoot, pin);
+        var git = new SystemGitProbe();
+        var processes = new SystemProcessRunner();
+        var sqlite = new SqliteBoardSource(
+            git,
+            processes,
+            new SystemDeliveryProcess(processes, git),
+            TestFiles.FileSystem,
+            TestClocks.Real(),
+            receiptPin: source);
+        var boardSource = new OcFleet.Cli.FleetBoardSource(
+            new FixedRootLocator(_root),
+            new WrappingBoardSource(sqlite),
+            git,
+            processes,
+            TestFiles.FileSystem,
+            source);
+
+        // Act
+        IReadOnlyList<FleetAttachment> attachments = boardSource.OpenReceipt(null).AttachReceipt(_task.Id, receiptId);
+
+        // Assert
+        Assert.Equal(Artifact, Assert.Single(attachments).OriginalFileName);
+    }
+
+    // Test kind: true external-boundary integration test of Engine import-port pin wiring.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EngineImportPortWithPinRestoresReceiptBearingBackup(bool replace)
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        var archive = Export();
+        var target = NewTarget(replace);
+        IEngineImportPort port = FleetEngineFactory.CreateImportPort(target, TestFiles.FileSystem, _signer);
+
+        // Act
+        _ = port.Import(archive, replace);
+
+        // Assert
+        Assert.Equal(1L, Scalar(Rows, target));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM tasks", target));
+    }
+
+    // Test kind: true external-boundary integration test of Engine import-port pin rejection.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EngineImportPortWithoutPinRejectsReceiptBearingBackup(bool replace)
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        var archive = Export();
+        var target = NewTarget(replace);
+        var before = Snapshot(target);
+        IEngineImportPort port = FleetEngineFactory.CreateImportPort(target, TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => port.Import(archive, replace));
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+        Assert.Equal(before, Snapshot(target));
+    }
+
+    // Test kind: true external-boundary integration test of CLI import pin wiring.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CliImportWithEnvironmentPinRestoresReceiptBearingBackup(bool replace)
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        var archive = Export();
+        var target = NewTarget(replace);
+        Directory.CreateDirectory(Path.Combine(_temp, "receipts"));
+        var pin = Path.Combine(_temp, "cli-import-pin.pem");
+        await File.WriteAllTextAsync(pin, _signer.ReadPublicPem()!);
+        var home = Path.Combine(_temp, "cli-import-home");
+        Directory.CreateDirectory(home);
+        var work = Path.Combine(_temp, "cli-import-work");
+        Directory.CreateDirectory(work);
+        var arguments = new List<string> { "import", archive, "--root", target, "--json" };
+        if (replace)
+        {
+            arguments.Add("--replace");
+        }
+
+        ProcessStartInfo start = ShippedProcessInfo(
+            work,
+            home,
+            "OcFleet.Cli",
+            "fleetctl.dll",
+            [Path.Combine(_temp, "receipts"), pin],
+            [.. arguments]);
+
+        // Act
+        (var code, _, var error) = await RunShippedCli(start);
+
+        // Assert
+        Assert.True(code == 0, $"fleetctl import exited {code}: {error}");
+        Assert.Equal(1L, Scalar(Rows, target));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM tasks", target));
+    }
+
+    // Test kind: true external-boundary integration test of CLI import pin rejection.
+    [Fact]
+    public async Task CliImportWithoutEnvironmentPinRejectsReceiptBearingBackup()
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        var archive = Export();
+        var target = NewTarget(replace: false);
+        var before = Snapshot(target);
+        var home = Path.Combine(_temp, "cli-missing-home");
+        Directory.CreateDirectory(home);
+        var work = Path.Combine(_temp, "cli-missing-work");
+        Directory.CreateDirectory(work);
+        ProcessStartInfo start = ShippedProcessInfo(
+            work,
+            home,
+            "OcFleet.Cli",
+            "fleetctl.dll",
+            null,
+            "import",
+            archive,
+            "--root",
+            target,
+            "--json");
+
+        // Act
+        (var code, var output, _) = await RunShippedCli(start);
+
+        // Assert
+        Assert.Equal(1, code);
+        using JsonDocument failure = JsonDocument.Parse(output);
+        Assert.Equal("vm_receipt_pin", failure.RootElement.GetProperty("code").GetString());
+        Assert.Equal(before, Snapshot(target));
+    }
+
+    // Test kind: true external-boundary integration test of CLI import/replace pin scoping to the target root.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CliImportWithPinInsideTargetRootRejectsReceiptBearingBackup(bool replace)
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        var archive = Export();
+        var target = NewTarget(replace);
+        var before = Snapshot(target);
+        Directory.CreateDirectory(Path.Combine(_temp, "receipts"));
+        var pin = WritePinFile(Path.Combine(target, "target-pin.pem"));
+        var home = Path.Combine(_temp, "cli-target-pin-home");
+        Directory.CreateDirectory(home);
+        var work = Path.Combine(_temp, "cli-target-pin-work");
+        Directory.CreateDirectory(work);
+        var arguments = new List<string> { "import", archive, "--root", target, "--json" };
+        if (replace)
+        {
+            arguments.Add("--replace");
+        }
+
+        ProcessStartInfo start = ShippedProcessInfo(
+            work,
+            home,
+            "OcFleet.Cli",
+            "fleetctl.dll",
+            [Path.Combine(_temp, "receipts"), pin],
+            [.. arguments]);
+
+        // Act
+        (var code, var output, _) = await RunShippedCli(start);
+
+        // Assert
+        Assert.Equal(1, code);
+        using JsonDocument failure = JsonDocument.Parse(output);
+        Assert.Equal("vm_receipt_pin", failure.RootElement.GetProperty("code").GetString());
+        Assert.Equal(before, Snapshot(target));
+    }
+
+    private static async Task<(int Code, string Output, string Error)> RunShippedCli(ProcessStartInfo start)
+    {
+        using Process process = Process.Start(start) ?? throw new InvalidOperationException("could not start fleetctl");
+        Task<string> output = process.StandardOutput.ReadToEndAsync();
+        Task<string> error = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        return (process.ExitCode, await output, await error);
+    }
+
+    // Test kind: true external-boundary integration test through the shipped Engine
+    // tool route, real SQLite board, receipt files, and environment-injected pin.
+    [Fact]
+    public async Task EngineToolAttachFileWithReceiptIdStoresEveryListedPng()
+    {
+        // Arrange
+        const string receiptId = "engine-run";
+        var directory = WriteReceiptAt(
+            Path.Combine(_temp, "receipts", receiptId, "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png), ("before-panel.png", Png2)]);
+        var pin = Path.Combine(_temp, "engine-pin.pem");
+        await File.WriteAllTextAsync(pin, _signer.ReadPublicPem()!);
+        var home = Path.Combine(_temp, "engine-home");
+        Directory.CreateDirectory(home);
+        var work = Path.Combine(_temp, "engine-work");
+        Directory.CreateDirectory(work);
+        (Process process, Task<string> stderr) = StartShippedEngine(work, home, Path.Combine(_temp, "receipts"), pin);
+        try
+        {
+            var request = new Dictionary<string, object?>
+            {
+                ["id"] = "receipt",
+                ["method"] = "tool",
+                ["params"] = new
+                {
+                    root = _root,
+                    name = "fleet_attach_file",
+                    input = new { id = _task.Id, receipt_id = receiptId },
+                    session = "ses_worker",
+                },
+            };
+
+            // Act
+            (var line, var exitCode, var childError) = await SendShippedEngineRequest(
+                process,
+                stderr,
+                JsonSerializer.Serialize(request));
+
+            // Assert
+            Assert.True(exitCode == 0, $"engine exited {exitCode}: {childError}");
+            Assert.False(string.IsNullOrWhiteSpace(line), "engine returned no response");
+            using JsonDocument responseDocument = JsonDocument.Parse(line!);
+            JsonElement response = responseDocument.RootElement.Clone();
+            var failure = response.TryGetProperty("error", out JsonElement error) ? error.GetRawText() : string.Empty;
+            Assert.True(failure.Length == 0, $"expected receipt ingress success but Engine returned {failure}");
+            var tool = response.GetProperty("result");
+            using JsonDocument attachmentDocument = JsonDocument.Parse(tool.GetProperty("content").GetString()!);
+            JsonElement attachments = attachmentDocument.RootElement.Clone();
+            Assert.Equal(
+                [Artifact, "before-panel.png"],
+                attachments.EnumerateArray()
+                    .Select(item => item.GetProperty("original_file_name").GetString()!)
+                    .ToArray());
+            Assert.All(attachments.EnumerateArray(), item => Assert.Equal("image/png", item.GetProperty("media_type").GetString()));
+            Assert.Equal(Png, await File.ReadAllBytesAsync(Path.Combine(_root, attachments[0].GetProperty("storage_path").GetString()!)));
+            Assert.Equal(Png2, await File.ReadAllBytesAsync(Path.Combine(_root, attachments[1].GetProperty("storage_path").GetString()!)));
+            Assert.Equal(2L, Scalar(Rows));
+            Assert.Equal(3L, Scalar("SELECT COUNT(*) FROM attachments"));
+            Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM events WHERE kind = 'vm_receipt_ingested'"));
+            Assert.True(Directory.Exists(Path.GetDirectoryName(directory)));
+        }
+        finally
+        {
+            CleanupShippedProcess(process);
+        }
+    }
+
+    // Test kind: true external-boundary integration test through the shipped Engine
+    // running with both its working directory and HOME under the receipt root and pin.
+    [Fact]
+    public async Task EngineToolAttachFileWithReceiptIdAllowsPinAndRootUnderHomeWorkingDirectory()
+    {
+        // Arrange
+        Execute("DROP TABLE attachment_vm_receipts");
+        var home = Path.Combine(_temp, "engine-home-cwd");
+        Directory.CreateDirectory(home);
+        var boardRoot = Path.Combine(home, "board");
+        var worktree = Path.Combine(home, "worktree");
+        new FleetDbContextFactory(boardRoot, create: true).EnsureCreated();
+        FleetBoard localBoard = TestBoards.Open(boardRoot);
+        FleetTask homeTask = localBoard.AddTask(new AddTaskRequest { Title = "home task" });
+        ExecuteDatabase(FleetRoot.BoardPath(boardRoot), $"UPDATE tasks SET head_sha = '{Head}'");
+        const string receiptId = "engine-home-run";
+        var receiptRoot = Path.Combine(worktree, "receipts");
+        var pin = Path.Combine(worktree, "pin.pem");
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, receiptId, "receipt"),
+            homeTask.Id,
+            Head,
+            [(Artifact, Png)]);
+        await File.WriteAllTextAsync(pin, _signer.ReadPublicPem()!);
+        (Process process, Task<string> stderr) = StartShippedEngine(home, home, receiptRoot, pin);
+        try
+        {
+            var request = new Dictionary<string, object?>
+            {
+                ["id"] = "home-receipt",
+                ["method"] = "tool",
+                ["params"] = new
+                {
+                    root = boardRoot,
+                    name = "fleet_attach_file",
+                    input = new { id = homeTask.Id, receipt_id = receiptId },
+                },
+            };
+
+            // Act
+            (var line, var exitCode, var childError) = await SendShippedEngineRequest(
+                process,
+                stderr,
+                JsonSerializer.Serialize(request));
+
+            // Assert
+            Assert.True(exitCode == 0, $"engine exited {exitCode}: {childError}");
+            using JsonDocument response = JsonDocument.Parse(line!);
+            Assert.False(response.RootElement.TryGetProperty("error", out _), line);
+            Assert.Equal(1L, Scalar(Rows, boardRoot));
+            Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments", boardRoot));
+        }
+        finally
+        {
+            CleanupShippedProcess(process);
+        }
+    }
+
+    // Test kind: true external-boundary integration test through the shipped CLI
+    // attach-receipt verb, real SQLite board, receipt files, and environment pin.
+    [Fact]
+    public async Task CliAttachReceiptWithReceiptIdStoresEveryListedPng()
+    {
+        // Arrange
+        const string receiptId = "cli-run";
+        _ = WriteReceiptAt(
+            Path.Combine(_temp, "receipts", receiptId, "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png), ("before-panel.png", Png2)]);
+        var pin = Path.Combine(_temp, "cli-pin.pem");
+        await File.WriteAllTextAsync(pin, _signer.ReadPublicPem()!);
+        var home = Path.Combine(_temp, "cli-home");
+        Directory.CreateDirectory(home);
+        var work = Path.Combine(_temp, "cli-work");
+        Directory.CreateDirectory(work);
+        ProcessStartInfo start = ShippedProcessInfo(
+            work,
+            home,
+            "OcFleet.Cli",
+            "fleetctl.dll",
+            [Path.Combine(_temp, "receipts"), pin],
+            "attach-receipt",
+            _task.Id,
+            "--receipt",
+            receiptId,
+            "--root",
+            _root,
+            "--json");
+
+        // Act
+        (var code, var stdout, var stderr) = await RunShippedCli(start);
+
+        // Assert
+        Assert.True(code == 0, $"fleetctl exited {code}: {stderr}");
+        using JsonDocument attachmentDocument = JsonDocument.Parse(stdout);
+        JsonElement attachments = attachmentDocument.RootElement.Clone();
+        Assert.Equal(
+            [Artifact, "before-panel.png"],
+            attachments.EnumerateArray()
+                .Select(item => item.GetProperty("original_file_name").GetString()!)
+                .ToArray());
+        Assert.All(attachments.EnumerateArray(), item => Assert.Equal("image/png", item.GetProperty("media_type").GetString()));
+        Assert.Equal(2L, Scalar(Rows));
+        Assert.Equal(3L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    private static (Process Process, Task<string> Stderr) StartShippedEngine(
+        string workDirectory,
+        string home,
+        string receiptRoot,
+        string pin)
+    {
+        ProcessStartInfo start = ShippedProcessInfo(
+            workDirectory,
+            home,
+            "OcFleet.Engine",
+            "oc-fleet-engine.dll",
+            [receiptRoot, pin]);
+        Process process = Process.Start(start) ?? throw new InvalidOperationException("could not start oc-fleet-engine");
+        return (process, process.StandardError.ReadToEndAsync());
+    }
+
+    private static ProcessStartInfo ShippedProcessInfo(
+        string workDirectory,
+        string home,
+        string project,
+        string assembly,
+        string[]? receiptEnvironment,
+        params string[] arguments)
+    {
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = workDirectory,
+        };
+        start.Environment["HOME"] = home;
+        start.Environment["XDG_STATE_HOME"] = Path.Combine(home, "state");
+        start.Environment.Remove("OC_FLEET_VM_RECEIPT_ROOT");
+        start.Environment.Remove("OC_FLEET_VM_RECEIPT_PIN");
+        if (receiptEnvironment is not null)
+        {
+            start.Environment["OC_FLEET_VM_RECEIPT_ROOT"] = receiptEnvironment[0];
+            start.Environment["OC_FLEET_VM_RECEIPT_PIN"] = receiptEnvironment[1];
+        }
+
+        start.ArgumentList.Add(AssemblyPath(project, assembly));
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        return start;
+    }
+
+    private static string AssemblyPath(string project, string assembly)
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        if (directory is null)
+        {
+            throw new InvalidOperationException("could not locate OcFleet.slnx");
+        }
+
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var configuration = output.Parent?.Name ?? "Release";
+        var framework = output.Name;
+        var path = Path.Combine(directory.FullName, "src", project, "bin", configuration, framework, assembly);
+        return File.Exists(path)
+            ? path
+            : throw new InvalidOperationException($"{assembly} is not built at {path}");
+    }
+
+    private static async Task<(string? Line, int ExitCode, string Error)> SendShippedEngineRequest(
+        Process process,
+        Task<string> stderr,
+        string request)
+    {
+        await process.StandardInput.WriteLineAsync(request);
+        await process.StandardInput.FlushAsync();
+        var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        (var exitCode, var error) = await StopShippedProcess(process, stderr);
+        return (line, exitCode, error);
+    }
+
+    private static async Task<(int ExitCode, string Error)> StopShippedProcess(Process process, Task<string> stderr)
+    {
+        try
+        {
+            process.StandardInput.Close();
+        }
+        catch (InvalidOperationException)
+        {
+            // The child already closed its input.
+        }
+
+        if (!process.WaitForExit(10_000))
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+        }
+
+        var error = await stderr;
+        return (process.ExitCode, error);
+    }
+
+    private static void CleanupShippedProcess(Process process)
+    {
+        if (!process.HasExited)
+        {
+            process.Kill(entireProcessTree: true);
+            _ = process.WaitForExit(10_000);
+        }
+
+        process.Dispose();
+    }
+
+    private FleetEngine CreateEngine(IVmReceiptIngressSource? receiptIngress) =>
+        CreateEngineAt(_root, receiptIngress);
+
+    private static FleetEngine CreateEngineAt(string root, IVmReceiptIngressSource? receiptIngress)
+    {
+        var git = new SystemGitProbe();
+        var processes = new SystemProcessRunner();
+        IClock clock = TestClocks.Real();
+        var boards = new SqliteBoardSource(
+            git,
+            processes,
+            new SystemDeliveryProcess(processes, git),
+            TestFiles.FileSystem,
+            clock,
+            receiptPin: receiptIngress);
+        var factory = new FleetEngineFactory(
+            new FleetRootPaths(TestFiles.FileSystem),
+            new FleetGitRunner(git),
+            new SystemEngineProcesses(processes),
+            new SystemEngineEnvironment(),
+            new FleetCapacityProbe(git, TestFiles.FileSystem, clock),
+            new FleetConfigLoader(TestFiles.FileSystem),
+            clock,
+            boards,
+            new SqliteBoardStoreFactory(),
+            new SqliteBoardProbe(TestFiles.FileSystem),
+            git,
+            git,
+            processes,
+            TestFiles.FileSystem,
+            receiptIngress: receiptIngress);
+        return (FleetEngine)factory.Create(root);
+    }
+
+    private static OcFleet.Cli.CliHost CreateCliHost(
+        OcFleet.Cli.IBoardSource boardSource,
+        TestCliConsole console) =>
+        new(
+            console,
+            null!,
+            null!,
+            boardSource,
+            null!,
+            null!,
+            null!,
+            null!,
+            null!);
+
+    // Test kind: contract test of checkout exclusion for both receipt root and pin.
+    [Fact]
+    public void FromEnvironmentRejectsReceiptRootInsideCheckout()
+    {
+        // Arrange
+        var checkout = Path.Combine(_temp, "checkout-root");
+        var receiptRoot = Path.Combine(checkout, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "checkout-root-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "run-1", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        var variables = new Dictionary<string, string?>
+        {
+            [VmReceiptIngressSource.RootVariable] = receiptRoot,
+            [VmReceiptIngressSource.PinVariable] = pin,
+        };
+        var source = VmReceiptIngressSource.FromEnvironment(
+            name => variables.GetValueOrDefault(name),
+            checkout);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Open("run-1", _root, Path.Combine(_root, "worktree")));
+
+        // Assert
+        Assert.Equal("vm_receipt_unsafe_entry", error.Code);
+    }
+
+    // Test kind: contract test of checkout exclusion disabled when no checkout is supplied.
+    [Fact]
+    public void FromEnvironmentWithoutCheckoutAllowsRootAndPin()
+    {
+        // Arrange
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "no-checkout-pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "run-1", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        var variables = new Dictionary<string, string?>
+        {
+            [VmReceiptIngressSource.RootVariable] = receiptRoot,
+            [VmReceiptIngressSource.PinVariable] = pin,
+        };
+        var source = VmReceiptIngressSource.FromEnvironment(
+            name => variables.GetValueOrDefault(name),
+            null);
+
+        // Act
+        IVmReceiptFiles files = source.Open("run-1", _root, Path.Combine(_root, "worktree"));
+
+        // Assert
+        Assert.Equal(Png, files.Read("files/" + Artifact, VmReceiptContract.MaxFileBytes));
+    }
+
+    // Test kind: contract test of the CLI root-scoped backup command adapter wiring.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CliCreateBackupCommandsRoutesImportAndReplaceThroughScopedPin(bool replace)
+    {
+        // Arrange
+        _board.SaveVmReceipt(Request());
+        var archive = Export();
+        var target = NewTarget(replace);
+        Directory.CreateDirectory(Path.Combine(_temp, "receipts"));
+        var pin = WritePinFile(Path.Combine(target, "scoped-pin.pem"));
+        var receiptIngress = new VmReceiptIngressSource(Path.Combine(_temp, "receipts"), pin);
+        var files = new SystemFleetFileSystem();
+        OcFleet.Cli.IBackupCommandPort commands = OcFleet.Cli.Composition.CreateBackupCommands(
+            target,
+            files,
+            receiptIngress,
+            new ZipBackupArchiveReader(),
+            new BackupArchiveValidator(),
+            new FileBackupLock(files),
+            new FileBackupRestoreJournalStore(files),
+            new SqliteBoardConnectionPool());
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () =>
+            {
+                _ = replace ? commands.Replace(target, archive) : commands.Import(target, archive);
+            });
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+    }
+
+    // Test kind: contract test of the root-scoped backup command adapter import forwarding.
+    [Fact]
+    public void RootScopedBackupCommandAdapterForwardsImportToTheResolvedRoot()
+    {
+        // Arrange
+        var port = new RecordingBackupCommandPort();
+        List<string> roots = [];
+        var adapter = new OcFleet.Cli.RootScopedBackupCommandAdapter(root =>
+        {
+            roots.Add(root);
+            return port;
+        });
+
+        // Act
+        ImportFleetResult result = adapter.Import("/target", "archive.zip");
+
+        // Assert
+        Assert.Equal("/target", Assert.Single(roots));
+        Assert.Equal(("import", "/target", "archive.zip"), Assert.Single(port.Calls));
+        Assert.Equal("archive.zip", result.Archive);
+    }
+
+    // Test kind: contract test of the root-scoped backup command adapter replace forwarding.
+    [Fact]
+    public void RootScopedBackupCommandAdapterForwardsReplaceToTheResolvedRoot()
+    {
+        // Arrange
+        var port = new RecordingBackupCommandPort();
+        List<string> roots = [];
+        var adapter = new OcFleet.Cli.RootScopedBackupCommandAdapter(root =>
+        {
+            roots.Add(root);
+            return port;
+        });
+
+        // Act
+        ImportFleetResult result = adapter.Replace("/target", "archive.zip");
+
+        // Assert
+        Assert.Equal("/target", Assert.Single(roots));
+        Assert.Equal(("replace", "/target", "archive.zip"), Assert.Single(port.Calls));
+        Assert.Equal("archive.zip", result.Archive);
+    }
+
+    // Test kind: contract test of checkout exclusion for the pin.
+    [Fact]
+    public void FromEnvironmentRejectsPinInsideCheckout()
+    {
+        // Arrange
+        var checkout = Path.Combine(_temp, "checkout-pin");
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(checkout, "pin.pem"));
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, "run-1", "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        var variables = new Dictionary<string, string?>
+        {
+            [VmReceiptIngressSource.RootVariable] = receiptRoot,
+            [VmReceiptIngressSource.PinVariable] = pin,
+        };
+        var source = VmReceiptIngressSource.FromEnvironment(
+            name => variables.GetValueOrDefault(name),
+            checkout);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => source.Open("run-1", _root, Path.Combine(_root, "worktree")));
+
+        // Assert
+        Assert.Equal("vm_receipt_pin", error.Code);
+    }
+
+    // Test kind: state-based unit test of Engine receipt checkout selection.
+    [Theory]
+    [InlineData("home", true, false)]
+    [InlineData("non-checkout", false, false)]
+    [InlineData("checkout", true, true)]
+    public void EngineReceiptCheckoutSelectsOnlyRealNonHomeCheckouts(
+        string location,
+        bool insideWorkTree,
+        bool expectedCheckout)
+    {
+        // Arrange
+        var home = Path.Combine(_temp, "engine-home");
+        var work = Path.Combine(_temp, "engine-work");
+        Directory.CreateDirectory(home);
+        Directory.CreateDirectory(work);
+        var current = location == "home" ? home : work;
+        var probe = new FixedGitProbe(insideWorkTree);
+
+        // Act
+        string? checkout = OcFleet.Engine.Composition.ReceiptCheckout(probe, current, home);
+
+        // Assert
+        Assert.Equal(expectedCheckout ? work : null, checkout);
+    }
+
+    // Test kind: state-based unit test of CLI receipt checkout selection.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void CliReceiptCheckoutSelectsOnlyRealCheckouts(bool insideWorkTree, bool expectedCheckout)
+    {
+        // Arrange
+        var work = Path.Combine(_temp, "cli-checkout");
+        Directory.CreateDirectory(work);
+
+        // Act
+        string? checkout = OcFleet.Cli.Composition.ReceiptCheckout(
+            new FixedGitProbe(insideWorkTree),
+            work);
+
+        // Assert
+        Assert.Equal(expectedCheckout ? work : null, checkout);
+    }
+
+    private JsonElement AttachReceiptParameters(string receiptId) =>
+        JsonElement.Parse(JsonSerializer.Serialize(new { id = _task.Id, receipt_id = receiptId }));
+
+    private string WritePinFile(string path, string? pem = null)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, pem ?? _signer.ReadPublicPem()!);
+        return path;
+    }
+
+    private (IVmReceiptIngressSource Source, string ReceiptId) ArrangeReceiptDocumentFault(string fault)
+    {
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "documents-pin.pem"));
+        const string receiptId = "document-run";
+        var directory = Path.Combine(receiptRoot, receiptId, "receipt");
+        switch (fault)
+        {
+            case "bytes":
+                _ = WriteReceiptAt(directory, _task.Id, Head, [(Artifact, Png)]);
+                File.WriteAllBytes(
+                    Path.Combine(directory, VmReceiptContract.FilesDirectoryName, Artifact),
+                    [.. Png[..^1], 7]);
+                break;
+            case "signature":
+                _ = WriteReceiptAt(directory, _task.Id, Head, [(Artifact, Png)], content =>
+                {
+                    byte[] signature = _signer.Sign(content);
+                    signature[^1] ^= 0xff;
+                    return signature;
+                });
+                break;
+            case "forged":
+                _ = WriteReceiptAt(directory, _task.Id, Head, [(Artifact, Png)], content =>
+                {
+                    using var other = new Signer();
+                    return other.Sign(content);
+                });
+                break;
+            case "artifact-name":
+                _ = WriteReceiptAt(directory, _task.Id, Head, [("panel.png", Png)]);
+                break;
+            case "invalid-pin":
+                _ = WriteReceiptAt(directory, _task.Id, Head, [(Artifact, Png)]);
+                pin = WritePinFile(pin, "not a public key");
+                break;
+            default:
+                throw new InvalidOperationException($"unknown fault {fault}");
+        }
+
+        return (new VmReceiptIngressSource(receiptRoot, pin), receiptId);
+    }
+
+    private (IVmReceiptIngressSource Source, string ReceiptId) ArrangeReceiptBindingFault(string fault)
+    {
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "binding-pin.pem"));
+        const string receiptId = "binding-run";
+        var directory = Path.Combine(receiptRoot, receiptId, "receipt");
+        switch (fault)
+        {
+            case "missing":
+                break;
+            case "wrong-task":
+                _ = WriteReceiptAt(directory, "T-9999", Head, [(Artifact, Png)]);
+                break;
+            case "wrong-head":
+                _ = WriteReceiptAt(directory, _task.Id, OtherHead, [(Artifact, Png)]);
+                break;
+            case "missing-head":
+                _ = WriteReceiptAt(directory, _task.Id, Head, [(Artifact, Png)]);
+                Execute("UPDATE tasks SET head_sha = NULL");
+                break;
+            default:
+                throw new InvalidOperationException($"unknown fault {fault}");
+        }
+
+        return (new VmReceiptIngressSource(receiptRoot, pin), receiptId);
+    }
+
+    private (IVmReceiptIngressSource Source, string ReceiptId) ArrangeReceiptWorkspaceFault(string placement)
+    {
+        var receiptRoot = Path.Combine(_temp, "receipts");
+        var pin = WritePinFile(Path.Combine(_temp, "placement-pin.pem"));
+        const string receiptId = "placement-run";
+        var worktree = Path.Combine(_root, ".fleet", "worktrees", _task.Id);
+        switch (placement)
+        {
+            case "pin-root":
+                pin = WritePinFile(Path.Combine(_root, "pin.pem"));
+                break;
+            case "pin-worktree":
+                pin = WritePinFile(Path.Combine(worktree, "pin.pem"));
+                break;
+            case "root-root":
+                receiptRoot = Path.Combine(_root, "receipts");
+                break;
+            case "root-worktree":
+                receiptRoot = Path.Combine(worktree, "receipts");
+                break;
+            case "pin-linked-worktree":
+            case "root-linked-worktree":
+                var realWorktrees = Path.Combine(_temp, "real-worktrees");
+                Directory.CreateDirectory(realWorktrees);
+                var link = Path.Combine(_root, ".fleet", "worktrees");
+                Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+                Directory.CreateSymbolicLink(link, realWorktrees);
+                if (placement == "pin-linked-worktree")
+                {
+                    pin = WritePinFile(Path.Combine(realWorktrees, _task.Id, "pin.pem"));
+                }
+                else
+                {
+                    receiptRoot = Path.Combine(realWorktrees, _task.Id, "receipts");
+                }
+
+                break;
+            default:
+                throw new InvalidOperationException($"unknown placement {placement}");
+        }
+
+        _ = WriteReceiptAt(
+            Path.Combine(receiptRoot, receiptId, "receipt"),
+            _task.Id,
+            Head,
+            [(Artifact, Png)]);
+        return (new VmReceiptIngressSource(receiptRoot, pin), receiptId);
+    }
+
     private string WriteReceipt(
         string name,
         string? taskId = null,
@@ -1877,6 +3592,198 @@ public sealed class VmEvidenceTests : IDisposable
         return command.ExecuteScalar();
     }
 
+    private sealed class RecordingEngineReceiptWritePort(FleetBoard board) :
+        OcFleet.Engine.IBoardTaskCommandPort,
+        IReceiptAttachmentWritePort
+    {
+        private readonly OcFleet.Engine.FleetBoardTaskCommandAdapter _inner = new(board);
+
+        public List<(string TaskId, IVmReceiptFiles Files, string Actor)> Calls { get; } = [];
+
+        public IReadOnlyList<FleetAttachment> Result { get; } = [];
+
+        public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+            string taskId,
+            IVmReceiptFiles files,
+            string actor = "fleet")
+        {
+            Calls.Add((taskId, files, actor));
+            return Result;
+        }
+
+        public FleetTask AddDependency(string id, string dependsOn) => _inner.AddDependency(id, dependsOn);
+
+        public FleetTask AttachSession(string id, string session) => _inner.AttachSession(id, session);
+
+        public FleetAttachment AddAttachment(AddAttachmentRequest request) => _inner.AddAttachment(request);
+
+        public void RemoveAttachment(string id, string attachmentId, string actor) =>
+            _inner.RemoveAttachment(id, attachmentId, actor);
+
+        public FleetTask Heartbeat(string id, int? minutes) => _inner.Heartbeat(id, minutes);
+
+        public FleetTask RecordTdd(string id, TddRecordRequest request) => _inner.RecordTdd(id, request);
+
+        public FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor) =>
+            _inner.WaitForQuota(id, role, stage, reason, actor);
+
+        public FleetTask ResumeFromQuota(string id, string actor) => _inner.ResumeFromQuota(id, actor);
+
+        public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease) =>
+            _inner.Checkpoint(id, note, next, actor, extendLease);
+
+        public FleetTask Handoff(string id, string note, string next) => _inner.Handoff(id, note, next);
+
+        public FleetTask RecordReview(
+            string id,
+            string family,
+            ReviewVerdict verdict,
+            string? model,
+            string summary,
+            string findings,
+            string? session) =>
+            _inner.RecordReview(id, family, verdict, model, summary, findings, session);
+
+        public FleetTask RecordVerification(
+            string id,
+            VerificationStatus status,
+            string evidence,
+            string? session) =>
+            _inner.RecordVerification(id, status, evidence, session);
+
+        public IntegrationResult Integrate(
+            IReadOnlyList<string>? tasks,
+            bool auto,
+            string? test,
+            bool? promote,
+            bool createConflictTasks,
+            string actor) =>
+            _inner.Integrate(tasks, auto, test, promote, createConflictTasks, actor);
+
+        public GcResult GarbageCollect(bool force, bool dryRun, string actor) =>
+            _inner.GarbageCollect(force, dryRun, actor);
+
+        public FleetTask CancelTask(string id, string reason, string actor) =>
+            _inner.CancelTask(id, reason, actor);
+
+        public FleetTask Unblock(string id, string actor) => _inner.Unblock(id, actor);
+
+        public FleetTask Retry(string id, string actor) => _inner.Retry(id, actor);
+
+        public IReadOnlyList<RecoveredTask> Recover(string actor) => _inner.Recover(actor);
+
+        public IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor) =>
+            _inner.RecoverDeadOwners(liveness, actor);
+
+        public AssumptionRecord AddAssumption(
+            string text,
+            string why,
+            string? taskId,
+            bool reversible,
+            string actor) =>
+            _inner.AddAssumption(text, why, taskId, reversible, actor);
+
+        public FleetTask RestoreTask(string id, string actor) => _inner.RestoreTask(id, actor);
+    }
+
+    private sealed class RecordingCliReceiptWritePort(FleetBoard board) :
+        OcFleet.Cli.IBoardTaskCommandPort,
+        IReceiptAttachmentWritePort
+    {
+        private readonly OcFleet.Cli.FleetBoardTaskCommandAdapter _inner = new(board);
+
+        public List<(string TaskId, IVmReceiptFiles Files, string Actor)> Calls { get; } = [];
+
+        public IReadOnlyList<FleetAttachment> Result { get; } = [];
+
+        public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+            string taskId,
+            IVmReceiptFiles files,
+            string actor = "fleet")
+        {
+            Calls.Add((taskId, files, actor));
+            return Result;
+        }
+
+        public FleetTask AddDependency(string id, string dependsOn) => _inner.AddDependency(id, dependsOn);
+
+        public FleetTask AttachSession(string id, string session) => _inner.AttachSession(id, session);
+
+        public FleetTask Heartbeat(string id, int? minutes) => _inner.Heartbeat(id, minutes);
+
+        public FleetTask Checkpoint(string id, string note, string next, bool extendLease) =>
+            _inner.Checkpoint(id, note, next, extendLease);
+
+        public FleetTask Handoff(string id, string note, string next) => _inner.Handoff(id, note, next);
+
+        public FleetTask RecordReview(
+            string id,
+            string family,
+            ReviewVerdict verdict,
+            string? model,
+            string summary,
+            string findings,
+            string? session) =>
+            _inner.RecordReview(id, family, verdict, model, summary, findings, session);
+
+        public FleetTask RecordVerification(
+            string id,
+            VerificationStatus status,
+            string evidence,
+            string? session) =>
+            _inner.RecordVerification(id, status, evidence, session);
+
+        public IntegrationResult Integrate(
+            IReadOnlyList<string>? tasks,
+            bool auto,
+            string? test,
+            bool? promote,
+            bool createConflictTasks) =>
+            _inner.Integrate(tasks, auto, test, promote, createConflictTasks);
+
+        public GcResult GarbageCollect(bool force, bool dryRun) => _inner.GarbageCollect(force, dryRun);
+
+        public FleetTask Unblock(string id) => _inner.Unblock(id);
+
+        public FleetTask Retry(string id) => _inner.Retry(id);
+
+        public IReadOnlyList<RecoveredTask> Recover() => _inner.Recover();
+
+        public AssumptionRecord AddAssumption(string text, string why, string? taskId, bool reversible) =>
+            _inner.AddAssumption(text, why, taskId, reversible);
+    }
+
+    private sealed class RecordingReceiptIngressSource(IVmReceiptFiles files) : IVmReceiptIngressSource
+    {
+        public List<(string TaskId, string BoardRoot, string WorktreeDirectory, string ReceiptId)> Opens { get; } = [];
+
+        public IVmReceiptFiles OpenForTask(
+            string taskId,
+            string boardRoot,
+            Func<string, string> worktreePath,
+            string receiptId)
+        {
+            Opens.Add((taskId, boardRoot, worktreePath(taskId), receiptId));
+            return files;
+        }
+
+        IVmReceiptFiles IVmReceiptIngressSource.Open(
+            string receiptId,
+            string boardRoot,
+            string worktreeDirectory) => files;
+
+        public IVmReceiptPin PinFor(params string[] forbiddenDirectories) => this;
+
+        public string? ReadPublicPem() => null;
+    }
+
+    private sealed class SentinelReceiptFiles : IVmReceiptFiles
+    {
+        public IReadOnlyList<VmReceiptEntry> List() => [];
+
+        public byte[] Read(string path, int maxBytes) => [];
+    }
+
     private sealed class RecordingBoardStore(IBoardStore inner) : IBoardStore
     {
         public int CreateCalls { get; private set; }
@@ -2063,5 +3970,84 @@ public sealed class VmEvidenceTests : IDisposable
             _writerCalls.Add(nameof(RemoveStaleTemporaryFiles));
             return inner.RemoveStaleTemporaryFiles(olderThan);
         }
+    }
+
+    private sealed class RecordingBackupCommandPort : OcFleet.Cli.IBackupCommandPort
+    {
+        public List<(string Action, string Root, string Archive)> Calls { get; } = [];
+
+        public ImportFleetResult Import(string root, string archive)
+        {
+            Calls.Add(("import", root, archive));
+            return Result(archive);
+        }
+
+        public ImportFleetResult Replace(string root, string archive)
+        {
+            Calls.Add(("replace", root, archive));
+            return Result(archive);
+        }
+
+        private static ImportFleetResult Result(string archive) => new()
+        {
+            Archive = archive,
+            Schema = FleetBackupFormat.Schema,
+            Format = FleetBackupFormat.Format,
+        };
+    }
+
+    private sealed class FixedRootLocator(string root) : OcFleet.Cli.IRootLocator
+    {
+        public string Find(string? explicitRoot) => root;
+    }
+
+    private sealed class WrappingBoardSource(OcFleet.Core.IBoardSource inner) : OcFleet.Core.IBoardSource
+    {
+        FleetBoard OcFleet.Core.IBoardSource.Open(string root) => inner.Open(root);
+    }
+
+    private sealed class FixedGitProbe(bool insideWorkTree) : IGitProbe
+    {
+        public string? Out(string root, IReadOnlyList<string> arguments) => null;
+
+        public bool IsInsideWorkTree(string root) => insideWorkTree;
+
+        public string? CurrentBranch(string root) => null;
+    }
+
+    private sealed class TestCliConsole : OcFleet.Cli.ICliConsole
+    {
+        private readonly StringBuilder _output = new();
+        private readonly StringBuilder _error = new();
+
+        public string Output => _output.ToString();
+
+        public void WriteLine(string text) => _output.AppendLine(text);
+
+        public void WriteErrorLine(string text) => _error.AppendLine(text);
+    }
+}
+
+internal sealed class NullBoardSource : OcFleet.Cli.IBoardSource
+{
+    public OcFleet.Cli.IBoard Open(string? explicitRoot) => null!;
+}
+
+internal sealed class FailingReceiptBoardSource : OcFleet.Cli.IBoardSource, OcFleet.Cli.IReceiptBoardSource
+{
+    public List<string?> OpenCalls { get; } = [];
+
+    public List<string?> OpenReceiptCalls { get; } = [];
+
+    public OcFleet.Cli.IBoard Open(string? explicitRoot)
+    {
+        OpenCalls.Add(explicitRoot);
+        throw new InvalidOperationException("board must not open for rejected arguments");
+    }
+
+    public OcFleet.Cli.IBoardReceiptIngress OpenReceipt(string? explicitRoot)
+    {
+        OpenReceiptCalls.Add(explicitRoot);
+        throw new InvalidOperationException("receipt board must not open for rejected arguments");
     }
 }

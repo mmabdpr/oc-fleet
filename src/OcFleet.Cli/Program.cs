@@ -34,7 +34,7 @@ internal sealed class CliHost(
         "risk", "priority", "iteration", "review", "verify", "body", "status", "limit",
         "format", "write", "owner", "session", "lease", "minutes", "note", "next",
         "summary", "head", "evidence", "test", "family", "model", "verdict",
-        "findings", "degraded-review", "task", "reason", "text", "why", "max-age", "for-review",
+        "findings", "degraded-review", "task", "reason", "text", "why", "max-age", "for-review", "receipt",
     ];
 
     private static readonly HashSet<string> FlagOptions =
@@ -74,6 +74,7 @@ internal sealed class CliHost(
                 "claim-next" => ClaimNext(parsed),
                 "claim" => Claim(parsed),
                 "attach" => Attach(parsed),
+                "attach-receipt" => AttachReceipt(parsed),
                 "heartbeat" => Heartbeat(parsed),
                 "checkpoint" => Checkpoint(parsed),
                 "handoff" => Handoff(parsed),
@@ -277,6 +278,23 @@ internal sealed class CliHost(
             parsed.Positional(0, "id"),
             parsed.Required("session"));
         Emit(parsed, task, $"attached {parsed.Required("session")} to {task.Id}");
+        return 0;
+    }
+
+    private int AttachReceipt(Parsed parsed)
+    {
+        var (rawTaskId, receiptId, root) = parsed.RequireAttachReceiptArguments();
+        var taskId = VmReceiptIngressSource.ValidateTaskId(rawTaskId);
+        DirectoryVmReceiptReader.ValidateIdentifier(receiptId);
+        if (boards is not IReceiptBoardSource source)
+        {
+            throw new FleetException("receipt ingress is not configured", "vm_receipt_pin");
+        }
+
+        IReadOnlyList<FleetAttachment> attachments = source
+            .OpenReceipt(root)
+            .AttachReceipt(taskId, receiptId);
+        Emit(parsed, attachments, $"attached {attachments.Count} receipt files to {taskId}");
         return 0;
     }
 
@@ -826,6 +844,7 @@ internal sealed class CliHost(
     private static Parsed Parse(string[] args)
     {
         var options = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
+        List<RawOption> rawOptions = [];
         var positionals = new List<string>();
         string? command = null;
         var index = 0;
@@ -859,9 +878,10 @@ internal sealed class CliHost(
             }
 
             AddOption(options, entry.Name, entry.Value);
+            rawOptions.Add(new RawOption(entry.Name, entry.Value));
         }
 
-        return new Parsed(command, options, positionals);
+        return new Parsed(command, options, positionals, rawOptions);
     }
 
     private static ParseEntry ReadEntry(string arg, string[] args, int index)
@@ -901,6 +921,8 @@ internal sealed class CliHost(
 
     private readonly record struct ParseEntry(string Name, string? Value, bool ConsumesNext);
 
+    private readonly record struct RawOption(string Name, string? Value);
+
     private void PrintHelp() =>
         console.WriteLine(
             """
@@ -910,7 +932,7 @@ internal sealed class CliHost(
 
             commands:
               init add refine dep list show board
-              claim-next claim attach heartbeat checkpoint handoff submit
+              claim-next claim attach attach-receipt heartbeat checkpoint handoff submit
               review verify finish integrate gc block unblock retry recover
               assume stats quota status doctor export import
 
@@ -925,7 +947,8 @@ internal sealed class CliHost(
     private sealed class Parsed(
         string? command,
         Dictionary<string, List<string?>> options,
-        List<string> positionals)
+        List<string> positionals,
+        List<RawOption> rawOptions)
     {
         public string? Command { get; } = command;
 
@@ -933,6 +956,75 @@ internal sealed class CliHost(
             positionals.Count > index
                 ? positionals[index]
                 : throw new FleetException($"missing {name}", "usage");
+
+        public (string TaskId, string ReceiptId, string? Root) RequireAttachReceiptArguments()
+        {
+            var taskId = RequireSinglePositional();
+            (int count, string? value, string? root) = ReadAttachReceiptOptions();
+            if (count == 0)
+            {
+                throw new FleetException("missing --receipt", "usage");
+            }
+
+            if (count > 1)
+            {
+                throw new FleetException("--receipt may be provided exactly once", "usage");
+            }
+
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                throw new FleetException("--receipt requires a value", "usage");
+            }
+
+            return (taskId, value, root);
+        }
+
+        private string RequireSinglePositional() => positionals.Count switch
+        {
+            0 => throw new FleetException("missing id", "usage"),
+            1 => positionals[0],
+            _ => throw new FleetException($"unexpected argument {positionals[1]}", "usage"),
+        };
+
+        private (int Count, string? Value, string? Root) ReadAttachReceiptOptions()
+        {
+            var receiptCount = 0;
+            string? receiptValue = null;
+            var rootSeen = false;
+            string? root = null;
+            var jsonSeen = false;
+            foreach (RawOption option in rawOptions)
+            {
+                switch (option.Name)
+                {
+                    case "receipt":
+                        receiptCount++;
+                        receiptValue = option.Value;
+                        break;
+                    case "root":
+                        if (rootSeen || string.IsNullOrWhiteSpace(option.Value))
+                        {
+                            throw new FleetException("attach-receipt accepts a single non-empty --root value", "usage");
+                        }
+
+                        rootSeen = true;
+                        root = option.Value;
+                        break;
+                    case "json":
+                        if (jsonSeen || option.Value is not null)
+                        {
+                            throw new FleetException("attach-receipt accepts a single bare --json flag", "usage");
+                        }
+
+                        jsonSeen = true;
+                        break;
+                    default:
+                        throw new FleetException($"attach-receipt does not accept --{option.Name}", "usage");
+                }
+            }
+
+            return (receiptCount, receiptValue, root);
+        }
 
         public string? Get(string name) =>
             options.TryGetValue(name, out List<string?>? values) ? values[^1] : null;
@@ -1018,17 +1110,30 @@ internal interface IBoardSource
     IBoard Open(string? explicitRoot);
 }
 
+internal interface IReceiptBoardSource
+{
+    IBoardReceiptIngress OpenReceipt(string? explicitRoot);
+}
+
 internal sealed class FleetBoardSource(
     IRootLocator roots,
     OcFleet.Core.IBoardSource boards,
     IGit? git = null,
     IProcessRunner? processRunner = null,
-    IFleetFileSystem? files = null) : IBoardSource
+    IFleetFileSystem? files = null,
+    IVmReceiptIngressSource? receiptIngress = null) : IBoardSource, IReceiptBoardSource
 {
-    public IBoard Open(string? explicitRoot)
+    public IBoard Open(string? explicitRoot) => OpenWith(boards, explicitRoot);
+
+    public IBoardReceiptIngress OpenReceipt(string? explicitRoot) =>
+        OpenWith(
+            boards is SqliteBoardSource sqlite ? sqlite.WithoutSchemaUpgrade() : boards,
+            explicitRoot);
+
+    private FleetBoardAdapter OpenWith(OcFleet.Core.IBoardSource source, string? explicitRoot)
     {
         var root = roots.Find(explicitRoot);
-        FleetBoard board = boards.Open(root);
+        FleetBoard board = source.Open(root);
         var gitPort = git ?? new SystemGitProbe();
         var processPort = processRunner ?? new SystemProcessRunner();
         var filePort = files ?? new SystemFleetFileSystem();
@@ -1046,7 +1151,7 @@ internal sealed class FleetBoardSource(
                 activeEntryGate));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
         var metrics = new BoardMetricsQueryHandler(new FleetBoardMetricsReadAdapter(board));
-        return new FleetBoardAdapter(board, queries, commands, taskCommands, metrics);
+        return new FleetBoardAdapter(board, queries, commands, taskCommands, metrics, receiptIngress);
     }
 }
 
@@ -1170,6 +1275,14 @@ internal sealed class FleetBackupCommandAdapter(
             archive,
             new RestoreFleetQuery { Root = root, Replace = true },
             replace);
+}
+
+internal sealed class RootScopedBackupCommandAdapter(Func<string, IBackupCommandPort> forRoot)
+    : IBackupCommandPort
+{
+    public ImportFleetResult Import(string root, string archive) => forRoot(root).Import(root, archive);
+
+    public ImportFleetResult Replace(string root, string archive) => forRoot(root).Replace(root, archive);
 }
 
 internal interface IBoard
@@ -1298,6 +1411,14 @@ internal sealed class BoardTaskCommandHandler(IBoardTaskCommandPort write)
 
     public FleetTask AttachSession(string id, string session) => write.AttachSession(id, session);
 
+    public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+        string taskId,
+        IVmReceiptFiles files,
+        string actor = "fleet") =>
+        write is IReceiptAttachmentWritePort port
+            ? port.AddReceiptAttachments(taskId, files, actor)
+            : throw new FleetException("receipt ingress is not configured", "vm_receipt_pin");
+
     public FleetTask Heartbeat(string id, int? minutes) => write.Heartbeat(id, minutes);
 
     public FleetTask Checkpoint(string id, string note, string next, bool extendLease) =>
@@ -1343,11 +1464,22 @@ internal sealed class BoardTaskCommandHandler(IBoardTaskCommandPort write)
 /// methods. The board still owns the persistence details; this adapter exposes
 /// only the write half to command handlers.
 /// </summary>
-internal sealed class FleetBoardTaskCommandAdapter(FleetBoard board) : IBoardTaskCommandPort
+internal interface IBoardReceiptIngress
+{
+    IReadOnlyList<FleetAttachment> AttachReceipt(string taskId, string receiptId, string actor = "fleet");
+}
+
+internal sealed class FleetBoardTaskCommandAdapter(FleetBoard board) : IBoardTaskCommandPort, IReceiptAttachmentWritePort
 {
     public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
 
     public FleetTask AttachSession(string id, string session) => board.AttachSession(id, session);
+
+    public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+        string taskId,
+        IVmReceiptFiles files,
+        string actor = "fleet") =>
+        board.AddReceiptAttachments(taskId, files, actor);
 
     public FleetTask Heartbeat(string id, int? minutes) => board.Heartbeat(id, minutes);
 
@@ -1432,8 +1564,12 @@ internal sealed class FleetBoardAdapter(
     BoardQueryHandler queries,
     BoardCommandHandler commands,
     BoardTaskCommandHandler taskCommands,
-    BoardMetricsQueryHandler metrics) : IBoard
+    BoardMetricsQueryHandler metrics,
+    IVmReceiptIngressSource? receiptIngress = null) : IBoard, IBoardReceiptIngress
 {
+    private readonly IVmReceiptIngressSource _receiptIngress =
+        receiptIngress ?? new VmReceiptIngressSource(null, null);
+
     public string Root => board.Root;
 
     public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
@@ -1458,6 +1594,12 @@ internal sealed class FleetBoardAdapter(
         commands.Claim(id, owner, session, leaseMinutes);
 
     public FleetTask AttachSession(string id, string session) => taskCommands.AttachSession(id, session);
+
+    public IReadOnlyList<FleetAttachment> AttachReceipt(string taskId, string receiptId, string actor = "fleet")
+    {
+        IVmReceiptFiles files = _receiptIngress.OpenForTask(taskId, board.Root, board.WorktreePath, receiptId);
+        return taskCommands.AddReceiptAttachments(taskId, files, actor);
+    }
 
     public FleetTask Heartbeat(string id, int? minutes) => taskCommands.Heartbeat(id, minutes);
 

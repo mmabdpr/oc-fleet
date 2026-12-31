@@ -67,6 +67,15 @@ function attachmentBackend() {
         const taskId = String(input.id)
         switch (name) {
             case "fleet_attach_file": {
+                if (typeof input.receipt_id === "string") {
+                    const attachment = seed(
+                        taskId,
+                        "after-panel.png",
+                        "image/png",
+                        Buffer.from("receipt").toString("base64"),
+                    )
+                    return { content: JSON.stringify([attachment]) }
+                }
                 const attachment = seed(
                     taskId,
                     String(input.file_name),
@@ -118,12 +127,80 @@ test("attachment tools are registered without overloading fleet_attach", async (
         // Assert
         assert.deepEqual(session.input.required, ["id", "session"])
         assert.equal(session.input.properties.content, undefined)
-        assert.deepEqual(attachFile.input.required, ["id", "media_type"])
+        assert.deepEqual(attachFile.input.required, ["id"])
+        assert.equal(attachFile.input.additionalProperties, false)
+        assert.ok("receipt_id" in attachFile.input.properties)
         assert.ok("path" in attachFile.input.properties)
         assert.ok("label" in attachFile.input.properties)
         assert.deepEqual(list.input.required, ["id"])
         assert.deepEqual(open.input.required, ["id", "attachment_id"])
         assert.deepEqual(remove.input.required, ["id", "attachment_id"])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_attach_file forwards receipt_id unchanged without media_type", async () => {
+    // Arrange
+    const h = await harness()
+    const backend = attachmentBackend()
+    h.setEngine("tool", backend.handler)
+    try {
+        // Act
+        const result = await h
+            .tool("fleet_attach_file")
+            .execute({ id: "T-1", receipt_id: "run_1-A" }, { sessionID: "ses_worker" })
+
+        // Assert
+        const call = h.engineCalls.findLast((entry) => entry.method === "tool")
+        assert.equal(call?.params.name, "fleet_attach_file")
+        assert.deepEqual(call?.params.input, { id: "T-1", receipt_id: "run_1-A" })
+        assert.equal(call?.params.session, "ses_worker")
+        const attachments = JSON.parse(result.content) as StoredAttachment[]
+        assert.equal(attachments.length, 1)
+        assert.equal(attachments[0]?.media_type, "image/png")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_attach_file rejects extra fields, null, malformed, and missing receipt inputs before calling the engine", async () => {
+    // Arrange
+    const h = await harness()
+    const backend = attachmentBackend()
+    h.setEngine("tool", backend.handler)
+    const invalidInputs: unknown[] = [
+        { id: "T-1", receipt_id: "run-1", media_type: "image/png" },
+        { id: "T-1", receipt_id: "run-1", file_name: "shot.png" },
+        { id: "T-1", receipt_id: "run-1", path: "shot.png" },
+        { id: "T-1", receipt_id: "run-1", content: "aGk=" },
+        { id: "T-1", receipt_id: "run-1", session: "ses_worker" },
+        { id: "T-1", receipt_id: null },
+        { id: "T-1", receipt_id: "" },
+        { id: "T-1", receipt_id: "   " },
+        { id: "T-1", receipt_id: 7 },
+        { id: "T-1", receipt_id: "run-1", extra: true },
+        { receipt_id: "run-1" },
+        { receipt_id: "run-1", extra: true },
+        { id: null, receipt_id: "run-1" },
+        { id: "", receipt_id: "run-1" },
+        { id: "   ", receipt_id: "run-1" },
+        { id: 7, receipt_id: "run-1" },
+    ]
+    try {
+        // Act
+        const results = await Promise.all(
+            invalidInputs.map((input) => h.tool("fleet_attach_file").execute(input, { sessionID: "ses_worker" })),
+        )
+
+        // Assert
+        for (const result of results) {
+            assert.equal(result.content.startsWith("fleet error:"), true)
+            assert.match(result.content, /receipt_id|id/)
+        }
+        assert.equal(h.engineCalls.length, 0)
     } finally {
         h.runCleanup()
         await flush()
