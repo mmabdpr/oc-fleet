@@ -231,7 +231,11 @@ public sealed class ActiveEntryEngineProofTests
                 (SELECT value FROM meta WHERE key = 'next_task')
             """;
         using SqliteDataReader reader = command.ExecuteReader();
-        Assert.True(reader.Read());
+        if (!reader.Read())
+        {
+            throw new InvalidOperationException("board state query returned no row");
+        }
+
         return string.Join(
             "|",
             reader.GetInt64(0),
@@ -353,7 +357,11 @@ public sealed class ActiveEntryEngineProofTests
             configuration,
             framework,
             "oc-fleet-engine.dll");
-        Assert.True(File.Exists(path), $"engine is not built at {path}");
+        if (!File.Exists(path))
+        {
+            throw new InvalidOperationException($"engine is not built at {path}");
+        }
+
         return path;
     }
 

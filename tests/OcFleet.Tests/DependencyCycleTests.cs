@@ -238,7 +238,7 @@ public sealed class DependencyCycleTests
         // Arrange
         using var temp = new TempDirectory();
         var query = new SqliteDependencyQuery(
-            new FailingLengthFileSystem(new DirectoryNotFoundException("missing directory")));
+            new ScriptedLengthFileSystem(_ => throw new DirectoryNotFoundException("missing directory")));
 
         // Act
         IReadOnlyList<DependencyEdge>? edges = query.Read(temp.Root);
@@ -254,7 +254,7 @@ public sealed class DependencyCycleTests
         // Arrange
         using var temp = new TempDirectory();
         var query = new SqliteDependencyQuery(
-            new FailingLengthFileSystem(new UnauthorizedAccessException("denied")));
+            new ScriptedLengthFileSystem(_ => throw new UnauthorizedAccessException("denied")));
 
         // Act
         FleetException error = Assert.Throws<FleetException>(() => query.Read(temp.Root));
@@ -262,6 +262,85 @@ public sealed class DependencyCycleTests
         // Assert
         Assert.Equal("board_unreadable", error.Code);
         Assert.Contains("cannot read board dependencies", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test over the real SQLite board.
+    [Fact]
+    public void DependencyQueryTreatsBoardRemovedAfterLengthCheckAsAbsent()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        FleetTask a = temp.Board.AddTask(new AddTaskRequest { Title = "a" });
+        FleetTask b = temp.Board.AddTask(new AddTaskRequest { Title = "b" });
+        _ = temp.Board.AddDependency(a.Id, b.Id);
+        SqliteConnection.ClearAllPools();
+        var path = FleetRoot.BoardPath(temp.Root);
+        IFleetFileSystem inner = TestFiles.FileSystem;
+        var lengths = 0;
+        var files = new ScriptedLengthFileSystem(filePath =>
+        {
+            lengths++;
+            var length = inner.GetFileLength(filePath);
+            if (lengths == 1)
+            {
+                File.Delete(filePath);
+            }
+
+            return length;
+        });
+        var query = new SqliteDependencyQuery(files);
+
+        // Act
+        IReadOnlyList<DependencyEdge>? edges = query.Read(temp.Root);
+
+        // Assert
+        Assert.Null(edges);
+        Assert.Equal(2, files.LengthCalls);
+        Assert.False(File.Exists(path));
+    }
+
+    // Test kind: contract test for the read-only SQLite dependency query adapter.
+    [Fact]
+    public void DependencyQueryPreservesOpenFailureWhenBoardStillExistsOnRecheck()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new ScriptedLengthFileSystem(_ => 42);
+        var query = new SqliteDependencyQuery(files);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => query.Read(temp.Root));
+
+        // Assert
+        Assert.Equal("board_unreadable", error.Code);
+        Assert.Contains("cannot read board dependencies", error.Message, StringComparison.Ordinal);
+        Assert.Contains("unable to open", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, files.LengthCalls);
+    }
+
+    // Test kind: contract test for the read-only SQLite dependency query adapter.
+    [Fact]
+    public void DependencyQuerySurfacesRecheckPermissionFailureAsBoardUnreadable()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var lengths = 0;
+        var files = new ScriptedLengthFileSystem(_ =>
+        {
+            lengths++;
+            return lengths == 1
+                ? 42
+                : throw new UnauthorizedAccessException("permission denied after open");
+        });
+        var query = new SqliteDependencyQuery(files);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => query.Read(temp.Root));
+
+        // Assert
+        Assert.Equal("board_unreadable", error.Code);
+        Assert.Contains("permission denied after open", error.Message, StringComparison.Ordinal);
+        Assert.Equal(2, files.LengthCalls);
     }
 
     // Test kind: contract test for the read-only SQLite dependency query adapter.
@@ -532,6 +611,72 @@ public sealed class DependencyCycleTests
         Assert.Equal(snapshot, File.ReadAllBytes(boardPath));
     }
 
+    // Test kind: contract test for the direct import write port over real SQLite.
+    [Fact]
+    public void ImportTargetApplyRejectsCyclicStagedBoardWithPathAndUnchangedTarget()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(targetRoot);
+        Directory.CreateDirectory(staging);
+        byte[] cyclic = CreateCyclicBoardBytes();
+        var stagedBoard = Path.Combine(staging, FleetBackupFormat.BoardSnapshotPath);
+        File.WriteAllBytes(stagedBoard, cyclic);
+        File.WriteAllText(Path.Combine(targetRoot, "keep.txt"), "untouched");
+        string targetBefore = SnapshotTree(targetRoot);
+        BackupImportPlan plan = PlanFor(
+            new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, cyclic));
+        var target = new SqliteBoardImportTarget(TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => target.Apply(targetRoot, staging, plan));
+
+        // Assert
+        Assert.Equal("dependency_cycle", error.Code);
+        Assert.Contains("T-0001 -> T-0002 -> T-0001", error.Message, StringComparison.Ordinal);
+        Assert.Equal(cyclic, File.ReadAllBytes(stagedBoard));
+        Assert.Equal(targetBefore, SnapshotTree(targetRoot));
+        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
+    }
+
+    // Test kind: contract test for the direct replace write port over real SQLite.
+    [Fact]
+    public void ReplaceTargetApplyReplaceRejectsCyclicStagedBoardBeforeLiveSwap()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(FleetRoot.FleetDirPath(targetRoot));
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(FleetRoot.FleetDirPath(targetRoot), FleetBackupFormat.BoardSnapshotPath), "old board");
+        File.WriteAllText(FleetRoot.RulesPath(targetRoot), "old rules");
+        byte[] cyclic = CreateCyclicBoardBytes();
+        var stagedBoard = Path.Combine(staging, FleetBackupFormat.BoardSnapshotPath);
+        File.WriteAllBytes(stagedBoard, cyclic);
+        string targetBefore = SnapshotTree(targetRoot);
+        BackupImportPlan plan = PlanFor(
+            new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, cyclic));
+        var target = new SqliteBoardReplaceTarget(
+            TestFiles.FileSystem,
+            new SqliteBoardConnectionPool(),
+            new SqliteBackupStagedBoardMigrator());
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => target.ApplyReplace(targetRoot, staging, plan));
+
+        // Assert
+        Assert.Equal("dependency_cycle", error.Code);
+        Assert.Contains("T-0001 -> T-0002 -> T-0001", error.Message, StringComparison.Ordinal);
+        Assert.Equal(cyclic, File.ReadAllBytes(stagedBoard));
+        Assert.Equal(targetBefore, SnapshotTree(targetRoot));
+        Assert.False(Directory.Exists(FleetRoot.BackupRestoreDirectory(targetRoot)));
+    }
+
     // Test kind: collaboration test with real archive/staging adapters and a recording import target.
     [Fact]
     public void ImportRejectsCyclicArchiveBeforeTargetApply()
@@ -632,24 +777,42 @@ public sealed class DependencyCycleTests
             gate.Wait();
             return RecordAddDependency(second, b.Id, a.Id);
         });
-        Assert.True(ready.Wait(TimeSpan.FromSeconds(10)));
+        try
+        {
+            if (!ready.Wait(TimeSpan.FromSeconds(10)))
+            {
+                throw new InvalidOperationException("concurrent writers did not reach the readiness gate");
+            }
 
-        // Act
-        gate.Set();
-        FleetException?[] errors = await Task.WhenAll(firstWrite, secondWrite);
+            // Act
+            gate.Set();
+            FleetException?[] errors = await Task.WhenAll(firstWrite, secondWrite);
 
-        // Assert
-        Assert.Equal(1, errors.Count(static error => error is null));
-        FleetException rejection = Assert.Single(errors, static error => error is not null)!;
-        Assert.Equal("dependency_cycle", rejection.Code);
-        Assert.Contains(
-            $"{a.Id} -> {b.Id} -> {a.Id}",
-            rejection.Message,
-            StringComparison.Ordinal);
-        List<(string TaskId, string DependsOn)> edges = ReadDependencies(temp.Root);
-        Assert.Single(edges);
-        Assert.True(edges[0] == (a.Id, b.Id) || edges[0] == (b.Id, a.Id));
-        Assert.True(IsAcyclic(edges));
+            // Assert
+            Assert.Equal(1, errors.Count(static error => error is null));
+            FleetException rejection = Assert.Single(errors, static error => error is not null)!;
+            Assert.Equal("dependency_cycle", rejection.Code);
+            Assert.Contains(
+                $"{a.Id} -> {b.Id} -> {a.Id}",
+                rejection.Message,
+                StringComparison.Ordinal);
+            List<(string TaskId, string DependsOn)> edges = ReadDependencies(temp.Root);
+            Assert.Single(edges);
+            Assert.True(edges[0] == (a.Id, b.Id) || edges[0] == (b.Id, a.Id));
+            Assert.True(IsAcyclic(edges));
+        }
+        finally
+        {
+            gate.Set();
+            try
+            {
+                await Task.WhenAll(firstWrite, secondWrite);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Join both writers even after an Arrange or Assert failure without masking it.
+            }
+        }
     }
 
     // Test kind: contract test for the engine doctor dependency diagnostic.
@@ -832,6 +995,39 @@ public sealed class DependencyCycleTests
         var archive = Path.Combine(directory, "cyclic-" + Guid.NewGuid().ToString("N") + ".zip");
         new ZipBackupArchive().Write(archive, plan);
         return archive;
+    }
+
+    private static BackupImportPlan PlanFor(params BackupArchiveEntry[] entries) =>
+        new()
+        {
+            Manifest = new BackupManifest
+            {
+                Entries = entries
+                    .Select(static entry => new BackupManifestEntry
+                    {
+                        Path = entry.Path,
+                        ByteSize = entry.Content.LongLength,
+                        Sha256 = AttachmentRules.ComputeSha256(entry.Content),
+                    })
+                    .ToArray(),
+            },
+            Entries = entries,
+        };
+
+    private static string SnapshotTree(string root)
+    {
+        if (!Directory.Exists(root))
+        {
+            return string.Empty;
+        }
+
+        var directories = Directory
+            .GetDirectories(root, "*", SearchOption.AllDirectories)
+            .Select(path => $"dir:{Path.GetRelativePath(root, path)}");
+        var files = Directory
+            .GetFiles(root, "*", SearchOption.AllDirectories)
+            .Select(path => $"file:{Path.GetRelativePath(root, path)}:{Convert.ToHexString(File.ReadAllBytes(path))}");
+        return string.Join("\n", directories.Concat(files).Order(StringComparer.Ordinal));
     }
 
     private static void InsertDependencies(string root, params (string TaskId, string DependsOn)[] edges)
@@ -1084,12 +1280,18 @@ public sealed class DependencyCycleTests
             Applied.Add((root, stagingRoot, plan));
     }
 
-    private sealed class FailingLengthFileSystem(Exception failure) : IFleetFileSystem
+    private sealed class ScriptedLengthFileSystem(Func<string, long> getLength) : IFleetFileSystem
     {
+        public int LengthCalls { get; private set; }
+
         public bool FileExists(string path) =>
             throw new InvalidOperationException("dependency reading must not probe existence first");
 
-        public long GetFileLength(string path) => throw failure;
+        public long GetFileLength(string path)
+        {
+            LengthCalls++;
+            return getLength(path);
+        }
 
         public bool DirectoryExists(string path) => throw new NotSupportedException();
 

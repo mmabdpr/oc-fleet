@@ -845,7 +845,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                     "unsupported_board_schema");
             }
 
-            DependencyGraph.EnsureAcyclic(DependencyEdgeReader.Read(connection));
+            DependencyEdgeReader.EnsureAcyclic(connection);
 
             BackupArchiveEntry[] attachments = plan.Entries
                 .Where(static entry => BackupPaths.IsAttachmentEntryPath(entry.Path))
@@ -1428,6 +1428,7 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
         var boardPath = Path.Combine(stagingRoot, FleetBackupFormat.BoardSnapshotPath);
         try
         {
+            EnsureStagedBoardAcyclic(stagingRoot);
             var connectionString = new SqliteConnectionStringBuilder
             {
                 DataSource = boardPath,
@@ -1453,6 +1454,14 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
         {
             throw new FleetException($"cannot migrate staged board: {exception.Message}", "backup_import_failed");
         }
+    }
+
+    internal static void EnsureStagedBoardAcyclic(string stagingRoot)
+    {
+        var boardPath = Path.Combine(stagingRoot, FleetBackupFormat.BoardSnapshotPath);
+        using var connection = new SqliteConnection(SqliteBoardSnapshotPort.ReadOnlyConnectionString(boardPath));
+        connection.Open();
+        DependencyEdgeReader.EnsureAcyclic(connection);
     }
 
     private static void Execute(SqliteConnection connection, SqliteTransaction transaction, string sql)
@@ -1637,6 +1646,10 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         try
         {
             _migrator.Migrate(stagingRoot);
+        }
+        catch (FleetException exception) when (exception.Code == "dependency_cycle")
+        {
+            throw;
         }
         catch (FleetException exception)
         {
@@ -1993,23 +2006,9 @@ public sealed class SqliteDependencyQuery(IFleetFileSystem files) : IDependencyQ
                 return null;
             }
 
-            var connectionString = new SqliteConnectionStringBuilder
-            {
-                DataSource = path,
-                Mode = SqliteOpenMode.ReadOnly,
-                // Unpooled so a later replace import is never masked by a
-                // cached handle on the previous file.
-                Pooling = false,
-            }.ToString();
-            using var connection = new SqliteConnection(connectionString);
-            connection.Open();
-            return DependencyEdgeReader.Read(connection);
+            return ReadEdges(path);
         }
-        catch (FileNotFoundException)
-        {
-            return null;
-        }
-        catch (DirectoryNotFoundException)
+        catch (Exception exception) when (IsMissing(exception))
         {
             return null;
         }
@@ -2018,6 +2017,50 @@ public sealed class SqliteDependencyQuery(IFleetFileSystem files) : IDependencyQ
             throw new FleetException($"cannot read board dependencies: {exception.Message}", "board_unreadable");
         }
     }
+
+    private List<DependencyEdge>? ReadEdges(string path)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadOnly,
+            // Unpooled so a later replace import is never masked by a
+            // cached handle on the previous file.
+            Pooling = false,
+        }.ToString();
+        using var connection = new SqliteConnection(connectionString);
+        try
+        {
+            connection.Open();
+        }
+        catch (SqliteException)
+        {
+            if (IsAbsentAfterOpenFailure(path))
+            {
+                return null;
+            }
+
+            throw;
+        }
+
+        return DependencyEdgeReader.Read(connection);
+    }
+
+    private bool IsAbsentAfterOpenFailure(string path)
+    {
+        try
+        {
+            _ = files.GetFileLength(path);
+            return false;
+        }
+        catch (Exception exception) when (IsMissing(exception))
+        {
+            return true;
+        }
+    }
+
+    private static bool IsMissing(Exception exception) =>
+        exception is FileNotFoundException or DirectoryNotFoundException;
 }
 
 internal static class DependencyEdgeReader
@@ -2035,6 +2078,9 @@ internal static class DependencyEdgeReader
 
         return edges;
     }
+
+    public static void EnsureAcyclic(SqliteConnection connection) =>
+        DependencyGraph.EnsureAcyclic(Read(connection));
 }
 
 /// <summary>
