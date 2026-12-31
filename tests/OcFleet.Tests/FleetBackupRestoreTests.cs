@@ -1125,7 +1125,7 @@ public sealed class FleetBackupRestoreTests
         var root = Path.Combine(temp.Root, "target");
         var staging = Path.Combine(temp.Root, "staging");
         WriteText(root, ".fleet/board.sqlite3", "old board");
-        var boardBytes = "new board"u8.ToArray();
+        var boardBytes = CreateMinimalBoardBytes(temp.Root);
         WriteBytes(staging, "board.sqlite3", boardBytes);
         BackupImportPlan plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
         var log = new List<string>();
@@ -1168,7 +1168,7 @@ public sealed class FleetBackupRestoreTests
         var root = Path.Combine(temp.Root, "target");
         var staging = Path.Combine(temp.Root, "staging");
         WriteText(root, ".fleet/board.sqlite3", "old board");
-        var boardBytes = "new board"u8.ToArray();
+        var boardBytes = CreateMinimalBoardBytes(temp.Root);
         WriteBytes(staging, "board.sqlite3", boardBytes);
         BackupImportPlan plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
         var log = new List<string>();

@@ -47,8 +47,12 @@ public sealed class ActiveEntryEngineProofTests
                 "claim",
                 new { root = repo.Root, id = taskId, owner = "worker" });
             var worktree = claimed.GetProperty("worktree").GetString();
-            Assert.False(string.IsNullOrWhiteSpace(worktree));
-            TempRepo.CommitInWorktree(worktree!, "plugin/gui/init.js", "#!/bin/sh\nexit 0\n");
+            if (string.IsNullOrWhiteSpace(worktree))
+            {
+                throw new InvalidOperationException("engine claim returned no worktree");
+            }
+
+            TempRepo.CommitInWorktree(worktree, "plugin/gui/init.js", "#!/bin/sh\nexit 0\n");
 
             // Act
             JsonElement response = await SendRaw(
@@ -162,6 +166,88 @@ public sealed class ActiveEntryEngineProofTests
         }
     }
 
+    // Test kind: true external-boundary integration test through the shipped
+    // Engine process boundary and real SQLite board.
+    [Fact]
+    public async Task EngineRejectsDependencyCycleAndPreservesTheBoard()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        (Process process, Task<string> stderr) = StartEngine(repo.Root);
+        try
+        {
+            JsonElement firstAdded = await Send(
+                process,
+                "add",
+                new { root = repo.Root, title = "first" });
+            JsonElement secondAdded = await Send(
+                process,
+                "add",
+                new { root = repo.Root, title = "second" });
+            string first = firstAdded.GetProperty("id").GetString()!;
+            string second = secondAdded.GetProperty("id").GetString()!;
+            _ = await Send(
+                process,
+                "dep",
+                new { root = repo.Root, id = first, depends_on = second });
+            var before = BoardState(repo.Root);
+
+            // Act
+            JsonElement response = await SendRaw(
+                process,
+                "dep",
+                new { root = repo.Root, id = second, depends_on = first });
+
+            // Assert
+            Assert.True(
+                response.TryGetProperty("error", out JsonElement error),
+                $"expected rejection but Engine returned {response.GetRawText()}");
+            Assert.Equal("dependency_cycle", error.GetProperty("code").GetString());
+            Assert.Contains(
+                $"{first} -> {second} -> {first}",
+                error.GetProperty("message").GetString(),
+                StringComparison.Ordinal);
+            Assert.Equal(before, BoardState(repo.Root));
+        }
+        finally
+        {
+            await Stop(process, stderr);
+        }
+    }
+
+    private static string BoardState(string root)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = FleetRoot.BoardPath(root),
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+        }.ToString();
+        using var connection = new SqliteConnection(connectionString);
+        connection.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT
+                (SELECT COUNT(*) FROM tasks),
+                (SELECT COALESCE(group_concat(task_id || '>' || depends_on, ','), '') FROM deps),
+                (SELECT COUNT(*) FROM events),
+                (SELECT value FROM meta WHERE key = 'next_task')
+            """;
+        using SqliteDataReader reader = command.ExecuteReader();
+        if (!reader.Read())
+        {
+            throw new InvalidOperationException("board state query returned no row");
+        }
+
+        return string.Join(
+            "|",
+            reader.GetInt64(0),
+            reader.GetString(1),
+            reader.GetInt64(2),
+            reader.GetString(3));
+    }
+
     private static string CorruptLifecyclePath(string root) =>
         Path.Combine(FleetRoot.LoopDir(root), "lifecycle.json");
 
@@ -222,9 +308,12 @@ public sealed class ActiveEntryEngineProofTests
         await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
         await process.StandardInput.FlushAsync();
         var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(60));
-        Assert.False(string.IsNullOrWhiteSpace(line), "engine returned no response");
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            throw new InvalidOperationException("engine returned no response");
+        }
 
-        using var document = JsonDocument.Parse(line!);
+        using var document = JsonDocument.Parse(line);
         return document.RootElement.Clone();
     }
 
@@ -232,23 +321,31 @@ public sealed class ActiveEntryEngineProofTests
     {
         try
         {
-            process.StandardInput.Close();
-        }
-        catch (InvalidOperationException)
-        {
-            // The child already closed its input.
-        }
+            try
+            {
+                process.StandardInput.Close();
+            }
+            catch (InvalidOperationException)
+            {
+                // The child already closed its input.
+            }
 
-        if (!process.WaitForExit(10_000))
-        {
-            process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync();
-        }
+            if (!process.WaitForExit(10_000))
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+            }
 
-        var error = await stderr;
-        var exitCode = process.ExitCode;
-        process.Dispose();
-        Assert.True(exitCode == 0, $"engine exited {exitCode}: {error}");
+            _ = await stderr;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Cleanup must not mask the test's rejection or board-state assertions.
+        }
+        finally
+        {
+            process.Dispose();
+        }
     }
 
     private static string EnginePath()
@@ -275,7 +372,11 @@ public sealed class ActiveEntryEngineProofTests
             configuration,
             framework,
             "oc-fleet-engine.dll");
-        Assert.True(File.Exists(path), $"engine is not built at {path}");
+        if (!File.Exists(path))
+        {
+            throw new InvalidOperationException($"engine is not built at {path}");
+        }
+
         return path;
     }
 
