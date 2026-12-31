@@ -162,6 +162,84 @@ public sealed class ActiveEntryEngineProofTests
         }
     }
 
+    // Test kind: true external-boundary integration test through the shipped
+    // Engine process boundary and real SQLite board.
+    [Fact]
+    public async Task EngineRejectsDependencyCycleAndPreservesTheBoard()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        (Process process, Task<string> stderr) = StartEngine(repo.Root);
+        try
+        {
+            JsonElement firstAdded = await Send(
+                process,
+                "add",
+                new { root = repo.Root, title = "first" });
+            JsonElement secondAdded = await Send(
+                process,
+                "add",
+                new { root = repo.Root, title = "second" });
+            string first = firstAdded.GetProperty("id").GetString()!;
+            string second = secondAdded.GetProperty("id").GetString()!;
+            _ = await Send(
+                process,
+                "dep",
+                new { root = repo.Root, id = first, depends_on = second });
+            var before = BoardState(repo.Root);
+
+            // Act
+            JsonElement response = await SendRaw(
+                process,
+                "dep",
+                new { root = repo.Root, id = second, depends_on = first });
+
+            // Assert
+            Assert.True(
+                response.TryGetProperty("error", out JsonElement error),
+                $"expected rejection but Engine returned {response.GetRawText()}");
+            Assert.Equal("dependency_cycle", error.GetProperty("code").GetString());
+            Assert.Contains(
+                $"{first} -> {second} -> {first}",
+                error.GetProperty("message").GetString(),
+                StringComparison.Ordinal);
+            Assert.Equal(before, BoardState(repo.Root));
+        }
+        finally
+        {
+            await Stop(process, stderr);
+        }
+    }
+
+    private static string BoardState(string root)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = FleetRoot.BoardPath(root),
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+        }.ToString();
+        using var connection = new SqliteConnection(connectionString);
+        connection.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT
+                (SELECT COUNT(*) FROM tasks),
+                (SELECT COALESCE(group_concat(task_id || '>' || depends_on, ','), '') FROM deps),
+                (SELECT COUNT(*) FROM events),
+                (SELECT value FROM meta WHERE key = 'next_task')
+            """;
+        using SqliteDataReader reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        return string.Join(
+            "|",
+            reader.GetInt64(0),
+            reader.GetString(1),
+            reader.GetInt64(2),
+            reader.GetString(3));
+    }
+
     private static string CorruptLifecyclePath(string root) =>
         Path.Combine(FleetRoot.LoopDir(root), "lifecycle.json");
 
