@@ -726,6 +726,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly Func<string, IEngineBackupPort>? _backupPorts;
     private readonly Func<string, IEngineImportPort>? _importPorts;
     private readonly IEngineLoggingHealth? _loggingHealth;
+    private readonly IVmReceiptIngressSource? _receiptIngress;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopStallWatchdog> _stalls;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopRefreshTracker> _refreshes;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopLeaseTracker> _leases;
@@ -779,9 +780,11 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IFleetFileSystem fileSystem,
         Func<string, IEngineBackupPort>? backupPorts = null,
         Func<string, IEngineImportPort>? importPorts = null,
-        IEngineLoggingHealth? loggingHealth = null)
+        IEngineLoggingHealth? loggingHealth = null,
+        IVmReceiptIngressSource? receiptIngress = null)
     {
         _loggingHealth = loggingHealth;
+        _receiptIngress = receiptIngress;
         _stalls = new(EngineHost.RootComparer(environment));
         _refreshes = new(EngineHost.RootComparer(environment));
         _leases = new(EngineHost.RootComparer(environment));
@@ -828,7 +831,14 @@ internal sealed class FleetEngineFactory : IEngineFactory
         var engine = new FleetEngine(
             root,
             new EnginePorts(
-                new FleetBoardSource(_paths, boards, _clock, _fileSystem, _boardGit, _processRunner),
+                new FleetBoardSource(
+                    _paths,
+                    boards,
+                    _clock,
+                    _fileSystem,
+                    _boardGit,
+                    _processRunner,
+                    _receiptIngress),
                 _paths,
                 _environment,
                 _git,
@@ -847,13 +857,23 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
                 quotaPort,
                 _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
-                _importPorts is null ? CreateImportPort(root, _fileSystem) : _importPorts(root),
+                _importPorts is null
+                    ? CreateImportPort(root, _fileSystem, _receiptIngress?.PinFor(root))
+                    : _importPorts(root),
                 new AnyEffortVariantSupport(),
                 new EngineEffortDecisionLog(_fileSystem, _clock),
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable),
                 _loggingHealth,
                 new AtomicConfigWriter(_fileSystem),
                 new OpenCodeModelCatalog(_processes, _configs),
+                new FleetBoardSource(
+                    _paths,
+                    _queryBoards,
+                    _clock,
+                    _fileSystem,
+                    _boardGit,
+                    _processRunner,
+                    _receiptIngress),
                 new SqliteDependencyQuery(_fileSystem)),
             new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()),
             _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)),
@@ -886,11 +906,16 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new BackupArchiveValidator()));
     }
 
-    internal static IEngineImportPort CreateImportPort(string root, IFleetFileSystem fileSystem)
+    internal static IEngineImportPort CreateImportPort(
+        string root,
+        IFleetFileSystem fileSystem,
+        IVmReceiptPin? receiptPin = null)
     {
         var reader = new ZipBackupArchiveReader(fileSystem);
         var validator = new BackupArchiveValidator();
-        var stagedBoards = new SqliteBackupStagedBoardValidator(fileSystem);
+        var stagedBoards = receiptPin is null
+            ? new SqliteBackupStagedBoardValidator(fileSystem)
+            : new SqliteBackupStagedBoardValidator(fileSystem, receiptPin);
         var locks = new FileBackupLock(fileSystem);
         var journal = new FileBackupRestoreJournalStore(fileSystem);
         var connectionPool = new SqliteBoardConnectionPool();
@@ -944,6 +969,7 @@ internal sealed record EnginePorts(
     IEngineLoggingHealth? LoggingHealth = null,
     IEngineConfigWritePort? ConfigWriter = null,
     IModelCatalogPort? ModelCatalog = null,
+    IEngineBoardSource? ReceiptBoards = null,
     IDependencyQuery? Dependencies = null);
 
 /// <summary>
@@ -1003,6 +1029,7 @@ internal sealed class FleetEngine(
     private readonly LoopRefreshTracker _refresh = sharedRefresh ?? new(ports.Clock);
     private readonly LoopLeaseTracker _lease = sharedLease ?? new(ports.Clock, LoopLeaseTtl);
     private readonly AttachmentSourceResolver _attachmentSources = attachmentSources;
+    private readonly IEngineBoardSource _receiptBoards = ports.ReceiptBoards ?? ports.Boards;
     private readonly LoopLifecycle _lifecycle = sharedLifecycle ?? OpenMemoryLifecycle();
     private LoopStallLogEntry? _stallEntry;
 
@@ -2184,6 +2211,12 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
                     && value.ValueKind == JsonValueKind.Object
             ? value
             : default;
+        if (method == "attach_file" && ReceiptId(input) is not null)
+        {
+            var receiptResult = Dispatch(method, input);
+            return new { content = SerializeToolResult(method, input, receiptResult) };
+        }
+
         JsonElement merged = MergeToolInput(input, Param(parameters, "session"));
         var result = Dispatch(method, merged);
         if (method == "board" && result is BoardRenderResult board)
@@ -2387,14 +2420,19 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
             Required(parameters, "id"),
             Required(parameters, "session"));
 
-    private FleetAttachment AttachFile(JsonElement parameters)
+    private object AttachFile(JsonElement parameters)
     {
+        if (ParseReceiptRequest(parameters) is { } receipt)
+        {
+            return AttachReceipt(receipt.Task, receipt.Receipt);
+        }
+
         var taskId = Required(parameters, "id");
         var path = Param(parameters, "path");
         var encoded = Param(parameters, "content");
         if ((path is null) == (encoded is null))
         {
-            throw new FleetException("provide exactly one of content or path", "invalid_params");
+            throw new FleetException("provide exactly one of content, path, or receipt_id", "invalid_params");
         }
 
         var fileName = Param(parameters, "file_name") ?? Param(parameters, "label");
@@ -2426,6 +2464,89 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
             Actor = "opencode",
         });
     }
+
+    private IReadOnlyList<FleetAttachment> AttachReceipt(string taskId, string receiptId)
+    {
+        IEngineBoard board = _receiptBoards.Open(_root)
+            ?? throw new FleetException($"fleet is not initialized at {_root}", "not_initialized");
+        return AttachReceipt(board, taskId, receiptId);
+    }
+
+    private sealed record ReceiptAttachmentRequest(string Task, string Receipt);
+
+    private static ReceiptAttachmentRequest? ParseReceiptRequest(JsonElement parameters)
+    {
+        var receiptId = ReceiptId(parameters);
+        if (receiptId is null)
+        {
+            return null;
+        }
+
+        var taskId = VmReceiptIngressSource.ValidateTaskId(
+            parameters.GetProperty("id").GetString());
+        DirectoryVmReceiptReader.ValidateIdentifier(receiptId);
+        return new ReceiptAttachmentRequest(taskId, receiptId);
+    }
+
+    internal static IReadOnlyList<FleetAttachment> AttachReceipt(
+        IEngineBoard board,
+        string taskId,
+        string receiptId,
+        string actor = "opencode")
+    {
+        if (board is not IEngineReceiptIngress ingress)
+        {
+            throw new FleetException("receipt ingress is not configured", "vm_receipt_pin");
+        }
+
+        return ingress.AttachReceipt(taskId, receiptId, actor);
+    }
+
+    // Receipt-property presence allows exactly id and receipt_id. This inspects the raw
+    // JSON properties so duplicates collapsed by MergeToolInput and extra fields are
+    // rejected before any receipt file or board write.
+    private static string? ReceiptId(JsonElement parameters)
+    {
+        if (parameters.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        string[] names = [.. parameters.EnumerateObject().Select(property => property.Name)];
+        if (!names.Contains("receipt_id", StringComparer.Ordinal))
+        {
+            return null;
+        }
+
+        ValidateReceiptNames(names);
+        JsonElement id = parameters.GetProperty("id");
+        JsonElement receipt = parameters.GetProperty("receipt_id");
+        if (!IsNonEmptyString(id) || !IsNonEmptyString(receipt))
+        {
+            throw InvalidReceiptParameters("id and receipt_id must be non-empty strings");
+        }
+
+        return receipt.GetString();
+    }
+
+    private static void ValidateReceiptNames(string[] names)
+    {
+        if (names.Distinct(StringComparer.Ordinal).Count() != names.Length)
+        {
+            throw InvalidReceiptParameters("duplicate receipt attachment field");
+        }
+
+        if (names.Length != 2 || !names.Contains("id", StringComparer.Ordinal))
+        {
+            throw InvalidReceiptParameters("receipt attachment accepts exactly id and receipt_id");
+        }
+    }
+
+    private static bool IsNonEmptyString(JsonElement value) =>
+        value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString());
+
+    private static FleetException InvalidReceiptParameters(string message) =>
+        new(message, "invalid_params");
 
     private IReadOnlyList<FleetAttachment> Attachments(JsonElement parameters) =>
         Board().ListAttachments(Required(parameters, "id"));
@@ -3306,6 +3427,26 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
     /// </summary>
     private void PrepareRequest(BoardLifecycle lifecycle, string method, JsonElement parameters)
     {
+        // A receipt request opens its own read-only board through the receipt port,
+        // after the shape and identifiers have been validated, so a malformed or
+        // legacy-board request never opens a schema-upgrading board.
+        if (method == "attach_file" && ParseReceiptRequest(parameters) is not null)
+        {
+            return;
+        }
+
+        ValidateRequestInput(method, parameters);
+        if (lifecycle is BoardLifecycle.Bound
+            || (lifecycle is BoardLifecycle.BoundForTask
+                && Param(parameters, "task") is not null
+                && ParamInt(parameters, "for_review") is not null))
+        {
+            OpenBoard();
+        }
+    }
+
+    private static void ValidateRequestInput(string method, JsonElement parameters)
+    {
         switch (method)
         {
             case "list":
@@ -3322,14 +3463,6 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
                 }
 
                 break;
-        }
-
-        if (lifecycle is BoardLifecycle.Bound
-            || (lifecycle is BoardLifecycle.BoundForTask
-                && Param(parameters, "task") is not null
-                && ParamInt(parameters, "for_review") is not null))
-        {
-            OpenBoard();
         }
     }
 
@@ -3642,6 +3775,7 @@ internal sealed class FleetBoardSource : IEngineBoardSource
     private readonly IFleetFileSystem _files;
     private readonly IGit _git;
     private readonly IProcessRunner _processRunner;
+    private readonly IVmReceiptIngressSource? _receiptIngress;
 
     public FleetBoardSource(
         IEnginePaths paths,
@@ -3649,7 +3783,8 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         IClock clock,
         IFleetFileSystem files,
         IGit git,
-        IProcessRunner? processRunner = null)
+        IProcessRunner? processRunner = null,
+        IVmReceiptIngressSource? receiptIngress = null)
     {
         _paths = paths;
         _boards = boards;
@@ -3657,6 +3792,7 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         _files = files;
         _git = git;
         _processRunner = processRunner ?? new SystemProcessRunner();
+        _receiptIngress = receiptIngress;
     }
 
     public IEngineBoard? Open(string root)
@@ -3712,8 +3848,14 @@ internal sealed class FleetBoardSource : IEngineBoardSource
                     activeEntryGate)),
             deliveryQueries,
             taskCommands,
-            details);
+            details,
+            _receiptIngress);
     }
+}
+
+internal interface IEngineReceiptIngress
+{
+    IReadOnlyList<FleetAttachment> AttachReceipt(string taskId, string receiptId, string actor = "fleet");
 }
 
 internal interface IEngineBoard
@@ -3925,6 +4067,14 @@ internal sealed class BoardTaskCommandHandler(IBoardTaskCommandPort write)
 
     public FleetAttachment AddAttachment(AddAttachmentRequest request) => write.AddAttachment(request);
 
+    public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+        string taskId,
+        IVmReceiptFiles files,
+        string actor = "fleet") =>
+        write is IReceiptAttachmentWritePort port
+            ? port.AddReceiptAttachments(taskId, files, actor)
+            : throw new FleetException("receipt ingress is not configured", "vm_receipt_pin");
+
     public void RemoveAttachment(string id, string attachmentId, string actor) =>
         write.RemoveAttachment(id, attachmentId, actor);
 
@@ -3995,13 +4145,19 @@ internal sealed class BoardTaskCommandHandler(IBoardTaskCommandPort write)
 /// methods. The board still owns the persistence details; this adapter exposes
 /// only the write half to command handlers.
 /// </summary>
-internal sealed class FleetBoardTaskCommandAdapter(FleetBoard board) : IBoardTaskCommandPort
+internal sealed class FleetBoardTaskCommandAdapter(FleetBoard board) : IBoardTaskCommandPort, IReceiptAttachmentWritePort
 {
     public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
 
     public FleetTask AttachSession(string id, string session) => board.AttachSession(id, session);
 
     public FleetAttachment AddAttachment(AddAttachmentRequest request) => board.AddAttachment(request);
+
+    public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+        string taskId,
+        IVmReceiptFiles files,
+        string actor = "fleet") =>
+        board.AddReceiptAttachments(taskId, files, actor);
 
     public void RemoveAttachment(string id, string attachmentId, string actor) =>
         board.RemoveAttachment(id, attachmentId, actor);
@@ -4140,8 +4296,12 @@ internal sealed class FleetBoardAdapter(
     DeliveryCommandHandler deliveryCommands,
     DeliveryQueryHandler deliveryQueries,
     BoardTaskCommandHandler taskCommands,
-    BoardDetailQueryHandler details) : IEngineBoard
+    BoardDetailQueryHandler details,
+    IVmReceiptIngressSource? receiptIngress = null) : IEngineBoard, IEngineReceiptIngress
 {
+    private readonly IVmReceiptIngressSource _receiptIngress =
+        receiptIngress ?? new VmReceiptIngressSource(null, null);
+
     public IBoardSource Source { get; } = new BoundBoardSource(board);
 
     public void BindConfig(FleetConfig config) => board.BindConfig(config);
@@ -4178,6 +4338,12 @@ internal sealed class FleetBoardAdapter(
     public FleetTask AttachSession(string id, string session) => taskCommands.AttachSession(id, session);
 
     public FleetAttachment AddAttachment(AddAttachmentRequest request) => taskCommands.AddAttachment(request);
+
+    public IReadOnlyList<FleetAttachment> AttachReceipt(string taskId, string receiptId, string actor = "fleet")
+    {
+        IVmReceiptFiles files = _receiptIngress.OpenForTask(taskId, board.Root, board.WorktreePath, receiptId);
+        return taskCommands.AddReceiptAttachments(taskId, files, actor);
+    }
 
     public string WorktreePath(string id) => board.WorktreePath(id);
 

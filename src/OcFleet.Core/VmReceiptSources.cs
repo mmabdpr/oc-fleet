@@ -132,8 +132,8 @@ public sealed class DirectoryReceiptFiles(string directory) : IVmReceiptFiles
 public sealed class DirectoryVmReceiptReader(string root, IReadOnlyList<string> workspaceDirectories)
     : IVmReceiptReader
 {
-    /// <inheritdoc />
-    public IVmReceiptFiles Open(string receiptId)
+    /// <summary>Validates a receipt identifier before any receipt or board access.</summary>
+    public static void ValidateIdentifier(string? receiptId)
     {
         if (!IsSafeIdentifier(receiptId))
         {
@@ -141,6 +141,12 @@ public sealed class DirectoryVmReceiptReader(string root, IReadOnlyList<string> 
                 "the receipt identifier must be 1-64 letters, digits, underscores, or hyphens",
                 "vm_receipt_unsafe_entry");
         }
+    }
+
+    /// <inheritdoc />
+    public IVmReceiptFiles Open(string receiptId)
+    {
+        ValidateIdentifier(receiptId);
 
         var fullRoot = Path.GetFullPath(root);
         if (workspaceDirectories.Any(directory => CanonicalPath.IsWithin(fullRoot, directory)))
@@ -180,7 +186,7 @@ public sealed class FileVmReceiptPin(string path, IReadOnlyList<string> forbidde
             if (forbiddenDirectories.Any(directory => CanonicalPath.IsWithin(fullPath, directory)))
             {
                 throw new FleetException(
-                    "the pin must be kept outside the receipt directory and the current checkout",
+                    "the pin must be kept outside the forbidden directories",
                     "vm_receipt_pin");
             }
 
@@ -189,6 +195,157 @@ public sealed class FileVmReceiptPin(string path, IReadOnlyList<string> forbidde
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             throw new FleetException($"the pin cannot be read: {exception.Message}", "vm_receipt_pin");
+        }
+    }
+}
+
+/// <summary>
+/// Resolves the host-configured receipt directory and pin for an ingress request.
+/// The root and pin are absolute paths supplied outside workspace and board directories;
+/// an unset or relative configuration fails closed with <c>vm_receipt_pin</c>.
+/// </summary>
+public interface IVmReceiptIngressSource : IVmReceiptPin
+{
+    /// <summary>
+    /// Validates <paramref name="taskId"/> and resolves its worktree before validating the configured
+    /// pin location for <paramref name="boardRoot"/> and opening the receipt files for <paramref name="receiptId"/>.
+    /// </summary>
+    IVmReceiptFiles OpenForTask(
+        string taskId,
+        string boardRoot,
+        Func<string, string> worktreePath,
+        string receiptId);
+
+    /// <summary>
+    /// Validates the configured pin location for <paramref name="boardRoot"/> and
+    /// <paramref name="worktreeDirectory"/>, then opens the receipt files for <paramref name="receiptId"/>.
+    /// </summary>
+    IVmReceiptFiles Open(string receiptId, string boardRoot, string worktreeDirectory);
+
+    /// <summary>Returns a pin that also forbids the supplied directories, such as a board root.</summary>
+    IVmReceiptPin PinFor(params string[] forbiddenDirectories);
+}
+
+/// <summary>
+/// Host-configured receipt source and pin backed by the shared directory reader and file pin.
+/// The configuration is supplied by the composition root, never discovered by Core.
+/// </summary>
+public sealed class VmReceiptIngressSource : IVmReceiptIngressSource
+{
+    /// <summary>The environment variable naming the absolute receipt root.</summary>
+    public const string RootVariable = "OC_FLEET_VM_RECEIPT_ROOT";
+
+    /// <summary>The environment variable naming the absolute pinned public key file.</summary>
+    public const string PinVariable = "OC_FLEET_VM_RECEIPT_PIN";
+
+    private readonly string? _root;
+    private readonly string? _pinPath;
+    private readonly IReadOnlyList<string> _workspaceDirectories;
+    private readonly IReadOnlyList<string> _pinForbiddenDirectories;
+
+    /// <summary>Creates a source from host-supplied absolute root and pin paths.</summary>
+    public VmReceiptIngressSource(
+        string? root,
+        string? pinPath,
+        IReadOnlyList<string>? forbiddenDirectories = null)
+        : this(root, pinPath, forbiddenDirectories ?? [], forbiddenDirectories ?? [])
+    {
+    }
+
+    private VmReceiptIngressSource(
+        string? root,
+        string? pinPath,
+        IReadOnlyList<string> workspaceDirectories,
+        IReadOnlyList<string> pinForbiddenDirectories)
+    {
+        _root = root;
+        _pinPath = pinPath;
+        _workspaceDirectories = [.. workspaceDirectories];
+        _pinForbiddenDirectories = [.. pinForbiddenDirectories];
+    }
+
+    /// <summary>Validates a task identifier before opening receipt files or a board.</summary>
+    public static string ValidateTaskId(string? taskId) =>
+        AttachmentRules.ValidateSegment(taskId, "task id");
+
+    /// <summary>
+    /// Reads the two receipt environment variables at the composition root.
+    /// A supplied checkout directory is excluded from both the receipt root and the pin.
+    /// </summary>
+    public static VmReceiptIngressSource FromEnvironment(
+        Func<string, string?> readVariable,
+        string? checkoutDirectory)
+    {
+        string[] forbidden = string.IsNullOrWhiteSpace(checkoutDirectory) ? [] : [checkoutDirectory];
+        return new(
+            readVariable(RootVariable),
+            readVariable(PinVariable),
+            forbidden,
+            forbidden);
+    }
+
+    /// <inheritdoc />
+    public IVmReceiptPin PinFor(params string[] forbiddenDirectories)
+    {
+        List<string> workspaces = new(_workspaceDirectories);
+        workspaces.AddRange(forbiddenDirectories);
+        List<string> pins = new(_pinForbiddenDirectories);
+        pins.AddRange(_workspaceDirectories);
+        pins.AddRange(forbiddenDirectories);
+        return new VmReceiptIngressSource(_root, _pinPath, workspaces, pins);
+    }
+
+    /// <inheritdoc />
+    public IVmReceiptFiles OpenForTask(
+        string taskId,
+        string boardRoot,
+        Func<string, string> worktreePath,
+        string receiptId)
+    {
+        var safeTask = ValidateTaskId(taskId);
+        return Open(receiptId, boardRoot, worktreePath(safeTask));
+    }
+
+    /// <inheritdoc />
+    public IVmReceiptFiles Open(string receiptId, string boardRoot, string worktreeDirectory)
+    {
+        RequireConfigured();
+        var resolvedWorktree = CanonicalPath.Resolve(worktreeDirectory);
+        // Check the pin location before reading any receipt file or reaching the board.
+        _ = new FileVmReceiptPin(_pinPath!, PinForbidden(boardRoot, resolvedWorktree)).ReadPublicPem();
+        return new DirectoryVmReceiptReader(
+            _root!,
+            [.. _workspaceDirectories, boardRoot, resolvedWorktree]).Open(receiptId);
+    }
+
+    /// <inheritdoc />
+    public string? ReadPublicPem()
+    {
+        RequireConfigured();
+        return new FileVmReceiptPin(_pinPath!, PinForbidden()).ReadPublicPem();
+    }
+
+    private List<string> PinForbidden(params string[] directories)
+    {
+        List<string> forbidden = [.. _pinForbiddenDirectories, .. directories];
+        if (!string.IsNullOrWhiteSpace(_root))
+        {
+            forbidden.Add(_root);
+        }
+
+        return forbidden;
+    }
+
+    private void RequireConfigured()
+    {
+        if (string.IsNullOrWhiteSpace(_root)
+            || string.IsNullOrWhiteSpace(_pinPath)
+            || !Path.IsPathFullyQualified(_root)
+            || !Path.IsPathFullyQualified(_pinPath))
+        {
+            throw new FleetException(
+                "OC_FLEET_VM_RECEIPT_ROOT and OC_FLEET_VM_RECEIPT_PIN must name absolute paths",
+                "vm_receipt_pin");
         }
     }
 }

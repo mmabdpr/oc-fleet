@@ -279,14 +279,17 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
 
 ### Design inputs and reviewed constraints
 
-Three files supplied by the user are authoritative design inputs for layout,
-hierarchy, density, and interaction review:
+Three files supplied by the user remain in the repository as pre-policy,
+historical design inputs for layout, hierarchy, density, and interaction
+review:
 `docs/design/fleet-panel-mockup.html`, `docs/design/fleet-tui-mockup.html`,
-and `docs/design/fleet-tui-mockup.mjs`. They are tracked verbatim as design
+and `docs/design/fleet-tui-mockup.mjs`. They are retained historical design
 inputs, not acceptance evidence; they are not runtime code, build inputs, or
-acceptance requirements, and no runtime file imports or executes them.
-Reference screenshots from other sources are design inputs under the same
-boundary and must be labelled as design inputs, not acceptance evidence.
+acceptance requirements, and no runtime file imports or executes them. Future
+mockups and reference screenshots from any source are design inputs under the
+same boundary, archived as board/task attachments or ignored artifact output,
+never committed to the product repository, and must be labelled as design
+inputs, not acceptance evidence.
 
 The reviewed token, grid, type, color, target, and state constraints live in
 `docs/design/README.md` and in each UI task's `UI DESIGN:` brief.
