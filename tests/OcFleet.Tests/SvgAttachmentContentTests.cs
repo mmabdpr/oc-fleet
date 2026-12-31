@@ -5,24 +5,32 @@ namespace OcFleet.Tests;
 
 /// <summary>
 /// State-based unit tests for the SVG allow list, including a contract test
-/// showing that a representative hand-authored terminal SVG satisfies it.
+/// showing that the pinned terminal renderer output satisfies it. Keep the
+/// pinned fixture in step with the renderer contract test in
+/// plugin/test/e2e/visual-harness.test.tsx.
 /// </summary>
 public sealed class SvgAttachmentContentTests
 {
     private const string Open = """<svg xmlns="http://www.w3.org/2000/svg">""";
 
-    private const string RepresentativeTerminalSvg =
-        """<svg xmlns="http://www.w3.org/2000/svg" width="400" height="72" viewBox="0 0 400 72">"""
-        + """<rect width="400" height="72" fill="#0b0f14"/>"""
-        + """<g fill="#d7dde5" font-family="Menlo, 'DejaVu Sans Mono', monospace" font-size="14">"""
-        + """<text x="12.0 20.4 28.8 37.2 45.6 54.0" y="26" xml:space="preserve">┌─ fleet &lt;board&gt; ─┐</text>"""
-        + """<text x="12.0 20.4 28.8 37.2 45.6 54.0" y="44" xml:space="preserve">└──────────┘</text>"""
-        + """</g></svg>""";
+    // Exact output of renderTerminalFrameSvg('a & b <c> "d"   \n\nsecond line\n\n\n', { cols: 20, rows: 4 })
+    // pinned by plugin/test/e2e/visual-harness.test.tsx.
+    private const string PinnedTerminalRendererOutput =
+        """
+        <svg xmlns="http://www.w3.org/2000/svg" width="192" height="96" viewBox="0 0 192 96">
+        <rect width="192" height="96" fill="#0b0f14"/>
+        <g fill="#d7dde5" font-family="Menlo, 'DejaVu Sans Mono', monospace" font-size="14">
+        <text x="12.0 20.4 28.8 37.2 45.6 54.0 62.4 70.8 79.2 87.6 96.0 104.4 112.8" y="26" xml:space="preserve">a &amp; b &lt;c&gt; &quot;d&quot;</text>
+        <text x="12.0" y="44" xml:space="preserve"></text>
+        <text x="12.0 20.4 28.8 37.2 45.6 54.0 62.4 70.8 79.2 87.6 96.0" y="62" xml:space="preserve">second line</text>
+        </g>
+        </svg>
+        """;
 
     [Fact]
-    public void ValidateAcceptsRepresentativeTerminalSvg()
+    public void ValidateAcceptsPinnedTerminalRendererOutput()
     {
-        var content = Encoding.UTF8.GetBytes(RepresentativeTerminalSvg);
+        var content = Encoding.UTF8.GetBytes(PinnedTerminalRendererOutput);
 
         Exception error = Record.Exception(() => SvgAttachmentContent.Validate(content));
 

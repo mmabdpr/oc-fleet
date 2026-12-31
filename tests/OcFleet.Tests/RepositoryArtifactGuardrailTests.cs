@@ -7,18 +7,20 @@ namespace OcFleet.Tests;
 /// reviewed inputs to the test suite; transient output from running or
 /// reviewing tests and reference design inputs are not repository content.
 ///
-/// The guard classifies tracked paths using three rules:
+/// The guard rejects a tracked path when any of these rules matches:
 ///
-/// - artifact locations, local .fleet state, mockup names, and standard
-///   test-output directories such as TestResults, test-results, coverage, and
-///   playwright-report are rejected wherever they appear, so screenshots,
-///   captures, evidence, spikes, artifacts, reports, mockups, and .fleet
-///   local state cannot be checked in under a new directory;
-/// - capture, reference-design, and test-output file types (including
-///   screenshots, videos, mockups, .trx, .har, .log, .pdf, and .coverage) are
-///   rejected unless the path is an explicitly listed maintained fixture,
-///   while baselines may contain only their reviewed JSON and TXT snapshots
-///   and docs/design may contain only authored Markdown.
+/// - a path segment is an artifact or local-state directory (.fleet, captures,
+///   recordings, review-captures, screenshots, verification, vm-audit, or a
+///   standard test-output directory such as TestResults, test-results,
+///   coverage, playwright-report, and test-output), or the file name contains
+///   "mockup";
+/// - the extension is a capture or reference-design type (including
+///   screenshots, videos, .html, and mockup formats) or a test-output type
+///   (.trx, .har, .log, .pdf, and .coverage), unless the path is an explicitly
+///   listed maintained fixture;
+/// - the path is under docs/design with a non-Markdown file, under the
+///   reviewed baselines root with anything other than a JSON or TXT snapshot,
+///   or a docs/spike-*.md report.
 ///
 /// The classifier is exercised directly with representative rejected and
 /// maintained paths, and the inventory test applies it to every path returned
@@ -97,10 +99,11 @@ public sealed class RepositoryArtifactGuardrailTests
         ".txt",
     ];
 
-    // The only non-prose fixture asset intentionally tracked outside the
-    // reviewed baseline and fixture text trees. Adding another fixture asset
-    // requires classifying it here and documenting why it is a maintained
-    // test input rather than a verification artifact.
+    // The only non-prose fixture asset that the extension rules would reject
+    // and that is intentionally tracked outside the reviewed baseline and
+    // fixture text trees. Adding another such fixture asset requires
+    // classifying it here and documenting why it is a maintained test input
+    // rather than a verification artifact.
     private static readonly string[] MaintainedAssetFixtures =
     [
         "plugin/test/e2e/fixtures/plugin-host.html",
@@ -127,15 +130,17 @@ public sealed class RepositoryArtifactGuardrailTests
         Assert.Empty(violations);
     }
 
-    // Test kind: state-based unit test. Pins representative artifact
-    // directories, mockup names, reference design types, spike reports, and
-    // capture files as rejected classifications.
+    // Test kind: state-based unit test. Pins each artifact directory rule
+    // with a neutral .txt payload so removing any one directory segment fails
+    // its own case, plus mockup names, reference design types, spike reports,
+    // and capture/test-output files as rejected classifications.
     [Theory]
     [InlineData(".fleet/attachments/example/attachment-1")]
     [InlineData(".fleet/vm-audit/20261231T010500Z-0123456789ab.jsonl")]
     [InlineData("apps/board-prototype/evidence/ready.json")]
     [InlineData("apps/board-prototype/evidence/board-prototype.png")]
     [InlineData("artifacts/board-prototype/measurements.json")]
+    [InlineData("captures/session.txt")]
     [InlineData("coverage/lcov.info")]
     [InlineData("docs/design/fleet-board-app-priority-action.html")]
     [InlineData("docs/design/fleet-panel-mockup.html")]
@@ -161,13 +166,18 @@ public sealed class RepositoryArtifactGuardrailTests
     [InlineData("plugin/test/e2e/visual/baselines/notes.md")]
     [InlineData("plugin/test/e2e/visual/baselines/screenshots/gui/gui-popup.png")]
     [InlineData("plugin/test/e2e/visual/baselines/screenshots/tui/tui-popup.svg")]
+    [InlineData("recordings/session.txt")]
     [InlineData("recordings/walkthrough.mp4")]
+    [InlineData("review-captures/session.txt")]
+    [InlineData("screenshots/session.txt")]
     [InlineData("test-output/results.json")]
     [InlineData("test-results/results.json")]
     [InlineData("tests/OcFleet.Tests/verification.coverage")]
     [InlineData("tests/TestResults/coverage.cobertura.xml")]
     [InlineData("tests/TestResults/results.trx")]
     [InlineData("tests/results.trx")]
+    [InlineData("verification/session.txt")]
+    [InlineData("vm-audit/session.txt")]
     public void ClassifierRejectsArtifactsAndReferenceDesignInputs(string path)
     {
         // Act
