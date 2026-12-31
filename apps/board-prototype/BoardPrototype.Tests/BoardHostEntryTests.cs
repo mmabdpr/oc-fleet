@@ -111,6 +111,35 @@ public sealed class BoardHostEntryTests
             });
     }
 
+    // Test kind: contract test.
+    [Fact]
+    public void FailedInitialReadPreservesLaunchFilterAndSort()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        string[] args =
+        [
+            "--root", temp.Root,
+            "--filter", "stream",
+            "--sort", "title",
+            "--sort-direction", "asc",
+        ];
+        var startup = BoardHostStartup.Create(args, temp.Root);
+        File.Delete(Path.Combine(temp.Root, ".fleet", "board.sqlite3"));
+
+        // Act
+        BoardView view = startup.TryLoadInitialView();
+
+        // Assert
+        Assert.Equal($"Fleet board — {Path.GetFileName(temp.Root)}", view.Heading);
+        Assert.Equal("Board read failed", view.StatusLine);
+        Assert.Equal("stream", view.FilterQuery);
+        Assert.True(view.HasFilter);
+        Assert.Equal("Sort: Title Asc ↑", view.SortSummary);
+        Assert.Contains("no fleet board", view.Error, StringComparison.Ordinal);
+    }
+
     // Test kind: state-based unit/microtest.
     [Fact]
     public void WorkspaceNameFallsBackToFleetWhenTheRootHasNoName()

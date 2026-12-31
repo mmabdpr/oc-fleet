@@ -3,15 +3,17 @@ using System.Diagnostics;
 namespace BoardPrototype.Tests;
 
 /// <summary>
-/// Real external-boundary checks for the shipped macOS board executable. They
-/// run only inside the selected disposable VM through the documented board
-/// suite; elsewhere xUnit records a real skip rather than a passing test.
+/// Real external-boundary checks for the shipped board executable. They run
+/// only inside the selected disposable VM through the documented board suite;
+/// outside the VM xUnit records a real skip rather than a passing test. The
+/// macOS status item is asserted on macOS; other guests report the no-op
+/// status fields instead.
 /// </summary>
 public sealed class ShippedBoardAppInteractionTests
 {
-    // Test kind: true external-boundary integration (macOS VM only).
+    // Test kind: true external-boundary integration (VM only).
     [VmFact]
-    public void ShippedBoardAppLaunchesWithTheStatusItemAndReadyRunningStatus()
+    public void ShippedBoardAppLaunchesWithPlatformStatusAndReadyOutput()
     {
         // Arrange
         string appDirectory = AppDirectory();
@@ -56,8 +58,17 @@ public sealed class ShippedBoardAppInteractionTests
             // Assert
             Assert.True(exitCode == 0, stderr);
             string payload = File.ReadAllText(ready);
-            Assert.Contains("\"status\":\"running\"", payload, StringComparison.Ordinal);
-            Assert.Contains("\"statusLabel\":\"Running\"", payload, StringComparison.Ordinal);
+            if (OperatingSystem.IsMacOS())
+            {
+                Assert.Contains("\"status\":\"running\"", payload, StringComparison.Ordinal);
+                Assert.Contains("\"statusLabel\":\"Running\"", payload, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Contains("\"status\":null", payload, StringComparison.Ordinal);
+                Assert.Contains("\"statusLabel\":null", payload, StringComparison.Ordinal);
+            }
+
             byte[] image = File.ReadAllBytes(screenshot);
             Assert.True(image.Length > 100);
             Assert.Equal(0x89, image[0]);

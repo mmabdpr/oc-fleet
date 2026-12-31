@@ -103,7 +103,12 @@ public sealed class BoardHostStartup
             return Client.CurrentView();
         }
 
-        return PlaceholderView(WorkspaceNameFor(WorkspaceRoot), "Board read failed", Client.Error);
+        string name = WorkspaceNameFor(WorkspaceRoot);
+        return Client.CurrentView() with
+        {
+            Heading = $"Fleet board — {name}",
+            BoardName = name,
+        };
     }
 
     internal static string WorkspaceNameFor(string workspaceRoot)

@@ -21,6 +21,7 @@ public sealed class BoardLaunchCheckTests
         public bool SameScreenshot { get; set; }
         public bool RecreateDatabase { get; set; }
         public bool MutateReadyDuringSleep { get; set; }
+        public bool? IsMacOS { get; set; }
         public bool WriteValidReady { get; set; } = true;
         public string? RefreshBoardOverride { get; set; }
         public int StatusContractExitCode { get; set; }
@@ -51,7 +52,8 @@ public sealed class BoardLaunchCheckTests
             new BoardCommandRunner(Process),
             Launcher,
             Guard,
-            Output);
+            Output,
+            IsMacOS);
 
         public string EvidenceDirectory => Path.Combine(Artifacts.Root, "evidence");
 
@@ -348,6 +350,67 @@ public sealed class BoardLaunchCheckTests
         // Assert
         Assert.Contains("run macOS status item contract failed", error.Message, StringComparison.Ordinal);
         Assert.Contains("status item contract failed", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test through the fake native process port for non-macOS skip accounting.
+    [Fact]
+    public void LaunchCheckAllowsSkippedAppKitTestsOnNonMacOS()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture
+        {
+            IsMacOS = false,
+            StatusContractOutput =
+                "Passed!  - Failed:     0, Passed:     1, Skipped:     9, Total:    10, Duration: 2 s",
+        };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        var exit = service.Run(null);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("macOS status item contract: passed=1 skipped=9", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test through the fake native process port for macOS zero-skip enforcement.
+    [Fact]
+    public void LaunchCheckRejectsSkippedAppKitTestsOnMacOS()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture
+        {
+            IsMacOS = true,
+            StatusContractOutput =
+                "Passed!  - Failed:     0, Passed:    10, Skipped:     1, Total:    11, Duration: 2 s",
+        };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("skipped 1", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test through the fake native process port for macOS zero-pass enforcement.
+    [Fact]
+    public void LaunchCheckRejectsZeroPassingAppKitTestsOnMacOS()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture
+        {
+            IsMacOS = true,
+            StatusContractOutput =
+                "Passed!  - Failed:     0, Passed:     0, Skipped:     0, Total:     0, Duration: 1 s",
+        };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("did not pass", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test through the fake native process port for strict board identity.

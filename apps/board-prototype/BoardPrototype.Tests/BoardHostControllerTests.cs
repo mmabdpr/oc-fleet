@@ -1,3 +1,4 @@
+using System.Globalization;
 using BoardPrototype.Core;
 using OcFleet.Core;
 
@@ -387,6 +388,69 @@ public sealed class BoardHostControllerTests
         Assert.NotEqual(initialReady, updated);
         Assert.Contains("\"cards\":0", updated, StringComparison.Ordinal);
         Assert.Equal(2, snapshots.ReadCalls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RefreshTickAcrossAMinuteBoundaryUpdatesStatusWithoutRewritingReady()
+    {
+        // Arrange
+        using var temp = new TempEvidence();
+        var environment = new MutableEnvironment
+        {
+            UtcNow = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture),
+        };
+        var snapshots = new ScriptedSnapshotReadPort(Snapshot(), Snapshot());
+        var harness = new Harness(
+            BoardHostOptions.Parse(["--ready-file", temp.ReadyFile]),
+            snapshots,
+            environment: environment);
+        using var status = NewStatusItemPort();
+        harness.Controller.Attach();
+        harness.Controller.AttachStatusItem(
+            status,
+            new ScriptedPauseReadPort(new LoopPauseState(), new LoopPauseState()),
+            new RecordingWindowPort());
+        harness.Controller.Start();
+        harness.Scheduler.RunPosted();
+        string initialReady = File.ReadAllText(temp.ReadyFile);
+        environment.UtcNow = DateTimeOffset.Parse("2026-01-01T12:01:00Z", CultureInfo.InvariantCulture);
+        ManualTimer timer = harness.Scheduler.Timers[0];
+
+        // Act
+        timer.Tick();
+
+        // Assert
+        Assert.Equal(2, status.Views.Count);
+        Assert.Equal(
+            $"Updated {environment.UtcNow.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}",
+            status.Views[^1].UpdatedLabel);
+        Assert.Equal(initialReady, File.ReadAllText(temp.ReadyFile));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ApplyInitialReadUsesTheLatestFilterState()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(StatusSnapshot());
+        var client = new BoardClient(snapshots, new ScriptedDetailReadPort());
+        var harness = new Harness(
+            BoardHostOptions.Parse([]),
+            client: client,
+            initialView: PlaceholderView());
+        harness.Controller.Attach();
+        _ = client.TryLoadInitial();
+        BoardView stale = client.SetFilter(null);
+        _ = client.SetFilter("Alpha");
+
+        // Act
+        bool applied = harness.Controller.ApplyInitialRead(stale);
+
+        // Assert
+        Assert.True(applied);
+        Assert.Equal("Alpha", harness.Surface.Views[^1].FilterQuery);
+        Assert.True(harness.Surface.Views[^1].HasFilter);
     }
 
     // Test kind: collaboration test.
@@ -1460,6 +1524,13 @@ public sealed class BoardHostControllerTests
         public int ProcessId => 4242;
 
         public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch;
+    }
+
+    private sealed class MutableEnvironment : IBoardHostEnvironment
+    {
+        public int ProcessId => 4242;
+
+        public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UnixEpoch;
     }
 
     private sealed class ThrowingEnvironment(Exception processIdFailure) : IBoardHostEnvironment

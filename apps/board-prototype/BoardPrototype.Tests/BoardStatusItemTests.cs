@@ -400,7 +400,7 @@ public sealed class BoardStatusItemTests
 
         // Assert
         Assert.Equal(new BoardStatusCounts(0, 0, 0, 0), view.Counts);
-        Assert.Equal("Fleet loop not paused · 1 tasks", view.Detail);
+        Assert.Equal("Fleet loop not paused · 1 task", view.Detail);
     }
 
     // Test kind: state-based unit test.

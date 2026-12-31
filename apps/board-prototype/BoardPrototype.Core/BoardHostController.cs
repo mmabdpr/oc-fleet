@@ -29,6 +29,7 @@ public sealed class BoardHostController
     private IStatusItemPort? statusPort;
     private ILoopPauseReadPort? pausePort;
     private BoardStatusItemView? currentStatus;
+    private BoardReadyPayload? lastReadyPayload;
     private bool statusInstalled;
     private DateTimeOffset? lastGoodAt;
 
@@ -88,12 +89,22 @@ public sealed class BoardHostController
             return false;
         }
 
+        BoardView currentView = view;
+        if (client.Error is not null)
+        {
+            currentView = client.CurrentView() with { Heading = view.Heading, BoardName = view.BoardName };
+        }
+        else if (client.Snapshot is not null)
+        {
+            currentView = client.CurrentView();
+        }
+
         if (client.Snapshot is not null && client.Error is null)
         {
             lastGoodAt = environment.UtcNow;
         }
 
-        Render(view);
+        Render(currentView);
         return true;
     }
 
@@ -314,6 +325,13 @@ public sealed class BoardHostController
             environment.UtcNow,
             options.ScreenshotPath,
             currentStatus);
+        BoardReadyPayload identity = payload with { ReadyAt = string.Empty };
+        if (Equals(identity, lastReadyPayload))
+        {
+            return;
+        }
+
         File.WriteAllText(path, payload.ToJson());
+        lastReadyPayload = identity;
     }
 }

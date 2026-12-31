@@ -154,7 +154,7 @@ public static class BoardStatusPresenter
             snapshot.Root,
             UpdatedLabel(lastGoodAt),
             counts,
-            $"{RunningDetailPrefix}{totalTasks} tasks",
+            $"{RunningDetailPrefix}{TasksLabel(totalTasks)}",
             null,
             null,
             "Refresh",
@@ -174,7 +174,7 @@ public static class BoardStatusPresenter
             snapshot.Root,
             UpdatedLabel(lastGoodAt),
             counts,
-            $"{RunningDetailPrefix}0 tasks",
+            $"{RunningDetailPrefix}{TasksLabel(0)}",
             "No tasks yet",
             "This workspace has no tasks on its board. Open the board to see the empty workspace.",
             "Refresh",
@@ -295,6 +295,9 @@ public static class BoardStatusPresenter
             true,
             false);
     }
+
+    private static string TasksLabel(int count) =>
+        string.Create(CultureInfo.InvariantCulture, $"{count} {(count == 1 ? "task" : "tasks")}");
 
     private static string UpdatedLabel(DateTimeOffset? lastGoodAt) =>
         lastGoodAt is { } good

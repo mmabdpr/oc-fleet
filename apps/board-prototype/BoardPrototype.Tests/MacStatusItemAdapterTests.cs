@@ -1767,11 +1767,100 @@ public sealed class MacStatusItemAdapterTests
     }
 
 
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void AppKitContractTestsUseAMacOSRequiringVmFactAttribute()
+    {
+        // Arrange
+        MethodInfo[] methods = typeof(MacStatusItemAdapterTests).GetMethods()
+            .Where(method => method.Name.StartsWith("RealAppKit", StringComparison.Ordinal))
+            .ToArray();
+
+        // Act
+        string?[] attributeNames = methods
+            .Select(method => method.GetCustomAttribute<FactAttribute>()?.GetType().Name)
+            .ToArray();
+
+        // Assert
+        Assert.NotEmpty(methods);
+        Assert.All(attributeNames, name => Assert.Equal("MacVmFactAttribute", name));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void MacVmFactSkipsWithoutVmIsolation()
+    {
+        // Act
+        var attribute = new MacVmFactAttribute(isMacOS: true, isVmGuest: false);
+
+        // Assert
+        Assert.NotNull(attribute.Skip);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void MacVmFactSkipsOffMacOS()
+    {
+        // Act
+        var attribute = new MacVmFactAttribute(isMacOS: false, isVmGuest: true);
+
+        // Assert
+        Assert.NotNull(attribute.Skip);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void MacVmFactRunsInsideMacVm()
+    {
+        // Act
+        var attribute = new MacVmFactAttribute(isMacOS: true, isVmGuest: true);
+
+        // Assert
+        Assert.Null(attribute.Skip);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void VmFactSkipsWithoutVmIsolation()
+    {
+        // Act
+        var attribute = new VmFactAttribute(isVmGuest: false);
+
+        // Assert
+        Assert.NotNull(attribute.Skip);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void VmFactRunsInsideTheVm()
+    {
+        // Act
+        var attribute = new VmFactAttribute(isVmGuest: true);
+
+        // Assert
+        Assert.Null(attribute.Skip);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ShippedBoardAppLaunchTestUsesVmFact()
+    {
+        // Arrange
+        MethodInfo method = typeof(ShippedBoardAppInteractionTests).GetMethod(
+            nameof(ShippedBoardAppInteractionTests.ShippedBoardAppLaunchesWithPlatformStatusAndReadyOutput))!;
+
+        // Act
+        FactAttribute attribute = method.GetCustomAttribute<FactAttribute>()!;
+
+        // Assert
+        Assert.Equal("VmFactAttribute", attribute.GetType().Name);
+    }
+
     private static readonly object ContractHelperLock = new();
     private static string? contractHelperPath;
 
     // Test kind: real external-boundary contract test (macOS VM only).
-    [VmFact]
+    [MacVmFact]
     public void RealAppKitContractStatusItemShowPresentsTemplateImageAndAccessibleLabel()
     {
         // Arrange
@@ -1786,7 +1875,7 @@ public sealed class MacStatusItemAdapterTests
     }
 
     // Test kind: real external-boundary contract test (macOS VM only).
-    [VmFact]
+    [MacVmFact]
     public void RealAppKitContractStatusClickOpensPopoverWithAccessibleControlsAndOpenBoardFocus()
     {
         // Arrange
@@ -1801,7 +1890,7 @@ public sealed class MacStatusItemAdapterTests
     }
 
     // Test kind: real external-boundary contract test (macOS VM only).
-    [VmFact]
+    [MacVmFact]
     public void RealAppKitContractKeyboardTabMovesFocusAndRingsToRefresh()
     {
         // Arrange
@@ -1816,7 +1905,7 @@ public sealed class MacStatusItemAdapterTests
     }
 
     // Test kind: real external-boundary contract test (macOS VM only).
-    [VmFact]
+    [MacVmFact]
     public void RealAppKitContractKeyboardTabLoopsFocusBackToOpenBoard()
     {
         // Arrange
@@ -1831,7 +1920,7 @@ public sealed class MacStatusItemAdapterTests
     }
 
     // Test kind: real external-boundary contract test (macOS VM only).
-    [VmFact]
+    [MacVmFact]
     public void RealAppKitContractBackgroundUpdatePreservesRefreshFocus()
     {
         // Arrange
@@ -1846,7 +1935,7 @@ public sealed class MacStatusItemAdapterTests
     }
 
     // Test kind: real external-boundary contract test (macOS VM only).
-    [VmFact]
+    [MacVmFact]
     public void RealAppKitContractRefreshActionKeepsThePopoverOpen()
     {
         // Arrange
@@ -1861,7 +1950,7 @@ public sealed class MacStatusItemAdapterTests
     }
 
     // Test kind: real external-boundary contract test (macOS VM only).
-    [VmFact]
+    [MacVmFact]
     public void RealAppKitContractOpenBoardActionClosesPopoverAndReturnsFocusToStatusItem()
     {
         // Arrange
@@ -1876,7 +1965,7 @@ public sealed class MacStatusItemAdapterTests
     }
 
     // Test kind: real external-boundary contract test (macOS VM only).
-    [VmFact]
+    [MacVmFact]
     public void RealAppKitContractStatusClickReopensWithOpenBoardFocused()
     {
         // Arrange
@@ -1891,7 +1980,7 @@ public sealed class MacStatusItemAdapterTests
     }
 
     // Test kind: real external-boundary contract test (macOS VM only).
-    [VmFact]
+    [MacVmFact]
     public void RealAppKitContractDisposeClosesOpenPopoverAndRemovesStatusItem()
     {
         // Arrange
@@ -1977,7 +2066,7 @@ public sealed class MacStatusItemAdapterTests
     }
 
     // Test kind: real external-boundary contract test (macOS VM only).
-    [VmFact]
+    [MacVmFact]
     public void RealAppKitCaptureHarnessWritesMenuBarScreenshots()
     {
         // Arrange

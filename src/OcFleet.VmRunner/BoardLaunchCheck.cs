@@ -10,11 +10,14 @@ internal sealed partial class BoardLaunchCheck(
     BoardCommandRunner commands,
     BoardAppLauncher launcher,
     IHostGuard guard,
-    TextWriter output)
+    TextWriter output,
+    bool? isMacOS = null)
 {
     private const string AppDirectoryName = "BoardPrototype.Avalonia";
     private const string FixtureExecutableName = "BoardFixture.dll";
     private const string NativeExecutableName = "BoardPrototype";
+
+    private bool IsMacOS => isMacOS ?? OperatingSystem.IsMacOS();
 
     public int Run(string? evidenceDirectory)
     {
@@ -190,7 +193,7 @@ internal sealed partial class BoardLaunchCheck(
             "BoardPrototype.Tests",
             "BoardPrototype.Tests.csproj");
         string filter =
-            "FullyQualifiedName~RealAppKitContract|FullyQualifiedName~ShippedBoardAppLaunchesWithTheStatusItemAndReadyRunningStatus";
+            "FullyQualifiedName~RealAppKitContract|FullyQualifiedName~ShippedBoardAppLaunches";
         (string commit, string tree) = ReadRevision();
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -221,6 +224,16 @@ internal sealed partial class BoardLaunchCheck(
             label: "run macOS status item contract");
         (int passed, int skipped) = ParseContractCounts(result.StdOut + result.StdErr);
         output.WriteLine($"macOS status item contract: passed={passed} skipped={skipped}");
+        if (passed == 0)
+        {
+            throw new BoardException("the macOS status item contract did not pass any tests");
+        }
+
+        if (IsMacOS && skipped > 0)
+        {
+            throw new BoardException(
+                $"the macOS status item contract skipped {skipped} tests on macOS");
+        }
     }
 
     private (string Commit, string Tree) ReadRevision()
