@@ -123,7 +123,11 @@ public sealed partial class FleetBoard
         }
 
         using FleetDbContext check = _store.Create();
-        ValidateTaskReferences(check, request);
+        if (request.ParentId is not null)
+        {
+            _ = GetTask(check, _clock, request.ParentId);
+        }
+
         (int ReviewCount, bool VerifyRequired) defaults = RiskDefaults(request.Risk);
         var reviewCount = ResolveReviewCount(request.ReviewCount, defaults.ReviewCount);
         var verifyRequired = request.VerifyRequired ?? defaults.VerifyRequired;
@@ -150,19 +154,6 @@ public sealed partial class FleetBoard
         });
 
         return GetTask(taskId);
-    }
-
-    private void ValidateTaskReferences(FleetDbContext check, AddTaskRequest request)
-    {
-        if (request.ParentId is not null)
-        {
-            _ = GetTask(check, _clock, request.ParentId);
-        }
-
-        foreach (var dependency in request.DependsOn ?? [])
-        {
-            _ = GetTask(check, _clock, dependency);
-        }
     }
 
     private static int ResolveReviewCount(int? requested, int fallback) =>
@@ -196,6 +187,24 @@ public sealed partial class FleetBoard
             database.GetMeta("next_task", "1")!,
             CultureInfo.InvariantCulture);
         var id = $"T-{next:0000}";
+        IReadOnlyList<string> dependsOn = request.DependsOn ?? [];
+        foreach (var dependency in dependsOn)
+        {
+            if (!string.Equals(dependency, id, StringComparison.Ordinal))
+            {
+                _ = RequireTask(database, dependency);
+            }
+        }
+
+        if (dependsOn.Count > 0)
+        {
+            List<DependencyEntity> existing = database.Dependencies.AsNoTracking().ToList();
+            DependencyGraph.EnsureAcyclic(
+                existing
+                    .Select(static dependency => new DependencyEdge(dependency.TaskId, dependency.DependsOn))
+                    .Concat(dependsOn.Select(dependency => new DependencyEdge(id, dependency))));
+        }
+
         database.SetMeta("next_task", (next + 1).ToString(CultureInfo.InvariantCulture));
         RescaleActivePriorities(database, id, priority);
         database.Tasks.Add(new TaskEntity
@@ -217,7 +226,7 @@ public sealed partial class FleetBoard
             CreatedAt = now,
             UpdatedAt = now,
         });
-        foreach (var dependency in request.DependsOn ?? [])
+        foreach (var dependency in dependsOn)
         {
             database.Dependencies.Add(new DependencyEntity { TaskId = id, DependsOn = dependency });
         }
@@ -1749,49 +1758,11 @@ public sealed partial class FleetBoard
     {
         _ = RequireTask(database, taskId);
         _ = RequireTask(database, dependsOn);
-        if (taskId == dependsOn)
-        {
-            throw new FleetException("a task cannot depend on itself", "invalid_dep");
-        }
-
-        if (WouldCycle(database, taskId, dependsOn))
-        {
-            throw new FleetException(
-                $"dependency {taskId} -> {dependsOn} would create a cycle",
-                "invalid_dep");
-        }
-    }
-
-    private static bool WouldCycle(FleetDbContext database, string taskId, string dependsOn)
-    {
-        var stack = new Stack<string>();
-        stack.Push(dependsOn);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        while (stack.Count > 0)
-        {
-            var current = stack.Pop();
-            if (current == taskId)
-            {
-                return true;
-            }
-
-            if (!seen.Add(current))
-            {
-                continue;
-            }
-
-            var next = database.Dependencies
-                .AsNoTracking()
-                .Where(dependency => dependency.TaskId == current)
-                .Select(dependency => dependency.DependsOn)
-                .ToList();
-            foreach (var dependency in next)
-            {
-                stack.Push(dependency);
-            }
-        }
-
-        return false;
+        List<DependencyEntity> existing = database.Dependencies.AsNoTracking().ToList();
+        DependencyGraph.EnsureAcyclic(
+            existing
+                .Select(static dependency => new DependencyEdge(dependency.TaskId, dependency.DependsOn))
+                .Append(new DependencyEdge(taskId, dependsOn)));
     }
 
     private static bool IsBusy(Exception exception) => exception switch

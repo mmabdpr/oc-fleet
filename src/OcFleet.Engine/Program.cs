@@ -853,7 +853,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable),
                 _loggingHealth,
                 new AtomicConfigWriter(_fileSystem),
-                new OpenCodeModelCatalog(_processes, _configs)),
+                new OpenCodeModelCatalog(_processes, _configs),
+                new SqliteDependencyQuery(_fileSystem)),
             new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()),
             _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)),
             _refreshes.GetOrAdd(root, _ => new LoopRefreshTracker(_clock)),
@@ -942,7 +943,8 @@ internal sealed record EnginePorts(
     IOpenCodeOverrideReader? Overrides = null,
     IEngineLoggingHealth? LoggingHealth = null,
     IEngineConfigWritePort? ConfigWriter = null,
-    IModelCatalogPort? ModelCatalog = null);
+    IModelCatalogPort? ModelCatalog = null,
+    IDependencyQuery? Dependencies = null);
 
 /// <summary>
 /// How a dispatch route relates to the board. Zero is deliberately
@@ -3119,6 +3121,7 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
         AddLoggingCheck(checks);
         AddServicesCheck(checks);
         AddStallCheck(checks);
+        AddDependenciesCheck(checks);
         return new DoctorResult
         {
             Ok = checks.TrueForAll(static check => check.Ok),
@@ -3216,6 +3219,46 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
             Check = "loop_stall",
             Ok = !stall.Stalled,
             Detail = DescribeStall(stall),
+        });
+    }
+
+    private void AddDependenciesCheck(List<DoctorCheck> checks)
+    {
+        if (ports.Dependencies is null)
+        {
+            return;
+        }
+
+        var path = ports.Paths.BoardPath(_root);
+        IReadOnlyList<DependencyEdge>? edges;
+        try
+        {
+            edges = ports.Dependencies.Read(_root);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            checks.Add(new DoctorCheck
+            {
+                Check = "dependencies",
+                Ok = false,
+                Path = path,
+                Detail = $"board dependencies are unreadable: {exception.Message}",
+            });
+            return;
+        }
+
+        if (edges is null)
+        {
+            return;
+        }
+
+        IReadOnlyList<string>? cycle = DependencyGraph.FindCycle(edges);
+        checks.Add(new DoctorCheck
+        {
+            Check = "dependencies",
+            Ok = cycle is null,
+            Path = path,
+            Detail = cycle is null ? "no dependency cycles" : DependencyGraph.Diagnostic(cycle),
         });
     }
 

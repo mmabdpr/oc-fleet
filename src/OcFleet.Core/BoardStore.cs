@@ -845,6 +845,8 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                     "unsupported_board_schema");
             }
 
+            DependencyGraph.EnsureAcyclic(DependencyEdgeReader.Read(connection));
+
             BackupArchiveEntry[] attachments = plan.Entries
                 .Where(static entry => BackupPaths.IsAttachmentEntryPath(entry.Path))
                 .ToArray();
@@ -1962,6 +1964,77 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             SqliteBackupStagedBoardValidator.ValidateTree(files, stagingRoot, plan, new AbsentVmReceiptPin());
     }
 
+}
+
+/// <summary>
+/// Reads the persisted dependency graph without opening a writable board or
+/// running schema changes. A missing or empty board is reported as absent;
+/// unreadable data raises a rejection instead of looking like an empty graph.
+/// </summary>
+public interface IDependencyQuery
+{
+    /// <summary>
+    /// Returns all persisted dependency edges, or <see langword="null"/> when
+    /// the root has no board. Unreadable board data throws
+    /// <see cref="FleetException"/> with code <c>board_unreadable</c>.
+    /// </summary>
+    IReadOnlyList<DependencyEdge>? Read(string root);
+}
+
+public sealed class SqliteDependencyQuery(IFleetFileSystem files) : IDependencyQuery
+{
+    public IReadOnlyList<DependencyEdge>? Read(string root)
+    {
+        var path = FleetRoot.BoardPath(root);
+        try
+        {
+            if (files.GetFileLength(path) == 0)
+            {
+                return null;
+            }
+
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = SqliteOpenMode.ReadOnly,
+                // Unpooled so a later replace import is never masked by a
+                // cached handle on the previous file.
+                Pooling = false,
+            }.ToString();
+            using var connection = new SqliteConnection(connectionString);
+            connection.Open();
+            return DependencyEdgeReader.Read(connection);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw new FleetException($"cannot read board dependencies: {exception.Message}", "board_unreadable");
+        }
+    }
+}
+
+internal static class DependencyEdgeReader
+{
+    public static List<DependencyEdge> Read(SqliteConnection connection)
+    {
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT task_id, depends_on FROM deps ORDER BY task_id, depends_on";
+        using SqliteDataReader reader = command.ExecuteReader();
+        var edges = new List<DependencyEdge>();
+        while (reader.Read())
+        {
+            edges.Add(new DependencyEdge(reader.GetString(0), reader.GetString(1)));
+        }
+
+        return edges;
+    }
 }
 
 /// <summary>

@@ -13,6 +13,314 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class DependencyCycleTests
 {
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void FindCycleReturnsNullForEmptyGraph()
+    {
+        // Arrange
+        DependencyEdge[] edges = [];
+
+        // Act
+        IReadOnlyList<string>? cycle = DependencyGraph.FindCycle(edges);
+
+        // Assert
+        Assert.Null(cycle);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void FindCycleReturnsNullForDiamondDag()
+    {
+        // Arrange
+        DependencyEdge[] edges =
+        [
+            new("A", "B"),
+            new("A", "C"),
+            new("B", "D"),
+            new("C", "D"),
+        ];
+
+        // Act
+        IReadOnlyList<string>? cycle = DependencyGraph.FindCycle(edges);
+
+        // Assert
+        Assert.Null(cycle);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void FindCycleReportsSelfCycleWithRepeatedNode()
+    {
+        // Arrange
+        DependencyEdge[] edges = [new("A", "A")];
+
+        // Act
+        IReadOnlyList<string>? cycle = DependencyGraph.FindCycle(edges);
+
+        // Assert
+        Assert.Equal(["A", "A"], cycle);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void FindCycleReportsDirectCycle()
+    {
+        // Arrange
+        DependencyEdge[] edges = [new("A", "B"), new("B", "A")];
+
+        // Act
+        IReadOnlyList<string>? cycle = DependencyGraph.FindCycle(edges);
+
+        // Assert
+        Assert.Equal(["A", "B", "A"], cycle);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void FindCycleReportsTransitiveCycle()
+    {
+        // Arrange
+        DependencyEdge[] edges = [new("A", "B"), new("B", "C"), new("C", "A")];
+
+        // Act
+        IReadOnlyList<string>? cycle = DependencyGraph.FindCycle(edges);
+
+        // Assert
+        Assert.Equal(["A", "B", "C", "A"], cycle);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void FindCycleReportsStablePathIndependentOfEdgeOrder()
+    {
+        // Arrange
+        DependencyEdge[] edges =
+        [
+            new("C", "A"),
+            new("B", "C"),
+            new("A", "B"),
+            new("Z", "Y"),
+        ];
+
+        // Act
+        IReadOnlyList<string>? cycle = DependencyGraph.FindCycle(edges);
+
+        // Assert
+        Assert.Equal(["A", "B", "C", "A"], cycle);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void FindCycleSkipsAcyclicComponentBeforeFindingCycle()
+    {
+        // Arrange
+        DependencyEdge[] edges =
+        [
+            new("A", "B"),
+            new("C", "D"),
+            new("D", "C"),
+        ];
+
+        // Act
+        IReadOnlyList<string>? cycle = DependencyGraph.FindCycle(edges);
+
+        // Assert
+        Assert.Equal(["C", "D", "C"], cycle);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void FindCycleHandlesLongChainIteratively()
+    {
+        // Arrange
+        var edges = new List<DependencyEdge>();
+        for (var index = 0; index < 1500; index++)
+        {
+            edges.Add(new DependencyEdge(
+                $"T-{index:0000}",
+                $"T-{index + 1:0000}"));
+        }
+
+        edges.Add(new DependencyEdge("T-1500", "T-0000"));
+
+        // Act
+        IReadOnlyList<string>? cycle = DependencyGraph.FindCycle(edges);
+
+        // Assert
+        IReadOnlyList<string> found = Assert.IsAssignableFrom<IReadOnlyList<string>>(cycle);
+        Assert.Equal(1502, found.Count);
+        Assert.Equal("T-0000", found[0]);
+        Assert.Equal("T-0000", found[^1]);
+        Assert.Equal("T-1500", found[^2]);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void FindCycleRejectsNullEdges()
+    {
+        // Act
+        ArgumentNullException error = Assert.Throws<ArgumentNullException>(
+            () => DependencyGraph.FindCycle(null!));
+
+        // Assert
+        Assert.Equal("edges", error.ParamName);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void EnsureAcyclicAllowsAcyclicGraph()
+    {
+        // Arrange
+        DependencyEdge[] edges = [new("A", "B"), new("B", "C")];
+
+        // Act
+        Exception? error = Record.Exception(() => DependencyGraph.EnsureAcyclic(edges));
+
+        // Assert
+        Assert.Null(error);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void EnsureAcyclicRejectsCycleWithStableCodeAndPath()
+    {
+        // Arrange
+        DependencyEdge[] edges = [new("A", "B"), new("B", "A")];
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => DependencyGraph.EnsureAcyclic(edges));
+
+        // Assert
+        Assert.Equal("dependency_cycle", error.Code);
+        Assert.Equal("dependency cycle: A -> B -> A", error.Message);
+    }
+
+    // Test kind: state-based unit test for the pure dependency graph.
+    [Fact]
+    public void DiagnosticNamesPathAndManualRecoveryAction()
+    {
+        // Arrange
+        IReadOnlyList<string> cycle = ["A", "B", "A"];
+
+        // Act
+        string detail = DependencyGraph.Diagnostic(cycle);
+
+        // Assert
+        Assert.Contains("A -> B -> A", detail, StringComparison.Ordinal);
+        Assert.Contains("stop the fleet", detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("copy the board", detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("deps table", detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Test kind: contract test for the read-only SQLite dependency query adapter.
+    [Fact]
+    public void DependencyQueryReturnsNullWhenBoardIsMissing()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var path = FleetRoot.BoardPath(temp.Root);
+        var files = new RecordingFileSystem();
+        var query = new SqliteDependencyQuery(files);
+
+        // Act
+        IReadOnlyList<DependencyEdge>? edges = query.Read(temp.Root);
+
+        // Assert
+        Assert.Null(edges);
+        Assert.Equal([$"length:{path}"], files.Calls);
+    }
+
+    // Test kind: contract test for the read-only SQLite dependency query adapter.
+    [Fact]
+    public void DependencyQueryTreatsMissingDirectoryAsAbsentWithoutProbingExistence()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var query = new SqliteDependencyQuery(
+            new FailingLengthFileSystem(new DirectoryNotFoundException("missing directory")));
+
+        // Act
+        IReadOnlyList<DependencyEdge>? edges = query.Read(temp.Root);
+
+        // Assert
+        Assert.Null(edges);
+    }
+
+    // Test kind: contract test for the read-only SQLite dependency query adapter.
+    [Fact]
+    public void DependencyQuerySurfacesFilesystemReadFailureAsBoardUnreadable()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var query = new SqliteDependencyQuery(
+            new FailingLengthFileSystem(new UnauthorizedAccessException("denied")));
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => query.Read(temp.Root));
+
+        // Assert
+        Assert.Equal("board_unreadable", error.Code);
+        Assert.Contains("cannot read board dependencies", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for the read-only SQLite dependency query adapter.
+    [Fact]
+    public void DependencyQueryReturnsNullWhenBoardIsEmpty()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var path = FleetRoot.BoardPath(temp.Root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, []);
+        var query = new SqliteDependencyQuery(TestFiles.FileSystem);
+
+        // Act
+        IReadOnlyList<DependencyEdge>? edges = query.Read(temp.Root);
+
+        // Assert
+        Assert.Null(edges);
+    }
+
+    // Test kind: contract test for the read-only SQLite dependency query adapter.
+    [Fact]
+    public void DependencyQueryReadsPersistedEdges()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        FleetTask a = temp.Board.AddTask(new AddTaskRequest { Title = "a" });
+        FleetTask b = temp.Board.AddTask(new AddTaskRequest { Title = "b" });
+        _ = temp.Board.AddDependency(a.Id, b.Id);
+        var query = new SqliteDependencyQuery(TestFiles.FileSystem);
+
+        // Act
+        IReadOnlyList<DependencyEdge>? edges = query.Read(temp.Root);
+
+        // Assert
+        Assert.Equal([new DependencyEdge(a.Id, b.Id)], edges);
+    }
+
+    // Test kind: contract test for the read-only SQLite dependency query adapter.
+    [Fact]
+    public void DependencyQueryReportsCorruptBoardWithoutChangingBytes()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var path = FleetRoot.BoardPath(temp.Root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        byte[] corrupt = [1, 2, 3, 4];
+        File.WriteAllBytes(path, corrupt);
+        var query = new SqliteDependencyQuery(TestFiles.FileSystem);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(() => query.Read(temp.Root));
+
+        // Assert
+        Assert.Equal("board_unreadable", error.Code);
+        Assert.Contains("cannot read board dependencies", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(corrupt, File.ReadAllBytes(path));
+    }
+
     // Test kind: contract test over the real SQLite board.
     [Fact]
     public void AddDependencyRejectsSelfCycleWithPathAndNoWrites()
@@ -91,6 +399,49 @@ public sealed class DependencyCycleTests
         // Assert
         Assert.Equal([b.Id], duplicate.Deps);
         Assert.Equal([(a.Id, b.Id)], ReadDependencies(temp.Root));
+    }
+
+    // Test kind: contract test over the real SQLite board.
+    [Fact]
+    public void AddTaskWithoutDependenciesSucceedsOnExistingCyclicBoard()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        FleetTask a = temp.Board.AddTask(new AddTaskRequest { Title = "a" });
+        FleetTask b = temp.Board.AddTask(new AddTaskRequest { Title = "b" });
+        InsertDependencies(temp.Root, (a.Id, b.Id), (b.Id, a.Id));
+        List<(string TaskId, string DependsOn)> dependenciesBefore = ReadDependencies(temp.Root);
+
+        // Act
+        FleetTask added = temp.Board.AddTask(new AddTaskRequest { Title = "standalone" });
+
+        // Assert
+        Assert.Equal("T-0003", added.Id);
+        Assert.Empty(added.Deps);
+        Assert.Equal(dependenciesBefore, ReadDependencies(temp.Root));
+    }
+
+    // Test kind: contract test over the real SQLite board.
+    [Fact]
+    public void AddTaskRejectsSelfDependencyNamedBeforeCreationWithoutWrites()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        string before = SnapshotBoard(temp.Root);
+
+        // Act
+        FleetException error = Assert.Throws<FleetException>(
+            () => temp.Board.AddTask(new AddTaskRequest
+            {
+                Title = "self",
+                DependsOn = ["T-0001"],
+                Priority = 1,
+            }));
+
+        // Assert
+        Assert.Equal("dependency_cycle", error.Code);
+        Assert.Equal("dependency cycle: T-0001 -> T-0001", error.Message);
+        Assert.Equal(before, SnapshotBoard(temp.Root));
     }
 
     // Test kind: contract test over the real SQLite board.
@@ -731,6 +1082,58 @@ public sealed class DependencyCycleTests
 
         public void ApplyReplace(string root, string stagingRoot, BackupImportPlan plan) =>
             Applied.Add((root, stagingRoot, plan));
+    }
+
+    private sealed class FailingLengthFileSystem(Exception failure) : IFleetFileSystem
+    {
+        public bool FileExists(string path) =>
+            throw new InvalidOperationException("dependency reading must not probe existence first");
+
+        public long GetFileLength(string path) => throw failure;
+
+        public bool DirectoryExists(string path) => throw new NotSupportedException();
+
+        public string ReadAllText(string path) => throw new NotSupportedException();
+
+        public string ReadAllText(string path, System.Text.Encoding encoding) => throw new NotSupportedException();
+
+        public void WriteAllText(string path, string contents) => throw new NotSupportedException();
+
+        public void WriteAllText(string path, string contents, System.Text.Encoding encoding) =>
+            throw new NotSupportedException();
+
+        public void AppendAllText(string path, string contents, System.Text.Encoding encoding) =>
+            throw new NotSupportedException();
+
+        public byte[] ReadAllBytes(string path) => throw new NotSupportedException();
+
+        public void WriteAllBytes(string path, byte[] content) => throw new NotSupportedException();
+
+        public void Move(string source, string destination) => throw new NotSupportedException();
+
+        public void MoveWithoutOverwrite(string source, string destination) => throw new NotSupportedException();
+
+        public void MoveDirectory(string source, string destination) => throw new NotSupportedException();
+
+        public void DeleteFile(string path) => throw new NotSupportedException();
+
+        public void DeleteDirectory(string path, bool recursive) => throw new NotSupportedException();
+
+        public void CreateDirectory(string path) => throw new NotSupportedException();
+
+        public string NewTemporaryPath(string prefix, string extension) => throw new NotSupportedException();
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => throw new NotSupportedException();
+
+        public void CreatePrivateDirectory(string path) => throw new NotSupportedException();
+
+        public Stream OpenExclusive(string path) => throw new NotSupportedException();
+
+        public int ProcessId => throw new NotSupportedException();
+
+        public string NewLine => throw new NotSupportedException();
+
+        public string HomeDirectory => throw new NotSupportedException();
     }
 
     private sealed class RecordingBackupLock : IBackupLock
