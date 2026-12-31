@@ -9,11 +9,11 @@ namespace OcFleet.Tests;
 ///
 /// The guard classifies tracked paths using three rules:
 ///
-/// - artifact locations, VM audit directories, mockup names, and standard
+/// - artifact locations, local .fleet state, mockup names, and standard
 ///   test-output directories such as TestResults, test-results, coverage, and
 ///   playwright-report are rejected wherever they appear, so screenshots,
-///   captures, evidence, spikes, artifacts, reports, mockups, and VM audit logs
-///   cannot be checked in under a new directory;
+///   captures, evidence, spikes, artifacts, reports, mockups, and .fleet
+///   local state cannot be checked in under a new directory;
 /// - capture, reference-design, and test-output file types (including
 ///   screenshots, videos, mockups, .trx, .har, .log, .pdf, and .coverage) are
 ///   rejected unless the path is an explicitly listed maintained fixture,
@@ -32,6 +32,7 @@ public sealed class RepositoryArtifactGuardrailTests
 
     private static readonly string[] ArtifactDirectorySegments =
     [
+        ".fleet",
         "artifacts",
         "captures",
         "coverage",
@@ -130,6 +131,7 @@ public sealed class RepositoryArtifactGuardrailTests
     // directories, mockup names, reference design types, spike reports, and
     // capture files as rejected classifications.
     [Theory]
+    [InlineData(".fleet/attachments/example/attachment-1")]
     [InlineData(".fleet/vm-audit/20261231T010500Z-0123456789ab.jsonl")]
     [InlineData("apps/board-prototype/evidence/ready.json")]
     [InlineData("apps/board-prototype/evidence/board-prototype.png")]
