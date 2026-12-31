@@ -228,7 +228,13 @@ The packaged app has the same read-only scope as the source build: eight read-on
 
 ## Measured performance and budgets
 
-Measurements recorded for this review (captured in local generated `artifacts/board-prototype/measurements.json`, not tracked) were taken inside the Linux arm64 VM guest (Ubuntu 26.04 LTS, kernel 7.0.0.48) at source commit `32bd5fd034efe24d0bf58175d3e6df8798068b34` using the Release, framework-dependent native host and the 10-card, eight-column demo fixture (six populated lanes and two empty terminal lanes). The guest ran in an Xwayland desktop session with no ambient GC environment variables; the app's shipped `runtimeconfig.template.json` sets `System.GC.ConserveMemory=2` so transient allocations from each board refresh are returned promptly, and the measurement tool rejects any ambient `DOTNET_GCConserveMemory` override and validates the published runtime settings before sampling. Startup is measured from process launch until the first rendered frame signals ready over five runs; the first run in the clean guest was cold (6.19 s), while the four subsequent runs took 1.16–1.46 s. Idle uses the default 3000 ms refresh interval over 15 samples after a 0.7-second settle period. Active refresh uses a 1000 ms interval over the same sampling window; each tick re-reads the board, and unchanged content skips rebuilding the control tree and rewriting the ready payload through the view fingerprint.
+The figures below come from a VM run at source commit
+`32bd5fd034efe24d0bf58175d3e6df8798068b34` (captured in local generated
+`artifacts/board-prototype/measurements.json`, not tracked), running inside the
+Linux arm64 VM guest (Ubuntu 26.04 LTS, kernel 7.0.0.48); rerunning
+`scripts/measure.sh` regenerates them. The run used the Release,
+framework-dependent native host and the 10-card, eight-column demo fixture (six
+populated lanes and two empty terminal lanes). The guest ran in an Xwayland desktop session with no ambient GC environment variables; the app's shipped `runtimeconfig.template.json` sets `System.GC.ConserveMemory=2` so transient allocations from each board refresh are returned promptly, and the measurement tool rejects any ambient `DOTNET_GCConserveMemory` override and validates the published runtime settings before sampling. Startup is measured from process launch until the first rendered frame signals ready over five runs; the first run in the clean guest was cold (6.19 s), while the four subsequent runs took 1.16–1.46 s. Idle uses the default 3000 ms refresh interval over 15 samples after a 0.7-second settle period. Active refresh uses a 1000 ms interval over the same sampling window; each tick re-reads the board, and unchanged content skips rebuilding the control tree and rewriting the ready payload through the view fingerprint.
 
 | Metric | Measured | Published budget |
 | --- | --- | --- |
