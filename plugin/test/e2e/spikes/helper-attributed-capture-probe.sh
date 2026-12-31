@@ -1331,6 +1331,21 @@ ui_ownership_regression_launch_foreign_settings() {
     return 0
 }
 
+ui_ownership_regression_log_remaining_fixture() {
+    local fixture_token="$1" marker="$2" pids count pid start
+    pids=$(settings_pids_for_token "$fixture_token")
+    count=$(printf '%s\n' "$pids" | awk 'NF {n++} END {print n+0}')
+    log "ui_ownership_regression fixture_verify_failed=1 possible_remaining_count=$count possible_remaining_pids=$(printf '%s' "$pids" | tr '\n' ',') launch_token=fixture"
+    if [ "$count" -eq 1 ] && [ -n "$pids" ]; then
+        pid="$pids"
+        start=$(process_start_epoch "$pid" || true)
+        REGRESSION_FOREIGN_SETTINGS_PID="$pid"
+        REGRESSION_FOREIGN_SETTINGS_START="$start"
+        REGRESSION_FOREIGN_SETTINGS_TOKEN="$fixture_token"
+        log "ui_ownership_regression fixture_remaining_recorded=1 pid=$pid start_epoch=${start:-unknown} open_marker=$marker cleanup=token_verified"
+    fi
+}
+
 ui_ownership_regression() {
     log "ui_ownership_regression_begin"
     local marker reg_token fixture_token foreign_pid foreign_start now_start
@@ -1346,6 +1361,7 @@ ui_ownership_regression() {
         return 1
     fi
     if ! ui_ownership_regression_launch_foreign_settings "$marker" "$fixture_token" "$reg_token"; then
+        ui_ownership_regression_log_remaining_fixture "$fixture_token" "$marker"
         return 1
     fi
     foreign_pid="$REGRESSION_FOREIGN_SETTINGS_PID"
@@ -2262,6 +2278,7 @@ require_grep "$LAST_HELPER_OUTPUT" '^status=refused$' "before-consent capture st
 require_grep "$LAST_HELPER_OUTPUT" '^preflight=0$' "before-consent preflight was not false"
 require_grep "$LAST_HELPER_OUTPUT" '^sck_attempted=1$' "before-consent capture did not attempt ScreenCaptureKit"
 require_grep "$LAST_HELPER_OUTPUT" '^sck_denied=1$' "before-consent ScreenCaptureKit attempt was not denied"
+require_grep "$LAST_HELPER_OUTPUT" '^sck_error_domain=com\.apple\.ScreenCaptureKit\.SCStreamErrorDomain code=-3801 ' "before-consent ScreenCaptureKit denial was not the authorization-denied error code -3801"
 require_grep "$LAST_HELPER_OUTPUT" "^effective_uid=$HELPER_UID real_uid=$HELPER_UID process_pid=" "before-consent helper uid mismatch"
 require_grep "$LAST_HELPER_OUTPUT" '^window_server_access=1$' "before-consent helper lacked WindowServer access"
 if [ -e "$OUTPUT_DIR/before.png" ]; then
@@ -2424,7 +2441,7 @@ for i in $(seq 1 15); do
     sleep 0.5
     SHEET_STATE=$(inspect_sheet "$WORK/sheet-after-submit.out"; cat "$WORK/sheet-after-submit.out" 2>/dev/null || true)
     case "$SHEET_STATE" in
-        NO_SHEET*|NO_WINDOW*|ERROR:*)
+        NO_SHEET*|NO_WINDOW*)
             SHEET_CLOSED=1
             log "consent_sheet_after_submit_state=$(printf '%s' "$SHEET_STATE" | flat)"
             break
@@ -2619,6 +2636,7 @@ require_grep "$WORK/capture-after-revoke.out" '^reason=screen-capture-authorizat
 require_grep "$WORK/capture-after-revoke.out" '^status=refused$' "post-revocation status not refused"
 require_grep "$WORK/capture-after-revoke.out" '^sck_attempted=1$' "post-revocation capture did not attempt ScreenCaptureKit"
 require_grep "$WORK/capture-after-revoke.out" '^sck_denied=1$' "post-revocation ScreenCaptureKit attempt was not denied"
+require_grep "$WORK/capture-after-revoke.out" '^sck_error_domain=com\.apple\.ScreenCaptureKit\.SCStreamErrorDomain code=-3801 ' "post-revocation ScreenCaptureKit denial was not the authorization-denied error code -3801"
 if [ -e "$OUTPUT_DIR/revoked.png" ]; then
     die "post-revocation refusal wrote an image"
 fi

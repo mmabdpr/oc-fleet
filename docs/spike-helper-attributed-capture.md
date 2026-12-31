@@ -66,6 +66,20 @@ readable to LaunchServices.
   disabled, reached only through
   [`scripts/oc-fleet-vm.sh`](../scripts/oc-fleet-vm.sh) `check` and guarded
   `exec`; no host sharing, host capture, raw Tart, or host OpenCode.
+- **Dedicated disposable image requirement.** The probe temporarily removes the
+  console account from the `admin` group, moves candidate-specific
+  passwordless-sudo drop-ins aside, reads `/etc/kcpassword` in root memory, and
+  creates ephemeral users and a System Settings consent UI in the console
+  session. Those mutations are only safe on a dedicated, disposable macOS guest
+  image with no other guest runs active. The probe's root-only lock excludes
+  only other copies of this probe; it does not coordinate with other runner jobs
+  or other guest workloads, so concurrent runs on the same clone are outside
+  this harness's safety contract (see Limitations).
+- The helper is a native Objective-C app (`helper-attributed-capture.m`) and
+  the driver is a Bash probe (`helper-attributed-capture-probe.sh`) because
+  this VM-only spike calls native macOS ScreenCaptureKit, CGWindow, and
+  WindowServer/identity APIs in the guest. Neither is production code or
+  general automation; no Python is used.
 - OpenCode Desktop 2.6.1 installed at `/Applications/OpenCode.app` (bundle id
   `ai.opencode.desktop`), launched as the console candidate in the active Aqua
   session.
@@ -250,8 +264,10 @@ helper launch.
    its two administrator fields with the ephemeral operator admin username
    fed over console-UID `osascript` stdin and typed into the console session
    as System Events synthetic keystrokes under scripted guest automation as
-   the console user, and clicks `Modify Settings`; the sheet closes. The
-   probe verifies a new `kTCCServiceScreenCapture` row for
+   the console user, and clicks `Modify Settings`; the sheet closes and the
+   probe observes `NO_SHEET`/`NO_WINDOW` as the closed state (an `ERROR:*`
+   inspection result is not counted as closed and is left for the grant-row
+   check to decide). The probe verifies a new `kTCCServiceScreenCapture` row for
    `org.ocfleet.spike.helper-attributed-capture` with `client_type=0`,
    `auth_value=2`, and that exactly one helper grant was added while baseline
    grants were preserved. The probe logs
@@ -335,7 +351,12 @@ helper launch.
 
 Complete probe stdout/stderr from the verified run, unedited and in order. No
 credential, nonce, or operator password appears in the output, so no values are
-redacted.
+redacted. This transcript predates later probe checks that do not change its
+recorded output: the authorization-sheet closed-state check now accepts only
+`NO_SHEET` or `NO_WINDOW` (this run took `NO_SHEET`), grant-absent refusal
+checks also require ScreenCaptureKit error code `-3801` (present in this
+output), and a failed foreign-Settings fixture verification now logs a possible
+remaining fixture instance (verification passed in this run).
 
 ```text
 probe: lock acquired path=/var/db/ocfleet-helper-probe.lock
@@ -840,6 +861,15 @@ candidate.
   the synthetic keyboard event route into the console session, residual
   non-candidate console-UID OS processes remain, and a live-operator or
   separate-session credential route would be stronger.
+- The probe mutates the console account's admin membership and sudo state and
+  creates ephemeral users and a System Settings consent UI in the console
+  session. It is only safe on a dedicated, disposable guest image with no other
+  guest runs active. Its root-only lock excludes only other copies of this
+  probe, not other runner jobs or workloads; cleanup restores the console
+  account's admin membership and sudoers snapshot and removes its own
+  resources, but a concurrent guest workload could be disturbed by the
+  temporary demotion and UI automation. On a shared clone, run it only when no
+  other guest runs are active, and prefer a dedicated disposable image.
 - Shared-VM safety relies on the lock and guards refusing any pre-existing
   candidate app/service, consent alert, System Settings, or spike resource.
   The lock does not prevent another runner job from starting OpenCode
