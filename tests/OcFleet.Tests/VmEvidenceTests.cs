@@ -1934,6 +1934,118 @@ public sealed class VmEvidenceTests : IDisposable
         Assert.Equal("vm_receipt_pin", error.Code);
     }
 
+    // Test kind: collaboration test of the Engine receipt command handler routing.
+    [Fact]
+    public void EngineReceiptCommandHandlerDelegatesOnceToNamedWritePort()
+    {
+        // Arrange
+        var port = new RecordingEngineReceiptWritePort(_board);
+        var handler = new OcFleet.Engine.BoardTaskCommandHandler(port);
+        var files = new SentinelReceiptFiles();
+
+        // Act
+        IReadOnlyList<FleetAttachment> result = handler.AddReceiptAttachments(_task.Id, files, "verifier");
+
+        // Assert
+        Assert.Same(port.Result, result);
+        var call = Assert.Single(port.Calls);
+        Assert.Equal(_task.Id, call.TaskId);
+        Assert.Same(files, call.Files);
+        Assert.Equal("verifier", call.Actor);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: collaboration test of the CLI receipt command handler routing.
+    [Fact]
+    public void CliReceiptCommandHandlerDelegatesOnceToNamedWritePort()
+    {
+        // Arrange
+        var port = new RecordingCliReceiptWritePort(_board);
+        var handler = new OcFleet.Cli.BoardTaskCommandHandler(port);
+        var files = new SentinelReceiptFiles();
+
+        // Act
+        IReadOnlyList<FleetAttachment> result = handler.AddReceiptAttachments(_task.Id, files, "verifier");
+
+        // Assert
+        Assert.Same(port.Result, result);
+        var call = Assert.Single(port.Calls);
+        Assert.Equal(_task.Id, call.TaskId);
+        Assert.Same(files, call.Files);
+        Assert.Equal("verifier", call.Actor);
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: collaboration guardrail proving the Engine adapter routes receipt
+    // ingress through the command handler's named write port and not directly to the board.
+    [Fact]
+    public void EngineAdapterAttachReceiptRoutesThroughCommandHandler()
+    {
+        // Arrange
+        var port = new RecordingEngineReceiptWritePort(_board);
+        var files = new SentinelReceiptFiles();
+        var ingress = new RecordingReceiptIngressSource(files);
+        var adapter = new OcFleet.Engine.FleetBoardAdapter(
+            _board,
+            new BoardQueryHandler(new FleetBoardReadAdapter(_board)),
+            new BoardCommandHandler(new FleetBoardWriteAdapter(_board)),
+            new DeliveryCommandHandler(_board),
+            new DeliveryQueryHandler(new FleetDeliveries(_root, TestClocks.Real(), TestFiles.FileSystem)),
+            new OcFleet.Engine.BoardTaskCommandHandler(port),
+            new OcFleet.Engine.BoardDetailQueryHandler(new OcFleet.Engine.FleetBoardDetailReadAdapter(_board)),
+            ingress);
+
+        // Act
+        IReadOnlyList<FleetAttachment> result = adapter.AttachReceipt(_task.Id, "run-1", "verifier");
+
+        // Assert
+        Assert.Same(port.Result, result);
+        var call = Assert.Single(port.Calls);
+        Assert.Equal(_task.Id, call.TaskId);
+        Assert.Same(files, call.Files);
+        Assert.Equal("verifier", call.Actor);
+        Assert.Equal(
+            (_task.Id, _root, _board.WorktreePath(_task.Id), "run-1"),
+            Assert.Single(ingress.Opens));
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
+    // Test kind: collaboration guardrail proving the CLI adapter routes receipt
+    // ingress through the command handler's named write port and not directly to the board.
+    [Fact]
+    public void CliAdapterAttachReceiptRoutesThroughCommandHandler()
+    {
+        // Arrange
+        var port = new RecordingCliReceiptWritePort(_board);
+        var files = new SentinelReceiptFiles();
+        var ingress = new RecordingReceiptIngressSource(files);
+        var adapter = new OcFleet.Cli.FleetBoardAdapter(
+            _board,
+            new BoardQueryHandler(new FleetBoardReadAdapter(_board)),
+            new BoardCommandHandler(new FleetBoardWriteAdapter(_board)),
+            new OcFleet.Cli.BoardTaskCommandHandler(port),
+            new OcFleet.Cli.BoardMetricsQueryHandler(new OcFleet.Cli.FleetBoardMetricsReadAdapter(_board)),
+            ingress);
+
+        // Act
+        IReadOnlyList<FleetAttachment> result = adapter.AttachReceipt(_task.Id, "run-1", "verifier");
+
+        // Assert
+        Assert.Same(port.Result, result);
+        var call = Assert.Single(port.Calls);
+        Assert.Equal(_task.Id, call.TaskId);
+        Assert.Same(files, call.Files);
+        Assert.Equal("verifier", call.Actor);
+        Assert.Equal(
+            (_task.Id, _root, _board.WorktreePath(_task.Id), "run-1"),
+            Assert.Single(ingress.Opens));
+        Assert.Equal(0L, Scalar(Rows));
+        Assert.Equal(1L, Scalar("SELECT COUNT(*) FROM attachments"));
+    }
+
     // Test kind: state-based unit test of the Engine receipt command handler port guard.
     [Fact]
     public void EngineReceiptCommandHandlerFailsClosedWithoutNamedWritePort()
@@ -2201,22 +2313,21 @@ public sealed class VmEvidenceTests : IDisposable
                     session = "ses_worker",
                 },
             };
+
+            // Act
             await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
             await process.StandardInput.FlushAsync();
             var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(60));
+
+            // Assert
             Assert.False(string.IsNullOrWhiteSpace(line), "engine returned no response");
             using JsonDocument responseDocument = JsonDocument.Parse(line!);
             JsonElement response = responseDocument.RootElement.Clone();
-
             var failure = response.TryGetProperty("error", out JsonElement error) ? error.GetRawText() : string.Empty;
-
-            // Act
             Assert.True(failure.Length == 0, $"expected receipt ingress success but Engine returned {failure}");
             var tool = response.GetProperty("result");
             using JsonDocument attachmentDocument = JsonDocument.Parse(tool.GetProperty("content").GetString()!);
             JsonElement attachments = attachmentDocument.RootElement.Clone();
-
-            // Assert
             Assert.Equal(
                 [Artifact, "before-panel.png"],
                 attachments.EnumerateArray()
@@ -2267,17 +2378,12 @@ public sealed class VmEvidenceTests : IDisposable
             "--root",
             _root,
             "--json");
-        using Process process = Process.Start(start) ?? throw new InvalidOperationException("could not start fleetctl");
-        Task<string> error = process.StandardError.ReadToEndAsync();
-        Task<string> output = process.StandardOutput.ReadToEndAsync();
 
         // Act
-        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
-        var stdout = await output;
-        var stderr = await error;
+        (var code, var stdout, var stderr) = await RunShippedCli(start);
 
         // Assert
-        Assert.True(process.ExitCode == 0, $"fleetctl exited {process.ExitCode}: {stderr}");
+        Assert.True(code == 0, $"fleetctl exited {code}: {stderr}");
         using JsonDocument attachmentDocument = JsonDocument.Parse(stdout);
         JsonElement attachments = attachmentDocument.RootElement.Clone();
         Assert.Equal(
@@ -2926,6 +3032,198 @@ public sealed class VmEvidenceTests : IDisposable
         using SqliteCommand command = connection.CreateCommand();
         command.CommandText = sql;
         return command.ExecuteScalar();
+    }
+
+    private sealed class RecordingEngineReceiptWritePort(FleetBoard board) :
+        OcFleet.Engine.IBoardTaskCommandPort,
+        IReceiptAttachmentWritePort
+    {
+        private readonly OcFleet.Engine.FleetBoardTaskCommandAdapter _inner = new(board);
+
+        public List<(string TaskId, IVmReceiptFiles Files, string Actor)> Calls { get; } = [];
+
+        public IReadOnlyList<FleetAttachment> Result { get; } = [];
+
+        public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+            string taskId,
+            IVmReceiptFiles files,
+            string actor = "fleet")
+        {
+            Calls.Add((taskId, files, actor));
+            return Result;
+        }
+
+        public FleetTask AddDependency(string id, string dependsOn) => _inner.AddDependency(id, dependsOn);
+
+        public FleetTask AttachSession(string id, string session) => _inner.AttachSession(id, session);
+
+        public FleetAttachment AddAttachment(AddAttachmentRequest request) => _inner.AddAttachment(request);
+
+        public void RemoveAttachment(string id, string attachmentId, string actor) =>
+            _inner.RemoveAttachment(id, attachmentId, actor);
+
+        public FleetTask Heartbeat(string id, int? minutes) => _inner.Heartbeat(id, minutes);
+
+        public FleetTask RecordTdd(string id, TddRecordRequest request) => _inner.RecordTdd(id, request);
+
+        public FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor) =>
+            _inner.WaitForQuota(id, role, stage, reason, actor);
+
+        public FleetTask ResumeFromQuota(string id, string actor) => _inner.ResumeFromQuota(id, actor);
+
+        public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease) =>
+            _inner.Checkpoint(id, note, next, actor, extendLease);
+
+        public FleetTask Handoff(string id, string note, string next) => _inner.Handoff(id, note, next);
+
+        public FleetTask RecordReview(
+            string id,
+            string family,
+            ReviewVerdict verdict,
+            string? model,
+            string summary,
+            string findings,
+            string? session) =>
+            _inner.RecordReview(id, family, verdict, model, summary, findings, session);
+
+        public FleetTask RecordVerification(
+            string id,
+            VerificationStatus status,
+            string evidence,
+            string? session) =>
+            _inner.RecordVerification(id, status, evidence, session);
+
+        public IntegrationResult Integrate(
+            IReadOnlyList<string>? tasks,
+            bool auto,
+            string? test,
+            bool? promote,
+            bool createConflictTasks,
+            string actor) =>
+            _inner.Integrate(tasks, auto, test, promote, createConflictTasks, actor);
+
+        public GcResult GarbageCollect(bool force, bool dryRun, string actor) =>
+            _inner.GarbageCollect(force, dryRun, actor);
+
+        public FleetTask CancelTask(string id, string reason, string actor) =>
+            _inner.CancelTask(id, reason, actor);
+
+        public FleetTask Unblock(string id, string actor) => _inner.Unblock(id, actor);
+
+        public FleetTask Retry(string id, string actor) => _inner.Retry(id, actor);
+
+        public IReadOnlyList<RecoveredTask> Recover(string actor) => _inner.Recover(actor);
+
+        public IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor) =>
+            _inner.RecoverDeadOwners(liveness, actor);
+
+        public AssumptionRecord AddAssumption(
+            string text,
+            string why,
+            string? taskId,
+            bool reversible,
+            string actor) =>
+            _inner.AddAssumption(text, why, taskId, reversible, actor);
+
+        public FleetTask RestoreTask(string id, string actor) => _inner.RestoreTask(id, actor);
+    }
+
+    private sealed class RecordingCliReceiptWritePort(FleetBoard board) :
+        OcFleet.Cli.IBoardTaskCommandPort,
+        IReceiptAttachmentWritePort
+    {
+        private readonly OcFleet.Cli.FleetBoardTaskCommandAdapter _inner = new(board);
+
+        public List<(string TaskId, IVmReceiptFiles Files, string Actor)> Calls { get; } = [];
+
+        public IReadOnlyList<FleetAttachment> Result { get; } = [];
+
+        public IReadOnlyList<FleetAttachment> AddReceiptAttachments(
+            string taskId,
+            IVmReceiptFiles files,
+            string actor = "fleet")
+        {
+            Calls.Add((taskId, files, actor));
+            return Result;
+        }
+
+        public FleetTask AddDependency(string id, string dependsOn) => _inner.AddDependency(id, dependsOn);
+
+        public FleetTask AttachSession(string id, string session) => _inner.AttachSession(id, session);
+
+        public FleetTask Heartbeat(string id, int? minutes) => _inner.Heartbeat(id, minutes);
+
+        public FleetTask Checkpoint(string id, string note, string next, bool extendLease) =>
+            _inner.Checkpoint(id, note, next, extendLease);
+
+        public FleetTask Handoff(string id, string note, string next) => _inner.Handoff(id, note, next);
+
+        public FleetTask RecordReview(
+            string id,
+            string family,
+            ReviewVerdict verdict,
+            string? model,
+            string summary,
+            string findings,
+            string? session) =>
+            _inner.RecordReview(id, family, verdict, model, summary, findings, session);
+
+        public FleetTask RecordVerification(
+            string id,
+            VerificationStatus status,
+            string evidence,
+            string? session) =>
+            _inner.RecordVerification(id, status, evidence, session);
+
+        public IntegrationResult Integrate(
+            IReadOnlyList<string>? tasks,
+            bool auto,
+            string? test,
+            bool? promote,
+            bool createConflictTasks) =>
+            _inner.Integrate(tasks, auto, test, promote, createConflictTasks);
+
+        public GcResult GarbageCollect(bool force, bool dryRun) => _inner.GarbageCollect(force, dryRun);
+
+        public FleetTask Unblock(string id) => _inner.Unblock(id);
+
+        public FleetTask Retry(string id) => _inner.Retry(id);
+
+        public IReadOnlyList<RecoveredTask> Recover() => _inner.Recover();
+
+        public AssumptionRecord AddAssumption(string text, string why, string? taskId, bool reversible) =>
+            _inner.AddAssumption(text, why, taskId, reversible);
+    }
+
+    private sealed class RecordingReceiptIngressSource(IVmReceiptFiles files) : IVmReceiptIngressSource
+    {
+        public List<(string TaskId, string BoardRoot, string WorktreeDirectory, string ReceiptId)> Opens { get; } = [];
+
+        public IVmReceiptFiles OpenForTask(
+            string taskId,
+            string boardRoot,
+            Func<string, string> worktreePath,
+            string receiptId)
+        {
+            Opens.Add((taskId, boardRoot, worktreePath(taskId), receiptId));
+            return files;
+        }
+
+        IVmReceiptFiles IVmReceiptIngressSource.Open(
+            string receiptId,
+            string boardRoot,
+            string worktreeDirectory) => files;
+
+        public IVmReceiptPin PinFor(params string[] forbiddenDirectories) => this;
+
+        public string? ReadPublicPem() => null;
+    }
+
+    private sealed class SentinelReceiptFiles : IVmReceiptFiles
+    {
+        public IReadOnlyList<VmReceiptEntry> List() => [];
+
+        public byte[] Read(string path, int maxBytes) => [];
     }
 
     private sealed class RecordingBoardStore(IBoardStore inner) : IBoardStore
