@@ -2523,6 +2523,142 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("cleanup-pending", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test; generated stale-run verification scripts executed against
+    // a temporary trusted channel root with absent per-run directories clear two stale records.
+    [Fact]
+    public void RecoverClearsTwoStaleRecordsWhenChannelsAreProvablyAbsent()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var channelRoot = CreateTrustedChannelRoot(workspace);
+        const string firstRun = "run-stale-a";
+        const string secondRun = "run-stale-b";
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate(firstRun, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate(secondRun, Active: false));
+        fixture.RunLock.GuestRoots[firstRun] = AgentScripts.DefaultGuestRoot;
+        fixture.RunLock.GuestRoots[secondRun] = AgentScripts.DefaultGuestRoot;
+        fixture.Driver.ExecuteHandler = command => ExecuteGeneratedVerify(command, channelRoot, psShim: "");
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal([firstRun, secondRun], fixture.RunLock.ClearedRunIds);
+        Assert.False(fixture.RunLock.HasRecord(firstRun));
+        Assert.False(fixture.RunLock.HasRecord(secondRun));
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.Equal(2, fixture.Driver.Executes.Count(command => command.AuditAction == RecoveryActions.RunCleanup));
+        Assert.Contains("ownership record was cleared", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; generated verification scripts that return 77 for an
+    // untrusted channel parent keep both stale records and perform no cleanup.
+    [Fact]
+    public void RecoverKeepsTwoStaleRecordsWhenGeneratedVerificationReturns77()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var channelRoot = CreateTrustedChannelRoot(workspace, guestWritable: true);
+        const string firstRun = "run-stale-a";
+        const string secondRun = "run-stale-b";
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate(firstRun, Active: false));
+        fixture.RunLock.Candidates.Add(new RunCandidate(secondRun, Active: false));
+        fixture.RunLock.GuestRoots[firstRun] = AgentScripts.DefaultGuestRoot;
+        fixture.RunLock.GuestRoots[secondRun] = AgentScripts.DefaultGuestRoot;
+        fixture.Driver.ExecuteHandler = command => ExecuteGeneratedVerify(command, channelRoot, psShim: "");
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.True(fixture.RunLock.HasRecord(firstRun));
+        Assert.True(fixture.RunLock.HasRecord(secondRun));
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.Contains(
+            $"cleanup channel directory for run {firstRun} is missing, untrusted, or could not be inspected",
+            fixture.Output.ToString(),
+            StringComparison.Ordinal);
+        Assert.Contains("cleanup-pending", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; an absent channel with a live run marker enters stop,
+    // fails because the pid record is missing, and keeps the record without cleanup.
+    [Fact]
+    public void RecoverKeepsRecordWhenAbsentChannelHasLiveMarkerAndStopFailsOnMissingPidRecord()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var channelRoot = CreateTrustedChannelRoot(workspace);
+        const string runId = "run-live-absent";
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.Candidates.Add(new RunCandidate(runId, Active: false));
+        fixture.RunLock.GuestRoots[runId] = AgentScripts.DefaultGuestRoot;
+        var verifyExit = -1;
+        var stopExit = -1;
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.AuditAction == RecoveryActions.AgentVerify)
+            {
+                (int exitCode, byte[] output, byte[] error, _) = ExecuteGeneratedVerify(
+                    command,
+                    channelRoot,
+                    $"ps() {{ printf '%s\\n' init 'agent --run {runId}'; }}; ");
+                verifyExit = exitCode;
+                return new ProcessResult(exitCode, output, error);
+            }
+
+            if (command.AuditAction == RecoveryActions.AgentStop)
+            {
+                var script = command.Arguments[2].Replace(AgentScripts.ChannelRoot, channelRoot, StringComparison.Ordinal);
+                (int exitCode, string output, string error) = RunShell(script);
+                stopExit = exitCode;
+                return new ProcessResult(exitCode, Encoding.UTF8.GetBytes(output), Encoding.UTF8.GetBytes(error));
+            }
+
+            return new ProcessResult(0, [], []);
+        };
+        VmRunnerService service = fixture.Build();
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal(1, verifyExit);
+        Assert.Equal(1, stopExit);
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.True(fixture.RunLock.HasRecord(runId));
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.Contains("could not be stopped (exit 1)", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("ownership record is kept", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration guardrail; a new run's start sweep keeps a held stale run while
     // the new run continues and logs the pending cleanup.
     [Fact]
@@ -3037,10 +3173,258 @@ public sealed class VmRunnerServiceTests
         Assert.True(File.Exists(stagingPath));
     }
 
-    // Test kind: contract test for the read-only recovery verification script reporting a missing
-    // channel directory through a real shell without checking the guest agent.
+    // Test kind: contract test for the read-only recovery verification script accepting a
+    // provably absent run channel under a trusted parent without creating anything.
     [Fact]
-    public void VerifyStaleRunScriptReportsMissingChannelDirectory()
+    public void VerifyStaleRunScriptAcceptsProvablyAbsentChannelDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-absent";
+        var channelRoot = CreateTrustedChannelRoot(workspace);
+        var channelDirectory = Path.Combine(channelRoot, runId);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.PidPath(channelDirectory, runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { printf '%s\\n' init; }; " + script);
+
+        // Assert
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(string.Empty, result.Error);
+        Assert.False(Directory.Exists(channelDirectory));
+    }
+
+    // Test kind: contract test for the read-only recovery verification script rejecting a live
+    // run marker when the run channel directory is provably absent.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsLiveMarkerWhenChannelDirectoryIsAbsent()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-absent-live";
+        var channelRoot = CreateTrustedChannelRoot(workspace);
+        var channelDirectory = Path.Combine(channelRoot, runId);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.PidPath(channelDirectory, runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            $"ps() {{ printf '%s\\n' init 'agent --run {runId}'; }}; " + script);
+
+        // Assert
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("still running", result.Error, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(channelDirectory));
+    }
+
+    // Test kind: contract test for the read-only recovery verification script failing closed
+    // when the guest process listing fails for an absent channel directory.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsAbsentChannelWhenProcessListingFails()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-absent-ps";
+        var channelRoot = CreateTrustedChannelRoot(workspace);
+        var channelDirectory = Path.Combine(channelRoot, runId);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.PidPath(channelDirectory, runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { return 2; }; " + script);
+
+        // Assert
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("cannot list processes", result.Error, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(channelDirectory));
+    }
+
+    // Test kind: contract test for the read-only recovery verification script rejecting an
+    // absent channel when its trusted parent entries cannot be listed.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsAbsentChannelWhenParentListingFails()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-parent-list-fails";
+        var channelRoot = CreateTrustedChannelRoot(workspace);
+        var channelDirectory = Path.Combine(channelRoot, runId);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.PidPath(channelDirectory, runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { printf '%s\\n' init; }; ls() { if [ \"$1\" = \"-ldn\" ]; then command ls \"$@\"; else return 2; fi; }; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("cannot inspect the cleanup channel parent directory entries", result.Error, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(channelDirectory));
+    }
+
+    // Test kind: contract test for the read-only recovery verification script rejecting a
+    // channel that its parent lists even though the child stat appears absent.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsListedChannelThatAppearsAbsent()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-listed-absent";
+        var channelRoot = CreateTrustedChannelRoot(workspace);
+        var channelDirectory = Path.Combine(channelRoot, runId);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.PidPath(channelDirectory, runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            $"ps() {{ printf '%s\\n' init; }}; ls() {{ if [ \"$1\" = \"-A\" ]; then printf '%s\\n' {runId}; else command ls \"$@\"; fi; }}; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("listed in its parent", result.Error, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(channelDirectory));
+    }
+
+    // Test kind: contract test for the read-only recovery verification script rejecting a
+    // channel directory that appears between the parent listing and the re-check.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsChannelCreatedWhileBeingInspected()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-changed";
+        var channelRoot = CreateTrustedChannelRoot(workspace);
+        var channelDirectory = Path.Combine(channelRoot, runId);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.PidPath(channelDirectory, runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            $"ps() {{ printf '%s\\n' init; }}; ls() {{ if [ \"$1\" = \"-A\" ]; then command mkdir -p \"{channelDirectory}\"; return 0; else command ls \"$@\"; fi; }}; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("changed while being inspected", result.Error, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(channelDirectory));
+    }
+
+    // Test kind: contract test for the read-only recovery verification script rejecting a
+    // dangling symlink channel path through a real shell.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsSymlinkChannelPath()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-symlink";
+        var channelRoot = CreateTrustedChannelRoot(workspace);
+        var channelDirectory = Path.Combine(channelRoot, runId);
+        _ = File.CreateSymbolicLink(channelDirectory, workspace.PathFor("missing-symlink-target"));
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.PidPath(channelDirectory, runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { printf '%s\\n' init; }; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("not a real directory", result.Error, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for the read-only recovery verification script rejecting an
+    // absent channel under a guest-writable parent directory.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsAbsentChannelUnderGuestWritableParent()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-absent-writable-parent";
+        var channelRoot = CreateTrustedChannelRoot(workspace, guestWritable: true);
+        var channelDirectory = Path.Combine(channelRoot, runId);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.PidPath(channelDirectory, runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            "ps() { printf '%s\\n' init; }; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("guest-writable", result.Error, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(channelDirectory));
+    }
+
+    // Test kind: contract test for the read-only recovery verification script reporting a missing
+    // channel root through a real shell without checking the guest agent.
+    [Fact]
+    public void VerifyStaleRunScriptReportsMissingChannelRoot()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -3350,6 +3734,28 @@ public sealed class VmRunnerServiceTests
         _ = Directory.CreateDirectory(channel);
         SetDirectoryMode(channel, guestWritable);
         return channel;
+    }
+
+    private static string CreateTrustedChannelRoot(TestWorkspace workspace, bool guestWritable = false)
+    {
+        var root = workspace.PathFor("channel-root");
+        _ = Directory.CreateDirectory(root);
+        SetDirectoryMode(root, guestWritable);
+        return root;
+    }
+
+    private static ProcessResult ExecuteGeneratedVerify(ExecCommand command, string channelRoot, string psShim)
+    {
+        if (command.AuditAction != RecoveryActions.AgentVerify)
+        {
+            return new ProcessResult(0, [], []);
+        }
+
+        var script = command.Arguments[2].Replace(AgentScripts.ChannelRoot, channelRoot, StringComparison.Ordinal);
+        var ownerShim = "ls() { if [ \"$1\" = \"-ldn\" ]; then command ls \"$@\" | awk '{ $3 = \"0\"; print }'; else command ls \"$@\"; fi; }; ";
+        (int exitCode, string output, string error) = RunShell(
+            ownerShim + (psShim.Length == 0 ? "ps() { printf '%s\\n' init; }; " : psShim) + script);
+        return new ProcessResult(exitCode, Encoding.UTF8.GetBytes(output), Encoding.UTF8.GetBytes(error));
     }
 
     private static void SetDirectoryMode(string path, bool guestWritable)
