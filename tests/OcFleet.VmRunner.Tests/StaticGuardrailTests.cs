@@ -382,6 +382,24 @@ public sealed partial class StaticGuardrailTests
         }
     }
 
+    // Test kind: state-based unit test over the repository legacy-backend scanner source ordering.
+    [Fact]
+    public void LegacyBackendScannerReadsStoredLinkTextBeforeAttributeLookup()
+    {
+        // Arrange
+        var source = File.ReadAllText(Path.Combine(
+            RepositoryRoot(),
+            "tests",
+            "OcFleet.VmRunner.Tests",
+            nameof(StaticGuardrailTests) + ".cs"));
+
+        // Act
+        var violation = LegacyBackendLinkReadOrderViolation(source);
+
+        // Assert
+        Assert.Null(violation);
+    }
+
     // Test kind: state-based unit test over the repository legacy-backend scanner.
     [Fact]
     public void LegacyBackendScannerFailsWithGitDiagnosticWhenTrackedDiscoveryFails()
@@ -902,17 +920,23 @@ public sealed partial class StaticGuardrailTests
     {
         foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
         {
-            FileAttributes attributes = File.GetAttributes(entry);
             var relative = Path.GetRelativePath(fullRoot, entry);
             if (IsIgnoredLegacyBackendPath(relative))
             {
                 continue;
             }
 
+            string? linkTarget = new FileInfo(entry).LinkTarget;
+            if (linkTarget is not null)
+            {
+                ScanLegacyBackendLink(relative, linkTarget, trackedPaths, violations);
+                continue;
+            }
+
+            FileAttributes attributes = File.GetAttributes(entry);
             if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
-                ScanLegacyBackendLink(entry, relative, trackedPaths, violations);
-                continue;
+                throw new InvalidOperationException($"could not read stored link text for '{relative}'");
             }
 
             if ((attributes & FileAttributes.Directory) != 0)
@@ -926,8 +950,8 @@ public sealed partial class StaticGuardrailTests
     }
 
     private static void ScanLegacyBackendLink(
-        string entry,
         string relative,
+        string linkTarget,
         HashSet<string> trackedPaths,
         List<string> violations)
     {
@@ -940,12 +964,6 @@ public sealed partial class StaticGuardrailTests
         if (ContainsLegacyBackendToken(relative))
         {
             violations.Add(relative);
-        }
-
-        string? linkTarget = new FileInfo(entry).LinkTarget;
-        if (linkTarget is null)
-        {
-            throw new InvalidOperationException($"could not read stored link text for '{relative}'");
         }
 
         var linkLines = linkTarget.Split('\n');
@@ -1005,6 +1023,35 @@ public sealed partial class StaticGuardrailTests
                 violations.Add($"{relative}:{index + 1}");
             }
         }
+    }
+
+    private static string? LegacyBackendLinkReadOrderViolation(string source)
+    {
+        const string visitHeader = "\n    private static void VisitLegacyBackendDirectory(";
+        var visitStart = source.IndexOf(visitHeader, StringComparison.Ordinal);
+        if (visitStart < 0)
+        {
+            return "VisitLegacyBackendDirectory was not found";
+        }
+
+        var visitEnd = source.IndexOf("\n    private static ", visitStart + visitHeader.Length, StringComparison.Ordinal);
+        var visit = visitEnd < 0 ? source[visitStart..] : source[visitStart..visitEnd];
+        var linkTargetIndex = visit.IndexOf(".LinkTarget", StringComparison.Ordinal);
+        if (linkTargetIndex < 0)
+        {
+            return "VisitLegacyBackendDirectory does not read stored link text before classifying entries";
+        }
+
+        foreach (var token in new[] { "File.GetAttributes", "File.Exists", "Directory.Exists", "File.Open", "File.Read" })
+        {
+            var tokenIndex = visit.IndexOf(token, StringComparison.Ordinal);
+            if (tokenIndex >= 0 && tokenIndex < linkTargetIndex)
+            {
+                return $"VisitLegacyBackendDirectory calls {token} before reading stored link text";
+            }
+        }
+
+        return null;
     }
 
     private static bool ContainsLegacyBackendToken(string value) =>
