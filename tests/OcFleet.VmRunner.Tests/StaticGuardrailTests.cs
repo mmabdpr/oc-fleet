@@ -316,6 +316,72 @@ public sealed partial class StaticGuardrailTests
         }
     }
 
+    // Test kind: true external-boundary integration test (POSIX filesystem boundary): the scanner reads a real symlink's stored link text without resolving its target.
+    [Fact]
+    public void TrackedSymlinkWithForbiddenTargetIsReported()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        Directory.CreateDirectory(workspace.PathFor("bin"));
+        var legacyCommand = "prl" + "ctl";
+        var trackedLink = Path.Combine("bin", "launcher");
+        var targetText = "missing-" + legacyCommand + ".target";
+        File.CreateSymbolicLink(workspace.PathFor(trackedLink), targetText);
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes("bin/launcher\0"), []),
+        };
+
+        // Act
+        var detected = FindLegacyBackendReferences(workspace.Root, process);
+
+        // Assert
+        Assert.Equal([trackedLink + ":1"], detected);
+    }
+
+    // Test kind: true external-boundary integration test (POSIX filesystem boundary): the scanner ignores a real symlink's referent content and reports only stored link text.
+    [Fact]
+    public void TrackedSymlinkWithCleanLinkAndForbiddenReferentIsNotReported()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var outside = Path.Combine(Path.GetTempPath(), "oc-fleet-vm-tests-symlink-referent-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outside);
+        Directory.CreateDirectory(workspace.PathFor("bin"));
+        var legacyDriver = "Parallel" + "s";
+        var outsideTarget = Path.Combine(outside, "target.txt");
+        File.WriteAllText(outsideTarget, legacyDriver + "\n");
+        var trackedLink = Path.Combine("bin", "clean-link");
+        File.CreateSymbolicLink(workspace.PathFor(trackedLink), outsideTarget);
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes("bin/clean-link\0"), []),
+        };
+
+        try
+        {
+            // Act
+            var detected = FindLegacyBackendReferences(workspace.Root, process);
+
+            // Assert
+            Assert.Empty(detected);
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
     // Test kind: state-based unit test over the repository legacy-backend scanner.
     [Fact]
     public void LegacyBackendScannerFailsWithGitDiagnosticWhenTrackedDiscoveryFails()
@@ -845,7 +911,7 @@ public sealed partial class StaticGuardrailTests
 
             if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
-                ScanLegacyBackendLink(relative, trackedPaths, violations);
+                ScanLegacyBackendLink(entry, relative, trackedPaths, violations);
                 continue;
             }
 
@@ -860,6 +926,7 @@ public sealed partial class StaticGuardrailTests
     }
 
     private static void ScanLegacyBackendLink(
+        string entry,
         string relative,
         HashSet<string> trackedPaths,
         List<string> violations)
@@ -873,6 +940,21 @@ public sealed partial class StaticGuardrailTests
         if (ContainsLegacyBackendToken(relative))
         {
             violations.Add(relative);
+        }
+
+        string? linkTarget = new FileInfo(entry).LinkTarget;
+        if (linkTarget is null)
+        {
+            throw new InvalidOperationException($"could not read stored link text for '{relative}'");
+        }
+
+        var linkLines = linkTarget.Split('\n');
+        for (var index = 0; index < linkLines.Length; index++)
+        {
+            if (ContainsLegacyBackendToken(linkLines[index]))
+            {
+                violations.Add($"{relative}:{index + 1}");
+            }
         }
     }
 

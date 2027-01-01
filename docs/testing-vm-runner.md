@@ -278,7 +278,7 @@ Coverage and repository guardrails are enforced by the repository CI commands do
 
 ### Opt-in selected-clone transfer smoke
 
-The automated tests pin copy-in and copy-out argument construction and archive handling, but they do not prove live transfer bytes or stop timing against a running clone. On a stopped or absent allowlisted clone with valid `.fleet/vm-targets.json` in the repository root, an operator can opt in to one dependency-free coverage run as a marker round trip from a scratch checkout. An idle but already-running clone is reused rather than started and is not stopped at teardown, so it cannot prove stop timing.
+The automated tests pin copy-in and copy-out argument construction and archive handling, but they do not prove live transfer bytes or stop timing against a running clone. On a stopped or absent allowlisted clone with valid `.fleet/vm-targets.json` in the repository root, an operator can opt in to one dependency-free transfer smoke from a scratch checkout. The smoke reuses the `coverage` suite slot only as a carrier for a marker round trip; it does not run the repository coverage suite, does not exercise Vitest or c8, and does not establish the coverage gate. An idle but already-running clone is reused rather than started and is not stopped at teardown, so it cannot prove stop timing.
 
 `--skip-setup` omits `npm ci`, and workspace copy-in excludes `node_modules`, `plugin/node_modules`, `coverage`, `plugin/coverage`, and `artifacts`. The scratch fixture therefore supplies a `plugin/package.json` whose `test:coverage` script only copies a binary marker from the non-excluded `vm-smoke/` directory into `plugin/coverage`; it needs npm but no installed dependencies:
 
@@ -304,7 +304,7 @@ cmp "$scratch/vm-smoke/marker.bin" "$artifacts/$run_id/plugin/coverage/marker.bi
 
 Verify the successful stop and stop-verify result records in the primary audit `.fleet/vm-audit/<run-id>.jsonl`; stop records go to `$artifacts/$run_id/recovery-audit.jsonl` only when the primary append fails, so use the recovery file as the fallback for stop entries when that happens. Confirm `cleanup=stop` in `$artifacts/$run_id/run.log` with the clone stopped. A byte mismatch, missing returned marker file, absent successful stop or stop-verify result, or kept clone fails the smoke. Do not pass `--keep`; the run must stop the clone on teardown.
 
-This smoke requires a stopped or absent allowlisted clone and live guest transfer, so it stays opt-in; automated argv tests do not claim verified transfer or stop timing.
+This smoke requires a stopped or absent allowlisted clone and live guest transfer, so it stays opt-in; automated argv tests do not claim verified transfer or stop timing. For repository coverage acceptance, run the unmodified checkout with `bash scripts/oc-fleet-vm.sh run --suite coverage`; the runner executes `npm run test:coverage` in the guest and copies the merged coverage report into the run's ignored evidence directory under `artifacts/ui-vm/<run-id>/`, which must be retained with the run's audit and teardown records. A marker transfer smoke is not a substitute for that full coverage run.
 
 ### Opt-in selected-guest integration test
 
