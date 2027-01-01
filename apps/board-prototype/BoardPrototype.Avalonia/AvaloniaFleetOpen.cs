@@ -283,13 +283,14 @@ internal static class AvaloniaFleetOpenAdapter
             return BuildWelcome(view, actions, tokens);
         }
 
-        if (view.Page is FleetOpenPage.Opening or FleetOpenPage.Verifying or FleetOpenPage.RecentInspection)
+        if (view.Page == FleetOpenPage.Opening)
         {
-            return BuildLoading(
-                view,
-                actions,
-                tokens,
-                view.Page == FleetOpenPage.Opening ? "opening" : "loading");
+            return BuildOpening(view, actions, tokens);
+        }
+
+        if (view.Page is FleetOpenPage.Verifying or FleetOpenPage.RecentInspection)
+        {
+            return BuildLoading(view, actions, tokens);
         }
 
         return BuildSheet(view, actions, tokens);
@@ -332,7 +333,8 @@ internal static class AvaloniaFleetOpenAdapter
             Tag = "open-scroll",
             Content = new Border
             {
-                Padding = new Thickness(AvaloniaDesign.Space24, AvaloniaDesign.Space16),
+                Tag = "open-body",
+                Padding = new Thickness(AvaloniaDesign.Space24),
                 Child = stack,
             },
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -405,7 +407,7 @@ internal static class AvaloniaFleetOpenAdapter
             BorderBrush = view.Restore.IsEnabled ? tokens.BorderControl : tokens.BorderSubtle,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(AvaloniaDesign.Radius12),
-            Padding = new Thickness(AvaloniaDesign.Space8),
+            Padding = new Thickness(AvaloniaDesign.Space16),
             BoxShadow = view.Restore.IsEnabled ? Elevation1(tokens) : default,
             Child = layout,
         };
@@ -475,7 +477,7 @@ internal static class AvaloniaFleetOpenAdapter
             BorderBrush = tokens.BorderSubtle,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(AvaloniaDesign.Radius8),
-            Padding = new Thickness(AvaloniaDesign.Space8),
+            Padding = new Thickness(AvaloniaDesign.Space16),
             BoxShadow = Elevation1(tokens),
             Child = new StackPanel
             {
@@ -643,7 +645,8 @@ internal static class AvaloniaFleetOpenAdapter
                 true,
                 false,
                 () => actions.OpenRecent(recent.Root),
-                tokens);
+                tokens,
+                compact: true);
             actionsRow.Children.Add(open);
         }
         else
@@ -655,7 +658,9 @@ internal static class AvaloniaFleetOpenAdapter
                 true,
                 false,
                 () => actions.RemoveRecent(recent.Root),
-                tokens);
+                tokens,
+                ghost: true,
+                compact: true);
             Border locate = MakeButton(
                 "recent-locate:" + recent.Root,
                 "Locate…",
@@ -663,7 +668,8 @@ internal static class AvaloniaFleetOpenAdapter
                 true,
                 false,
                 () => actions.LocateRecent(recent.Root),
-                tokens);
+                tokens,
+                compact: true);
             actionsRow.Children.Add(remove);
             actionsRow.Children.Add(locate);
         }
@@ -695,7 +701,9 @@ internal static class AvaloniaFleetOpenAdapter
         {
             content.Children.Add(new TextBlock
             {
-                Text = "This folder is no longer at that location. Locate it with the folder picker, or remove the entry from Recent Fleets.",
+                Text = recent.FolderMissing
+                    ? "This folder is no longer at that location. Locate it with the folder picker, or remove the entry from Recent Fleets."
+                    : "This folder doesn’t contain a Fleet board or rules. Locate the workspace with the folder picker, or remove the entry from Recent Fleets.",
                 Tag = "recent-note:" + recent.Root,
                 FontSize = AvaloniaDesign.Type12,
                 Foreground = tokens.TextWeak,
@@ -718,11 +726,13 @@ internal static class AvaloniaFleetOpenAdapter
     private static Border BuildStatusChip(
         string label,
         FleetOpenTone tone,
-        AvaloniaThemeTokens tokens)
+        AvaloniaThemeTokens tokens,
+        string? tag = null)
     {
         (IBrush foreground, IBrush background) = ToneBrushes(tone, tokens);
         return new Border
         {
+            Tag = tag,
             Background = background,
             BorderBrush = foreground,
             BorderThickness = new Thickness(1),
@@ -738,11 +748,120 @@ internal static class AvaloniaFleetOpenAdapter
         };
     }
 
+    private static Border BuildOpening(
+        FleetOpenView view,
+        FleetOpenActions actions,
+        AvaloniaThemeTokens tokens)
+    {
+        var stack = new StackPanel { Spacing = AvaloniaDesign.Space24 };
+        var loading = new StackPanel
+        {
+            Spacing = AvaloniaDesign.Space12,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, AvaloniaDesign.Space24, 0, AvaloniaDesign.Space24),
+        };
+        loading.Children.Add(new Grid
+        {
+            Width = AvaloniaDesign.Space32,
+            Height = AvaloniaDesign.Space32,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Children =
+            {
+                new Border
+                {
+                    Tag = "opening-spinner",
+                    Width = AvaloniaDesign.Space32,
+                    Height = AvaloniaDesign.Space32,
+                    CornerRadius = new CornerRadius(AvaloniaDesign.Space16),
+                    BorderBrush = tokens.BorderSubtle,
+                    BorderThickness = new Thickness(3),
+                    Background = Brushes.Transparent,
+                },
+                new Border
+                {
+                    Tag = "opening-spinner-accent",
+                    Width = AvaloniaDesign.Space12,
+                    Height = 3,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    CornerRadius = new CornerRadius(2),
+                    Background = tokens.StatusInfo,
+                },
+            },
+        });
+        loading.Children.Add(new TextBlock
+        {
+            Text = view.Heading,
+            Tag = "opening-heading",
+            FontSize = AvaloniaDesign.Type20,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = tokens.TextBase,
+            TextWrapping = TextWrapping.Wrap,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            TextAlignment = TextAlignment.Left,
+        });
+        loading.Children.Add(new TextBlock
+        {
+            Text = view.Description,
+            Tag = "opening-description",
+            FontSize = AvaloniaDesign.Type14,
+            Foreground = tokens.TextWeak,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Left,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            MaxWidth = 480,
+        });
+        var skeleton = new StackPanel
+        {
+            Tag = "opening-skeleton",
+            Spacing = AvaloniaDesign.Space8,
+        };
+        for (int index = 0; index < 2; index++)
+        {
+            skeleton.Children.Add(new Border
+            {
+                Tag = "opening-skeleton-row",
+                Height = 56,
+                CornerRadius = new CornerRadius(AvaloniaDesign.Radius8),
+                Background = tokens.Inset,
+                BorderBrush = tokens.BorderSubtle,
+                BorderThickness = new Thickness(1),
+            });
+        }
+
+        skeleton.Children.Add(new Border
+        {
+            Tag = "opening-skeleton-line",
+            Height = AvaloniaDesign.Space12,
+            Width = 360,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            CornerRadius = new CornerRadius(AvaloniaDesign.Radius4),
+            Background = tokens.Inset,
+        });
+        skeleton.Children.Add(new Border
+        {
+            Tag = "opening-skeleton-line",
+            Height = AvaloniaDesign.Space12,
+            Width = 200,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            CornerRadius = new CornerRadius(AvaloniaDesign.Radius4),
+            Background = tokens.Inset,
+        });
+        loading.Children.Add(skeleton);
+        stack.Children.Add(loading);
+        stack.Children.Add(BuildButtons(view, actions, tokens));
+        return new Border
+        {
+            Background = tokens.Canvas,
+            Padding = new Thickness(AvaloniaDesign.Space24),
+            Child = stack,
+        };
+    }
+
     private static Border BuildLoading(
         FleetOpenView view,
         FleetOpenActions actions,
-        AvaloniaThemeTokens tokens,
-        string prefix)
+        AvaloniaThemeTokens tokens)
     {
         var stack = new StackPanel
         {
@@ -754,14 +873,14 @@ internal static class AvaloniaFleetOpenAdapter
             {
                 new ProgressBar
                 {
-                    Tag = prefix + "-progress",
+                    Tag = "loading-progress",
                     IsIndeterminate = true,
                     Height = AvaloniaDesign.Space4,
                 },
                 new TextBlock
                 {
                     Text = view.Heading,
-                    Tag = prefix + "-heading",
+                    Tag = "loading-heading",
                     FontSize = AvaloniaDesign.Type25,
                     FontWeight = FontWeight.SemiBold,
                     Foreground = tokens.TextBase,
@@ -1006,27 +1125,38 @@ internal static class AvaloniaFleetOpenAdapter
                 ColumnDefinitions = [new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto)],
                 ColumnSpacing = AvaloniaDesign.Space8,
             };
-            valueGrid.Children.Add(value);
-            if (row.Badge is not null)
+            if (row.BadgeOnly && row.Badge is not null)
             {
-                var badge = new Border
+                valueGrid.Children.Add(BuildStatusChip(
+                    row.Badge,
+                    FleetOpenTone.Warning,
+                    tokens,
+                    "summary-chip:" + row.Label));
+            }
+            else
+            {
+                valueGrid.Children.Add(value);
+                if (row.Badge is not null)
                 {
-                    Tag = "badge:" + row.Label,
-                    Background = tokens.Inset,
-                    BorderBrush = tokens.BorderControl,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(AvaloniaDesign.Radius4),
-                    Padding = new Thickness(AvaloniaDesign.Space8, AvaloniaDesign.Space4),
-                    VerticalAlignment = VerticalAlignment.Top,
-                    Child = new TextBlock
+                    var badge = new Border
                     {
-                        Text = row.Badge,
-                        FontSize = AvaloniaDesign.Type12,
-                        Foreground = tokens.TextMuted,
-                    },
-                };
-                valueGrid.Children.Add(badge);
-                Grid.SetColumn(badge, 1);
+                        Tag = "badge:" + row.Label,
+                        Background = tokens.Inset,
+                        BorderBrush = tokens.BorderControl,
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(AvaloniaDesign.Radius4),
+                        Padding = new Thickness(AvaloniaDesign.Space8, AvaloniaDesign.Space4),
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Child = new TextBlock
+                        {
+                            Text = row.Badge,
+                            FontSize = AvaloniaDesign.Type12,
+                            Foreground = tokens.TextMuted,
+                        },
+                    };
+                    valueGrid.Children.Add(badge);
+                    Grid.SetColumn(badge, 1);
+                }
             }
 
             var grid = new Grid
@@ -1528,7 +1658,7 @@ internal sealed class AvaloniaFleetOpenWindow
     private readonly FleetOpenWorkflow _workflow;
     private readonly IBoardHostScheduler _scheduler;
     private readonly IStatusItemPort? _statusItem;
-    private readonly FleetOpenActions _actions;
+    private FleetOpenActions _actions;
     private BoardHostController? _boardController;
     private FleetOpenView? _previewView;
     private bool _started;
@@ -1613,6 +1743,26 @@ internal sealed class AvaloniaFleetOpenWindow
         _boardController.Start();
     }
 
+    internal static FleetOpenActions PreviewActions => new(
+        ShowPreferences: static () => { },
+        RestoreLast: static () => { },
+        ChooseFolder: static () => { },
+        ChooseArchive: static () => { },
+        OpenRecent: static _ => { },
+        RemoveRecent: static _ => { },
+        LocateRecent: static _ => { },
+        Cancel: static () => { },
+        TryAgain: static () => { },
+        ChooseAnotherFolder: static () => { },
+        ChooseAnotherArchive: static () => { },
+        OpenReadOnly: static () => { },
+        ConfirmImport: static () => { },
+        ChangeDestination: static () => { },
+        RetryImport: static () => { },
+        OpenImported: static () => { },
+        Done: static () => { },
+        Back: static () => { });
+
     private FleetOpenActions CreateActions() => new(
         ShowPreferences: () => RunAction(() => { _ = _workflow.ShowPreferences(); }),
         RestoreLast: () => RunAction(() => { _ = _workflow.RestoreLast(); }),
@@ -1644,6 +1794,7 @@ internal sealed class AvaloniaFleetOpenWindow
         if (_options.Preview is { } preview)
         {
             _previewView = FleetOpenPreviewViews.Create(preview);
+            _actions = PreviewActions;
         }
         else
         {

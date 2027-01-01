@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 
@@ -53,7 +54,7 @@ public sealed class JsonFleetPreferences : IFleetPreferences
                     .Select(root => root!)
                     .ToArray();
             return new FleetPreferencesLoad(
-                new FleetPreferences(last, recent),
+                new FleetPreferences(last, recent, ReadTimestamps(document.LastOpenedAt)),
                 null);
         }
         catch (FileNotFoundException)
@@ -87,6 +88,7 @@ public sealed class JsonFleetPreferences : IFleetPreferences
         {
             LastOpenedRoot = preferences.LastOpenedRoot,
             RecentRoots = preferences.RecentRoots,
+            LastOpenedAt = preferences.LastOpenedAt is { Count: > 0 } ? preferences.LastOpenedAt : null,
         };
         string json = JsonSerializer.Serialize(document, JsonOptions);
         string? directory = Path.GetDirectoryName(_location);
@@ -118,11 +120,34 @@ public sealed class JsonFleetPreferences : IFleetPreferences
         }
     }
 
+    private static Dictionary<string, DateTimeOffset>? ReadTimestamps(
+        IReadOnlyDictionary<string, DateTimeOffset>? source)
+    {
+        if (source is null)
+        {
+            return null;
+        }
+
+        Dictionary<string, DateTimeOffset> timestamps = new(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, DateTimeOffset> entry in source)
+        {
+            if (!string.IsNullOrWhiteSpace(entry.Key))
+            {
+                timestamps[entry.Key] = entry.Value;
+            }
+        }
+
+        return timestamps.Count == 0 ? null : timestamps;
+    }
+
     private sealed class PreferencesDocument
     {
         public string? LastOpenedRoot { get; init; }
 
         public IReadOnlyList<string?>? RecentRoots { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyDictionary<string, DateTimeOffset>? LastOpenedAt { get; init; }
     }
 }
 
@@ -216,7 +241,7 @@ public sealed class SqliteFleetInspector(IFleetFileSystem files) : IFleetInspect
         string message = "The board could not be opened: " + exception.Message;
         if (!files.DirectoryExists(fullRoot))
         {
-            return Missing(fullRoot, name);
+            return MissingFolder(fullRoot, name);
         }
 
         if (files.FileExists(boardPath))
@@ -346,10 +371,12 @@ public sealed class SqliteFleetInspector(IFleetFileSystem files) : IFleetInspect
                 isEmpty,
                 isReadOnly,
                 composition.LoopPause);
-            FleetInspectionStatus status = isReadOnly
-                ? FleetInspectionStatus.ReadOnly
-                : FleetInspectionStatus.Available;
-            if (isEmpty)
+            FleetInspectionStatus status = FleetInspectionStatus.Available;
+            if (isReadOnly)
+            {
+                status = FleetInspectionStatus.ReadOnly;
+            }
+            else if (isEmpty)
             {
                 status = FleetInspectionStatus.Empty;
             }
@@ -408,6 +435,15 @@ public sealed class SqliteFleetInspector(IFleetFileSystem files) : IFleetInspect
             name,
             "The folder doesn’t contain a Fleet board or rules.",
             null);
+
+    private static FleetInspection MissingFolder(string root, string name) =>
+        new(
+            FleetInspectionStatus.Missing,
+            root,
+            name,
+            "The folder is no longer at that location.",
+            null,
+            FolderMissing: true);
 
     private static FleetInspection NeedsUpgrade(string root, string name, string detail) =>
         new(FleetInspectionStatus.NeedsUpgrade, root, name, detail, null);

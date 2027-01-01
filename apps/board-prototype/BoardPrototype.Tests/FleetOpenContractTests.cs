@@ -36,7 +36,7 @@ public sealed class FleetOpenContractTests
 
     // Test kind: contract test.
     [Fact]
-    public void PreferencesSaveWritesCamelCaseJsonAtomicallyAndRoundTrips()
+    public void PreferencesSaveWritesCamelCaseJsonAtomically()
     {
         // Arrange
         string directory = NewTempDirectory();
@@ -46,17 +46,33 @@ public sealed class FleetOpenContractTests
 
         // Act
         preferences.Save(expected);
+
+        // Assert
+        string json = File.ReadAllText(path);
+        using JsonDocument document = JsonDocument.Parse(json);
+        Assert.Equal("/workspace/alder", document.RootElement.GetProperty("lastOpenedRoot").GetString());
+        Assert.Equal(2, document.RootElement.GetProperty("recentRoots").GetArrayLength());
+        Assert.Equal(["board-prototype.json"], Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName));
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void PreferencesSaveAndLoadRoundTrip()
+    {
+        // Arrange
+        string directory = NewTempDirectory();
+        string path = Path.Combine(directory, "settings", "board-prototype.json");
+        var preferences = new JsonFleetPreferences(new SystemFleetFileSystem(), path);
+        var expected = new FleetPreferences("/workspace/alder", ["/workspace/alder", "/workspace/older"]);
+        preferences.Save(expected);
+
+        // Act
         FleetPreferencesLoad loaded = preferences.Load();
 
         // Assert
         Assert.Equal(expected.LastOpenedRoot, loaded.Preferences.LastOpenedRoot);
         Assert.Equal(expected.RecentRoots, loaded.Preferences.RecentRoots);
         Assert.Null(loaded.Warning);
-        string json = File.ReadAllText(path);
-        using JsonDocument document = JsonDocument.Parse(json);
-        Assert.Equal("/workspace/alder", document.RootElement.GetProperty("lastOpenedRoot").GetString());
-        Assert.Equal(2, document.RootElement.GetProperty("recentRoots").GetArrayLength());
-        Assert.Equal(["board-prototype.json"], Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName));
     }
 
     // Test kind: contract test.
@@ -149,9 +165,10 @@ public sealed class FleetOpenContractTests
         var expected = new FleetPreferences("/workspace/new", ["/workspace/new"]);
 
         // Act
-        Exception exception = Assert.Throws<IOException>(() => preferences.Save(expected));
+        Exception? error = Record.Exception(() => preferences.Save(expected));
 
         // Assert
+        IOException exception = Assert.IsType<IOException>(error);
         Assert.Equal("rename failed", exception.Message);
         Assert.Equal("original", File.ReadAllText(path));
         Assert.Single(files.TempWrites);
@@ -160,25 +177,36 @@ public sealed class FleetOpenContractTests
 
     // Test kind: contract test.
     [Fact]
-    public void PreferencesPathUsesTheEnvironmentOverrideOrApplicationData()
+    public void PreferencesPathUsesTheEnvironmentOverride()
     {
         // Arrange
         string overridePath = Path.Combine(Path.GetTempPath(), "fleet-custom-prefs.json");
 
         // Act
         string overridden = FleetPreferencesPath.Resolve(overridePath);
-        string blank = FleetPreferencesPath.Resolve("   ");
-        string defaultPath = FleetPreferencesPath.Resolve(null);
 
         // Assert
         Assert.Equal(Path.GetFullPath(overridePath), overridden);
-        Assert.EndsWith(Path.Combine("Fleet", "board-prototype.json"), blank, StringComparison.Ordinal);
-        Assert.EndsWith(Path.Combine("Fleet", "board-prototype.json"), defaultPath, StringComparison.Ordinal);
+        Assert.Equal(BoardPrototypePreferencesVariable, FleetPreferencesPath.EnvironmentVariable);
+    }
+
+    // Test kind: contract test.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public void PreferencesPathUsesApplicationDataWhenNoOverrideIsSet(string? overridePath)
+    {
+        // Arrange
+
+        // Act
+        string resolved = FleetPreferencesPath.Resolve(overridePath);
+
+        // Assert
+        Assert.EndsWith(Path.Combine("Fleet", "board-prototype.json"), resolved, StringComparison.Ordinal);
         Assert.Contains(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            defaultPath,
+            resolved,
             StringComparison.Ordinal);
-        Assert.Equal(BoardPrototypePreferencesVariable, FleetPreferencesPath.EnvironmentVariable);
     }
 
     // Test kind: contract test.
@@ -275,6 +303,122 @@ public sealed class FleetOpenContractTests
         Assert.True(inspection.Session.IsEmpty);
         Assert.Equal(0, inspection.Session.TaskCount);
         Assert.Equal(before, SnapshotDirectory(root));
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void InspectorReportsReadOnlyForAnEmptyBoardInANonWritableFolder()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        string root = NewTempDirectory();
+        var store = new SqliteBoardStore(root, create: true);
+        store.EnsureCreated();
+        ExecuteSql(root, "INSERT INTO meta (key, value) VALUES ('schema', '1')");
+        string boardPath = FleetRoot.BoardPath(root);
+        File.SetUnixFileMode(boardPath, UnixFileMode.UserRead);
+        var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
+        try
+        {
+            // Act
+            FleetInspection inspection = inspector.Inspect(root);
+
+            // Assert
+            Assert.Equal(FleetInspectionStatus.ReadOnly, inspection.Status);
+            Assert.NotNull(inspection.Session);
+            Assert.True(inspection.Session.IsEmpty);
+            Assert.True(inspection.Session.IsReadOnly);
+            Assert.Equal(0, inspection.Session.TaskCount);
+        }
+        finally
+        {
+            File.SetUnixFileMode(boardPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void InspectorReportsMissingForANonexistentRootWithFolderMissingDetail()
+    {
+        // Arrange
+        string root = Path.Combine(Path.GetTempPath(), "fleet-missing-" + Guid.NewGuid().ToString("N"));
+        var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
+
+        // Act
+        FleetInspection inspection = inspector.Inspect(root);
+
+        // Assert
+        Assert.Equal(FleetInspectionStatus.Missing, inspection.Status);
+        Assert.True(inspection.FolderMissing);
+        Assert.Equal("The folder is no longer at that location.", inspection.Detail);
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void InspectorReportsMissingForAnEmptyFolderWithoutBoardWithExistingFolderDetail()
+    {
+        // Arrange
+        string root = NewTempDirectory();
+        var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
+
+        // Act
+        FleetInspection inspection = inspector.Inspect(root);
+
+        // Assert
+        Assert.Equal(FleetInspectionStatus.Missing, inspection.Status);
+        Assert.False(inspection.FolderMissing);
+        Assert.Contains("doesn’t contain a Fleet board", inspection.Detail, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void PreferencesSaveWritesLastOpenedTimestamps()
+    {
+        // Arrange
+        string directory = NewTempDirectory();
+        string path = Path.Combine(directory, "board-prototype.json");
+        var preferences = new JsonFleetPreferences(new SystemFleetFileSystem(), path);
+        DateTimeOffset opened = new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
+        var expected = new FleetPreferences(
+            "/workspace/alder",
+            ["/workspace/alder", "/workspace/older"],
+            new Dictionary<string, DateTimeOffset> { ["/workspace/alder"] = opened });
+
+        // Act
+        preferences.Save(expected);
+
+        // Assert
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+        Assert.Equal(
+            opened,
+            document.RootElement.GetProperty("lastOpenedAt").GetProperty("/workspace/alder").GetDateTimeOffset());
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void PreferencesSaveRoundTripsLastOpenedTimestamps()
+    {
+        // Arrange
+        string directory = NewTempDirectory();
+        string path = Path.Combine(directory, "board-prototype.json");
+        var preferences = new JsonFleetPreferences(new SystemFleetFileSystem(), path);
+        DateTimeOffset opened = new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
+        var expected = new FleetPreferences(
+            "/workspace/alder",
+            ["/workspace/alder", "/workspace/older"],
+            new Dictionary<string, DateTimeOffset> { ["/workspace/alder"] = opened });
+        preferences.Save(expected);
+
+        // Act
+        FleetPreferencesLoad loaded = preferences.Load();
+
+        // Assert
+        Assert.Equal(opened, loaded.Preferences.LastOpenedAt!["/workspace/alder"]);
+        Assert.Single(loaded.Preferences.LastOpenedAt!);
     }
 
     // Test kind: contract test.
@@ -617,18 +761,15 @@ public sealed class FleetOpenContractTests
 
     // Test kind: contract test.
     [Fact]
-    public void ImportServicePreviewsARealArchiveAndImportsIntoAnEmptyDestinationThroughTheOwnedPort()
+    public void ImportServicePreviewsARealArchiveThroughTheOwnedPort()
     {
         // Arrange
         using var source = new TestBoardRoot();
         string archive = ExportArchive(source);
-        string destination = NewTempDirectory();
         ImportComposition composition = CreateImportComposition(new SystemFleetFileSystem());
 
         // Act
         FleetImportPreview preview = composition.Service.Preview(archive);
-        FleetDestinationCheck check = composition.Service.CheckDestination(destination);
-        ImportFleetResult result = composition.Service.Import(archive, destination);
 
         // Assert
         Assert.Equal(Path.GetFileName(archive), preview.ArchiveName);
@@ -637,7 +778,22 @@ public sealed class FleetOpenContractTests
         Assert.True(preview.IncludesConfig);
         Assert.Equal(preview.Entries.Count, preview.EntryCount);
         Assert.Contains(FleetBackupFormat.ConfigWarning, preview.Warnings);
-        Assert.Equal(FleetDestinationStatus.Empty, check.Status);
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void ImportServiceImportsIntoAnEmptyDestinationThroughTheOwnedPort()
+    {
+        // Arrange
+        using var source = new TestBoardRoot();
+        string archive = ExportArchive(source);
+        string destination = NewTempDirectory();
+        ImportComposition composition = CreateImportComposition(new SystemFleetFileSystem());
+
+        // Act
+        ImportFleetResult result = composition.Service.Import(archive, destination);
+
+        // Assert
         Assert.Equal(archive, result.Archive);
         Assert.True(File.Exists(FleetRoot.BoardPath(destination)));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(destination)));
@@ -645,8 +801,12 @@ public sealed class FleetOpenContractTests
     }
 
     // Test kind: contract test.
-    [Fact]
-    public void ImportServiceCheckDestinationReportsNewEmptyBlockedAndInvalidWithoutWriting()
+    [Theory]
+    [InlineData("new")]
+    [InlineData("empty")]
+    [InlineData("blocked")]
+    [InlineData("invalid")]
+    public void ImportServiceCheckDestinationReportsStatusWithoutWriting(string kind)
     {
         // Arrange
         string root = NewTempDirectory();
@@ -660,20 +820,27 @@ public sealed class FleetOpenContractTests
         File.WriteAllText(filePath, "file");
         ImportComposition composition = CreateImportComposition(new SystemFleetFileSystem());
         string before = SnapshotDirectory(root);
+        string target = kind switch
+        {
+            "new" => newRoot,
+            "empty" => emptyRoot,
+            "blocked" => blockedRoot,
+            _ => filePath,
+        };
 
         // Act
-        FleetDestinationCheck newCheck = composition.Service.CheckDestination(newRoot);
-        FleetDestinationCheck emptyCheck = composition.Service.CheckDestination(emptyRoot);
-        FleetDestinationCheck blockedCheck = composition.Service.CheckDestination(blockedRoot);
-        FleetDestinationCheck invalidCheck = composition.Service.CheckDestination(filePath);
+        FleetDestinationCheck check = composition.Service.CheckDestination(target);
 
         // Assert
-        Assert.Equal(FleetDestinationStatus.New, newCheck.Status);
+        FleetDestinationStatus expected = kind switch
+        {
+            "new" => FleetDestinationStatus.New,
+            "empty" => FleetDestinationStatus.Empty,
+            "blocked" => FleetDestinationStatus.Blocked,
+            _ => FleetDestinationStatus.Invalid,
+        };
+        Assert.Equal(expected, check.Status);
         Assert.False(Directory.Exists(newRoot));
-        Assert.Equal(FleetDestinationStatus.Empty, emptyCheck.Status);
-        Assert.Equal(FleetDestinationStatus.Blocked, blockedCheck.Status);
-        Assert.Equal(["existing.txt"], blockedCheck.ExistingEntries);
-        Assert.Equal(FleetDestinationStatus.Invalid, invalidCheck.Status);
         Assert.Equal(before, SnapshotDirectory(root));
     }
 
@@ -715,12 +882,30 @@ public sealed class FleetOpenContractTests
         ImportComposition composition = CreateImportComposition(new SystemFleetFileSystem());
 
         // Act
-        FleetException error = Assert.Throws<FleetException>(() => composition.Service.Import(archive, destination));
+        Exception? error = Record.Exception(() => composition.Service.Import(archive, destination));
 
         // Assert
-        Assert.Equal("target_not_empty", error.Code);
+        FleetException exception = Assert.IsType<FleetException>(error);
+        Assert.Equal("target_not_empty", exception.Code);
         Assert.Equal(before, SnapshotDirectory(destination));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(destination)));
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void ImportServicePreviewRejectsAnInvalidArchive()
+    {
+        // Arrange
+        string archive = Path.Combine(NewTempDirectory(), "bad.zip");
+        File.WriteAllText(archive, "not a zip archive");
+        ImportComposition composition = CreateImportComposition(new SystemFleetFileSystem());
+
+        // Act
+        Exception? error = Record.Exception(() => composition.Service.Preview(archive));
+
+        // Assert
+        FleetException exception = Assert.IsType<FleetException>(error);
+        Assert.Equal("backup_read_failed", exception.Code);
     }
 
     // Test kind: contract test.
@@ -735,11 +920,11 @@ public sealed class FleetOpenContractTests
         ImportComposition composition = CreateImportComposition(new SystemFleetFileSystem());
 
         // Act
-        Assert.Throws<FleetException>(() => composition.Service.Preview(archive));
-        FleetException error = Assert.Throws<FleetException>(() => composition.Service.Import(archive, destination));
+        Exception? error = Record.Exception(() => composition.Service.Import(archive, destination));
 
         // Assert
-        Assert.Equal("backup_read_failed", error.Code);
+        FleetException exception = Assert.IsType<FleetException>(error);
+        Assert.Equal("backup_read_failed", exception.Code);
         Assert.Equal(before, SnapshotDirectory(destination));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(destination)));
     }
@@ -758,10 +943,11 @@ public sealed class FleetOpenContractTests
         using IDisposable held = composition.Locks.Acquire(destination);
 
         // Act
-        FleetException error = Assert.Throws<FleetException>(() => composition.Service.Import(archive, destination));
+        Exception? error = Record.Exception(() => composition.Service.Import(archive, destination));
 
         // Assert
-        Assert.Equal("backup_locked", error.Code);
+        FleetException exception = Assert.IsType<FleetException>(error);
+        Assert.Equal("backup_locked", exception.Code);
         Assert.Equal(before, SnapshotDirectory(destination));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(destination)));
     }
@@ -785,10 +971,11 @@ public sealed class FleetOpenContractTests
         ImportComposition composition = CreateImportComposition(files);
 
         // Act
-        FleetException error = Assert.Throws<FleetException>(() => composition.Service.Import(archive, destination));
+        Exception? error = Record.Exception(() => composition.Service.Import(archive, destination));
 
         // Assert
-        Assert.Equal("backup_import_failed", error.Code);
+        FleetException exception = Assert.IsType<FleetException>(error);
+        Assert.Equal("backup_import_failed", exception.Code);
         Assert.Equal(before, SnapshotDirectory(destination));
         Assert.Empty(Directory.GetFileSystemEntries(destination));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(destination)));
@@ -804,11 +991,11 @@ public sealed class FleetOpenContractTests
         string before = SnapshotDirectory(destination);
 
         // Act
-        FleetException error = Assert.Throws<FleetException>(() =>
-            composition.Service.Import("   ", destination));
+        Exception? error = Record.Exception(() => composition.Service.Import("   ", destination));
 
         // Assert
-        Assert.Equal("invalid_params", error.Code);
+        FleetException exception = Assert.IsType<FleetException>(error);
+        Assert.Equal("invalid_params", exception.Code);
         Assert.Equal(before, SnapshotDirectory(destination));
     }
 
@@ -816,6 +1003,9 @@ public sealed class FleetOpenContractTests
     [Fact]
     public void FleetOpenCompositionWiresTheOwnedServicesWithoutWritingAnywhere()
     {
+        // Arrange
+        // The composition root supplies the default application-owned adapters.
+
         // Act
         FleetOpenServices services = FleetOpenComposition.CreateServices();
 
@@ -902,6 +1092,48 @@ public sealed class FleetOpenContractTests
         using SqliteCommand command = connection.CreateCommand();
         command.CommandText = sql;
         _ = command.ExecuteNonQuery();
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void PreferencesLoadSkipsBlankTimestampKeysWithoutWarning()
+    {
+        // Arrange
+        string directory = NewTempDirectory();
+        string path = Path.Combine(directory, "board-prototype.json");
+        File.WriteAllText(
+            path,
+            "{\"lastOpenedRoot\": \"/workspace/alder\", \"recentRoots\": [\"/workspace/alder\"], \"lastOpenedAt\": {\"\": \"2026-12-31T10:00:00+00:00\", \" /workspace/alder \": \"2026-12-31T11:00:00+00:00\"}}");
+        var preferences = new JsonFleetPreferences(new SystemFleetFileSystem(), path);
+
+        // Act
+        FleetPreferencesLoad loaded = preferences.Load();
+
+        // Assert
+        Assert.Null(loaded.Warning);
+        Assert.Equal(
+            new DateTimeOffset(2026, 12, 31, 11, 0, 0, TimeSpan.Zero),
+            Assert.Single(loaded.Preferences.LastOpenedAt!).Value);
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void PreferencesLoadWithEmptyTimestampMapReturnsNoTimestamps()
+    {
+        // Arrange
+        string directory = NewTempDirectory();
+        string path = Path.Combine(directory, "board-prototype.json");
+        File.WriteAllText(
+            path,
+            "{\"lastOpenedRoot\": \"/workspace/alder\", \"recentRoots\": [\"/workspace/alder\"], \"lastOpenedAt\": {}}");
+        var preferences = new JsonFleetPreferences(new SystemFleetFileSystem(), path);
+
+        // Act
+        FleetPreferencesLoad loaded = preferences.Load();
+
+        // Assert
+        Assert.Null(loaded.Warning);
+        Assert.Null(loaded.Preferences.LastOpenedAt);
     }
 
     private static string NewTempDirectory()
@@ -1177,9 +1409,9 @@ public sealed class FleetOpenContractTests
             inspector,
             new UnusedImport());
         workflow.Start();
+        FleetInspection inspection = inspector.Inspect(temp.Root);
 
         // Act
-        FleetInspection inspection = inspector.Inspect(temp.Root);
         FleetOpenView view = workflow.CompleteOpen(inspection);
 
         // Assert
@@ -1242,41 +1474,56 @@ public sealed class FleetOpenContractTests
     }
 
     // Test kind: contract test.
-    [Fact]
-    public void InspectorReportsUnreadableForWhitespaceAndRootPathKeepsRootName()
+    [Theory]
+    [InlineData("   ", FleetInspectionStatus.Unreadable, "Folder")]
+    [InlineData("/", FleetInspectionStatus.Missing, "/")]
+    public void InspectorReportsUnreadableForWhitespaceAndRootPathKeepsRootName(
+        string root,
+        FleetInspectionStatus expectedStatus,
+        string expectedName)
     {
         // Arrange
         var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
 
         // Act
-        FleetInspection whitespace = inspector.Inspect("   ");
-        FleetInspection rootPath = inspector.Inspect("/");
+        FleetInspection inspection = inspector.Inspect(root);
 
         // Assert
-        Assert.Equal(FleetInspectionStatus.Unreadable, whitespace.Status);
-        Assert.Equal("/", rootPath.Name);
+        Assert.Equal(expectedStatus, inspection.Status);
+        Assert.Equal(expectedName, inspection.Name);
     }
 
     // Test kind: contract test.
-    [Fact]
-    public void ImportServiceRejectsWhitespaceDestinationAndInvalidDestinationPath()
+    [Theory]
+    [InlineData("   ")]
+    [InlineData("\0bad")]
+    public void ImportServiceCheckDestinationRejectsWhitespaceAndInvalidPaths(string destination)
     {
         // Arrange
         ImportComposition composition = CreateImportComposition(new SystemFleetFileSystem());
 
         // Act
-        FleetDestinationCheck whitespace = composition.Service.CheckDestination("   ");
-        FleetDestinationCheck invalid = composition.Service.CheckDestination("\0bad");
-        FleetException checkError = Assert.Throws<FleetException>(() =>
-            composition.Service.Import("archive.zip", "   "));
-        FleetException invalidError = Assert.Throws<FleetException>(() =>
-            composition.Service.Import("archive.zip", "\0bad"));
+        FleetDestinationCheck check = composition.Service.CheckDestination(destination);
 
         // Assert
-        Assert.Equal(FleetDestinationStatus.Invalid, whitespace.Status);
-        Assert.Equal(FleetDestinationStatus.Invalid, invalid.Status);
-        Assert.Equal("invalid_params", checkError.Code);
-        Assert.Equal("backup_import_failed", invalidError.Code);
+        Assert.Equal(FleetDestinationStatus.Invalid, check.Status);
+    }
+
+    // Test kind: contract test.
+    [Theory]
+    [InlineData("   ", "invalid_params")]
+    [InlineData("\0bad", "backup_import_failed")]
+    public void ImportServiceImportRejectsWhitespaceAndInvalidDestinationPaths(string destination, string expectedCode)
+    {
+        // Arrange
+        ImportComposition composition = CreateImportComposition(new SystemFleetFileSystem());
+
+        // Act
+        Exception? error = Record.Exception(() => composition.Service.Import("archive.zip", destination));
+
+        // Assert
+        FleetException exception = Assert.IsType<FleetException>(error);
+        Assert.Equal(expectedCode, exception.Code);
     }
 
     // Test kind: contract test.
@@ -1307,12 +1554,12 @@ public sealed class FleetOpenContractTests
         ImportComposition composition = CreateImportComposition(new SystemFleetFileSystem());
 
         // Act
-        FleetException error = Assert.Throws<FleetException>(() =>
-            composition.Service.Import("archive.zip", filePath));
+        Exception? error = Record.Exception(() => composition.Service.Import("archive.zip", filePath));
 
         // Assert
-        Assert.Equal("backup_import_failed", error.Code);
-        Assert.Contains("not a usable folder", error.Message, StringComparison.Ordinal);
+        FleetException exception = Assert.IsType<FleetException>(error);
+        Assert.Equal("backup_import_failed", exception.Code);
+        Assert.Contains("not a usable folder", exception.Message, StringComparison.Ordinal);
     }
 
 

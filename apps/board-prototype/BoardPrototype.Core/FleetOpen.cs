@@ -30,7 +30,10 @@ public interface IFleetPicker
 }
 
 /// <summary>App-owned preferences stored outside every Fleet workspace.</summary>
-public sealed record FleetPreferences(string? LastOpenedRoot, IReadOnlyList<string> RecentRoots)
+public sealed record FleetPreferences(
+    string? LastOpenedRoot,
+    IReadOnlyList<string> RecentRoots,
+    IReadOnlyDictionary<string, DateTimeOffset>? LastOpenedAt = null)
 {
     public static FleetPreferences Empty { get; } = new(null, []);
 }
@@ -81,7 +84,8 @@ public sealed record FleetInspection(
     string Root,
     string Name,
     string? Detail,
-    FleetBoardSession? Session)
+    FleetBoardSession? Session,
+    bool FolderMissing = false)
 {
     public bool IsOpenable => Status is FleetInspectionStatus.Available
         or FleetInspectionStatus.Empty
@@ -176,7 +180,11 @@ public enum FleetOpenButtonKind
 public sealed record FleetOpenNotice(FleetOpenTone Tone, string Title, string Text);
 
 /// <summary>Label/value row in a dialog summary.</summary>
-public sealed record FleetOpenSummaryRow(string Label, string Value, string? Badge = null);
+public sealed record FleetOpenSummaryRow(
+    string Label,
+    string Value,
+    string? Badge = null,
+    bool BadgeOnly = false);
 
 /// <summary>Action button descriptor with enabled, busy, and focus state.</summary>
 public sealed record FleetOpenButtonView(
@@ -204,7 +212,8 @@ public sealed record FleetOpenRecentView(
     string StatusLabel,
     FleetOpenTone Tone,
     bool CanOpen,
-    bool IsMissing);
+    bool IsMissing,
+    bool FolderMissing = false);
 
 /// <summary>Archive/import details shared by confirmation, blocked, and busy pages.</summary>
 public sealed record FleetOpenImportView(
@@ -298,6 +307,7 @@ public sealed class FleetOpenWorkflow
     private readonly IFleetPreferences _preferences;
     private readonly IFleetInspector _inspector;
     private readonly IFleetImport _import;
+    private readonly Func<DateTimeOffset> _utcNow;
 
     private FleetPreferences _preferencesData = FleetPreferences.Empty;
     private string? _preferenceWarning;
@@ -321,12 +331,14 @@ public sealed class FleetOpenWorkflow
         IFleetPicker picker,
         IFleetPreferences preferences,
         IFleetInspector inspector,
-        IFleetImport import)
+        IFleetImport import,
+        Func<DateTimeOffset>? utcNow = null)
     {
         _picker = picker ?? throw new ArgumentNullException(nameof(picker));
         _preferences = preferences ?? throw new ArgumentNullException(nameof(preferences));
         _inspector = inspector ?? throw new ArgumentNullException(nameof(inspector));
         _import = import ?? throw new ArgumentNullException(nameof(import));
+        _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         View = BuildWelcomeView(FleetPreferences.Empty, null);
     }
 
@@ -339,6 +351,8 @@ public sealed class FleetOpenWorkflow
     public string? PendingPreviewArchive { get; private set; }
 
     public IReadOnlyList<string>? PendingRecentRoots { get; private set; }
+
+    public bool HasPendingBoard => _pendingBoard is not null;
 
     public FleetBoardSession? TakePendingBoard()
     {
@@ -443,7 +457,7 @@ public sealed class FleetOpenWorkflow
         string? last = string.Equals(_preferencesData.LastOpenedRoot, root, StringComparison.Ordinal)
             ? null
             : _preferencesData.LastOpenedRoot;
-        _preferencesData = new FleetPreferences(last, remaining);
+        _preferencesData = new FleetPreferences(last, remaining, RemoveTimestamp(root));
         SavePreferences();
         ResetTransientState();
         return ShowWelcomeOrPending();
@@ -1109,7 +1123,7 @@ public sealed class FleetOpenWorkflow
                 new FleetOpenSummaryRow(
                     "Workspace",
                     inspection.Name + " · " + FleetOpenFormatting.DisplayPath(session.Root, HomeDirectory)),
-                new FleetOpenSummaryRow("Mode", "Read-only", "Read-only"),
+                new FleetOpenSummaryRow("Mode", string.Empty, "Read-only", true),
                 new FleetOpenSummaryRow(
                     "Schema",
                     "Opened without a schema upgrade; no migration ran."),
@@ -1266,7 +1280,7 @@ public sealed class FleetOpenWorkflow
                 lastInspection = inspection;
             }
 
-            recentViews.Add(ToRecentView(inspection));
+            recentViews.Add(ToRecentView(inspection, preferences));
         }
 
         FleetOpenRestoreView restore = BuildRestore(lastInspection);
@@ -1643,14 +1657,14 @@ public sealed class FleetOpenWorkflow
             string.Empty);
     }
 
-    private static FleetOpenRecentView ToRecentView(FleetInspection inspection)
+    private FleetOpenRecentView ToRecentView(FleetInspection inspection, FleetPreferences preferences)
     {
         string label = StatusLabel(inspection.Status);
         return new FleetOpenRecentView(
             inspection.Root,
             inspection.Name,
             FleetOpenFormatting.DisplayPath(inspection.Root, HomeDirectory),
-            MetaFor(inspection),
+            RecentMeta(inspection, preferences),
             label,
             inspection.Status switch
             {
@@ -1661,7 +1675,57 @@ public sealed class FleetOpenWorkflow
                 _ => FleetOpenTone.Danger,
             },
             inspection.IsOpenable,
-            inspection.Status == FleetInspectionStatus.Missing);
+            inspection.Status == FleetInspectionStatus.Missing,
+            inspection.FolderMissing);
+    }
+
+    private string RecentMeta(FleetInspection inspection, FleetPreferences preferences)
+    {
+        string meta = MetaFor(inspection);
+        if (preferences.LastOpenedAt is not null
+            && preferences.LastOpenedAt.TryGetValue(inspection.Root, out DateTimeOffset opened))
+        {
+            string relative = FormatRelative(opened);
+            if (inspection.Session is null)
+            {
+                return "Last opened " + relative;
+            }
+
+            return meta + " · Last opened " + relative;
+        }
+
+        return meta;
+    }
+
+    private string FormatRelative(DateTimeOffset opened)
+    {
+        TimeSpan elapsed = _utcNow() - opened;
+        if (elapsed < TimeSpan.Zero)
+        {
+            elapsed = TimeSpan.Zero;
+        }
+
+        if (elapsed < TimeSpan.FromHours(1))
+        {
+            int minutes = Math.Max(1, (int)elapsed.TotalMinutes);
+            string suffix = minutes == 1 ? " min ago" : " mins ago";
+            return minutes.ToString(CultureInfo.InvariantCulture) + suffix;
+        }
+
+        if (elapsed < TimeSpan.FromDays(1))
+        {
+            int hours = (int)elapsed.TotalHours;
+            return hours.ToString(CultureInfo.InvariantCulture) + " h ago";
+        }
+
+        if (elapsed < TimeSpan.FromDays(7))
+        {
+            int days = (int)elapsed.TotalDays;
+            return days.ToString(CultureInfo.InvariantCulture) + (days == 1 ? " day ago" : " days ago");
+        }
+
+        int weeks = (int)(elapsed.TotalDays / 7);
+        return weeks == 1 ? "last week" : weeks.ToString(CultureInfo.InvariantCulture) + " weeks ago";
     }
 
     private static string MetaFor(FleetInspection inspection)
@@ -1743,7 +1807,8 @@ public sealed class FleetOpenWorkflow
 
         _preferencesData = Normalize(new FleetPreferences(
             root,
-            recents.Take(MaxRecentRoots).ToArray()));
+            recents.Take(MaxRecentRoots).ToArray(),
+            Stamp(root, null)));
         _replaceRecentRoot = null;
         SavePreferences();
     }
@@ -1761,7 +1826,8 @@ public sealed class FleetOpenWorkflow
 
         _preferencesData = Normalize(new FleetPreferences(
             _preferencesData.LastOpenedRoot,
-            recents.Take(MaxRecentRoots).ToArray()));
+            recents.Take(MaxRecentRoots).ToArray(),
+            Stamp(destination, _preferencesData.LastOpenedRoot)));
         SavePreferences();
     }
 
@@ -1809,7 +1875,62 @@ public sealed class FleetOpenWorkflow
             }
         }
 
-        return new FleetPreferences(last, roots);
+        return new FleetPreferences(last, roots, FilterTimestamps(preferences.LastOpenedAt, roots));
+    }
+
+    private static Dictionary<string, DateTimeOffset>? FilterTimestamps(
+        IReadOnlyDictionary<string, DateTimeOffset>? source,
+        List<string> roots)
+    {
+        if (source is null)
+        {
+            return null;
+        }
+
+        Dictionary<string, DateTimeOffset> timestamps = new(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, DateTimeOffset> entry in source)
+        {
+            string trimmedRoot = entry.Key.Trim();
+            if (trimmedRoot.Length > 0 && roots.Contains(trimmedRoot, StringComparer.Ordinal))
+            {
+                timestamps[trimmedRoot] = entry.Value;
+            }
+        }
+
+        return timestamps.Count == 0 ? null : timestamps;
+    }
+
+    private Dictionary<string, DateTimeOffset>? RemoveTimestamp(string root)
+    {
+        if (_preferencesData.LastOpenedAt is null)
+        {
+            return null;
+        }
+
+        Dictionary<string, DateTimeOffset> remaining = new(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, DateTimeOffset> entry in _preferencesData.LastOpenedAt)
+        {
+            if (!string.Equals(entry.Key, root, StringComparison.Ordinal))
+            {
+                remaining[entry.Key] = entry.Value;
+            }
+        }
+
+        return remaining.Count == 0 ? null : remaining;
+    }
+
+    private Dictionary<string, DateTimeOffset>? Stamp(string root, string? preserveRoot)
+    {
+        Dictionary<string, DateTimeOffset> timestamps = _preferencesData.LastOpenedAt is null
+            ? new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal)
+            : new Dictionary<string, DateTimeOffset>(_preferencesData.LastOpenedAt, StringComparer.Ordinal);
+        timestamps[root] = _utcNow();
+        if (preserveRoot is null && string.Equals(_preferencesData.LastOpenedRoot, root, StringComparison.Ordinal))
+        {
+            return timestamps;
+        }
+
+        return timestamps;
     }
 
     private void ResetTransientState()
@@ -2088,6 +2209,8 @@ public static class FleetOpenPreviewViews
         return workflow.View;
     }
 
+    private static readonly DateTimeOffset PreviewNow = new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
+
     private static FleetOpenView BuildWelcomeRecents()
     {
         var inspector = new PreviewInspector(new Dictionary<string, FleetInspection>
@@ -2097,28 +2220,34 @@ public static class FleetOpenPreviewViews
                 Destination,
                 "Alder Workspace",
                 null,
-                PreviewSession(Destination, "Alder Workspace", false, false)),
+                PreviewSession(Destination, "Alder Workspace", 8, false)),
             [BirchRoot] = new(
                 FleetInspectionStatus.Empty,
                 BirchRoot,
                 "Birch Fleet",
                 null,
-                PreviewSession(BirchRoot, "Birch Fleet", true, false)),
+                PreviewSession(BirchRoot, "Birch Fleet", 0, false)),
             [RecentRoot] = new(
                 FleetInspectionStatus.Missing,
                 RecentRoot,
                 "Cedar Workspace",
-                "The folder is no longer there.",
-                null),
+                "The folder is no longer at that location.",
+                null,
+                FolderMissing: true),
         });
+        var timestamps = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal)
+        {
+            [Destination] = PreviewNow.AddHours(-2),
+            [BirchRoot] = PreviewNow.AddDays(-2),
+            [RecentRoot] = PreviewNow.AddDays(-8),
+        };
         var workflow = new FleetOpenWorkflow(
             new PreviewPicker(),
-            new PreviewPreferences(Destination, [Destination, BirchRoot, RecentRoot]),
+            new PreviewPreferences(Destination, [Destination, BirchRoot, RecentRoot], timestamps),
             inspector,
-            new PreviewImport(false));
+            new PreviewImport(false),
+            () => PreviewNow);
         workflow.Start();
-        FleetInspection inspection = workflow.Inspect(Destination);
-        workflow.CompleteOpen(inspection);
         workflow.ShowPreferences();
         return workflow.Cancel();
     }
@@ -2129,7 +2258,8 @@ public static class FleetOpenPreviewViews
             new PreviewPicker(),
             new PreviewPreferences(Destination, [Destination]),
             new PreviewInspector(),
-            new PreviewImport(false));
+            new PreviewImport(false),
+            () => PreviewNow);
         return workflow.Start();
     }
 
@@ -2142,13 +2272,14 @@ public static class FleetOpenPreviewViews
                 ReadOnlyRoot,
                 "Archive Workspace",
                 null,
-                PreviewSession(ReadOnlyRoot, "Archive Workspace", false, true)),
+                PreviewSession(ReadOnlyRoot, "Archive Workspace", 2, true)),
         });
         var workflow = new FleetOpenWorkflow(
             new PreviewPicker(),
             new PreviewPreferences(ReadOnlyRoot, [ReadOnlyRoot]),
             inspector,
-            new PreviewImport(false));
+            new PreviewImport(false),
+            () => PreviewNow);
         workflow.Start();
         FleetInspection inspection = workflow.Inspect(ReadOnlyRoot);
         return workflow.CompleteOpen(inspection);
@@ -2169,7 +2300,8 @@ public static class FleetOpenPreviewViews
             new PreviewPicker(),
             new PreviewPreferences(BrokenRoot, [BrokenRoot]),
             inspector,
-            new PreviewImport(false));
+            new PreviewImport(false),
+            () => PreviewNow);
         workflow.Start();
         FleetInspection inspection = workflow.Inspect(BrokenRoot);
         return workflow.CompleteOpen(inspection);
@@ -2178,12 +2310,38 @@ public static class FleetOpenPreviewViews
     private static FleetBoardSession PreviewSession(
         string root,
         string name,
-        bool isEmpty,
+        int taskCount,
         bool isReadOnly)
     {
         BoardReadComposition composition = BoardReadComposition.CreateNoWorkspace();
         BoardView view = composition.Client.ConfigureLaunchState(null, null, null, null);
-        return new FleetBoardSession(root, name, composition.Client, view, isEmpty, isReadOnly, composition.LoopPause);
+        if (taskCount > 0)
+        {
+            view = view with
+            {
+                Columns =
+                [
+                    new BoardColumnView(
+                        "doing",
+                        "Doing",
+                        taskCount,
+                        "Sort",
+                        "Title",
+                        "Asc",
+                        [],
+                        []),
+                ],
+            };
+        }
+
+        return new FleetBoardSession(
+            root,
+            name,
+            composition.Client,
+            view,
+            taskCount == 0,
+            isReadOnly,
+            composition.LoopPause);
     }
 
     private static IReadOnlyList<string> Entries =>
@@ -2198,13 +2356,16 @@ public static class FleetOpenPreviewViews
             Task.FromResult(FleetPickResult.Selected(ArchivePath));
     }
 
-    private sealed class PreviewPreferences(string? lastOpenedRoot, IReadOnlyList<string> recentRoots)
+    private sealed class PreviewPreferences(
+        string? lastOpenedRoot,
+        IReadOnlyList<string> recentRoots,
+        IReadOnlyDictionary<string, DateTimeOffset>? lastOpenedAt = null)
         : IFleetPreferences
     {
         public string Location => "/Users/alex/Fleets/preferences.json";
 
         public FleetPreferencesLoad Load() =>
-            new(new FleetPreferences(lastOpenedRoot, recentRoots), null);
+            new(new FleetPreferences(lastOpenedRoot, recentRoots, lastOpenedAt), null);
 
         public void Save(FleetPreferences preferences)
         {
@@ -2226,7 +2387,13 @@ public static class FleetOpenPreviewViews
 
         public FleetInspection Inspect(string root) => _inspections is not null
             ? _inspections[root]
-            : new FleetInspection(FleetInspectionStatus.Missing, root, "previous", "The folder is no longer there.", null);
+            : new FleetInspection(
+                FleetInspectionStatus.Missing,
+                root,
+                "previous",
+                "The folder is no longer at that location.",
+                null,
+                FolderMissing: true);
     }
 
     private sealed class PreviewImport(bool blocked) : IFleetImport
