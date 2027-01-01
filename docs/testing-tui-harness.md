@@ -158,6 +158,9 @@ Runner support for live installed-panel verification is tracked in
 [Provisioning probes](testing-vm-runner.md#provisioning-probes), and
 [Verification](testing-vm-runner.md#verification).
 
+For guest command isolation checks, including the Linux DMI virtualization
+signals, see [the isolation guard](testing-vm-runner.md#isolation-guard).
+
 #### macOS guest provisioning
 
 The suite runs in the arm64 macOS clone (macOS 13 or later) with OpenCode

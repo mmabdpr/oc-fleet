@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
+import { fileURLToPath } from "node:url"
 import { type IsolationChannel } from "./e2e/harness/isolation-channel.ts"
 import {
     canonicalPath,
@@ -52,6 +53,10 @@ function virtualized(): IsolationRuntimeProbe {
     return { virtualization: () => "hypervisor" }
 }
 
+function appleDmi(): IsolationRuntimeProbe {
+    return { virtualization: () => "dmi:apple virtualization" }
+}
+
 function bareMetal(): IsolationRuntimeProbe {
     return { virtualization: () => null }
 }
@@ -62,6 +67,18 @@ function vmScenario(overrides: Record<string, string | undefined> = {}): Record<
         [UI_ISOLATION_RUN_ENV]: "run-1",
         ...overrides,
     }
+}
+
+function markdownSection(text: string, heading: string): string {
+    const start = text.indexOf(`${heading}\n`)
+    if (start === -1) throw new Error(`markdown section not found: ${heading}`)
+    const rest = text.slice(start + heading.length)
+    const next = rest.search(/\n## /)
+    return next === -1 ? rest : rest.slice(0, next)
+}
+
+function normalizedMarkdown(text: string): string {
+    return text.replaceAll("`", "").replace(/\s+/g, " ").toLowerCase()
 }
 
 type RefusalScenario = {
@@ -115,6 +132,15 @@ const refusalScenarios: RefusalScenario[] = [
         cwd: `${VM_REPO}/plugin`,
         channel: silentChannel(),
         expected: /did not attest this run/,
+    },
+    {
+        name: "an Apple Virtualization DMI probe with a channel that does not answer",
+        marker: "vm",
+        env: vmScenario(),
+        cwd: `${VM_REPO}/plugin`,
+        channel: silentChannel(),
+        expected: /did not attest this run/,
+        probe: appleDmi(),
     },
     {
         name: "a channel that answers a different challenge",
@@ -519,6 +545,162 @@ test("detectVirtualization treats missing Linux facts as bare metal", () => {
 
     // Assert
     assert.equal(result, null)
+})
+
+// Vendor-list parity contract with the VM runner guard: GuestGuardTests
+// exercises GuestGuard.Verify through the same DMI-only vendor fixtures and
+// physical/non-virtual fixtures below. Each fixture supplies only a product
+// name and a CPU line without the hypervisor flag, so acceptance depends on
+// the shared vendor phrase list. Both guards are exercised through their public
+// verification paths rather than private source declarations, so
+// behavior-preserving refactors stay green and dropping any supported vendor
+// phrase fails these behavior checks.
+const sharedDmiVirtualizationCases: readonly { product: string; detected: string | null }[] = [
+    { product: "QEMU Standard PC", detected: "dmi:qemu" },
+    { product: "VMware Virtual Platform", detected: "dmi:vmware" },
+    { product: "VirtualBox", detected: "dmi:virtualbox" },
+    { product: "KVM", detected: "dmi:kvm" },
+    { product: "Google Compute Engine", detected: "dmi:google compute" },
+    { product: "Apple Virtualization Generic Platform", detected: "dmi:apple virtualization" },
+    { product: "Virtual Machine", detected: "dmi:virtual machine" },
+    { product: "MacBookPro16,1", detected: null },
+    { product: "Mac14,2", detected: null },
+    { product: "Apple Inc.", detected: null },
+    { product: "ThinkPad", detected: null },
+]
+
+for (const { product, detected } of sharedDmiVirtualizationCases) {
+    test(`detectVirtualization matches the VM runner guard DMI case for ${product}`, () => {
+        // Arrange
+        const facts: Record<string, string> = {
+            "/sys/class/dmi/id/product_name": `${product}\n`,
+            "/proc/cpuinfo": "flags : none\n",
+        }
+
+        // Act
+        const result = detectVirtualization(
+            "linux",
+            (path) => facts[path],
+            () => null,
+        )
+
+        // Assert
+        assert.equal(result, detected)
+    })
+}
+
+for (const { product, detected } of sharedDmiVirtualizationCases) {
+    test(`the verifier matches the VM runner guard DMI case for ${product} through the production probe`, async () => {
+        // Arrange
+        const facts: Record<string, string> = {
+            "/sys/class/dmi/id/product_name": `${product}\n`,
+            "/proc/cpuinfo": "flags : none\n",
+        }
+        const verifier = createRuntimeIsolationVerifier({
+            env: vmScenario(),
+            cwd: `${VM_REPO}/plugin`,
+            channel: echoChannel(),
+            probe: {
+                virtualization: () =>
+                    currentSystemVirtualization(
+                        "linux",
+                        (path) => facts[path],
+                        () => null,
+                    ),
+            },
+        })
+
+        // Act
+        const reason = await verifier.verify("vm")
+
+        // Assert
+        if (detected === null) {
+            assert.match(reason ?? "", /does not report a virtualized kernel/)
+        } else {
+            assert.equal(reason, null)
+        }
+    })
+}
+
+test("the VM runner isolation guard section documents the shared Apple Virtualization DMI phrase", () => {
+    // Arrange
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/testing-vm-runner.md", import.meta.url)), "utf8")
+    const section = markdownSection(guide, "## Isolation guard")
+    const acceptance =
+        "both the c# runner and typescript harness guards recognize apple virtualization generic platform via the apple virtualization dmi phrase. this dmi value has not been verified in a live linux guest."
+
+    // Act
+    const normalized = normalizedMarkdown(section)
+
+    // Assert
+    assert.ok(
+        normalized.includes(acceptance),
+        "the shared isolation section must describe both guards and the unverified DMI value",
+    )
+    assert.ok(!normalized.includes("does not accept this dmi value"))
+})
+
+test("the installed-panel suite guide describes the C# isolation guard and its alternate Linux signals", () => {
+    // Arrange
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/testing-vm-runner.md", import.meta.url)), "utf8")
+    const section = markdownSection(guide, "## Installed-panel suite")
+    const acceptance =
+        "the installed-panel suite uses the c# runner isolation guard. on linux, a matching dmi vendor phrase, a supported hypervisor file, or a hypervisor cpu flag can satisfy the kernel-signal check. run attestation is still required."
+
+    // Act
+    const normalized = normalizedMarkdown(section)
+
+    // Assert
+    assert.ok(
+        normalized.includes(acceptance),
+        "the installed-panel suite section must describe only the C# guard and the alternate Linux signals",
+    )
+    assert.ok(
+        section.includes("(#isolation-guard)"),
+        "the installed-panel suite section must link to the shared isolation guard section",
+    )
+    assert.ok(
+        !normalized.includes("typescript"),
+        "the installed-panel suite section must not require the TypeScript guard",
+    )
+    assert.ok(
+        !normalized.includes("both isolation guards"),
+        "the installed-panel suite section must not require both isolation guards",
+    )
+    assert.ok(!normalized.includes("dmi match"), "the installed-panel suite section must not require a DMI match")
+})
+
+test("the TUI testing guide links to the shared isolation guard instead of duplicating the DMI comparison", () => {
+    // Arrange
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/testing-tui-harness.md", import.meta.url)), "utf8")
+
+    // Act
+    const normalized = normalizedMarkdown(guide)
+
+    // Assert
+    assert.ok(
+        guide.includes("(testing-vm-runner.md#isolation-guard)"),
+        "the TUI guide must link to the shared isolation guard section",
+    )
+    assert.ok(!normalized.includes("both the c# runner"), "the TUI guide must not duplicate the two-guard comparison")
+    assert.ok(
+        !normalized.includes("apple virtualization"),
+        "the TUI guide must not duplicate the Apple Virtualization DMI details",
+    )
+})
+
+test("the VM runner guide requires channel attestation even when a supported virtualization signal is present", () => {
+    // Arrange
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/testing-vm-runner.md", import.meta.url)), "utf8")
+
+    // Act
+    const collapsed = guide.replaceAll("`", "").replace(/\s+/g, " ").toLowerCase()
+
+    // Assert
+    assert.ok(!collapsed.includes("either guard refuses only when"))
+    assert.ok(collapsed.includes("the kernel-signal check fails when none of the supported signals is present"))
+    assert.ok(collapsed.includes("the root-owned channel and nonce attestation below are still required"))
+    assert.ok(collapsed.includes("a recognized dmi value alone does not authorize a run"))
 })
 
 test("the production virtualization probe reports the macOS kernel signal", () => {
