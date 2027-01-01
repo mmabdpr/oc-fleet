@@ -46,7 +46,11 @@ public sealed class CliTests
 
         public GuestGuard Guard() => new(Facts, Client, Probe, Nonces, Paths);
 
-        public CliApplication Build(Func<VmPolicy, IVmDriver>? driverFactory = null, IVmBatchSource? batchSource = null) => new(
+        public CliApplication Build(
+            Func<VmPolicy, IVmDriver>? driverFactory = null,
+            IVmBatchSource? batchSource = null,
+            IBoardProbe? boardProbe = null,
+            IBoardInstallFileSystem? installFileSystem = null) => new(
             Process,
             Clock,
             RunIds,
@@ -57,10 +61,16 @@ public sealed class CliTests
             driverFactory ?? (_ => Driver),
             Output,
             Error,
-            batchSource);
+            batchSource,
+            boardProbe,
+            installFileSystem);
 
-        public int Run(string[] args, Func<VmPolicy, IVmDriver>? driverFactory = null) =>
-            Build(driverFactory).Run(args, Environment, Workspace.Root);
+        public int Run(
+            string[] args,
+            Func<VmPolicy, IVmDriver>? driverFactory = null,
+            IBoardProbe? boardProbe = null,
+            IBoardInstallFileSystem? installFileSystem = null) =>
+            Build(driverFactory, null, boardProbe, installFileSystem).Run(args, Environment, Workspace.Root);
 
         public static ProcessResult DefaultExecute(ExecCommand command)
         {
@@ -976,6 +986,9 @@ public sealed class CliTests
     private static readonly string[] BoardMeasureUnknownOptionArgs = ["board", "measure", "out.json", "--bad"];
     private static readonly string[] BoardPackageUnknownOptionArgs = ["board", "package", "--bad"];
     private static readonly string[] BoardPackageInvalidEpochArgs = ["board", "package", "--source-date-epoch", "abc"];
+    private static readonly string[] BoardAppMissingRootArgs = ["board", "app"];
+    private static readonly string[] BoardAppUnknownOptionArgs = ["board", "app", "--bad"];
+    private static readonly string[] BoardAppMissingRootValueArgs = ["board", "app", "--root"];
 
     // Test kind: state-based unit test for board subcommand argument validation.
     public static TheoryData<string[]> InvalidBoardArguments() =>
@@ -991,6 +1004,9 @@ public sealed class CliTests
         BoardMeasureUnknownOptionArgs,
         BoardPackageUnknownOptionArgs,
         BoardPackageInvalidEpochArgs,
+        BoardAppMissingRootArgs,
+        BoardAppUnknownOptionArgs,
+        BoardAppMissingRootValueArgs,
     ];
 
     // Test kind: state-based unit test for board subcommand argument validation.
@@ -1084,6 +1100,171 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(2, exit);
+    }
+
+    private sealed class CliBoardProbe : IBoardProbe
+    {
+        public bool HasBoard(string root) => true;
+    }
+
+    // Test kind: collaboration test for board app dispatch and parsing.
+    [Fact]
+    public void CliBoardAppParsesAllOptionsAndBuildsTheBundle()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var root = fixture.Workspace.PathFor("board-root");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(fixture.Workspace.PathFor("plugin"));
+        File.WriteAllText(fixture.Workspace.PathFor("plugin/package.json"), "{\"version\":\"1.2.3\"}");
+        var iconPath = fixture.Workspace.PathFor("apps/board-prototype/BoardPrototype.Avalonia/macos/AppIcon.icns");
+        Directory.CreateDirectory(Path.GetDirectoryName(iconPath)!);
+        File.WriteAllBytes(
+            iconPath,
+            [
+                (byte)'i', (byte)'c', (byte)'n', (byte)'s',
+                0, 0, 0, 16,
+                (byte)'i', (byte)'c', (byte)'1', (byte)'2',
+                0, 0, 0, 8,
+            ]);
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        fixture.Process.RunHandler = HandleBoardAppProcess;
+
+        // Act
+        var exit = fixture.Run(
+        [
+            "board",
+            "app",
+            "--root", root,
+            "--identity", "Apple Development: Developer (TEAM123456)",
+            "--install",
+            "--install-dir", installDirectory,
+        ],
+        boardProbe: new CliBoardProbe(),
+        installFileSystem: new SystemBoardInstallFileSystem(null, null, fixture.Workspace.PathFor("locks")));
+
+        // Assert
+        if (!OperatingSystem.IsMacOS())
+        {
+            Assert.Equal(1, exit);
+            Assert.Contains("supported only on macOS", fixture.Error.ToString(), StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Equal(0, exit);
+        Assert.True(
+            File.Exists(Path.Combine(
+                installDirectory,
+                BoardAppBundle.AppBundleName,
+                "Contents",
+                "MacOS",
+                "BoardPrototype")));
+        Assert.Contains("built BoardPrototype.app", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("installed BoardPrototype.app", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(
+            "1.2.3+abc1234\n",
+            File.ReadAllText(Path.Combine(
+                installDirectory,
+                BoardAppBundle.AppBundleName,
+                "Contents",
+                "Resources",
+                "board-version")));
+        Assert.Contains(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test for board app default wiring and root preflight.
+    [Fact]
+    public void CliBoardAppUsesTheDefaultProbeAndRejectsAnEmptyRoot()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var root = fixture.Workspace.PathFor("empty-root");
+        Directory.CreateDirectory(root);
+
+        // Act
+        var exit = fixture.Run(["board", "app", "--root", root]);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("not an initialized fleet board", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Process.Requests);
+        Assert.Empty(Directory.GetFileSystemEntries(root));
+    }
+
+    // Test kind: collaboration test for board app error mapping.
+    [Fact]
+    public void CliBoardAppReportsInvalidRootAsBoardFailure()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(
+            ["board", "app", "--root", fixture.Workspace.PathFor("missing")],
+            boardProbe: new CliBoardProbe());
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("--root directory does not exist", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    private static ProcessResult HandleBoardAppProcess(ProcessRequest request) =>
+        request.FileName switch
+        {
+            "git" when request.Arguments.Count >= 2 && request.Arguments[0] == "rev-parse" =>
+                new(0, Encoding.UTF8.GetBytes("abc1234\n"), []),
+            "dotnet" when request.Arguments.Count > 0 && request.Arguments[0] == "publish" =>
+                HandleBoardPublish(request.Arguments),
+            "security" when request.Arguments.Count > 0 && request.Arguments[0] == "find-identity" =>
+                new(
+                    0,
+                    Encoding.UTF8.GetBytes(
+                        "  1) FEDAA4C5F83BD9F7E57F80BF638F5FC74ECDAF2F \"Apple Development: Developer (TEAM123456)\"\n"),
+                    []),
+            "security" when request.Arguments.Count > 0 && request.Arguments[0] == "find-certificate" =>
+                new(
+                    0,
+                    Encoding.UTF8.GetBytes(
+                        "SHA-1 hash: FEDAA4C5F83BD9F7E57F80BF638F5FC74ECDAF2F\n"
+                        + BoardAppBundleTests.CreateCertificatePem("TEAM123456")),
+                    []),
+            "codesign" when request.Arguments.Count > 0 => HandleBoardCodesign(request.Arguments),
+            "ditto" when request.Arguments.Count == 2 => HandleBoardDitto(request.Arguments),
+            _ => new ProcessResult(0, [], []),
+        };
+
+    private static ProcessResult HandleBoardPublish(IReadOnlyList<string> arguments)
+    {
+        var args = arguments.ToList();
+        var destination = args[args.IndexOf("-o") + 1];
+        Directory.CreateDirectory(destination);
+        File.WriteAllText(Path.Combine(destination, "BoardPrototype"), "exe");
+        return new ProcessResult(0, [], []);
+    }
+
+    private static ProcessResult HandleBoardCodesign(IReadOnlyList<string> arguments) =>
+        arguments[0] == "-d"
+            ? new ProcessResult(
+                0,
+                [],
+                Encoding.UTF8.GetBytes(
+                    "Authority=Apple Development: Developer (TEAM123456)\nTeamIdentifier=TEAM123456\n"))
+            : new ProcessResult(0, [], []);
+
+    private static ProcessResult HandleBoardDitto(IReadOnlyList<string> arguments)
+    {
+        var source = arguments[0];
+        var destination = arguments[1];
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var relative = Path.GetRelativePath(source, file);
+            var target = Path.Combine(destination, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
+
+        return new ProcessResult(0, [], []);
     }
 
     // Test kind: state-based unit test for top-level catch behavior.

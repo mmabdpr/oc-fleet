@@ -17,7 +17,9 @@ internal sealed class CliApplication(
     Func<VmPolicy, IVmDriver>? driverFactory,
     TextWriter output,
     TextWriter error,
-    IVmBatchSource? batchSource = null)
+    IVmBatchSource? batchSource = null,
+    IBoardProbe? boardProbe = null,
+    IBoardInstallFileSystem? installFileSystem = null)
 {
     private static readonly string[] ForbiddenOptions =
     [
@@ -545,7 +547,7 @@ internal sealed class CliApplication(
     {
         if (args.Length == 0)
         {
-            throw new UsageException("board requires launch-check, measure, or package");
+            throw new UsageException("board requires launch-check, measure, package, or app");
         }
 
         var subcommand = args[0];
@@ -561,8 +563,52 @@ internal sealed class CliApplication(
             "launch-check" => RunLaunchCheck(rest, currentDirectory, commands, launcher, hostGuard),
             "measure" => RunMeasure(rest, currentDirectory, commands, launcher, hostGuard, environment),
             "package" => RunPackage(rest, currentDirectory, commands, launcher, hostGuard),
+            "app" => RunBoardApp(rest, currentDirectory, commands),
             _ => throw new UsageException($"unknown board command '{subcommand}'"),
         };
+    }
+
+    private int RunBoardApp(string[] args, string currentDirectory, BoardCommandRunner commands)
+    {
+        string? root = null;
+        string? identity = null;
+        string? installDirectory = null;
+        var install = false;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var flag = args[index];
+            switch (flag)
+            {
+                case "--root":
+                    root = TakeValue(args, ref index, flag);
+                    break;
+                case "--identity":
+                    identity = TakeValue(args, ref index, flag);
+                    break;
+                case "--install":
+                    install = true;
+                    break;
+                case "--install-dir":
+                    installDirectory = TakeValue(args, ref index, flag);
+                    break;
+                default:
+                    throw new UsageException($"unknown board app option '{flag}'");
+            }
+        }
+
+        if (root is null)
+        {
+            throw new UsageException("board app requires --root <dir>");
+        }
+
+        return new BoardAppBundle(
+                currentDirectory,
+                commands,
+                output,
+                OperatingSystem.IsMacOS(),
+                boardProbe ?? new SqliteBoardProbe(new SystemFleetFileSystem()),
+                installFileSystem ?? new SystemBoardInstallFileSystem())
+            .Run(new BoardAppOptions(root, identity, install, installDirectory));
     }
 
     private int RunLaunchCheck(
