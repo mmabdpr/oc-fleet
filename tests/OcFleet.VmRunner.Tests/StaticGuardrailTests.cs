@@ -524,6 +524,36 @@ public sealed partial class StaticGuardrailTests
         Assert.Equal(expectedViolations, hasViolation);
     }
 
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer.
+    [Fact]
+    public void ScannerAncestorLinkOrderContractRejectsJumpBypasses()
+    {
+        // Arrange
+        (string Name, string Body)[] ancestorWalk =
+        [
+            ("gotoBypass", "if (!OperatingSystem.IsWindows()) goto ReadAttributes; if (new DirectoryInfo(path).LinkTarget is not null) { return false; } ReadAttributes: var x = new DirectoryInfo(path).Attributes;"),
+            ("gotoAfterGuard", "if (new DirectoryInfo(path).LinkTarget is not null) { return false; } goto Use; Use: var x = new DirectoryInfo(path).Attributes;"),
+            ("gotoInComment", "// goto ReadAttributes\nif (new DirectoryInfo(path).LinkTarget is not null) { return false; } var x = new DirectoryInfo(path).Attributes;"),
+            ("guarded", "if (new DirectoryInfo(path).LinkTarget is not null) { return false; } var x = new DirectoryInfo(path).Attributes;"),
+        ];
+        var expectedViolations = new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            ["gotoBypass"] = true,
+            ["gotoAfterGuard"] = true,
+            ["gotoInComment"] = false,
+            ["guarded"] = false,
+        };
+
+        // Act
+        Dictionary<string, bool> hasViolation = ancestorWalk.ToDictionary(
+            entry => entry.Name,
+            entry => FindScannerAncestorLinkOrderViolations([entry]).Length > 0,
+            StringComparer.Ordinal);
+
+        // Assert
+        Assert.Equal(expectedViolations, hasViolation);
+    }
+
     // Test kind: true external-boundary integration test (process/Git and POSIX filesystem boundaries): the scanner stops at a symlinked parent component before accessing a tracked child.
     [Fact]
     public void ScannerSkipsTrackedFileUnderSymlinkedParent()
@@ -1113,6 +1143,11 @@ public sealed partial class StaticGuardrailTests
         RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
+    private static readonly Regex ScannerAncestorJump = new(
+        @"\b(?:goto|switch)\b",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
     private readonly record struct ScannerDirectoryInfoAccess(
         string Receiver,
         string ReceiverKey,
@@ -1352,6 +1387,11 @@ public sealed partial class StaticGuardrailTests
     private static string[] FindAncestorMethodLinkOrderViolations(string methodName, string body)
     {
         var executable = StripScannerCommentsAndLiterals(body);
+        if (ScannerAncestorJump.IsMatch(executable))
+        {
+            return [$"{methodName}: ancestor walk contains a jump that can bypass the LinkTarget guard"];
+        }
+
         Dictionary<string, string> variables = ReadDirectoryInfoVariables(executable);
         ScannerDirectoryInfoAccess[] accesses = ReadDirectoryInfoMemberAccesses(executable, variables);
         ScannerLinkGuard[] guards = ReadLinkTargetGuards(executable, variables);
