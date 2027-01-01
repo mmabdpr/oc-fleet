@@ -547,14 +547,22 @@ test("detectVirtualization treats missing Linux facts as bare metal", () => {
     assert.equal(result, null)
 })
 
-// Parity contract with the VM runner guard: GuestGuardTests exercises
-// GuestGuard.Verify through the same product names, accepting the Apple
-// Virtualization DMI value and refusing the physical/non-virtual products
-// below. Both guards are exercised through their public verification paths
-// rather than private source declarations, so behavior-preserving refactors
-// stay green and an unused vendor list fails these behavior checks.
+// Vendor-list parity contract with the VM runner guard: GuestGuardTests
+// exercises GuestGuard.Verify through the same DMI-only vendor fixtures and
+// physical/non-virtual fixtures below. Each fixture supplies only a product
+// name and a CPU line without the hypervisor flag, so acceptance depends on
+// the shared vendor phrase list. Both guards are exercised through their public
+// verification paths rather than private source declarations, so
+// behavior-preserving refactors stay green and dropping any supported vendor
+// phrase fails these behavior checks.
 const sharedDmiVirtualizationCases: readonly { product: string; detected: string | null }[] = [
+    { product: "QEMU Standard PC", detected: "dmi:qemu" },
+    { product: "VMware Virtual Platform", detected: "dmi:vmware" },
+    { product: "VirtualBox", detected: "dmi:virtualbox" },
+    { product: "KVM", detected: "dmi:kvm" },
+    { product: "Google Compute Engine", detected: "dmi:google compute" },
     { product: "Apple Virtualization Generic Platform", detected: "dmi:apple virtualization" },
+    { product: "Virtual Machine", detected: "dmi:virtual machine" },
     { product: "MacBookPro16,1", detected: null },
     { product: "Mac14,2", detected: null },
     { product: "Apple Inc.", detected: null },
