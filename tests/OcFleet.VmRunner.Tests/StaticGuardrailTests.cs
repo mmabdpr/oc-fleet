@@ -462,6 +462,38 @@ public sealed partial class StaticGuardrailTests
         Assert.Empty(violations);
     }
 
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer.
+    [Fact]
+    public void ScannerAncestorLinkOrderContractRejectsTokenCommentsAndOtherReceivers()
+    {
+        // Arrange
+        (string Name, string Body)[] ancestorWalk =
+        [
+            ("comments", "var x = new DirectoryInfo(path).Attributes; // if (new DirectoryInfo(path).LinkTarget is not null) return false;"),
+            ("tokens", "_ = \"if (new DirectoryInfo(path).LinkTarget is not null) return false;\"; var x = new DirectoryInfo(path).Attributes;"),
+            ("otherReceiver", "if (new DirectoryInfo(other).LinkTarget is not null) { return false; } var x = new DirectoryInfo(path).Attributes;"),
+            ("noSkip", "if (new DirectoryInfo(path).LinkTarget is not null) { _ = 1; } var x = new DirectoryInfo(path).Attributes;"),
+            ("guarded", "if (new DirectoryInfo(path).LinkTarget is not null) { return false; } var x = new DirectoryInfo(path).Attributes;"),
+        ];
+        var expectedViolations = new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            ["comments"] = true,
+            ["tokens"] = true,
+            ["otherReceiver"] = true,
+            ["noSkip"] = true,
+            ["guarded"] = false,
+        };
+
+        // Act
+        Dictionary<string, bool> hasViolation = ancestorWalk.ToDictionary(
+            entry => entry.Name,
+            entry => FindScannerAncestorLinkOrderViolations([entry]).Length > 0,
+            StringComparer.Ordinal);
+
+        // Assert
+        Assert.Equal(expectedViolations, hasViolation);
+    }
+
     // Test kind: true external-boundary integration test (process/Git and POSIX filesystem boundaries): the scanner stops at a symlinked parent component before accessing a tracked child.
     [Fact]
     public void ScannerSkipsTrackedFileUnderSymlinkedParent()
@@ -1258,8 +1290,16 @@ public sealed partial class StaticGuardrailTests
 
     private static (string Name, string Body)[] ExtractScannerAncestorWalk(string source) =>
         ScannerAncestorWalkSignatures
-            .Select(signature => (Name: signature, Body: ExtractMethodBody(source, signature)))
+            .Select(signature => (Name: SignatureMethodName(signature), Body: ExtractMethodBody(source, signature)))
             .ToArray();
+
+    private static string SignatureMethodName(string signature)
+    {
+        var open = signature.IndexOf('(');
+        var withoutParameters = open < 0 ? signature : signature[..open];
+        var separator = withoutParameters.LastIndexOf(' ');
+        return separator < 0 ? withoutParameters : withoutParameters[(separator + 1)..];
+    }
 
     private static string[] FindScannerAncestorLinkOrderViolations((string Name, string Body)[] ancestorWalk)
     {
