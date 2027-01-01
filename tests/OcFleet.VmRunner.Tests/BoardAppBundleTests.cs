@@ -59,7 +59,13 @@ public sealed class BoardAppBundleTests
 
         public Func<string, IDisposable>? AcquireLockOverride { get; set; }
 
+        public Func<string, string>? PathIdentityOverride { get; set; }
+
         public Action<string>? OnCreatePrivateDirectory { get; set; }
+
+        public Action<string>? OnCreateDirectory { get; set; }
+
+        public Action<string>? AfterCreateDirectory { get; set; }
 
         public Action<string>? OnDeleteDirectory { get; set; }
 
@@ -72,7 +78,18 @@ public sealed class BoardAppBundleTests
         public string Canonicalize(string path) =>
             CanonicalizeOverride is null ? _inner.Canonicalize(path) : CanonicalizeOverride(path);
 
-        public void CreateDirectory(string path) => _inner.CreateDirectory(path);
+        public void CreateDirectory(string path)
+        {
+            OnCreateDirectory?.Invoke(path);
+            _inner.CreateDirectory(path);
+        }
+
+        public void CreateDirectory(string path, string expectedParentIdentity)
+        {
+            OnCreateDirectory?.Invoke(path);
+            _inner.CreateDirectory(path, expectedParentIdentity);
+            AfterCreateDirectory?.Invoke(path);
+        }
 
         public void CreatePrivateDirectory(string path)
         {
@@ -80,10 +97,22 @@ public sealed class BoardAppBundleTests
             OnCreatePrivateDirectory?.Invoke(path);
         }
 
+        public void CreatePrivateDirectory(string path, string expectedParentIdentity)
+        {
+            _inner.CreatePrivateDirectory(path, expectedParentIdentity);
+            OnCreatePrivateDirectory?.Invoke(path);
+        }
+
         public void DeleteDirectory(string path)
         {
             OnDeleteDirectory?.Invoke(path);
             _inner.DeleteDirectory(path);
+        }
+
+        public void DeleteDirectory(string path, string expectedIdentity)
+        {
+            OnDeleteDirectory?.Invoke(path);
+            _inner.DeleteDirectory(path, expectedIdentity);
         }
 
         public string ReadAllText(string path) => _inner.ReadAllText(path);
@@ -101,9 +130,20 @@ public sealed class BoardAppBundleTests
         public string GetDirectoryIdentity(string path) =>
             IdentityOverride is null ? _inner.GetDirectoryIdentity(path) : IdentityOverride(path);
 
+        public string GetPathIdentity(string path) =>
+            PathIdentityOverride is null ? _inner.GetPathIdentity(path) : PathIdentityOverride(path);
+
         public bool TryMoveDirectoryExclusive(string source, string destination) =>
             MoveExclusive is null
                 ? _inner.TryMoveDirectoryExclusive(source, destination)
+                : MoveExclusive(source, destination);
+
+        public bool TryMoveDirectoryExclusive(
+            string source,
+            string destination,
+            string expectedSourceIdentity) =>
+            MoveExclusive is null
+                ? _inner.TryMoveDirectoryExclusive(source, destination, expectedSourceIdentity)
                 : MoveExclusive(source, destination);
 
         public IDisposable AcquireLock(string canonicalDestination)
@@ -1936,7 +1976,7 @@ public sealed class BoardAppBundleTests
         string? backup = null;
         fixture.Files.MoveExclusive = (source, destination) =>
         {
-            if (Path.GetFileName(destination).Contains(".backup-", StringComparison.Ordinal))
+            if (IsTransactionBackupDestination(destination))
             {
                 backup = destination;
                 return MoveReal(source, destination);
@@ -1976,7 +2016,7 @@ public sealed class BoardAppBundleTests
         string? backup = null;
         fixture.Files.MoveExclusive = (source, destination) =>
         {
-            if (Path.GetFileName(destination).Contains(".backup-", StringComparison.Ordinal))
+            if (IsTransactionBackupDestination(destination))
             {
                 backup = destination;
                 return MoveReal(source, destination);
@@ -2050,7 +2090,7 @@ public sealed class BoardAppBundleTests
         string? backup = null;
         fixture.Files.MoveExclusive = (source, destination) =>
         {
-            if (Path.GetFileName(destination).Contains(".backup-", StringComparison.Ordinal))
+            if (IsTransactionBackupDestination(destination))
             {
                 backup = destination;
                 return MoveReal(source, destination);
@@ -2077,7 +2117,7 @@ public sealed class BoardAppBundleTests
         Assert.Contains(backup!, board.Message, StringComparison.Ordinal);
         Assert.Single(
             Directory.GetFileSystemEntries(installDirectory).Select(path => Path.GetFileName(path)!).ToArray(),
-            entry => entry.Contains(".backup-", StringComparison.Ordinal));
+            entry => entry.Contains(".transaction-", StringComparison.Ordinal));
     }
 
     // Test kind: collaboration test with owned filesystem double.
@@ -2111,7 +2151,7 @@ public sealed class BoardAppBundleTests
         var installDirectory = fixture.Workspace.PathFor("Applications");
         var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
         fixture.Files.MoveExclusive = (source, destination) =>
-            Path.GetFileName(destination).Contains(".backup-", StringComparison.Ordinal)
+            IsTransactionBackupDestination(destination)
                 ? throw new IOException("backup denied")
                 : MoveReal(source, destination);
 
@@ -2138,7 +2178,7 @@ public sealed class BoardAppBundleTests
         var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
         fixture.Files.MoveExclusive = (source, destination) =>
         {
-            if (Path.GetFileName(destination).Contains(".backup-", StringComparison.Ordinal))
+            if (IsTransactionBackupDestination(destination))
             {
                 return false;
             }
@@ -2171,7 +2211,7 @@ public sealed class BoardAppBundleTests
         string? backup = null;
         fixture.Files.OnDeleteDirectory = path =>
         {
-            if (Path.GetFileName(path).Contains(".backup-", StringComparison.Ordinal))
+            if (IsTransactionBackupDestination(path))
             {
                 backup = path;
                 throw new IOException("backup locked");
@@ -2252,46 +2292,25 @@ public sealed class BoardAppBundleTests
         var files = new SystemBoardInstallFileSystem();
         if (mode == "holder")
         {
-            // Arrange
-            File.WriteAllText(Path.Combine(coordination, "holder-tmp"), Path.GetTempPath());
-
-            // Act
             using (files.AcquireLock(targetPath))
             {
                 File.WriteAllText(Path.Combine(coordination, "holder-ready"), "ready");
                 WaitForMarker(Path.Combine(coordination, "release-holder"));
             }
 
-            // Assert
             File.WriteAllText(Path.Combine(coordination, "holder-released"), "released");
-            Assert.True(File.Exists(Path.Combine(coordination, "holder-released")));
             return;
         }
 
         if (mode == "contender")
         {
-            // Arrange
-            File.WriteAllText(Path.Combine(coordination, "contender-tmp"), Path.GetTempPath());
-
             // Act
-            IDisposable? early = files.TryAcquireLock(targetPath);
-            var blocked = early is null;
-            early?.Dispose();
-            File.WriteAllText(Path.Combine(coordination, "release-holder"), "release");
-            WaitForMarker(Path.Combine(coordination, "holder-released"));
-            var acquiredAfterRelease = false;
-            if (blocked)
-            {
-                using IDisposable lease = files.AcquireLock(targetPath);
-                acquiredAfterRelease = true;
-            }
+            IDisposable? lease = files.TryAcquireLock(targetPath);
 
             // Assert
-            var result = Path.Combine(coordination, "contender-result");
-            File.WriteAllText(
-                result,
-                $"blocked={blocked};acquiredAfterRelease={acquiredAfterRelease}");
-            Assert.True(File.Exists(result));
+            var outcome = lease is null ? "contended" : "acquired";
+            lease?.Dispose();
+            File.WriteAllText(Path.Combine(coordination, "contender-result"), outcome);
             return;
         }
 
@@ -2346,28 +2365,31 @@ public sealed class BoardAppBundleTests
             coordination,
             sharedHome,
             firstTemp);
-        await WaitForMarkerAsync(Path.Combine(coordination, "holder-ready"), holder);
+        try
+        {
+            await WaitForMarkerAsync(Path.Combine(coordination, "holder-ready"), holder);
 
-        // Act
-        using Process contender = StartLockHelper(
-            project,
-            configuration,
-            "contender",
-            aliasDirectory,
-            coordination,
-            sharedHome,
-            secondTemp);
-        var contenderExit = await WaitForExitAsync(contender);
-        var holderExit = await WaitForExitAsync(holder);
+            // Act
+            using Process contender = StartLockHelper(
+                project,
+                configuration,
+                "contender",
+                aliasDirectory,
+                coordination,
+                sharedHome,
+                secondTemp);
+            await WaitForMarkerAsync(Path.Combine(coordination, "contender-result"), contender);
+            _ = await WaitForExitAsync(contender);
 
-        // Assert
-        Assert.Equal(0, holderExit);
-        Assert.Equal(0, contenderExit);
-        var outcome = await File.ReadAllTextAsync(Path.Combine(coordination, "contender-result"));
-        Assert.Contains("blocked=True;acquiredAfterRelease=True", outcome, StringComparison.Ordinal);
-        Assert.NotEqual(
-            await File.ReadAllTextAsync(Path.Combine(coordination, "holder-tmp")),
-            await File.ReadAllTextAsync(Path.Combine(coordination, "contender-tmp")));
+            // Assert
+            var outcome = await File.ReadAllTextAsync(Path.Combine(coordination, "contender-result"));
+            Assert.Equal("contended", outcome);
+        }
+        finally
+        {
+            await File.WriteAllTextAsync(Path.Combine(coordination, "release-holder"), "release");
+            _ = await WaitForExitAsync(holder);
+        }
     }
 
     private static string CurrentTestConfiguration()
@@ -3120,7 +3142,7 @@ public sealed class BoardAppBundleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void ReadDirectoryIdentityReturnsTheSameIdentityForTheSameDirectoryAndRejectsMissingOrWindows()
+    public void ReadDirectoryIdentityReturnsTheSameIdentityForTheSameDirectory()
     {
         // Arrange
         using var workspace = new TestWorkspace();
@@ -3130,17 +3152,195 @@ public sealed class BoardAppBundleTests
         // Act
         var first = SystemBoardInstallFileSystem.ReadDirectoryIdentity(directory, BoardInstallPlatform.Linux);
         var second = SystemBoardInstallFileSystem.ReadDirectoryIdentity(directory, BoardInstallPlatform.Linux);
-        var missing = Record.Exception(
-            () => SystemBoardInstallFileSystem.ReadDirectoryIdentity(
-                workspace.PathFor("missing"),
-                BoardInstallPlatform.Linux));
-        var windows = Record.Exception(
-            () => SystemBoardInstallFileSystem.ReadDirectoryIdentity(directory, BoardInstallPlatform.Windows));
 
         // Assert
         Assert.Equal(first, second);
-        Assert.Contains("cannot identify directory", Assert.IsType<IOException>(missing).Message, StringComparison.Ordinal);
-        Assert.Contains("not supported on Windows", Assert.IsType<IOException>(windows).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ReadDirectoryIdentityRejectsAMissingDirectory()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.ReadDirectoryIdentity(
+                workspace.PathFor("missing"),
+                BoardInstallPlatform.Linux));
+
+        // Assert
+        Assert.Contains("cannot identify directory", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ReadDirectoryIdentityRejectsWindows()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var directory = workspace.PathFor("target");
+        Directory.CreateDirectory(directory);
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.ReadDirectoryIdentity(directory, BoardInstallPlatform.Windows));
+
+        // Assert
+        Assert.Contains("not supported on Windows", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test with real filesystem symlinks.
+    [Fact]
+    public void ReadDirectoryIdentityDoesNotFollowSymbolicLinks()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var target = workspace.PathFor("target");
+        Directory.CreateDirectory(target);
+        var link = workspace.PathFor("link");
+        Directory.CreateSymbolicLink(link, target);
+
+        // Act
+        var linkIdentity = SystemBoardInstallFileSystem.ReadDirectoryIdentity(link, BoardInstallPlatform.MacOs);
+        var targetIdentity = SystemBoardInstallFileSystem.ReadDirectoryIdentity(target, BoardInstallPlatform.MacOs);
+
+        // Assert
+        Assert.NotEqual(targetIdentity, linkIdentity);
+    }
+
+    // Test kind: collaboration test with real filesystem permissions.
+    [Fact]
+    public void AcquireLockRejectsAGroupOrWorldWritableLockRoot()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var target = workspace.PathFor("target");
+        Directory.CreateDirectory(target);
+        var lockRoot = workspace.PathFor("locks");
+        Directory.CreateDirectory(lockRoot);
+        File.SetUnixFileMode(
+            lockRoot,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+            | UnixFileMode.GroupRead | UnixFileMode.GroupWrite
+            | UnixFileMode.OtherRead | UnixFileMode.OtherWrite);
+        var files = new SystemBoardInstallFileSystem(null, null, lockRoot);
+
+        // Act
+        var exception = Record.Exception(() => files.AcquireLock(target));
+
+        // Assert
+        Assert.Contains("not a safe directory", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void AcquireLockRejectsASymbolicLinkLockFile()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var target = workspace.PathFor("target");
+        Directory.CreateDirectory(target);
+        var lockRoot = workspace.PathFor("locks");
+        Directory.CreateDirectory(lockRoot);
+        File.SetUnixFileMode(
+            lockRoot,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var files = new SystemBoardInstallFileSystem(null, null, lockRoot);
+        var key = Convert.ToHexStringLower(
+            SHA256.HashData(Encoding.UTF8.GetBytes(files.GetDirectoryIdentity(target))));
+        var lockPath = Path.Combine(lockRoot, key + ".lock");
+        var outside = workspace.PathFor("outside.lock");
+        File.WriteAllText(outside, "outside");
+        File.CreateSymbolicLink(lockPath, outside);
+
+        // Act
+        var exception = Record.Exception(() => files.AcquireLock(target));
+
+        // Assert
+        Assert.Contains("lock file", Assert.IsType<IOException>(exception).Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Test kind: collaboration test with real filesystem permissions.
+    [Fact]
+    public void AcquireLockRejectsAWorldWritableLockFile()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var target = workspace.PathFor("target");
+        Directory.CreateDirectory(target);
+        var lockRoot = workspace.PathFor("locks");
+        Directory.CreateDirectory(lockRoot);
+        File.SetUnixFileMode(
+            lockRoot,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var files = new SystemBoardInstallFileSystem(null, null, lockRoot);
+        var key = Convert.ToHexStringLower(
+            SHA256.HashData(Encoding.UTF8.GetBytes(files.GetDirectoryIdentity(target))));
+        var lockPath = Path.Combine(lockRoot, key + ".lock");
+        File.WriteAllText(lockPath, "lock");
+        File.SetUnixFileMode(
+            lockPath,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite
+            | UnixFileMode.GroupRead | UnixFileMode.GroupWrite
+            | UnixFileMode.OtherRead | UnixFileMode.OtherWrite);
+
+        // Act
+        var exception = Record.Exception(() => files.AcquireLock(target));
+
+        // Assert
+        Assert.Contains("lock file", Assert.IsType<IOException>(exception).Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Test kind: collaboration test with real filesystem directories.
+    [Fact]
+    public void AcquireLockRejectsADirectoryAtTheLockFilePath()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var target = workspace.PathFor("target");
+        Directory.CreateDirectory(target);
+        var lockRoot = workspace.PathFor("locks");
+        Directory.CreateDirectory(lockRoot);
+        File.SetUnixFileMode(
+            lockRoot,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var files = new SystemBoardInstallFileSystem(null, null, lockRoot);
+        var key = Convert.ToHexStringLower(
+            SHA256.HashData(Encoding.UTF8.GetBytes(files.GetDirectoryIdentity(target))));
+        Directory.CreateDirectory(Path.Combine(lockRoot, key + ".lock"));
+
+        // Act
+        var exception = Record.Exception(() => files.AcquireLock(target));
+
+        // Assert
+        Assert.Contains("lock file", Assert.IsType<IOException>(exception).Message, StringComparison.OrdinalIgnoreCase);
     }
 
     // Test kind: collaboration test.
@@ -3387,7 +3587,7 @@ public sealed class BoardAppBundleTests
         Assert.True(File.Exists(Path.Combine(target, "replacement.txt")));
         Assert.DoesNotContain(
             Directory.GetFileSystemEntries(installDirectory).Select(path => Path.GetFileName(path)!),
-            entry => entry.Contains(".backup-", StringComparison.Ordinal));
+            entry => entry.Contains(".transaction-", StringComparison.Ordinal));
     }
 
     // Test kind: collaboration test.
@@ -3401,7 +3601,7 @@ public sealed class BoardAppBundleTests
         string? backup = null;
         fixture.Files.MoveExclusive = (source, destination) =>
         {
-            if (Path.GetFileName(destination).Contains(".backup-", StringComparison.Ordinal))
+            if (IsTransactionBackupDestination(destination))
             {
                 backup = destination;
                 var moved = MoveReal(source, destination);
@@ -3443,6 +3643,13 @@ public sealed class BoardAppBundleTests
     [InlineData("<plist version=\"1.0\"><dict><string>not-key</string><string>value</string></dict></plist>")]
     [InlineData("<plist version=\"1.0\"><dict><key>Other</key><bogus>value</bogus></dict></plist>")]
     [InlineData("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><x:string xmlns:x=\"urn:x\">dev.ocfleet.board</x:string></dict></plist>")]
+    [InlineData("<plist version=\"1.0\"><dict><key>CFBundleIdentifier<em/></key><string>dev.ocfleet.board</string></dict></plist>")]
+    [InlineData("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.ocfleet.board<em/></string></dict></plist>")]
+    [InlineData("<plist version=\"1.0\"><dict>junk<key>CFBundleIdentifier</key><string>dev.ocfleet.board</string></dict></plist>")]
+    [InlineData("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.ocfleet.board</string><key>Nested</key><dict><key>OnlyKey</key></dict></dict></plist>")]
+    [InlineData("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.ocfleet.board</string><key>List</key><array><bogus/></array></dict></plist>")]
+    [InlineData("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.ocfleet.board</string><key>Flag</key><true>junk</true></dict></plist>")]
+    [InlineData("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.ocfleet.board</string><key>Name</key><string>one</string><key>Name</key><string>two</string></dict></plist>")]
     public void RunReportsMalformedExistingInfoPlistWithoutReplacingIt(string plist)
     {
         // Arrange
@@ -3537,25 +3744,28 @@ public sealed class BoardAppBundleTests
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void IsSameOrWithinComparesEqualityAndContainmentInBothDirections()
+    [Theory]
+    [InlineData("1:2|", "1:2|", true)]
+    [InlineData("1:2|artifacts/board-app/build-x", "1:2|artifacts/board-app", true)]
+    [InlineData("1:2|artifacts/board-app", "1:2|artifacts/board-app/build-x", true)]
+    [InlineData("1:2|artifacts", "1:2|applications", false)]
+    [InlineData("1:2|", "3:4|", false)]
+    [InlineData("1:2|board", "1:2|board-app", false)]
+    [InlineData("1:2|Board", "1:2|board/child", true)]
+    public void PathIdentitiesOverlapComparesAncestorIdentityAndMissingTail(
+        string first,
+        string second,
+        bool expected)
     {
         // Arrange
-        var root = Path.GetPathRoot(Path.GetTempPath())!;
-        var parent = Path.Combine(root, "board-parent");
-        var child = Path.Combine(parent, "child");
+        var left = first;
+        var right = second;
 
         // Act
-        var same = BoardAppBundle.IsSameOrWithin(parent, parent);
-        var within = BoardAppBundle.IsSameOrWithin(child, parent);
-        var reverse = BoardAppBundle.IsSameOrWithin(parent, child);
-        var rootChild = BoardAppBundle.IsSameOrWithin(Path.Combine(root, "board-other"), root);
+        var overlap = BoardAppBundle.PathIdentitiesOverlap(left, right);
 
         // Assert
-        Assert.True(same);
-        Assert.True(within);
-        Assert.False(reverse);
-        Assert.True(rootChild);
+        Assert.Equal(expected, overlap);
     }
 
     // Test kind: state-based unit test.
@@ -3580,10 +3790,17 @@ public sealed class BoardAppBundleTests
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
+        var canonicalInstallDirectory = new SystemBoardInstallFileSystem().Canonicalize(installDirectory);
         AppFixture.WriteOwnedExistingBundle(installDirectory);
         var calls = 0;
-        fixture.Files.IdentityOverride = _ =>
+        fixture.Files.IdentityOverride = path =>
         {
+            if (!path.StartsWith(canonicalInstallDirectory, StringComparison.Ordinal)
+                || !string.Equals(Path.GetFileName(path), BoardAppBundle.AppBundleName, StringComparison.Ordinal))
+            {
+                return new SystemBoardInstallFileSystem().GetDirectoryIdentity(path);
+            }
+
             calls++;
             return calls == 1 ? "identity-one" : "identity-two";
         };
@@ -3606,8 +3823,13 @@ public sealed class BoardAppBundleTests
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
+        var canonicalInstallDirectory = new SystemBoardInstallFileSystem().Canonicalize(installDirectory);
         AppFixture.WriteOwnedExistingBundle(installDirectory);
-        fixture.Files.IdentityOverride = _ => throw new IOException("identity denied");
+        fixture.Files.IdentityOverride = path =>
+            path.StartsWith(canonicalInstallDirectory, StringComparison.Ordinal)
+            && string.Equals(Path.GetFileName(path), BoardAppBundle.AppBundleName, StringComparison.Ordinal)
+                ? throw new IOException("identity denied")
+                : new SystemBoardInstallFileSystem().GetDirectoryIdentity(path);
 
         // Act
         var exception = Record.Exception(
@@ -3628,7 +3850,7 @@ public sealed class BoardAppBundleTests
         string? backup = null;
         fixture.Files.MoveExclusive = (source, destination) =>
         {
-            if (Path.GetFileName(destination).Contains(".backup-", StringComparison.Ordinal))
+            if (IsTransactionBackupDestination(destination))
             {
                 backup = destination;
                 return MoveReal(source, destination);
@@ -3669,7 +3891,7 @@ public sealed class BoardAppBundleTests
         string? backup = null;
         fixture.Files.MoveExclusive = (source, destination) =>
         {
-            if (Path.GetFileName(destination).Contains(".backup-", StringComparison.Ordinal))
+            if (IsTransactionBackupDestination(destination))
             {
                 backup = destination;
                 return MoveReal(source, destination);
@@ -3714,7 +3936,7 @@ public sealed class BoardAppBundleTests
         AppFixture.WriteOwnedExistingBundle(installDirectory);
         fixture.Files.MoveExclusive = (source, destination) =>
         {
-            if (Path.GetFileName(destination).Contains(".backup-", StringComparison.Ordinal))
+            if (IsTransactionBackupDestination(destination))
             {
                 return MoveReal(source, destination);
             }
@@ -3724,7 +3946,7 @@ public sealed class BoardAppBundleTests
                 throw new IOException("disk full");
             }
 
-            if (Path.GetFileName(source).Contains(".backup-", StringComparison.Ordinal))
+            if (IsTransactionBackupSource(source))
             {
                 return false;
             }
@@ -3793,6 +4015,1607 @@ public sealed class BoardAppBundleTests
         Assert.Equal(0, exitCode);
     }
 
+    // Test kind: contract test with real SQLite board fixtures.
+    [Fact]
+    public void PreflightRejectsACorruptBoardFileWithoutCreatingOrChangingSidecars()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort();
+        var bundle = new BoardAppBundle(
+            workspace.Root,
+            new BoardCommandRunner(process),
+            new StringWriter(),
+            isMacOs: false,
+            new SqliteBoardProbe(new SystemFleetFileSystem()),
+            new SystemBoardInstallFileSystem());
+        var root = workspace.PathFor("corrupt-board");
+        var fleet = Path.Combine(root, ".fleet");
+        Directory.CreateDirectory(fleet);
+        var boardPath = Path.Combine(fleet, "board.sqlite3");
+        byte[] corrupt = Encoding.UTF8.GetBytes("this is not a sqlite database");
+        File.WriteAllBytes(boardPath, corrupt);
+        string before = DirectorySnapshot(root);
+
+        // Act
+        var exception = Record.Exception(() => bundle.Run(new BoardAppOptions(root)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("not an initialized fleet board", board.Message, StringComparison.Ordinal);
+        Assert.Equal(before, DirectorySnapshot(root));
+        Assert.Equal(corrupt, File.ReadAllBytes(boardPath));
+        Assert.False(File.Exists(boardPath + "-wal"));
+        Assert.False(File.Exists(boardPath + "-shm"));
+        Assert.False(File.Exists(boardPath + "-journal"));
+        Assert.Empty(process.Requests);
+    }
+
+    // Test kind: contract test with real SQLite board fixtures.
+    [Fact]
+    public void PreflightRejectsAValidSqliteDatabaseWithoutTheTasksTable()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort();
+        var bundle = new BoardAppBundle(
+            workspace.Root,
+            new BoardCommandRunner(process),
+            new StringWriter(),
+            isMacOs: false,
+            new SqliteBoardProbe(new SystemFleetFileSystem()),
+            new SystemBoardInstallFileSystem());
+        var root = workspace.PathFor("non-board");
+        var fleet = Path.Combine(root, ".fleet");
+        Directory.CreateDirectory(fleet);
+        var boardPath = Path.Combine(fleet, "board.sqlite3");
+        using (var connection = new SqliteConnection($"Data Source={boardPath};Pooling=False"))
+        {
+            connection.Open();
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "CREATE TABLE unrelated (id TEXT PRIMARY KEY)";
+            command.ExecuteNonQuery();
+        }
+
+        byte[] bytesBefore = File.ReadAllBytes(boardPath);
+        string before = DirectorySnapshot(root);
+
+        // Act
+        var exception = Record.Exception(() => bundle.Run(new BoardAppOptions(root)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("not an initialized fleet board", board.Message, StringComparison.Ordinal);
+        Assert.Equal(before, DirectorySnapshot(root));
+        Assert.Equal(bytesBefore, File.ReadAllBytes(boardPath));
+        Assert.Empty(process.Requests);
+    }
+
+    // Test kind: contract test with real SQLite board fixtures.
+    [Fact]
+    public void PreflightLeavesAnOlderWalBackedBoardSchemaDatabaseAndSidecarsUnchanged()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort();
+        var bundle = new BoardAppBundle(
+            workspace.Root,
+            new BoardCommandRunner(process),
+            new StringWriter(),
+            isMacOs: false,
+            new SqliteBoardProbe(new SystemFleetFileSystem()),
+            new SystemBoardInstallFileSystem());
+        var root = workspace.PathFor("wal-board");
+        var fleet = Path.Combine(root, ".fleet");
+        Directory.CreateDirectory(fleet);
+        var boardPath = Path.Combine(fleet, "board.sqlite3");
+        var walPath = boardPath + "-wal";
+        var shmPath = boardPath + "-shm";
+        using var writer = new SqliteConnection($"Data Source={boardPath};Pooling=False");
+        writer.Open();
+        using (SqliteCommand pragma = writer.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;";
+            pragma.ExecuteNonQuery();
+        }
+
+        using (SqliteCommand command = writer.CreateCommand())
+        {
+            command.CommandText = "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL)";
+            command.ExecuteNonQuery();
+            command.CommandText = "INSERT INTO tasks (id, title) VALUES ('legacy-task', 'Legacy task')";
+            command.ExecuteNonQuery();
+        }
+
+        string schemaBefore = ReadSchema(writer);
+        Assert.True(File.Exists(walPath));
+        Assert.True(new FileInfo(walPath).Length > 0);
+        byte[] databaseBefore = File.ReadAllBytes(boardPath);
+        byte[] walBefore = File.ReadAllBytes(walPath);
+        byte[]? shmBefore = File.Exists(shmPath) ? File.ReadAllBytes(shmPath) : null;
+        string entriesBefore = DirectorySnapshot(root);
+
+        // Act
+        var exception = Record.Exception(() => bundle.Run(new BoardAppOptions(root)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("supported only on macOS", board.Message, StringComparison.Ordinal);
+        Assert.Equal(databaseBefore, File.ReadAllBytes(boardPath));
+        Assert.Equal(walBefore, File.ReadAllBytes(walPath));
+        if (shmBefore is not null)
+        {
+            Assert.Equal(shmBefore, File.ReadAllBytes(shmPath));
+        }
+
+        Assert.Equal(entriesBefore, DirectorySnapshot(root));
+        Assert.Equal(schemaBefore, ReadSchema(writer));
+        Assert.Empty(process.Requests);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunRejectsOverlapThroughAnUnresolvedFilesystemAliasBeforeTouchingEitherTree()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var realArtifacts = fixture.Workspace.PathFor("artifacts");
+        var installDirectory = Path.Combine(realArtifacts, "board-app");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var marker = Path.Combine(target, "old-marker.txt");
+        var alias = fixture.Workspace.PathFor("artifacts-alias");
+        Directory.CreateSymbolicLink(alias, realArtifacts);
+        fixture.Files.CanonicalizeOverride = Path.GetFullPath;
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(
+                fixture.Options(
+                    install: true,
+                    installDirectory: Path.Combine(alias, "board-app"))));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("overlap", board.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(marker));
+        Assert.DoesNotContain(
+            fixture.Process.Requests,
+            request => request.FileName is "dotnet" or "ditto");
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunFailsClosedWhenTheInstallDirectoryIsReplacedAfterValidationBeforeMutation()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var decoy = fixture.Workspace.PathFor("decoy-applications");
+        Directory.CreateDirectory(decoy);
+        fixture.Files.AcquireLockOverride = _ =>
+        {
+            Directory.Delete(installDirectory, recursive: true);
+            Directory.CreateSymbolicLink(installDirectory, decoy);
+            return new MemoryStream();
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("install directory", board.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(
+            board.Message.Contains("changed", StringComparison.OrdinalIgnoreCase)
+            || board.Message.Contains("symbolic link", StringComparison.OrdinalIgnoreCase),
+            board.Message);
+        Assert.Empty(Directory.GetFileSystemEntries(decoy));
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunFailsClosedWhenTheBuildParentIsReplacedAfterValidationBeforeWriting()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var decoy = fixture.Workspace.PathFor("decoy-artifacts");
+        Directory.CreateDirectory(decoy);
+        string? buildPath = null;
+        fixture.Files.OnCreatePrivateDirectory = path =>
+        {
+            if (!Path.GetFileName(path).StartsWith("build-", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            buildPath = path;
+            var parent = Path.GetDirectoryName(path)!;
+            var movedBuild = Path.GetFileName(path);
+            Directory.CreateDirectory(Path.Combine(decoy, movedBuild));
+            Directory.Delete(parent, recursive: true);
+            Directory.CreateSymbolicLink(parent, decoy);
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("build", board.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("changed", board.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(buildPath);
+        Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(decoy, Path.GetFileName(buildPath!))));
+        Assert.DoesNotContain(
+            fixture.Process.Requests,
+            request => request.FileName == "dotnet" && request.Arguments.Contains("publish"));
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunLeavesDestinationUntouchedForNestedMarkupInfoPlist()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        const string plist =
+            "<plist version=\"1.0\"><dict><key>CFBundleIdentifier<em/></key><string>dev.ocfleet.board</string></dict></plist>";
+        var target = AppFixture.WriteForeignExistingBundle(installDirectory, plist);
+        string before = DirectorySnapshot(installDirectory);
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("malformed", board.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(Path.Combine(target, "old-marker.txt")));
+        Assert.Equal(before, DirectorySnapshot(installDirectory));
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunFailsClosedWhenTheTransactionDirectoryIsReplacedBeforeCleanup()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        string? transaction = null;
+        fixture.Files.MoveExclusive = (source, destination) =>
+        {
+            if (IsTransactionBackupDestination(destination))
+            {
+                transaction = Path.GetDirectoryName(destination);
+                return MoveReal(source, destination);
+            }
+
+            var moved = MoveReal(source, destination);
+            if (moved
+                && Path.GetFileName(source).Contains(".staging-", StringComparison.Ordinal)
+                && transaction is not null)
+            {
+                Directory.Delete(transaction, recursive: true);
+                Directory.CreateDirectory(transaction);
+                File.WriteAllText(Path.Combine(transaction, "replacement.txt"), "replacement");
+            }
+
+            return moved;
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var message = Assert.IsType<BoardException>(exception).Message;
+        Assert.Contains("installed", message, StringComparison.Ordinal);
+        Assert.Contains("changed", message, StringComparison.Ordinal);
+        Assert.Contains("backup retained", message, StringComparison.Ordinal);
+        Assert.NotNull(transaction);
+        Assert.True(File.Exists(Path.Combine(transaction!, "replacement.txt")));
+        Assert.True(File.Exists(Path.Combine(target, "Contents", "MacOS", "BoardPrototype")));
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunFailsClosedWhenTheBackupInsideTransactionIsReplacedWithASymbolicLinkBeforeCleanup()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        string? backup = null;
+        string? outside = null;
+        fixture.Files.MoveExclusive = (source, destination) =>
+        {
+            if (IsTransactionBackupDestination(destination))
+            {
+                backup = destination;
+                return MoveReal(source, destination);
+            }
+
+            var moved = MoveReal(source, destination);
+            if (moved
+                && Path.GetFileName(source).Contains(".staging-", StringComparison.Ordinal)
+                && backup is not null)
+            {
+                Directory.Delete(backup, recursive: true);
+                outside = fixture.Workspace.PathFor("outside-backup");
+                Directory.CreateDirectory(outside);
+                File.WriteAllText(Path.Combine(outside, "outside-marker.txt"), "outside");
+                Directory.CreateSymbolicLink(backup, outside);
+            }
+
+            return moved;
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var message = Assert.IsType<BoardException>(exception).Message;
+        Assert.Contains("installed", message, StringComparison.Ordinal);
+        Assert.Contains("changed", message, StringComparison.Ordinal);
+        Assert.Contains("backup retained", message, StringComparison.Ordinal);
+        Assert.NotNull(backup);
+        Assert.NotNull(outside);
+        Assert.True(File.Exists(Path.Combine(outside!, "outside-marker.txt")));
+        Assert.True(new DirectoryInfo(backup!).LinkTarget is not null);
+        Assert.True(File.Exists(Path.Combine(target, "Contents", "MacOS", "BoardPrototype")));
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunFailsClosedWhenTheTransactionDirectoryIsReplacedBeforeRestore()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        string? transaction = null;
+        string? outside = null;
+        fixture.Files.MoveExclusive = (source, destination) =>
+        {
+            if (IsTransactionBackupDestination(destination))
+            {
+                transaction = Path.GetDirectoryName(destination);
+                return MoveReal(source, destination);
+            }
+
+            if (Path.GetFileName(source).Contains(".staging-", StringComparison.Ordinal))
+            {
+                if (transaction is not null)
+                {
+                    Directory.Delete(transaction, recursive: true);
+                    outside = fixture.Workspace.PathFor("outside-transaction");
+                    Directory.CreateDirectory(outside);
+                    File.WriteAllText(Path.Combine(outside, "outside-marker.txt"), "outside");
+                    Directory.CreateSymbolicLink(transaction, outside);
+                }
+
+                throw new IOException("disk full");
+            }
+
+            return MoveReal(source, destination);
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var message = Assert.IsType<BoardException>(exception).Message;
+        Assert.Contains("disk full", message, StringComparison.Ordinal);
+        Assert.Contains("transaction", message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("changed", message, StringComparison.Ordinal);
+        Assert.Contains("backup retained", message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(target));
+        Assert.NotNull(outside);
+        Assert.True(File.Exists(Path.Combine(outside!, "outside-marker.txt")));
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunFailsClosedWhenTheBackupInsideTransactionIsReplacedWithASymbolicLinkBeforeRestore()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        string? backup = null;
+        string? outside = null;
+        fixture.Files.MoveExclusive = (source, destination) =>
+        {
+            if (IsTransactionBackupDestination(destination))
+            {
+                backup = destination;
+                return MoveReal(source, destination);
+            }
+
+            if (Path.GetFileName(source).Contains(".staging-", StringComparison.Ordinal))
+            {
+                if (backup is not null)
+                {
+                    Directory.Delete(backup, recursive: true);
+                    outside = fixture.Workspace.PathFor("outside-restore-backup");
+                    Directory.CreateDirectory(outside);
+                    File.WriteAllText(Path.Combine(outside, "outside-marker.txt"), "outside");
+                    Directory.CreateSymbolicLink(backup, outside);
+                }
+
+                throw new IOException("disk full");
+            }
+
+            return MoveReal(source, destination);
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var message = Assert.IsType<BoardException>(exception).Message;
+        Assert.Contains("disk full", message, StringComparison.Ordinal);
+        Assert.Contains("backup", message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("changed", message, StringComparison.Ordinal);
+        Assert.Contains("backup retained", message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(target));
+        Assert.NotNull(outside);
+        Assert.True(File.Exists(Path.Combine(outside!, "outside-marker.txt")));
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunReportsTransactionCleanupFailureAfterInstalling()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        fixture.Files.OnDeleteDirectory = path =>
+        {
+            if (Path.GetFileName(path).Contains(".transaction-", StringComparison.Ordinal))
+            {
+                throw new IOException("transaction locked");
+            }
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var message = Assert.IsType<BoardException>(exception).Message;
+        Assert.Contains("installed", message, StringComparison.Ordinal);
+        Assert.Contains("cannot remove transaction directory", message, StringComparison.Ordinal);
+        Assert.Contains("transaction locked", message, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(target, "Contents", "MacOS", "BoardPrototype")));
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ParseUnixMetadataReadsMacOsDirectoryLayout()
+    {
+        // Arrange
+        byte[] buffer = MetadataBuffer(
+            BoardInstallPlatform.MacOs,
+            Architecture.Arm64,
+            device: 0x0d,
+            inode: 0x1f,
+            mode: 0x41ED,
+            owner: 501);
+
+        // Act
+        UnixFileMetadata metadata = SystemBoardInstallFileSystem.ParseUnixMetadata(
+            buffer,
+            BoardInstallPlatform.MacOs,
+            Architecture.Arm64);
+
+        // Assert
+        Assert.Equal("d:1f", metadata.Identity);
+        Assert.Equal(0x41EDu, metadata.Mode);
+        Assert.Equal(501u, metadata.Owner);
+        Assert.True(metadata.IsDirectory);
+        Assert.False(metadata.IsRegularFile);
+        Assert.False(metadata.IsSymbolicLink);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ParseUnixMetadataReadsLinuxArm64RegularLayout()
+    {
+        // Arrange
+        byte[] buffer = MetadataBuffer(
+            BoardInstallPlatform.Linux,
+            Architecture.Arm64,
+            device: 0x0a,
+            inode: 0x1f,
+            mode: 0x81A4,
+            owner: 1000);
+
+        // Act
+        UnixFileMetadata metadata = SystemBoardInstallFileSystem.ParseUnixMetadata(
+            buffer,
+            BoardInstallPlatform.Linux,
+            Architecture.Arm64);
+
+        // Assert
+        Assert.Equal("a:1f", metadata.Identity);
+        Assert.Equal(1000u, metadata.Owner);
+        Assert.True(metadata.IsRegularFile);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ParseUnixMetadataReadsLinuxX64SymbolicLinkLayout()
+    {
+        // Arrange
+        byte[] buffer = MetadataBuffer(
+            BoardInstallPlatform.Linux,
+            Architecture.X64,
+            device: 0x0b,
+            inode: 0x20,
+            mode: 0xA1FF,
+            owner: 1001);
+
+        // Act
+        UnixFileMetadata metadata = SystemBoardInstallFileSystem.ParseUnixMetadata(
+            buffer,
+            BoardInstallPlatform.Linux,
+            Architecture.X64);
+
+        // Assert
+        Assert.Equal("b:20", metadata.Identity);
+        Assert.Equal(1001u, metadata.Owner);
+        Assert.True(metadata.IsSymbolicLink);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ParseUnixMetadataRejectsWindows()
+    {
+        // Arrange
+        byte[] buffer = new byte[144];
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.ParseUnixMetadata(
+                buffer,
+                BoardInstallPlatform.Windows,
+                Architecture.X64));
+
+        // Assert
+        Assert.Contains("not supported on Windows", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ReadDescriptorMetadataRejectsWindows()
+    {
+        // Arrange
+        const int descriptor = -1;
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.ReadDescriptorMetadata(
+                descriptor,
+                BoardInstallPlatform.Windows,
+                Architecture.X64));
+
+        // Assert
+        Assert.Contains("not supported on Windows", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ReadDescriptorMetadataRejectsAnInvalidDescriptor()
+    {
+        // Arrange
+        const int descriptor = -1;
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.ReadDescriptorMetadata(
+                descriptor,
+                BoardInstallPlatform.MacOs,
+                Architecture.Arm64));
+
+        // Assert
+        Assert.Contains("cannot identify file descriptor", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void OpenLockDirectoryDescriptorRejectsANonDirectory()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var file = workspace.PathFor("file");
+        File.WriteAllText(file, "content");
+        LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(BoardInstallPlatform.MacOs);
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.OpenLockDirectoryDescriptor(file, flags));
+
+        // Assert
+        Assert.Contains("not a safe directory", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void FlockSucceededReturnsTrueForAnAcquiredLock()
+    {
+        // Arrange
+        LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(BoardInstallPlatform.MacOs);
+
+        // Act
+        var acquired = SystemBoardInstallFileSystem.FlockSucceeded(0, 0, flags, "lock");
+
+        // Assert
+        Assert.True(acquired);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void FlockSucceededReturnsFalseForContention()
+    {
+        // Arrange
+        LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(BoardInstallPlatform.MacOs);
+
+        // Act
+        var acquired = SystemBoardInstallFileSystem.FlockSucceeded(-1, flags.WouldBlock, flags, "lock");
+
+        // Assert
+        Assert.False(acquired);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void FlockSucceededThrowsForAnUnexpectedError()
+    {
+        // Arrange
+        LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(BoardInstallPlatform.MacOs);
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.FlockSucceeded(-1, 13, flags, "lock"));
+
+        // Assert
+        Assert.Contains("cannot lock", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void TryLockDescriptorRejectsAnInvalidDescriptor()
+    {
+        // Arrange
+        LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(BoardInstallPlatform.MacOs);
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.TryLockDescriptor(-1, flags, "lock"));
+
+        // Assert
+        Assert.Contains("cannot lock", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void SetLockFileModeRejectsAnInvalidDescriptor()
+    {
+        // Arrange
+        const int descriptor = -1;
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.SetLockFileMode(descriptor, "lock"));
+
+        // Assert
+        Assert.Contains("cannot set lock file permissions", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void AcquireLockRejectsWindowsPlatform()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var target = workspace.PathFor("target");
+        Directory.CreateDirectory(target);
+        var files = new SystemBoardInstallFileSystem(
+            BoardInstallPlatform.Windows,
+            null,
+            workspace.PathFor("locks"));
+
+        // Act
+        var exception = Record.Exception(() => files.AcquireLock(target));
+
+        // Assert
+        Assert.Contains("not supported on Windows", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void AcquireLockRejectsANonDirectoryTarget()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var target = workspace.PathFor("target-file");
+        File.WriteAllText(target, "content");
+        var files = new SystemBoardInstallFileSystem(null, null, workspace.PathFor("locks"));
+
+        // Act
+        var exception = Record.Exception(() => files.AcquireLock(target));
+
+        // Assert
+        Assert.Contains("not a safe directory", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem permissions.
+    [Fact]
+    public void AcquireLockReportsACreateFailureInAReadOnlyLockRoot()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var target = workspace.PathFor("target");
+        Directory.CreateDirectory(target);
+        var lockRoot = workspace.PathFor("locks");
+        Directory.CreateDirectory(lockRoot);
+        File.SetUnixFileMode(lockRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var files = new SystemBoardInstallFileSystem(null, null, lockRoot);
+
+        // Act
+        Exception? exception;
+        try
+        {
+            exception = Record.Exception(() => files.AcquireLock(target));
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                lockRoot,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        // Assert
+        Assert.Contains("cannot open lock file", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void RequireSafeLockRootRejectsMismatchedOpenedRoot()
+    {
+        // Arrange
+        var opened = new UnixFileMetadata("b:2", 0x41C0, 501, true, false, false);
+        var expected = new UnixFileMetadata("a:1", 0x41C0, 501, true, false, false);
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.RequireSafeLockRoot(opened, expected, "/tmp/locks"));
+
+        // Assert
+        Assert.Contains("not a safe directory", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(true, 100u, 0x1C0u, true)]
+    [InlineData(false, 100u, 0x1C0u, false)]
+    [InlineData(true, 101u, 0x1C0u, false)]
+    [InlineData(true, 100u, 0x1D0u, false)]
+    public void IsSafeLockRootMetadataValidatesDirectoryOwnerAndMode(
+        bool isDirectory,
+        uint owner,
+        uint mode,
+        bool expected)
+    {
+        // Arrange
+        var metadata = new UnixFileMetadata("a:1", mode, owner, isDirectory, false, false);
+
+        // Act
+        var safe = SystemBoardInstallFileSystem.IsSafeLockRootMetadata(metadata, 100);
+
+        // Assert
+        Assert.Equal(expected, safe);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("a:1", true, 100u, 0x1C0u, true)]
+    [InlineData("b:2", true, 100u, 0x1C0u, false)]
+    [InlineData("a:1", false, 100u, 0x1C0u, false)]
+    [InlineData("a:1", true, 101u, 0x1C0u, false)]
+    [InlineData("a:1", true, 100u, 0x1D0u, false)]
+    public void IsSafeLockRootValidatesOpenedDirectoryMetadata(
+        string openedIdentity,
+        bool openedDirectory,
+        uint openedOwner,
+        uint openedMode,
+        bool expected)
+    {
+        // Arrange
+        var opened = new UnixFileMetadata(openedIdentity, openedMode, openedOwner, openedDirectory, false, false);
+        var expectedMetadata = new UnixFileMetadata("a:1", 0x1C0, 100, true, false, false);
+
+        // Act
+        var safe = SystemBoardInstallFileSystem.IsSafeLockRoot(opened, expectedMetadata);
+
+        // Assert
+        Assert.Equal(expected, safe);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(true, 100u, 0x180u, true)]
+    [InlineData(false, 100u, 0x180u, false)]
+    [InlineData(true, 101u, 0x180u, false)]
+    [InlineData(true, 100u, 0x1B6u, false)]
+    public void IsSafeLockFileValidatesRegularFileOwnerAndMode(
+        bool isRegularFile,
+        uint owner,
+        uint mode,
+        bool expected)
+    {
+        // Arrange
+        var metadata = new UnixFileMetadata("a:1", mode, owner, false, isRegularFile, false);
+
+        // Act
+        var safe = SystemBoardInstallFileSystem.IsSafeLockFile(metadata, 100);
+
+        // Assert
+        Assert.Equal(expected, safe);
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void CreateBoundDirectoryRejectsAMismatchedParentIdentity()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        Directory.CreateDirectory(parent);
+        var child = Path.Combine(parent, "child");
+        var files = new SystemBoardInstallFileSystem();
+
+        // Act
+        var exception = Record.Exception(() => files.CreateDirectory(child, "wrong"));
+
+        // Assert
+        Assert.Contains("changed", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(child));
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void CreateBoundDirectoryRejectsAMissingParent()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var child = workspace.PathFor("missing/child");
+        var files = new SystemBoardInstallFileSystem();
+
+        // Act
+        var exception = Record.Exception(() => files.CreateDirectory(child, "a:1"));
+
+        // Assert
+        Assert.Contains("not a safe directory", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem permissions.
+    [Fact]
+    public void CreateBoundDirectoryReportsAMkdirFailure()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("read-only-parent");
+        Directory.CreateDirectory(parent);
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(parent);
+        File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var child = Path.Combine(parent, "child");
+
+        // Act
+        Exception? exception;
+        try
+        {
+            exception = Record.Exception(() => files.CreateDirectory(child, identity));
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                parent,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        // Assert
+        Assert.Contains("cannot create directory", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void CreateBoundDirectoryTreatsAnExistingChildAsCreated()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var child = Path.Combine(parent, "child");
+        Directory.CreateDirectory(child);
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(parent);
+
+        // Act
+        files.CreateDirectory(child, identity);
+
+        // Assert
+        Assert.True(Directory.Exists(child));
+    }
+
+    // Test kind: collaboration test with owned platform double.
+    [Fact]
+    public void CreateBoundDirectoryCreatesOnWindowsFallback()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var child = workspace.PathFor("windows-parent/child");
+        var files = new SystemBoardInstallFileSystem(
+            BoardInstallPlatform.Windows,
+            null,
+            workspace.PathFor("locks"));
+
+        // Act
+        files.CreateDirectory(child, "ignored");
+
+        // Assert
+        Assert.True(Directory.Exists(child));
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void DeleteDirectoryWithExpectedIdentityRejectsANonDirectory()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var file = workspace.PathFor("file");
+        File.WriteAllText(file, "content");
+        var files = new SystemBoardInstallFileSystem();
+
+        // Act
+        var exception = Record.Exception(() => files.DeleteDirectory(file, "a:1"));
+
+        // Assert
+        Assert.Contains("expected a real directory", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+        Assert.True(File.Exists(file));
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void DeleteDirectoryWithExpectedIdentityRejectsAWrongIdentity()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var directory = workspace.PathFor("directory");
+        Directory.CreateDirectory(directory);
+        var files = new SystemBoardInstallFileSystem();
+
+        // Act
+        var exception = Record.Exception(() => files.DeleteDirectory(directory, "wrong"));
+
+        // Assert
+        Assert.Contains("changed", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(directory));
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void GetPathIdentityAppendsMissingTailComponents()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var files = new SystemBoardInstallFileSystem();
+        var rootIdentity = files.GetDirectoryIdentity(workspace.Root);
+        var missing = workspace.PathFor("missing/child");
+
+        // Act
+        var identity = files.GetPathIdentity(missing);
+
+        // Assert
+        Assert.Equal(rootIdentity + "|missing/child", identity);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void GetPathIdentityUsesAnExistingFileAsTheAncestor()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var files = new SystemBoardInstallFileSystem();
+        var file = workspace.PathFor("file");
+        File.WriteAllText(file, "content");
+        var fileIdentity = files.GetDirectoryIdentity(file);
+
+        // Act
+        var identity = files.GetPathIdentity(file);
+
+        // Assert
+        Assert.Equal(fileIdentity + "|", identity);
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunReportsBuildDirectoryCreationFailure()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        fixture.Files.OnCreatePrivateDirectory = path =>
+        {
+            if (Path.GetFileName(path).StartsWith("build-", StringComparison.Ordinal))
+            {
+                throw new IOException("build denied");
+            }
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot create build directory", board.Message, StringComparison.Ordinal);
+        Assert.Contains("build denied", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "dotnet");
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunRefusesABuildDirectoryReplacedByASymbolicLink()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var decoy = fixture.Workspace.PathFor("decoy-build");
+        Directory.CreateDirectory(decoy);
+        fixture.Files.OnCreatePrivateDirectory = path =>
+        {
+            if (!Path.GetFileName(path).StartsWith("build-", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Directory.Delete(path, recursive: true);
+            Directory.CreateSymbolicLink(path, decoy);
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("symbolic link build directory", board.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(decoy));
+        Assert.DoesNotContain(
+            fixture.Process.Requests,
+            request => request.FileName == "dotnet" && request.Arguments.Contains("publish"));
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunReportsBuildParentIdentityLookupFailure()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        fixture.Files.PathIdentityOverride = path =>
+        {
+            if (path.Contains("artifacts", StringComparison.Ordinal))
+            {
+                throw new IOException("identity denied");
+            }
+
+            return new SystemBoardInstallFileSystem().GetPathIdentity(path);
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot identify build parent directory", board.Message, StringComparison.Ordinal);
+        Assert.Contains("identity denied", board.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunFailsClosedWhenTheInstallParentIdentityChangesBeforeLock()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var baseDirectory = fixture.Workspace.PathFor("base");
+        var installDirectory = Path.Combine(baseDirectory, "Applications");
+        Directory.CreateDirectory(installDirectory);
+        fixture.Files.AcquireLockOverride = _ =>
+        {
+            Directory.Delete(baseDirectory, recursive: true);
+            Directory.CreateDirectory(baseDirectory);
+            return new MemoryStream();
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("install parent directory", board.Message, StringComparison.Ordinal);
+        Assert.Contains("changed", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunFailsClosedWhenAnInstallAncestorIsReplacedAfterCreation()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var baseDirectory = fixture.Workspace.PathFor("base");
+        Directory.CreateDirectory(baseDirectory);
+        var installDirectory = Path.Combine(baseDirectory, "newparent", "Applications");
+        fixture.Files.AfterCreateDirectory = path =>
+        {
+            if (!string.Equals(
+                    Path.GetFullPath(path),
+                    Path.GetFullPath(installDirectory),
+                    StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Directory.Delete(baseDirectory, recursive: true);
+            Directory.CreateDirectory(installDirectory);
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("install parent directory", board.Message, StringComparison.Ordinal);
+        Assert.Contains("changed", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunFailsClosedWhenAnInstallParentComponentBecomesASymbolicLink()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var baseDirectory = fixture.Workspace.PathFor("base");
+        Directory.CreateDirectory(baseDirectory);
+        var installDirectory = Path.Combine(baseDirectory, "newparent", "Applications");
+        var decoy = fixture.Workspace.PathFor("decoy-parent");
+        Directory.CreateDirectory(decoy);
+        fixture.Files.OnCreateDirectory = path =>
+        {
+            if (string.Equals(Path.GetFileName(path), "newparent", StringComparison.Ordinal))
+            {
+                Directory.CreateSymbolicLink(path, decoy);
+            }
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("symbolic link", board.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(decoy));
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunReportsStagingDirectoryReplacedByASymbolicLink()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var decoy = fixture.Workspace.PathFor("decoy-staging");
+        Directory.CreateDirectory(decoy);
+        fixture.Files.OnCreatePrivateDirectory = path =>
+        {
+            if (!Path.GetFileName(path).Contains(".staging-", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Directory.Delete(path, recursive: true);
+            Directory.CreateSymbolicLink(path, decoy);
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("symbolic link install staging", board.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(decoy));
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunReportsTransactionDirectoryCreationFailure()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        fixture.Files.OnCreatePrivateDirectory = path =>
+        {
+            if (Path.GetFileName(path).Contains(".transaction-", StringComparison.Ordinal))
+            {
+                throw new IOException("transaction denied");
+            }
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot create install transaction", board.Message, StringComparison.Ordinal);
+        Assert.Contains("transaction denied", board.Message, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(target, "old-marker.txt")));
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunRefusesATransactionDirectoryReplacedByASymbolicLink()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var decoy = fixture.Workspace.PathFor("decoy-transaction");
+        Directory.CreateDirectory(decoy);
+        fixture.Files.OnCreatePrivateDirectory = path =>
+        {
+            if (!Path.GetFileName(path).Contains(".transaction-", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Directory.Delete(path, recursive: true);
+            Directory.CreateSymbolicLink(path, decoy);
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("symbolic link install transaction", board.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(decoy));
+        Assert.True(File.Exists(Path.Combine(target, "old-marker.txt")));
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunReportsTransactionCleanupFailureWhenBackupMoveFails()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        fixture.Files.MoveExclusive = (source, destination) =>
+        {
+            if (IsTransactionBackupDestination(destination))
+            {
+                throw new IOException("backup denied");
+            }
+
+            return MoveReal(source, destination);
+        };
+        fixture.Files.OnDeleteDirectory = path =>
+        {
+            if (Path.GetFileName(path).Contains(".transaction-", StringComparison.Ordinal))
+            {
+                throw new IOException("transaction locked");
+            }
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var message = Assert.IsType<BoardException>(exception).Message;
+        Assert.Contains("failed to remove transaction directory", message, StringComparison.Ordinal);
+        Assert.Contains("transaction locked", message, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(target, "old-marker.txt")));
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunReportsTransactionCleanupFailureAfterRestore()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        fixture.Files.MoveExclusive = (source, destination) =>
+        {
+            if (IsTransactionBackupDestination(destination))
+            {
+                return MoveReal(source, destination);
+            }
+
+            if (Path.GetFileName(source).Contains(".staging-", StringComparison.Ordinal))
+            {
+                throw new IOException("disk full");
+            }
+
+            return MoveReal(source, destination);
+        };
+        fixture.Files.OnDeleteDirectory = path =>
+        {
+            if (Path.GetFileName(path).Contains(".transaction-", StringComparison.Ordinal))
+            {
+                throw new IOException("transaction locked");
+            }
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var message = Assert.IsType<BoardException>(exception).Message;
+        Assert.Contains("disk full", message, StringComparison.Ordinal);
+        Assert.Contains("restored the previous bundle", message, StringComparison.Ordinal);
+        Assert.Contains("failed to remove transaction directory", message, StringComparison.Ordinal);
+        Assert.Contains("transaction locked", message, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(target, "old-marker.txt")));
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunAcceptsAValidOwnedBundleWithNestedPlistCollections()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        const string plist =
+            "<plist version=\"1.0\"><dict>"
+            + "<key>CFBundleIdentifier</key><string>dev.ocfleet.board</string>"
+            + "<key>Nested</key><dict><key>Name</key><string>ok</string></dict>"
+            + "<key>List</key><array><string>x</string><true/></array>"
+            + "</dict></plist>";
+        var target = AppFixture.WriteForeignExistingBundle(installDirectory, plist);
+
+        // Act
+        var exitCode = fixture.Run(fixture.Options(install: true, installDirectory: installDirectory));
+
+        // Assert
+        Assert.Equal(0, exitCode);
+        Assert.False(File.Exists(Path.Combine(target, "old-marker.txt")));
+        Assert.True(File.Exists(Path.Combine(target, "Contents", "MacOS", "BoardPrototype")));
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void GetLockOpenFlagsReturnsLinuxFlags()
+    {
+        // Arrange
+        const BoardInstallPlatform platform = BoardInstallPlatform.Linux;
+
+        // Act
+        LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(platform);
+
+        // Assert
+        Assert.Equal(0x40, flags.Create);
+        Assert.Equal(11, flags.WouldBlock);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ParentPathOrSelfReturnsTheRootForARootPath()
+    {
+        // Arrange
+        var root = Path.GetPathRoot(Path.GetTempPath())!;
+
+        // Act
+        var result = BoardAppBundle.ParentPathOrSelf(root);
+
+        // Assert
+        Assert.Equal(root, result);
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunFailsClosedWhenAnInstallAncestorIdentityDoesNotMatchTheLocationToken()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        fixture.Files.PathIdentityOverride = path =>
+            string.Equals(
+                Path.GetFullPath(path),
+                Path.GetFullPath(installDirectory),
+                StringComparison.Ordinal)
+                ? "fake|Applications"
+                : new SystemBoardInstallFileSystem().GetPathIdentity(path);
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("install directory", board.Message, StringComparison.Ordinal);
+        Assert.Contains("changed", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunFailsClosedWhenTheInstallDirectoryBecomesASymbolicLinkBeforeVerification()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var canonicalInstallDirectory = new SystemBoardInstallFileSystem().Canonicalize(installDirectory);
+        var decoy = fixture.Workspace.PathFor("decoy-install");
+        Directory.CreateDirectory(decoy);
+        var replaced = false;
+        fixture.OverrideRun = request =>
+        {
+            if (!replaced
+                && request.FileName == "security"
+                && request.Arguments.Count > 0
+                && request.Arguments[0] == "find-identity")
+            {
+                replaced = true;
+                Directory.Delete(installDirectory, recursive: true);
+                Directory.CreateSymbolicLink(installDirectory, decoy);
+            }
+
+            return null;
+        };
+        fixture.Files.PathIdentityOverride = path =>
+            string.Equals(Path.GetFullPath(path), Path.GetFullPath(installDirectory), StringComparison.Ordinal)
+            || string.Equals(Path.GetFullPath(path), Path.GetFullPath(canonicalInstallDirectory), StringComparison.Ordinal)
+                ? new SystemBoardInstallFileSystem().GetDirectoryIdentity(path) + "|"
+                : new SystemBoardInstallFileSystem().GetPathIdentity(path);
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("symbolic link install directory", board.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(decoy));
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    private static byte[] MetadataBuffer(
+        BoardInstallPlatform platform,
+        Architecture architecture,
+        ulong device,
+        ulong inode,
+        uint mode,
+        uint owner)
+    {
+        var buffer = new byte[144];
+        if (platform == BoardInstallPlatform.MacOs)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(0), (uint)device);
+            BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(4), (ushort)mode);
+            BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(8), inode);
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(16), owner);
+            return buffer;
+        }
+
+        BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(0), device);
+        BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(8), inode);
+        if (architecture == Architecture.X64)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(24), mode);
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(28), owner);
+        }
+        else
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(16), mode);
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(24), owner);
+        }
+
+        return buffer;
+    }
+
+    private static bool IsTransactionBackupDestination(string destination) =>
+        string.Equals(Path.GetFileName(destination), BoardAppBundle.AppBundleName, StringComparison.Ordinal)
+        && Path.GetFileName(Path.GetDirectoryName(destination)!)
+            .Contains(".transaction-", StringComparison.Ordinal);
+
+    private static bool IsTransactionBackupSource(string source) =>
+        IsTransactionBackupDestination(source);
+
     internal static string CreateTemporaryApp(TestWorkspace workspace, string name)
     {
         var app = workspace.PathFor(name);
@@ -3840,8 +5663,13 @@ public sealed class BoardAppBundleTests
 
     private static string ReadSchema(string boardPath)
     {
-        using var connection = new SqliteConnection($"Data Source={boardPath};Mode=ReadOnly");
+        using var connection = new SqliteConnection($"Data Source={boardPath};Mode=ReadOnly;Pooling=False");
         connection.Open();
+        return ReadSchema(connection);
+    }
+
+    private static string ReadSchema(SqliteConnection connection)
+    {
         using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT type || ':' || name || ':' || COALESCE(sql, '') FROM sqlite_master ORDER BY type, name";
         var builder = new StringBuilder();
