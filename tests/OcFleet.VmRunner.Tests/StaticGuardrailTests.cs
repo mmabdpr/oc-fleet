@@ -554,6 +554,126 @@ public sealed partial class StaticGuardrailTests
         Assert.Equal(expectedViolations, hasViolation);
     }
 
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer.
+    [Fact]
+    public void SymlinkParentSourceContractRejectsInactiveGuard()
+    {
+        // Arrange
+        (string Name, string Body)[] ancestorWalk =
+        [
+            ("inactiveGuard", "#if false\n_ = path;\nif (new DirectoryInfo(path).LinkTarget is not null)\n{\n    return false;\n}\n#endif\nvar x = new DirectoryInfo(path).Attributes;"),
+            ("unconditional", "_ = path;\nif (new DirectoryInfo(path).LinkTarget is not null)\n{\n    return false;\n}\nvar x = new DirectoryInfo(path).Attributes;"),
+        ];
+        var expectedViolations = new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            ["inactiveGuard"] = true,
+            ["unconditional"] = false,
+        };
+
+        // Act
+        Dictionary<string, bool> hasViolation = ancestorWalk.ToDictionary(
+            entry => entry.Name,
+            entry => FindScannerAncestorLinkOrderViolations([entry]).Length > 0,
+            StringComparer.Ordinal);
+
+        // Assert
+        Assert.Equal(expectedViolations, hasViolation);
+    }
+
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer.
+    [Fact]
+    public void ScannerAncestorLinkOrderContractRejectsConditionalCompilationDirectives()
+    {
+        // Arrange
+        const string guarded = "if (new DirectoryInfo(path).LinkTarget is not null) { return false; } var x = new DirectoryInfo(path).Attributes;";
+        (string Name, string Body)[] ancestorWalk =
+        [
+            ("leadingTrivia", "    #if false\n" + guarded + "\n#endif"),
+            ("elifDirective", guarded + "\n#elif DEBUG\nvar y = 1;"),
+            ("elseDirective", guarded + "\n#else\nvar y = 1;"),
+            ("endifDirective", guarded + "\n#endif\nvar y = 1;"),
+            ("unconditional", guarded),
+        ];
+        var expectedViolations = new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            ["leadingTrivia"] = true,
+            ["elifDirective"] = true,
+            ["elseDirective"] = true,
+            ["endifDirective"] = true,
+            ["unconditional"] = false,
+        };
+
+        // Act
+        Dictionary<string, bool> hasViolation = ancestorWalk.ToDictionary(
+            entry => entry.Name,
+            entry => FindScannerAncestorLinkOrderViolations([entry]).Length > 0,
+            StringComparer.Ordinal);
+
+        // Assert
+        Assert.Equal(expectedViolations, hasViolation);
+    }
+
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer and method extraction.
+    [Fact]
+    public void ScannerAncestorLinkOrderContractRejectsEnclosingConditionalDirectives()
+    {
+        // Arrange
+        const string resolve = "    private static string? ResolveLegacyBackendEntry(string root, string relative)\n    {\n        _ = \"#if false\";\n        return root;\n    }";
+        const string ancestor = "    private static bool IsLegacyBackendAncestorSafeDirectory(string path)\n    {\n        if (new DirectoryInfo(path).LinkTarget is not null)\n        {\n            return false;\n        }\n\n        var x = new DirectoryInfo(path).Attributes;\n        return true;\n    }";
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["enclosed"] = "class Fixture\n{\n" + resolve + "\n#if DEBUG\n" + ancestor + "\n#endif\n}",
+            ["unconditional"] = "class Fixture\n{\n    // #if false\n" + resolve + "\n" + ancestor + "\n}",
+        };
+
+        // Act
+        Dictionary<string, string[]> violationsByCase = sources.ToDictionary(
+            pair => pair.Key,
+            pair => FindScannerAncestorLinkOrderViolations(ExtractScannerAncestorWalk(pair.Value)),
+            StringComparer.Ordinal);
+
+        // Assert
+        var enclosed = Assert.Single(violationsByCase["enclosed"]);
+        Assert.Contains("IsLegacyBackendAncestorSafeDirectory", enclosed, StringComparison.Ordinal);
+        Assert.Contains("conditional compilation", enclosed, StringComparison.Ordinal);
+        Assert.Empty(violationsByCase["unconditional"]);
+    }
+
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer.
+    [Fact]
+    public void ScannerAncestorLinkOrderContractIgnoresDirectiveLookalikesInCommentsAndLiterals()
+    {
+        // Arrange
+        const string guarded = "if (new DirectoryInfo(path).LinkTarget is not null) { return false; } var x = new DirectoryInfo(path).Attributes;";
+        (string Name, string Body)[] ancestorWalk =
+        [
+            ("lineComment", "// #if false\n" + guarded),
+            ("blockComment", "/* #if false #elif #else #endif */ " + guarded),
+            ("stringLiteral", "_ = \"#if false\"; " + guarded),
+            ("verbatimStringLiteral", "_ = @\"#if false\n#endif\"; " + guarded),
+            ("interpolatedStringLiteral", "_ = $\"#if false\"; " + guarded),
+            ("unconditional", guarded),
+        ];
+        var expectedViolations = new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            ["lineComment"] = false,
+            ["blockComment"] = false,
+            ["stringLiteral"] = false,
+            ["verbatimStringLiteral"] = false,
+            ["interpolatedStringLiteral"] = false,
+            ["unconditional"] = false,
+        };
+
+        // Act
+        Dictionary<string, bool> hasViolation = ancestorWalk.ToDictionary(
+            entry => entry.Name,
+            entry => FindScannerAncestorLinkOrderViolations([entry]).Length > 0,
+            StringComparer.Ordinal);
+
+        // Assert
+        Assert.Equal(expectedViolations, hasViolation);
+    }
+
     // Test kind: true external-boundary integration test (process/Git and POSIX filesystem boundaries): the scanner stops at a symlinked parent component before accessing a tracked child.
     [Fact]
     public void ScannerSkipsTrackedFileUnderSymlinkedParent()
@@ -1148,6 +1268,20 @@ public sealed partial class StaticGuardrailTests
         RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
+    private static readonly Regex ScannerConditionalDirective = new(
+        @"^[ \t]*#[ \t]*(?<keyword>if|elif|else|endif)\b",
+        RegexOptions.CultureInvariant | RegexOptions.Multiline,
+        TimeSpan.FromSeconds(1));
+
+    private readonly record struct ScannerConditionalDirectiveMatch(
+        int Index,
+        string Keyword);
+
+    private readonly record struct ScannerAncestorMethod(
+        string Name,
+        string Body,
+        bool EnclosedByConditionalDirective);
+
     private readonly record struct ScannerDirectoryInfoAccess(
         string Receiver,
         string ReceiverKey,
@@ -1302,7 +1436,12 @@ public sealed partial class StaticGuardrailTests
             Environment.NewLine,
             ScannerFilesystemDispatchSignatures.Select(signature => ExtractMethodBody(source, signature)));
 
-    private static string ExtractMethodBody(string source, string signature)
+    private static string ExtractMethodBody(string source, string signature) =>
+        ExtractMethodBodyRange(source, signature).Body;
+
+    private static (string Body, int Start, int End) ExtractMethodBodyRange(
+        string source,
+        string signature)
     {
         var start = source.IndexOf("\n    " + signature, StringComparison.Ordinal);
         if (start < 0)
@@ -1316,7 +1455,8 @@ public sealed partial class StaticGuardrailTests
             throw new InvalidOperationException($"{signature} body was not found");
         }
 
-        return ExtractBraceBlock(source, open);
+        var body = ExtractBraceBlock(source, open);
+        return (body, start, open + body.Length - 1);
     }
 
     private static string ExtractBraceBlock(string source, int open)
@@ -1357,10 +1497,20 @@ public sealed partial class StaticGuardrailTests
         return ExtractBraceBlock(dispatch, open);
     }
 
-    private static (string Name, string Body)[] ExtractScannerAncestorWalk(string source) =>
-        ScannerAncestorWalkSignatures
-            .Select(signature => (Name: SignatureMethodName(signature), Body: ExtractMethodBody(source, signature)))
+    private static ScannerAncestorMethod[] ExtractScannerAncestorWalk(string source)
+    {
+        ScannerConditionalDirectiveMatch[] directives = FindScannerConditionalDirectives(source);
+        return ScannerAncestorWalkSignatures
+            .Select(signature =>
+            {
+                var (body, start, end) = ExtractMethodBodyRange(source, signature);
+                return new ScannerAncestorMethod(
+                    SignatureMethodName(signature),
+                    body,
+                    IsSubjectToConditionalCompilation(directives, start, end));
+            })
             .ToArray();
+    }
 
     private static string SignatureMethodName(string signature)
     {
@@ -1370,12 +1520,18 @@ public sealed partial class StaticGuardrailTests
         return separator < 0 ? withoutParameters : withoutParameters[(separator + 1)..];
     }
 
-    private static string[] FindScannerAncestorLinkOrderViolations((string Name, string Body)[] ancestorWalk)
+    private static string[] FindScannerAncestorLinkOrderViolations((string Name, string Body)[] ancestorWalk) =>
+        FindScannerAncestorLinkOrderViolations(
+            ancestorWalk
+                .Select(entry => new ScannerAncestorMethod(entry.Name, entry.Body, false))
+                .ToArray());
+
+    private static string[] FindScannerAncestorLinkOrderViolations(ScannerAncestorMethod[] ancestorWalk)
     {
         var violations = new List<string>();
-        foreach (var (name, body) in ancestorWalk)
+        foreach (var method in ancestorWalk)
         {
-            violations.AddRange(FindAncestorMethodLinkOrderViolations(name, body));
+            violations.AddRange(FindAncestorMethodLinkOrderViolations(method));
         }
 
         return violations
@@ -1384,12 +1540,17 @@ public sealed partial class StaticGuardrailTests
             .ToArray();
     }
 
-    private static string[] FindAncestorMethodLinkOrderViolations(string methodName, string body)
+    private static string[] FindAncestorMethodLinkOrderViolations(ScannerAncestorMethod method)
     {
-        var executable = StripScannerCommentsAndLiterals(body);
+        if (method.EnclosedByConditionalDirective || ContainsConditionalDirective(method.Body))
+        {
+            return [$"{method.Name}: ancestor walk is subject to conditional compilation"];
+        }
+
+        var executable = MaskScannerCommentsAndLiterals(method.Body);
         if (ScannerAncestorJump.IsMatch(executable))
         {
-            return [$"{methodName}: ancestor walk contains a jump that can bypass the LinkTarget guard"];
+            return [$"{method.Name}: ancestor walk contains a jump that can bypass the LinkTarget guard"];
         }
 
         Dictionary<string, string> variables = ReadDirectoryInfoVariables(executable);
@@ -1398,9 +1559,46 @@ public sealed partial class StaticGuardrailTests
         return accesses
             .Where(access => access.Member == "Attributes")
             .Where(access => !HasDominatingLinkTargetGuard(executable, access, guards))
-            .Select(access => FormatLinkOrderViolation(methodName, access, guards))
+            .Select(access => FormatLinkOrderViolation(method.Name, access, guards))
             .ToArray();
     }
+
+    private static ScannerConditionalDirectiveMatch[] FindScannerConditionalDirectives(string source)
+    {
+        var masked = MaskScannerCommentsAndLiterals(source);
+        return ScannerConditionalDirective.Matches(masked)
+            .Select(match => new ScannerConditionalDirectiveMatch(
+                match.Index,
+                match.Groups["keyword"].Value))
+            .ToArray();
+    }
+
+    private static bool IsSubjectToConditionalCompilation(
+        ScannerConditionalDirectiveMatch[] directives,
+        int start,
+        int end)
+    {
+        var depth = 0;
+        foreach (var directive in directives)
+        {
+            if (directive.Index >= start)
+            {
+                return directive.Index <= end || depth > 0;
+            }
+
+            depth = directive.Keyword switch
+            {
+                "if" => depth + 1,
+                "endif" => Math.Max(0, depth - 1),
+                _ => depth,
+            };
+        }
+
+        return depth > 0;
+    }
+
+    private static bool ContainsConditionalDirective(string source) =>
+        ScannerConditionalDirective.IsMatch(MaskScannerCommentsAndLiterals(source));
 
     private static bool HasDominatingLinkTargetGuard(
         string source,
@@ -1569,7 +1767,7 @@ public sealed partial class StaticGuardrailTests
     private static string NormalizeScannerPathExpression(string expression) =>
         string.Concat(expression.Where(character => !char.IsWhiteSpace(character)));
 
-    private static string StripScannerCommentsAndLiterals(string source)
+    private static string MaskScannerCommentsAndLiterals(string source)
     {
         var result = new StringBuilder(source.Length);
         var index = 0;
@@ -1602,11 +1800,15 @@ public sealed partial class StaticGuardrailTests
         return result.ToString();
     }
 
+    private static void AppendMaskedChar(StringBuilder result, char value) =>
+        result.Append(value is '\n' or '\r' ? value : ' ');
+
     private static int SkipLineComment(string source, int start, StringBuilder result)
     {
         var index = start;
         while (index < source.Length && source[index] != '\n')
         {
+            AppendMaskedChar(result, source[index]);
             index++;
         }
 
@@ -1621,18 +1823,21 @@ public sealed partial class StaticGuardrailTests
 
     private static int SkipBlockComment(string source, int start, StringBuilder result)
     {
+        result.Append("  ");
         var index = start + 2;
         while (index < source.Length && !IsBlockCommentEnd(source, index))
         {
-            if (source[index] == '\n')
-            {
-                result.Append('\n');
-            }
-
+            AppendMaskedChar(result, source[index]);
             index++;
         }
 
-        return Math.Min(index + 2, source.Length);
+        var end = Math.Min(index + 2, source.Length);
+        for (var cursor = index; cursor < end; cursor++)
+        {
+            result.Append(' ');
+        }
+
+        return end;
     }
 
     private static bool IsBlockCommentEnd(string source, int index) =>
@@ -1640,13 +1845,15 @@ public sealed partial class StaticGuardrailTests
 
     private static int SkipQuotedLiteral(string source, int start, StringBuilder result, char quote)
     {
-        var verbatim = quote == '"' && result.Length > 0 && result[result.Length - 1] == '@';
+        var verbatim = IsVerbatimStringStart(source, start, quote);
+        result.Append(' ');
         var index = start + 1;
         while (index < source.Length)
         {
             var current = source[index];
             if (IsQuotedLiteralTerminator(source, index, current, quote, verbatim))
             {
+                result.Append(' ');
                 return index + 1;
             }
 
@@ -1655,6 +1862,12 @@ public sealed partial class StaticGuardrailTests
 
         return index;
     }
+
+    private static bool IsVerbatimStringStart(string source, int start, char quote) =>
+        quote == '"'
+        && start > 0
+        && (source[start - 1] == '@'
+            || (source[start - 1] == '$' && start > 1 && source[start - 2] == '@'));
 
     private static bool IsQuotedLiteralTerminator(
         string source,
@@ -1680,19 +1893,18 @@ public sealed partial class StaticGuardrailTests
     {
         if (verbatim && current == '"' && index + 1 < source.Length && source[index + 1] == '"')
         {
+            result.Append("  ");
             return index + 2;
         }
 
         if (!verbatim && current == '\\' && index + 1 < source.Length)
         {
+            result.Append(' ');
+            AppendMaskedChar(result, source[index + 1]);
             return index + 2;
         }
 
-        if (current == '\n')
-        {
-            result.Append('\n');
-        }
-
+        AppendMaskedChar(result, current);
         return index + 1;
     }
 
