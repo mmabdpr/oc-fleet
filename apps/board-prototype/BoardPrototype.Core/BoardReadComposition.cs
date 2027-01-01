@@ -19,7 +19,16 @@ public sealed class BoardReadComposition
 
     public ILoopPauseReadPort LoopPause { get; }
 
-    public static BoardReadComposition Create(string root)
+    public static BoardReadComposition Create(string root) => Create(root, upgradeSchema: true);
+
+    /// <summary>
+    /// Opens a board through the read-only query path with schema upgrades
+    /// disabled. The open is byte-preserving for a current-schema board.
+    /// </summary>
+    public static BoardReadComposition CreateReadOnly(string root) =>
+        Create(root, upgradeSchema: false);
+
+    private static BoardReadComposition Create(string root, bool upgradeSchema)
     {
         ArgumentNullException.ThrowIfNull(root);
 
@@ -33,7 +42,7 @@ public sealed class BoardReadComposition
             new SystemDeliveryProcess(processes, git),
             files,
             clock);
-        FleetBoard board = boards.Open(root);
+        FleetBoard board = (upgradeSchema ? boards : boards.WithoutSchemaUpgrade()).Open(root);
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
         var snapshots = new BoardFileSnapshotReadGuard(
             new BoardQuerySnapshotReadAdapter(queries),

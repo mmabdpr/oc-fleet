@@ -23,6 +23,13 @@ internal sealed class AvaloniaHostLauncher : IBoardHostLauncher
 
     internal AvaloniaBoardHost.DesktopStarter Start { get; }
 
-    public int Launch(string[] args, BoardHostStartup startup) =>
-        AvaloniaBoardHost.Run(args, startup, Start);
+    public int Launch(string[] args, BoardHostStartup startup)
+    {
+        if (startup.FleetOpen is not null)
+        {
+            return AvaloniaBoardHost.RunOpenWorkflow(args, startup.FleetOpen, startup.Options, Start);
+        }
+
+        return AvaloniaBoardHost.Run(args, startup, Start);
+    }
 }

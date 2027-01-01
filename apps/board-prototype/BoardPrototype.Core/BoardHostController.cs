@@ -50,7 +50,6 @@ public sealed class BoardHostController
         this.environment = environment;
         this.diagnostics = diagnostics;
         WorkspaceRoot = options.Root ?? string.Empty;
-        WorkspaceOpen = true;
         current = initialView;
         actions = new(
             ChooseSort: (column, choice) => Apply(() => client.ChooseSort(column, choice)),
@@ -61,7 +60,7 @@ public sealed class BoardHostController
             Refresh: () => Render(RefreshBoard()),
             OpenDetail: taskId =>
             {
-                if (WorkspaceOpen && client.Snapshot is not null)
+                if (client.Snapshot is not null)
                 {
                     Render(client.OpenDetail(taskId));
                 }
@@ -72,8 +71,6 @@ public sealed class BoardHostController
     public bool StatusItemInstalled => statusInstalled;
 
     public string WorkspaceRoot { get; set; }
-
-    public bool WorkspaceOpen { get; set; }
 
     public void Attach() => Render(initialView);
 
@@ -141,13 +138,10 @@ public sealed class BoardHostController
         }
 
         opened = true;
-        if (WorkspaceOpen)
-        {
-            refresh = scheduler.Schedule(
-                TimeSpan.FromMilliseconds(options.EffectiveRefreshMilliseconds),
-                () => Render(RefreshBoard()));
-            refresh.Start();
-        }
+        refresh = scheduler.Schedule(
+            TimeSpan.FromMilliseconds(options.EffectiveRefreshMilliseconds),
+            () => Render(RefreshBoard()));
+        refresh.Start();
 
         scheduler.Post(SignalReady);
         if (options.ExitAfterMilliseconds is int exitAfterMs)
@@ -165,21 +159,10 @@ public sealed class BoardHostController
         statusPort?.Dispose();
     }
 
-    private void Apply(Func<BoardView> action)
-    {
-        if (WorkspaceOpen)
-        {
-            Render(action());
-        }
-    }
+    private void Apply(Func<BoardView> action) => Render(action());
 
     private BoardView RefreshBoard()
     {
-        if (!WorkspaceOpen)
-        {
-            return current;
-        }
-
         BoardView view = client.Refresh();
         if (client.Snapshot is not null && client.Error is null)
         {
@@ -215,7 +198,6 @@ public sealed class BoardHostController
             pause,
             WorkspaceRoot,
             lastGoodAt,
-            WorkspaceOpen,
             pauseUnavailable);
         bool changed = !Equals(currentStatus, next);
         currentStatus = next;
@@ -235,11 +217,7 @@ public sealed class BoardHostController
                 window.OpenBoard();
                 break;
             case BoardStatusAction.Refresh:
-                if (WorkspaceOpen)
-                {
-                    Render(RefreshBoard());
-                }
-
+                Render(RefreshBoard());
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(action), action, "unsupported status item action");

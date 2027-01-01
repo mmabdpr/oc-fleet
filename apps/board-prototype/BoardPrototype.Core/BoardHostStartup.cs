@@ -6,42 +6,46 @@ namespace BoardPrototype.Core;
 /// Prepared startup state for a board host: parsed options, the read-only
 /// board client, and the first rendered view descriptor. The initial board
 /// read can be deferred so the native host attaches its status item before the
-/// first read and can present loading, read-error, and no-Fleet states.
+/// first read and can present loading and read-error states. Without an
+/// explicit root the host receives the app-owned open/import services instead
+/// and starts at Welcome.
 /// </summary>
 public sealed class BoardHostStartup
 {
     private BoardHostStartup(
         BoardHostOptions options,
-        BoardClient client,
-        ILoopPauseReadPort loopPause,
-        bool workspaceOpen,
-        string workspaceRoot)
+        BoardClient? client,
+        ILoopPauseReadPort? loopPause,
+        string workspaceRoot,
+        FleetOpenServices? fleetOpen)
     {
         Options = options;
         Client = client;
         LoopPause = loopPause;
-        WorkspaceOpen = workspaceOpen;
         WorkspaceRoot = workspaceRoot;
-        _ = client.ConfigureLaunchState(
-            options.Filter,
-            options.SortChoice,
-            options.SortDirection,
-            options.DetailTaskId);
+        FleetOpen = fleetOpen;
+        if (client is not null)
+        {
+            _ = client.ConfigureLaunchState(
+                options.Filter,
+                options.SortChoice,
+                options.SortDirection,
+                options.DetailTaskId);
+        }
     }
 
     public BoardHostOptions Options { get; }
 
-    public BoardClient Client { get; }
+    public BoardClient? Client { get; }
 
-    public ILoopPauseReadPort LoopPause { get; }
+    public ILoopPauseReadPort? LoopPause { get; }
 
-    public bool WorkspaceOpen { get; }
+    public FleetOpenServices? FleetOpen { get; }
 
     public string WorkspaceRoot { get; }
 
-    public BoardView InitialPlaceholderView => WorkspaceOpen
-        ? PlaceholderView(WorkspaceNameFor(WorkspaceRoot), "Reading board…", error: null)
-        : NoFleetPlaceholderView();
+    public BoardView InitialPlaceholderView =>
+        PlaceholderView(WorkspaceNameFor(WorkspaceRoot), "Reading board…", error: null);
 
     public static BoardHostStartup Create(IReadOnlyList<string> args, string currentDirectory)
     {
@@ -49,41 +53,24 @@ public sealed class BoardHostStartup
         ArgumentNullException.ThrowIfNull(currentDirectory);
 
         var options = BoardHostOptions.Parse(args);
-        if (options.SortChoice is not null)
-        {
-            _ = BoardSortModel.ApplyShared(BoardSortModel.Default(), options.SortChoice, options.SortDirection);
-        }
-
-        var root = Path.GetFullPath(options.Root ?? currentDirectory);
-        BoardReadComposition composition;
         if (options.Root is null)
         {
-            try
-            {
-                composition = BoardReadComposition.Create(root);
-            }
-            catch (FleetException exception) when (IsMissingBoard(exception))
-            {
-                BoardReadComposition none = BoardReadComposition.CreateNoWorkspace();
-                return new BoardHostStartup(
-                    options,
-                    none.Client,
-                    none.LoopPause,
-                    workspaceOpen: false,
-                    workspaceRoot: root);
-            }
-        }
-        else
-        {
-            composition = BoardReadComposition.Create(root);
+            return new BoardHostStartup(
+                options,
+                null,
+                null,
+                workspaceRoot: string.Empty,
+                FleetOpenComposition.CreateServices());
         }
 
+        var root = Path.GetFullPath(options.Root);
+        BoardReadComposition composition = BoardReadComposition.CreateReadOnly(root);
         return new BoardHostStartup(
             options,
             composition.Client,
             composition.LoopPause,
-            workspaceOpen: true,
-            workspaceRoot: root);
+            workspaceRoot: root,
+            fleetOpen: null);
     }
 
     /// <summary>
@@ -93,18 +80,14 @@ public sealed class BoardHostStartup
     /// </summary>
     public BoardView TryLoadInitialView()
     {
-        if (!WorkspaceOpen)
+        BoardClient client = Client!;
+        if (client.TryLoadInitial())
         {
-            return NoFleetPlaceholderView();
-        }
-
-        if (Client.TryLoadInitial())
-        {
-            return Client.CurrentView();
+            return client.CurrentView();
         }
 
         string name = WorkspaceNameFor(WorkspaceRoot);
-        return Client.CurrentView() with
+        return client.CurrentView() with
         {
             Heading = $"Fleet board — {name}",
             BoardName = name,
@@ -120,22 +103,4 @@ public sealed class BoardHostStartup
 
     private static BoardView PlaceholderView(string boardName, string statusLine, string? error) =>
         BoardViewBuilder.Placeholder(boardName, statusLine, error);
-
-    private static BoardView NoFleetPlaceholderView() =>
-        new(
-            "Fleet board — no workspace open",
-            "Fleet",
-            "No workspace open",
-            "Read-only board snapshot",
-            "Sort: Default order",
-            "Link sorts: on",
-            true,
-            string.Empty,
-            false,
-            null,
-            [],
-            null);
-
-    private static bool IsMissingBoard(FleetException exception) =>
-        exception.Code == "not_initialized";
 }

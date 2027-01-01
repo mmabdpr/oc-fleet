@@ -14,14 +14,17 @@ public sealed record BoardHostOptions(
     string? Filter,
     string? DetailTaskId,
     string? SortChoice,
-    string? SortDirection)
+    string? SortDirection,
+    string? Preview = null,
+    string? Appearance = null)
 {
     public const int DefaultRefreshMilliseconds = 3000;
 
     public const string Usage =
         "usage: BoardPrototype [--root <dir>] [--ready-file <path>] [--screenshot <png>] "
         + "[--refresh-ms <ms>] [--exit-after-ms <ms>] [--filter <query>] [--detail <task-id>] "
-        + "[--sort <choice>] [--sort-direction <asc|desc>]";
+        + "[--sort <choice>] [--sort-direction <asc|desc>] [--preview <state>] "
+        + "[--appearance <system|light|dark>]";
 
     public int EffectiveRefreshMilliseconds => RefreshMilliseconds ?? DefaultRefreshMilliseconds;
 
@@ -63,6 +66,10 @@ public sealed record BoardHostOptions(
 
         public string? SortDirection { get; set; }
 
+        public string? Preview { get; set; }
+
+        public string? Appearance { get; set; }
+
         public void Apply(IReadOnlyList<string> args, ref int index)
         {
             var flag = args[index];
@@ -102,7 +109,9 @@ public sealed record BoardHostOptions(
                 Filter,
                 DetailTaskId,
                 Sort,
-                SortDirection);
+                SortDirection,
+                Preview,
+                Appearance);
 
         private void ApplyValueOption(IReadOnlyList<string> args, ref int index, string flag)
         {
@@ -116,6 +125,12 @@ public sealed record BoardHostOptions(
                     return;
                 case "--sort-direction":
                     SortDirection = ParseDirection(args, ref index, flag);
+                    return;
+                case "--preview":
+                    Preview = ParsePreview(args, ref index, flag);
+                    return;
+                case "--appearance":
+                    Appearance = ParseAppearance(args, ref index, flag);
                     return;
                 default:
                     throw new ArgumentException($"unknown option '{flag}'. {Usage}");
@@ -150,6 +165,30 @@ public sealed record BoardHostOptions(
             if (raw is not ("asc" or "desc"))
             {
                 throw new ArgumentException($"option '{flag}' needs 'asc' or 'desc'. {Usage}");
+            }
+
+            return raw;
+        }
+
+        private static string ParsePreview(IReadOnlyList<string> args, ref int index, string flag)
+        {
+            var raw = NextValue(args, ref index, flag);
+            if (raw is not ("import-confirm" or "import-blocked" or "importing" or "import-success" or "import-error"
+                or "welcome-recents" or "opening" or "verifying" or "read-only" or "board-read-failure"))
+            {
+                throw new ArgumentException(
+                    $"option '{flag}' needs 'import-confirm', 'import-blocked', 'importing', 'import-success', 'import-error', 'welcome-recents', 'opening', 'read-only', 'board-read-failure', or 'verifying'. {Usage}");
+            }
+
+            return raw;
+        }
+
+        private static string ParseAppearance(IReadOnlyList<string> args, ref int index, string flag)
+        {
+            var raw = NextValue(args, ref index, flag);
+            if (raw is not ("system" or "light" or "dark"))
+            {
+                throw new ArgumentException($"option '{flag}' needs 'system', 'light', or 'dark'. {Usage}");
             }
 
             return raw;

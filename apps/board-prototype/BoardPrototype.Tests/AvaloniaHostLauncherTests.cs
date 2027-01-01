@@ -51,6 +51,29 @@ public sealed class AvaloniaHostLauncherTests
 
     // Test kind: collaboration test (launch-wiring contract).
     [Fact]
+    public void LaunchWithOpenServicesRoutesToTheFleetOpenApplication()
+    {
+        // Arrange
+        string[] args = [];
+        BoardHostStartup startup = BoardHostStartup.Create(args, "/unused-current-directory");
+        var recorder = new RecordingDesktopStarter(9);
+        var launcher = new AvaloniaHostLauncher(recorder.Start);
+
+        // Act
+        var exitCode = launcher.Launch(args, startup);
+
+        // Assert
+        Assert.Equal(9, exitCode);
+        Assert.NotNull(recorder.Builder);
+        Assert.Equal(typeof(FleetOpenApplication), recorder.Builder!.ApplicationType);
+        Assert.Same(args, recorder.Args);
+        Assert.Null(recorder.Callback);
+        Assert.NotNull(recorder.Builder.WindowingSubsystemInitializer);
+        Assert.NotNull(recorder.Builder.RenderingSubsystemInitializer);
+    }
+
+    // Test kind: collaboration test (launch-wiring contract).
+    [Fact]
     public void DefaultConstructorWiresTheAvaloniaClassicDesktopStarterMethodGroup()
     {
         // Arrange
@@ -232,7 +255,7 @@ public sealed class AvaloniaHostLauncherTests
             temp.SeedWithFixture();
             BoardHostStartup startup = BoardHostStartup.Create(["--root", temp.Root], temp.Root);
             using var status = new RecordingStatusPort();
-            var extras = new BoardHostExtras(startup.LoopPause, status);
+            var extras = new BoardHostExtras(startup.LoopPause!, status);
 
             // Act
             _ = AvaloniaBoardHost.CreateWindow(startup, extras);
@@ -240,7 +263,7 @@ public sealed class AvaloniaHostLauncherTests
             // Assert
             Assert.Single(status.Views);
             Assert.Equal(BoardStatusItemState.Loading, status.Views[0].State);
-            Assert.Null(startup.Client.Snapshot);
+            Assert.Null(startup.Client!.Snapshot);
         });
     }
 
@@ -255,7 +278,7 @@ public sealed class AvaloniaHostLauncherTests
             temp.SeedWithFixture();
             BoardHostStartup startup = BoardHostStartup.Create(["--root", temp.Root], temp.Root);
             using var status = new RecordingStatusPort();
-            var extras = new BoardHostExtras(startup.LoopPause, status);
+            var extras = new BoardHostExtras(startup.LoopPause!, status);
             Window window = AvaloniaBoardHost.CreateWindow(startup, extras);
 
             // Act
@@ -264,7 +287,7 @@ public sealed class AvaloniaHostLauncherTests
             // Assert
             WaitUntil(() => status.Views.Count >= 2, "the deferred initial read never published");
             Assert.Equal(BoardStatusItemState.Running, status.Views[^1].State);
-            Assert.NotNull(startup.Client.Snapshot);
+            Assert.NotNull(startup.Client!.Snapshot);
             Assert.Equal(0, status.DisposeCalls);
         });
     }
@@ -305,34 +328,7 @@ public sealed class AvaloniaHostLauncherTests
 
             Assert.DoesNotContain(status.Views, view => view.State == BoardStatusItemState.Error);
             Assert.Equal(BoardStatusItemState.Running, status.Views[^1].State);
-            Assert.Null(startup.Client.Error);
-        });
-    }
-
-    // Test kind: collaboration test.
-    [Fact]
-    public void StartupWindowWithoutAWorkspacePublishesNoFleetOpen()
-    {
-        RunUi(() =>
-        {
-            // Arrange
-            using var temp = new TestBoardRoot();
-            BoardHostStartup startup = BoardHostStartup.Create([], temp.Root);
-            using var status = new RecordingStatusPort();
-            var extras = new BoardHostExtras(startup.LoopPause, status);
-            Window window = AvaloniaBoardHost.CreateWindow(startup, extras);
-
-            // Act
-            window.Show();
-            Dispatcher.UIThread.RunJobs();
-
-            // Assert
-            Assert.False(startup.WorkspaceOpen);
-            Assert.Equal("Fleet board — no workspace open", startup.InitialPlaceholderView.Heading);
-            Assert.Single(status.Views);
-            Assert.Equal(BoardStatusItemState.NoFleetOpen, status.Views[0].State);
-            Assert.Equal("Fleet board — no workspace open", window.Title);
-            Assert.Equal("No workspace open", startup.InitialPlaceholderView.StatusLine);
+            Assert.Null(startup.Client!.Error);
         });
     }
 
@@ -349,7 +345,7 @@ public sealed class AvaloniaHostLauncherTests
             string board = Path.Combine(temp.Root, ".fleet", "board.sqlite3");
             File.Delete(board);
             using var status = new RecordingStatusPort();
-            var extras = new BoardHostExtras(startup.LoopPause, status);
+            var extras = new BoardHostExtras(startup.LoopPause!, status);
             Window window = AvaloniaBoardHost.CreateWindow(startup, extras);
 
             // Act
@@ -413,25 +409,28 @@ public sealed class AvaloniaHostLauncherTests
             window.Close();
 
             // Assert
-            WaitUntil(() => startup.Client.Snapshot is not null, "the initial read never completed");
+            WaitUntil(() => startup.Client!.Snapshot is not null, "the initial read never completed");
             Assert.False(window.IsVisible);
         });
     }
 
     // Test kind: state-based unit/microtest.
     [Fact]
-    public void StartupCreateDoesNotHideANonMissingBoardFailure()
+    public void StartupWithCorruptBoardSurfacesReadFailureOnInitialLoad()
     {
         // Arrange
         using var temp = new TestBoardRoot();
         Directory.CreateDirectory(Path.Combine(temp.Root, ".fleet"));
         File.WriteAllText(Path.Combine(temp.Root, ".fleet", "board.sqlite3"), "not a sqlite database");
+        BoardHostStartup startup = BoardHostStartup.Create(["--root", temp.Root], temp.Root);
 
         // Act
-        Exception? exception = Record.Exception(() => BoardHostStartup.Create([], temp.Root));
+        BoardView view = startup.TryLoadInitialView();
 
         // Assert
-        Assert.NotNull(exception);
+        Assert.NotNull(startup.Client!.Error);
+        Assert.Equal("Board read failed", view.StatusLine);
+        Assert.Contains("board read failed", view.Error, StringComparison.OrdinalIgnoreCase);
     }
 
     // Test kind: state-based unit/microtest.
@@ -710,7 +709,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 BoardHostStartup startup = BoardHostStartup.Create(["--root", temp.Root], temp.Root);
                 var fake = new FakeObjc();
                 using MacStatusItemAdapter statusItem = new(new FakeStatusPlatform(true), fake.Api);
-                var extras = new BoardHostExtras(startup.LoopPause, statusItem);
+                var extras = new BoardHostExtras(startup.LoopPause!, statusItem);
 
                 // Act
                 _ = AvaloniaBoardHost.CreateWindow(startup, extras);
@@ -721,7 +720,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 Assert.Equal(
                     "Fleet status: Loading board snapshot. Opens Fleet popover.",
                     fake.AccessibilityLabels[fake.StatusButton]);
-                Assert.Null(startup.Client.Snapshot);
+                Assert.Null(startup.Client!.Snapshot);
             });
     }
 
@@ -738,7 +737,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 BoardHostStartup startup = BoardHostStartup.Create(["--root", temp.Root], temp.Root);
                 var fake = new FakeObjc();
                 using MacStatusItemAdapter statusItem = new(new FakeStatusPlatform(true), fake.Api);
-                var extras = new BoardHostExtras(startup.LoopPause, statusItem);
+                var extras = new BoardHostExtras(startup.LoopPause!, statusItem);
                 Window window = AvaloniaBoardHost.CreateWindow(startup, extras);
 
                 // Act
@@ -746,12 +745,12 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
                 // Assert
                 WaitUntil(
-                    () => startup.Client.Snapshot is not null &&
+                    () => startup.Client!.Snapshot is not null &&
                         fake.AccessibilityLabels.TryGetValue(fake.StatusButton, out string? label) &&
                         label.StartsWith("Fleet status: Running.", StringComparison.Ordinal),
                     "the production status adapter never received the running board summary");
                 Assert.True(statusItem.IsInstalled);
-                Assert.NotNull(startup.Client.Snapshot);
+                Assert.NotNull(startup.Client!.Snapshot);
                 Assert.Contains(
                     "Fleet status: Running.",
                     fake.AccessibilityLabels[fake.StatusButton],
@@ -788,7 +787,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                     temp.Root);
                 var fake = new FakeObjc();
                 using MacStatusItemAdapter statusItem = new(new FakeStatusPlatform(true), fake.Api);
-                var extras = new BoardHostExtras(startup.LoopPause, statusItem);
+                var extras = new BoardHostExtras(startup.LoopPause!, statusItem);
                 Window window = AvaloniaBoardHost.CreateWindow(startup, extras);
 
                 // Act

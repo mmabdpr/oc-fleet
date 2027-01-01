@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 
@@ -16,6 +17,9 @@ internal sealed partial class BoardLaunchCheck(
     private const string AppDirectoryName = "BoardPrototype.Avalonia";
     private const string FixtureExecutableName = "BoardFixture.dll";
     private const string NativeExecutableName = "BoardPrototype";
+    private const string PreferencesVariable = "BOARD_PROTOTYPE_PREFERENCES";
+
+    private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
     private bool IsMacOS => isMacOS ?? OperatingSystem.IsMacOS();
 
@@ -59,33 +63,34 @@ internal sealed partial class BoardLaunchCheck(
                 FixtureExecutableName);
             var root = Path.Combine(tempRoot, "oc-fleet-demo");
             SeedBoard(fixture, root);
-
             var runDirectory = Path.Combine(tempRoot, "run");
             Directory.CreateDirectory(runDirectory);
+            var preferencesDirectory = Path.Combine(tempRoot, "preferences");
+            Directory.CreateDirectory(preferencesDirectory);
+
             var defaultReady = Path.Combine(runDirectory, "ready.json");
             var defaultScreenshot = Path.Combine(runDirectory, "board.png");
-            LaunchAndValidate(
+            byte[] defaultBytes = RunBoardLaunch(
+                app,
+                preferencesDirectory,
+                "default",
+                root,
                 defaultReady,
                 defaultScreenshot,
-                [app, "--root", root, "--ready-file", defaultReady, "--screenshot", defaultScreenshot, "--exit-after-ms", "900"],
+                [],
                 ReadyExpectation.DefaultPayload,
                 detail: false);
 
             var detailReady = Path.Combine(runDirectory, "ready-detail.json");
             var detailScreenshot = Path.Combine(runDirectory, "board-detail.png");
-            LaunchAndValidate(
+            byte[] detailBytes = RunBoardLaunch(
+                app,
+                preferencesDirectory,
+                "detail",
+                root,
                 detailReady,
                 detailScreenshot,
                 [
-                    app,
-                    "--root",
-                    root,
-                    "--ready-file",
-                    detailReady,
-                    "--screenshot",
-                    detailScreenshot,
-                    "--exit-after-ms",
-                    "900",
                     "--filter",
                     "example-task-05",
                     "--detail",
@@ -100,22 +105,14 @@ internal sealed partial class BoardLaunchCheck(
 
             var topologicalReady = Path.Combine(runDirectory, "ready-topological.json");
             var topologicalScreenshot = Path.Combine(runDirectory, "board-topological.png");
-            LaunchAndValidate(
+            byte[] topologicalBytes = RunBoardLaunch(
+                app,
+                preferencesDirectory,
+                "topological",
+                root,
                 topologicalReady,
                 topologicalScreenshot,
-                [
-                    app,
-                    "--root",
-                    root,
-                    "--ready-file",
-                    topologicalReady,
-                    "--screenshot",
-                    topologicalScreenshot,
-                    "--exit-after-ms",
-                    "900",
-                    "--sort",
-                    "topological",
-                ],
+                ["--sort", "topological"],
                 ReadyExpectation.DefaultPayload,
                 detail: false);
 
@@ -124,29 +121,17 @@ internal sealed partial class BoardLaunchCheck(
             AddCycle(Path.Combine(cycleRoot, ".fleet", "board.sqlite3"));
             var cycleReady = Path.Combine(runDirectory, "ready-cycle.json");
             var cycleScreenshot = Path.Combine(runDirectory, "board-cycle.png");
-            LaunchAndValidate(
+            byte[] cycleBytes = RunBoardLaunch(
+                app,
+                preferencesDirectory,
+                "cycle",
+                cycleRoot,
                 cycleReady,
                 cycleScreenshot,
-                [
-                    app,
-                    "--root",
-                    cycleRoot,
-                    "--ready-file",
-                    cycleReady,
-                    "--screenshot",
-                    cycleScreenshot,
-                    "--exit-after-ms",
-                    "900",
-                    "--sort",
-                    "topological",
-                ],
+                ["--sort", "topological"],
                 ReadyExpectation.DefaultPayloadForRoot(cycleRoot),
                 detail: false);
 
-            var defaultBytes = File.ReadAllBytes(defaultScreenshot);
-            var detailBytes = File.ReadAllBytes(detailScreenshot);
-            var topologicalBytes = File.ReadAllBytes(topologicalScreenshot);
-            var cycleBytes = File.ReadAllBytes(cycleScreenshot);
             RequireDifferent(defaultBytes, detailBytes, "default", "detail");
             RequireDifferent(topologicalBytes, defaultBytes, "topological", "default");
             RequireDifferent(cycleBytes, topologicalBytes, "cycle warning", "topological");
@@ -154,9 +139,141 @@ internal sealed partial class BoardLaunchCheck(
             RefreshSmoke(fixture, app, tempRoot);
             RunStatusItemContract(appDirectory, evidenceDirectory);
 
+            byte[] welcomeBytes = RunPreview(
+                app,
+                runDirectory,
+                Path.Combine(preferencesDirectory, "welcome-missing.json"),
+                validationRoot: null,
+                page: "Welcome",
+                name: "welcome",
+                extraArguments: []);
+            var nonFleetRoot = Path.Combine(tempRoot, "non-fleet");
+            Directory.CreateDirectory(nonFleetRoot);
+            var validationPreferences = WritePreferences(preferencesDirectory, "validation.json", nonFleetRoot);
+            byte[] validationBytes = RunPreview(
+                app,
+                runDirectory,
+                validationPreferences,
+                validationRoot: nonFleetRoot,
+                page: "FolderValidation",
+                name: "validation",
+                extraArguments: []);
+            var previewPreferences = Path.Combine(preferencesDirectory, "import-preview.json");
+            byte[] confirmDarkBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ImportConfirm",
+                name: "import-confirm-dark",
+                extraArguments: ["--preview", "import-confirm", "--appearance", "dark"]);
+            byte[] confirmLightBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ImportConfirm",
+                name: "import-confirm-light",
+                extraArguments: ["--preview", "import-confirm", "--appearance", "light"]);
+            RequireDifferent(
+                confirmDarkBytes,
+                confirmLightBytes,
+                "import-confirm-dark",
+                "import-confirm-light");
+            byte[] blockedBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ImportBlocked",
+                name: "import-blocked",
+                extraArguments: ["--preview", "import-blocked"]);
+            byte[] importingBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "Importing",
+                name: "importing",
+                extraArguments: ["--preview", "importing"]);
+            byte[] successBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ImportSuccess",
+                name: "import-success",
+                extraArguments: ["--preview", "import-success"]);
+            byte[] errorBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ImportError",
+                name: "import-error",
+                extraArguments: ["--preview", "import-error"]);
+            byte[] welcomeRecentsBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "Welcome",
+                name: "welcome-recents",
+                extraArguments: ["--preview", "welcome-recents"]);
+            byte[] openingBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "Opening",
+                name: "opening",
+                extraArguments: ["--preview", "opening"]);
+            byte[] readOnlyBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ReadOnly",
+                name: "read-only",
+                extraArguments: ["--preview", "read-only"]);
+            byte[] boardReadFailureBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "BoardReadFailure",
+                name: "board-read-failure",
+                extraArguments: ["--preview", "board-read-failure"]);
+            byte[] verifyingBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "Verifying",
+                name: "verifying",
+                extraArguments: ["--preview", "verifying"]);
+
             if (evidenceDirectory is not null)
             {
-                WriteEvidence(evidenceDirectory, defaultBytes, detailBytes, topologicalBytes, cycleBytes);
+                WriteEvidence(
+                    evidenceDirectory,
+                    defaultBytes,
+                    detailBytes,
+                    topologicalBytes,
+                    cycleBytes,
+                    welcomeBytes,
+                    validationBytes,
+                    confirmDarkBytes,
+                    confirmLightBytes,
+                    blockedBytes,
+                    importingBytes,
+                    successBytes,
+                    errorBytes,
+                    welcomeRecentsBytes,
+                    openingBytes,
+                    readOnlyBytes,
+                    boardReadFailureBytes,
+                    verifyingBytes);
             }
 
             output.WriteLine("board launch check evidence verified");
@@ -168,6 +285,110 @@ internal sealed partial class BoardLaunchCheck(
         }
     }
 
+    private byte[] RunBoardLaunch(
+        string app,
+        string preferencesDirectory,
+        string name,
+        string root,
+        string readyFile,
+        string screenshot,
+        IReadOnlyList<string> extraArguments,
+        ReadyExpectation expectation,
+        bool detail)
+    {
+        var preferences = WritePreferences(preferencesDirectory, name + ".json", root);
+        var arguments = new List<string>
+        {
+            "--ready-file",
+            readyFile,
+            "--screenshot",
+            screenshot,
+            "--exit-after-ms",
+            "900",
+        };
+        arguments.AddRange(extraArguments);
+        using IProcessHandle handle = launcher.Start(
+            app,
+            arguments,
+            repoRoot,
+            PreferencesEnvironment(preferences));
+        _ = launcher.WaitForReady(handle, readyFile, expectation);
+        BoardAppLauncher.WaitForExit(handle, 20_000, "native host");
+        byte[] screenshotBytes = File.ReadAllBytes(screenshot);
+        PngValidator.Validate(screenshotBytes, detail, Path.GetFileName(screenshot));
+        return screenshotBytes;
+    }
+
+    private byte[] RunPreview(
+        string app,
+        string runDirectory,
+        string preferencesPath,
+        string? validationRoot,
+        string page,
+        string name,
+        IReadOnlyList<string> extraArguments)
+    {
+        var readyFile = Path.Combine(runDirectory, name + "-ready.json");
+        var screenshot = Path.Combine(runDirectory, name + ".png");
+        List<string> arguments =
+        [
+            "--ready-file",
+            readyFile,
+            "--screenshot",
+            screenshot,
+            "--exit-after-ms",
+            "900",
+        ];
+        arguments.AddRange(extraArguments);
+        using IProcessHandle handle = launcher.Start(
+            app,
+            arguments,
+            repoRoot,
+            PreferencesEnvironment(preferencesPath));
+        _ = launcher.WaitForReady(
+            handle,
+            readyFile,
+            new ReadyExpectation(page, 0, 0, null, null, false, null));
+        BoardAppLauncher.WaitForExit(handle, 20_000, "open preview");
+        byte[] bytes = File.ReadAllBytes(screenshot);
+        ValidatePreviewPng(bytes, Path.GetFileName(screenshot));
+        if (validationRoot is not null && Directory.GetFileSystemEntries(validationRoot).Length != 0)
+        {
+            throw new BoardException("preview validation wrote into the selected workspace");
+        }
+
+        return bytes;
+    }
+
+    private static void ValidatePreviewPng(byte[] data, string label)
+    {
+        if (data.Length < PngSignature.Length)
+        {
+            throw new BoardException($"preview screenshot {label} is not a valid PNG artifact");
+        }
+
+        if (!data.AsSpan(0, PngSignature.Length).SequenceEqual(PngSignature))
+        {
+            throw new BoardException($"preview screenshot {label} is not a valid PNG artifact");
+        }
+    }
+
+    private static Dictionary<string, string> PreferencesEnvironment(string path) =>
+        new Dictionary<string, string>(StringComparer.Ordinal) { [PreferencesVariable] = path };
+
+    private static string WritePreferences(string directory, string name, string root)
+    {
+        var path = Path.Combine(directory, name);
+        File.WriteAllText(
+            path,
+            JsonSerializer.Serialize(new
+            {
+                lastOpenedRoot = root,
+                recentRoots = new[] { root },
+            }));
+        return path;
+    }
+
     private void SeedBoard(string fixture, string root)
     {
         Directory.CreateDirectory(root);
@@ -177,20 +398,6 @@ internal sealed partial class BoardLaunchCheck(
             label: "seed fixture board");
     }
 
-    private void LaunchAndValidate(
-        string readyFile,
-        string screenshot,
-        IReadOnlyList<string> arguments,
-        ReadyExpectation expectation,
-        bool detail)
-    {
-        using IProcessHandle handle = launcher.Start(arguments[0], arguments.Skip(1).ToArray(), repoRoot);
-        _ = launcher.WaitForReady(handle, readyFile, expectation);
-        BoardAppLauncher.WaitForExit(handle, 20_000, "native host");
-        var screenshotBytes = File.ReadAllBytes(screenshot);
-        PngValidator.Validate(screenshotBytes, detail, Path.GetFileName(screenshot));
-    }
-
     private void RefreshSmoke(string fixture, string app, string tempRoot)
     {
         var root = Path.Combine(tempRoot, "refresh-root");
@@ -198,11 +405,11 @@ internal sealed partial class BoardLaunchCheck(
         var board = ReadyExpectation.BoardNameForRoot(root);
         var initialExpectation = ReadyExpectation.DefaultPayloadForRoot(root);
         var readyFile = Path.Combine(tempRoot, "refresh-ready.json");
+        var preferencesDirectory = Path.Combine(tempRoot, "preferences");
+        var preferences = WritePreferences(preferencesDirectory, "refresh.json", root);
         using IProcessHandle handle = launcher.Start(
             app,
             [
-                "--root",
-                root,
                 "--ready-file",
                 readyFile,
                 "--exit-after-ms",
@@ -210,7 +417,8 @@ internal sealed partial class BoardLaunchCheck(
                 "--refresh-ms",
                 "150",
             ],
-            repoRoot);
+            repoRoot,
+            PreferencesEnvironment(preferences));
         ReadyState initial = launcher.WaitForReady(handle, readyFile, initialExpectation);
         var initialBytes = File.ReadAllBytes(readyFile);
         launcher.Sleep(800);
@@ -356,13 +564,39 @@ internal sealed partial class BoardLaunchCheck(
         byte[] defaultScreenshot,
         byte[] detailScreenshot,
         byte[] topologicalScreenshot,
-        byte[] cycleScreenshot)
+        byte[] cycleScreenshot,
+        byte[] welcomeScreenshot,
+        byte[] validationScreenshot,
+        byte[] confirmDarkScreenshot,
+        byte[] confirmLightScreenshot,
+        byte[] blockedScreenshot,
+        byte[] importingScreenshot,
+        byte[] successScreenshot,
+        byte[] errorScreenshot,
+        byte[] welcomeRecentsScreenshot,
+        byte[] openingScreenshot,
+        byte[] readOnlyScreenshot,
+        byte[] boardReadFailureScreenshot,
+        byte[] verifyingScreenshot)
     {
         Directory.CreateDirectory(directory);
         WriteIfChanged(Path.Combine(directory, "board-prototype.png"), defaultScreenshot);
         WriteIfChanged(Path.Combine(directory, "board-prototype-detail.png"), detailScreenshot);
         WriteIfChanged(Path.Combine(directory, "board-prototype-topological.png"), topologicalScreenshot);
         WriteIfChanged(Path.Combine(directory, "board-prototype-cycle-warning.png"), cycleScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-welcome.png"), welcomeScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-validation.png"), validationScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-confirm-dark.png"), confirmDarkScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-confirm-light.png"), confirmLightScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-blocked.png"), blockedScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-importing.png"), importingScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-success.png"), successScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-error.png"), errorScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-welcome-recents.png"), welcomeRecentsScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-opening.png"), openingScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-read-only.png"), readOnlyScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-board-read-failure.png"), boardReadFailureScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-verifying.png"), verifyingScreenshot);
         WriteIfChanged(Path.Combine(directory, "ready.json"), ReadyPayload.NormalizedEvidence());
     }
 

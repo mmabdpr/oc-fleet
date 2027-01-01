@@ -43,6 +43,8 @@ public sealed class BoardHostOptionsTests
             "--detail", "example-task-01",
             "--sort", "title",
             "--sort-direction", "desc",
+            "--preview", "import-confirm",
+            "--appearance", "light",
         ];
 
         // Act
@@ -58,6 +60,8 @@ public sealed class BoardHostOptionsTests
         Assert.Equal("example-task-01", options.DetailTaskId);
         Assert.Equal("title", options.SortChoice);
         Assert.Equal("desc", options.SortDirection);
+        Assert.Equal("import-confirm", options.Preview);
+        Assert.Equal("light", options.Appearance);
         Assert.Equal(250, options.EffectiveRefreshMilliseconds);
     }
 
@@ -102,6 +106,8 @@ public sealed class BoardHostOptionsTests
     [InlineData("--detail")]
     [InlineData("--sort")]
     [InlineData("--sort-direction")]
+    [InlineData("--preview")]
+    [InlineData("--appearance")]
     public void ParseRejectsOptionWithoutValue(string flag)
     {
         // Arrange
@@ -218,6 +224,83 @@ public sealed class BoardHostOptionsTests
         // Assert
         ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains("option '--sort-direction' needs '--sort'", argument.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("import-confirm")]
+    [InlineData("import-blocked")]
+    [InlineData("importing")]
+    [InlineData("import-success")]
+    [InlineData("import-error")]
+    [InlineData("welcome-recents")]
+    [InlineData("opening")]
+    [InlineData("read-only")]
+    [InlineData("board-read-failure")]
+    [InlineData("verifying")]
+    public void ParseAcceptsEachPreviewState(string preview)
+    {
+        // Arrange
+        string[] args = ["--preview", preview];
+
+        // Act
+        var options = BoardHostOptions.Parse(args);
+
+        // Assert
+        Assert.Equal(preview, options.Preview);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ParseRejectsInvalidPreviewState()
+    {
+        // Arrange
+        string[] args = ["--preview", "sideways"];
+
+        // Act
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
+
+        // Assert
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
+        Assert.Contains(
+            "option '--preview' needs 'import-confirm', 'import-blocked', 'importing', 'import-success', 'import-error', 'welcome-recents', 'opening', 'read-only', 'board-read-failure', or 'verifying'",
+            argument.Message,
+            StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("system")]
+    [InlineData("light")]
+    [InlineData("dark")]
+    public void ParseAcceptsEachAppearance(string appearance)
+    {
+        // Arrange
+        string[] args = ["--appearance", appearance];
+
+        // Act
+        var options = BoardHostOptions.Parse(args);
+
+        // Assert
+        Assert.Equal(appearance, options.Appearance);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ParseRejectsInvalidAppearance()
+    {
+        // Arrange
+        string[] args = ["--appearance", "sepia"];
+
+        // Act
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
+
+        // Assert
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
+        Assert.Contains(
+            "option '--appearance' needs 'system', 'light', or 'dark'",
+            argument.Message,
+            StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit/microtest.

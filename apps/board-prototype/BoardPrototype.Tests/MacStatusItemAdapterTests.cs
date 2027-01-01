@@ -72,7 +72,6 @@ public sealed class MacStatusItemAdapterTests
     [InlineData(BoardStatusItemState.Error, BoardStatusGlyph.Exclamation, 5, 2, 1)]
     [InlineData(BoardStatusItemState.Loading, BoardStatusGlyph.Spinner, 4, 2, 1)]
     [InlineData(BoardStatusItemState.Empty, BoardStatusGlyph.HollowRing, 4, 1, 1)]
-    [InlineData(BoardStatusItemState.NoFleetOpen, BoardStatusGlyph.Dot, 5, 0, 0)]
     public void ShowSetsTemplateComposedFleetMarkAndStateIndicator(
         BoardStatusItemState state,
         BoardStatusGlyph glyph,
@@ -487,6 +486,35 @@ public sealed class MacStatusItemAdapterTests
 
     // Test kind: collaboration test.
     [Fact]
+    public void EmptyNoticeDashedResourcesAreReleasedOnDispose()
+    {
+        // Arrange
+        var fake = new FakeObjc();
+        MacStatusItemAdapter adapter = Adapter(fake, true);
+        _ = adapter.TryInstall(_ => { });
+        BoardStatusItemView empty = View(
+            state: BoardStatusItemState.Empty,
+            glyph: BoardStatusGlyph.HollowRing,
+            accessibleLabel: "Fleet status: Empty board. Opens Fleet popover.",
+            counts: new BoardStatusCounts(0, 0, 0, 0),
+            detail: "Fleet loop not paused · 0 tasks",
+            noticeTitle: "No tasks yet",
+            noticeText: "This workspace has no tasks on its board. Open the board to see the empty workspace.");
+        adapter.Show(empty);
+        fake.InvokeCallback(fake.TargetInstance, "togglePopover:");
+        Assert.NotEmpty(fake.RoundedPaths);
+
+        // Act
+        DisposePort(adapter);
+
+        // Assert
+        Assert.Contains(
+            fake.RoundedPaths.Keys,
+            path => fake.Released.Contains(path));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
     public void LoadingStateDisablesRefreshWhileKeepingOpenBoardEnabled()
     {
         // Arrange
@@ -519,43 +547,6 @@ public sealed class MacStatusItemAdapterTests
         Assert.Equal((111, 124, 140), fake.Rgb255(refreshLayer, "setBorderColor:"));
         Assert.Equal((66, 78, 94), fake.Color255(fake.LabelColor(refresh)));
         Assert.Equal(4, fake.Frames.Values.Count(frame => Math.Abs(frame.Height - 56) < 0.01));
-    }
-
-    // Test kind: collaboration test.
-    [Fact]
-    public void NoFleetOpenStateShowsOnlyOpenBoardAndNeutralChip()
-    {
-        // Arrange
-        BoardStatusItemView noFleet = View(
-            state: BoardStatusItemState.NoFleetOpen,
-            glyph: BoardStatusGlyph.Dot,
-            statusLabel: "No Fleet open",
-            accessibleLabel: "Fleet status: No Fleet open. Opens Fleet popover.",
-            updatedLabel: "First launch",
-            counts: null,
-            detail: "Status appears here after a workspace is open.",
-            noticeTitle: "No Fleet open yet",
-            noticeText: "Restoring a Fleet, opening a workspace folder, and importing an archive are not available yet.",
-            refreshEnabled: false,
-            includeCounts: false);
-
-        // Act
-        (FakeObjc fake, _) = OpenPopover([], noFleet);
-
-        // Assert
-        IntPtr open = Assert.Single(fake.Buttons);
-        Assert.Equal("openBoardAction:", fake.ButtonActions[open]);
-        Assert.Equal(IntPtr.Zero, fake.ButtonByAction("refreshAction:"));
-        Assert.Contains("No Fleet open yet", fake.LabelTexts, StringComparer.Ordinal);
-        Assert.Contains("First launch", fake.LabelTexts, StringComparer.Ordinal);
-        Assert.DoesNotContain("Ready", fake.LabelTexts, StringComparer.Ordinal);
-        IntPtr root = RootOf(fake);
-        Assert.Equal("Fleet status, no Fleet open", fake.AccessibilityLabels[root]);
-        IntPtr chip = ParentOfLabel(fake, "No Fleet open");
-        IntPtr chipLayer = fake.ObjectValue(chip, "layer");
-        IntPtr chipLabel = fake.LabelTextByView.Single(pair => pair.Value == "No Fleet open").Key;
-        Assert.Equal((234, 239, 245), fake.Rgb255(chipLayer, "setBackgroundColor:"));
-        Assert.Equal((66, 78, 94), fake.Color255(fake.ObjectValue(chipLabel, "setTextColor:")));
     }
 
     // Test kind: collaboration test.
@@ -621,18 +612,6 @@ public sealed class MacStatusItemAdapterTests
                 detail: "Reading the latest board snapshot…",
                 refreshEnabled: false,
                 refreshBusy: true,
-                includeCounts: false),
-            View(
-                state: BoardStatusItemState.NoFleetOpen,
-                glyph: BoardStatusGlyph.Dot,
-                statusLabel: "No Fleet open",
-                accessibleLabel: "Fleet status: No Fleet open. Opens Fleet popover.",
-                updatedLabel: "First launch",
-                counts: null,
-                detail: "Status appears here after a workspace is open.",
-                noticeTitle: "No Fleet open yet",
-                noticeText: "Restoring a Fleet, opening a workspace folder, and importing an archive are not available yet.",
-                refreshEnabled: false,
                 includeCounts: false),
         ];
 
@@ -1215,39 +1194,6 @@ public sealed class MacStatusItemAdapterTests
 
     // Test kind: collaboration test.
     [Fact]
-    public void NoFleetFocusLoopLinksOpenBoardToItself()
-    {
-        // Arrange
-        var fake = new FakeObjc();
-        using MacStatusItemAdapter adapter = Adapter(fake, true);
-        _ = adapter.TryInstall(_ => { });
-        BoardStatusItemView noFleet = View(
-            state: BoardStatusItemState.NoFleetOpen,
-            glyph: BoardStatusGlyph.Dot,
-            statusLabel: "No Fleet open",
-            accessibleLabel: "Fleet status: No Fleet open. Opens Fleet popover.",
-            updatedLabel: "First launch",
-            counts: null,
-            detail: "Status appears here after a workspace is open.",
-            noticeTitle: "No Fleet open yet",
-            noticeText: "Restoring a Fleet, opening a workspace folder, and importing an archive are not available yet.",
-            refreshEnabled: false,
-            includeCounts: false);
-        adapter.Show(noFleet);
-
-        // Act
-        fake.InvokeCallback(fake.TargetInstance, "togglePopover:");
-
-        // Assert
-        IntPtr open = fake.ButtonByAction("openBoardAction:");
-        IntPtr root = RootOf(fake);
-        Assert.Equal(open, fake.NextKeyViews[root]);
-        Assert.Equal(open, fake.NextKeyViews[open]);
-        Assert.Equal(open, fake.FirstResponders[^1]);
-    }
-
-    // Test kind: collaboration test.
-    [Fact]
     public void ReopenFocusesOpenBoardEvenIfRefreshHadFocusBeforeClosing()
     {
         // Arrange
@@ -1636,39 +1582,6 @@ public sealed class MacStatusItemAdapterTests
         // Assert
         Assert.Equal(IntPtr.Zero, openRing);
         Assert.Equal(IntPtr.Zero, refreshRing);
-    }
-
-    // Test kind: collaboration test.
-    [Fact]
-    public void BackgroundUpdateToNoFleetFallsBackToOpenBoardWhenRefreshIsRemoved()
-    {
-        // Arrange
-        var fake = new FakeObjc();
-        using MacStatusItemAdapter adapter = Adapter(fake, true);
-        _ = adapter.TryInstall(_ => { });
-        adapter.Show(View());
-        fake.InvokeCallback(fake.TargetInstance, "togglePopover:");
-        fake.Focus(adapter.RefreshButtonHandle);
-        BoardStatusItemView noFleet = View(
-            state: BoardStatusItemState.NoFleetOpen,
-            glyph: BoardStatusGlyph.Dot,
-            statusLabel: "No Fleet open",
-            accessibleLabel: "Fleet status: No Fleet open. Opens Fleet popover.",
-            updatedLabel: "First launch",
-            counts: null,
-            detail: "Status appears here after a workspace is open.",
-            noticeTitle: "No Fleet open yet",
-            noticeText: "Restoring a Fleet, opening a workspace folder, and importing an archive are not available yet.",
-            refreshEnabled: false,
-            includeCounts: false);
-
-        // Act
-        adapter.Show(noFleet);
-
-        // Assert
-        Assert.Equal(adapter.OpenButtonHandle, fake.FirstResponders[^1]);
-        Assert.Equal(IntPtr.Zero, adapter.RefreshButtonHandle);
-        Assert.Equal(IntPtr.Zero, adapter.RefreshRingHandle);
     }
 
     // Test kind: collaboration test.
@@ -2128,8 +2041,9 @@ public sealed class MacStatusItemAdapterTests
                 "after-popover-read-error.png",
                 "after-menubar-read-error.png",
                 "after-popover-error-no-snapshot.png",
-                "after-popover-no-fleet.png",
-                "after-menubar-no-fleet.png",
+                "after-window-welcome.png",
+                "after-popover-restored.png",
+                "after-menubar-restored.png",
                 "capture-metadata.json",
             ];
             Assert.All(expected, name =>
