@@ -189,6 +189,7 @@ public sealed partial class StaticGuardrailTests
     {
         // Arrange
         using var workspace = new TestWorkspace();
+        GitCheckout.Git(workspace.Root, "init", "--quiet", "--initial-branch=main");
         Directory.CreateDirectory(workspace.PathFor("docs"));
         Directory.CreateDirectory(workspace.PathFor(".hidden"));
         var legacyCommand = "prl" + "ctl";
@@ -226,6 +227,44 @@ public sealed partial class StaticGuardrailTests
 
         // Assert
         Assert.Equal([Path.Combine(".hidden", "note.txt") + ":2", nameHit], detected);
+    }
+
+    // Test kind: state-based unit test over the repository legacy-backend scanner.
+    [Fact]
+    public void LegacyBackendScannerDetectsTrackedFilesUnderGeneratedDirectories()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        GitCheckout.Git(workspace.Root, "init", "--quiet", "--initial-branch=main");
+        var legacyCommand = "prl" + "ctl";
+        var legacyDriver = "Parallel" + "s";
+        Directory.CreateDirectory(workspace.PathFor("bin"));
+        Directory.CreateDirectory(workspace.PathFor("obj"));
+        var trackedContentHit = Path.Combine("bin", "fleetctl");
+        File.WriteAllText(
+            workspace.PathFor(trackedContentHit),
+            "#!/bin/sh\n" + legacyDriver + " launch\n");
+        var trackedNameHit = Path.Combine("bin", legacyCommand + "-launcher");
+        File.WriteAllText(workspace.PathFor(trackedNameHit), "#!/bin/sh\n");
+        GitCheckout.Git(workspace.Root, "add", "bin");
+        GitCheckout.Git(
+            workspace.Root,
+            "-c", "user.name=fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false",
+            "commit", "--quiet", "-m", "fixture");
+        File.WriteAllText(
+            workspace.PathFor(Path.Combine("bin", "generated-leak.txt")),
+            legacyDriver + "\n" + legacyCommand + "\n");
+        File.WriteAllText(
+            workspace.PathFor(Path.Combine("obj", "generated-leak.txt")),
+            legacyDriver + "\n" + legacyCommand + "\n");
+
+        // Act
+        var detected = FindLegacyBackendReferences(workspace.Root);
+
+        // Assert
+        Assert.Equal([trackedContentHit + ":2", trackedNameHit], detected);
     }
 
     // Test kind: state-based unit test proving ignored-directory filtering is repo-relative.
@@ -583,11 +622,18 @@ public sealed partial class StaticGuardrailTests
     internal static string[] FindLegacyBackendReferences(string root)
     {
         var fullRoot = Path.GetFullPath(root);
+        HashSet<string>? trackedPaths = TryGetTrackedLegacyBackendPaths(fullRoot);
         var violations = new List<string>();
         foreach (var path in Directory.EnumerateFiles(fullRoot, "*", SearchOption.AllDirectories))
         {
             var relative = Path.GetRelativePath(fullRoot, path);
             if (IsIgnoredLegacyBackendPath(relative))
+            {
+                continue;
+            }
+
+            var normalized = NormalizeLegacyBackendPath(relative);
+            if (IsGeneratedLegacyBackendPath(relative) && (trackedPaths is null || !trackedPaths.Contains(normalized)))
             {
                 continue;
             }
@@ -621,10 +667,39 @@ public sealed partial class StaticGuardrailTests
         var segments = relativePath.Split(
             [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
             StringSplitOptions.RemoveEmptyEntries);
+        return Array.Exists(segments, segment => segment == ".git");
+    }
+
+    internal static bool IsGeneratedLegacyBackendPath(string relativePath)
+    {
+        var segments = relativePath.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
         return Array.Exists(segments, segment =>
-            segment is ".git" or ".fleet" or ".vscode" or "bin" or "obj" or "node_modules"
+            segment is ".fleet" or ".vscode" or "bin" or "obj" or "node_modules"
                 or "artifacts" or "coverage" or "TestResults" or ".DS_Store");
     }
+
+    private static HashSet<string>? TryGetTrackedLegacyBackendPaths(string fullRoot)
+    {
+        ProcessResult result = new SystemProcessPort().Run(
+            new ProcessRequest("git", ["ls-files", "-z"], fullRoot, ScrubGitEnvironment: true));
+        if (!result.Succeeded)
+        {
+            return null;
+        }
+
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in Encoding.UTF8.GetString(result.StandardOutput).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            paths.Add(NormalizeLegacyBackendPath(entry));
+        }
+
+        return paths;
+    }
+
+    private static string NormalizeLegacyBackendPath(string path) =>
+        path.Replace(Path.DirectorySeparatorChar, '/').Replace(Path.AltDirectorySeparatorChar, '/');
 
     private static string RepositoryRoot()
     {
