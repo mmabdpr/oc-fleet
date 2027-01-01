@@ -430,6 +430,63 @@ public sealed partial class StaticGuardrailTests
         }
     }
 
+    // Test kind: source contract test over the repository legacy-backend scanner's filesystem dispatch.
+    [Fact]
+    public void ScannerDoesNotProbeSymlinkReferents()
+    {
+        // Arrange
+        var source = File.ReadAllText(
+            Path.Combine(RepositoryRoot(), "tests", "OcFleet.VmRunner.Tests", "StaticGuardrailTests.cs"));
+        var dispatch = ExtractScannerFilesystemDispatch(source);
+        HashSet<string> allowed = new(AllowedScannerFilesystemOperations, StringComparer.Ordinal);
+
+        // Act
+        var disallowed = FindScannerFilesystemOperations(dispatch)
+            .Where(operation => !allowed.Contains(operation))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(disallowed);
+    }
+
+    // Test kind: true external-boundary integration test (process/Git and POSIX filesystem boundaries): the scanner stops at a symlinked parent component before accessing a tracked child.
+    [Fact]
+    public void ScannerSkipsTrackedFileUnderSymlinkedParent()
+    {
+        // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var workspace = new TestWorkspace();
+        var checkout = workspace.PathFor("checkout");
+        Directory.CreateDirectory(checkout);
+        GitCheckout.Git(checkout, "init", "--quiet", "--initial-branch=main");
+        var legacyDriver = "Parallel" + "s";
+        var trackedChild = Path.Combine("docs", "note.txt");
+        Directory.CreateDirectory(Path.Combine(checkout, "docs"));
+        File.WriteAllText(Path.Combine(checkout, trackedChild), "clean\n");
+        GitCheckout.Git(checkout, "add", "docs");
+        GitCheckout.Git(
+            checkout,
+            "-c", "user.name=fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false",
+            "commit", "--quiet", "-m", "fixture");
+        var outside = workspace.PathFor("outside");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "note.txt"), legacyDriver + "\n");
+        Directory.Delete(Path.Combine(checkout, "docs"), recursive: true);
+        Directory.CreateSymbolicLink(Path.Combine(checkout, "docs"), outside);
+
+        // Act
+        var detected = FindLegacyBackendReferences(checkout);
+
+        // Assert
+        Assert.Empty(detected);
+    }
+
     // Test kind: state-based unit test over the repository legacy-backend scanner.
     [Fact]
     public void LegacyBackendScannerFailsWithGitDiagnosticWhenTrackedDiscoveryFails()
@@ -918,6 +975,29 @@ public sealed partial class StaticGuardrailTests
 
     private static readonly string[] LegacyBackendTokens = ["parallel" + "s", "prl" + "ctl"];
 
+    private static readonly string[] AllowedScannerFilesystemOperations =
+    [
+        "DirectoryInfo.Attributes",
+        "DirectoryInfo.LinkTarget",
+        "FileInfo.LinkTarget",
+        "File.ReadAllBytes",
+    ];
+
+    private static readonly string[] ScannerFilesystemDispatchSignatures =
+    [
+        "private static void ScanLegacyBackendPath(",
+        "private static string? ResolveLegacyBackendEntry(",
+        "private static bool IsLegacyBackendAncestorSafeDirectory(",
+    ];
+
+    private static readonly Regex ScannerFilesystemCall = new(
+        @"\b(?<type>File|Directory)\.(?<member>[A-Za-z_][A-Za-z0-9_]*)\s*\(",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex ScannerFilesystemProperty = new(
+        @"(?:(?:new\s+(?<type>FileInfo|DirectoryInfo)\s*\([^)]*\))|(?<variable>[A-Za-z_][A-Za-z0-9_]*))\s*\.\s*(?<member>LinkTarget|Exists|Attributes)\b",
+        RegexOptions.CultureInvariant);
+
     internal static string[] FindLegacyBackendReferences(string root) =>
         FindLegacyBackendReferences(root, new SystemProcessPort());
 
@@ -936,48 +1016,116 @@ public sealed partial class StaticGuardrailTests
                 continue;
             }
 
-            ScanLegacyBackendPath(Path.Combine(fullRoot, relative), relative, violations);
+            ScanLegacyBackendPath(fullRoot, relative, violations);
         }
 
         return violations.OrderBy(value => value, StringComparer.Ordinal).ToArray();
     }
 
     private static void ScanLegacyBackendPath(
-        string entry,
+        string root,
         string relative,
         List<string> violations)
     {
-        string? linkTarget = new FileInfo(entry).LinkTarget;
-        if (linkTarget is not null)
+        string? entry = ResolveLegacyBackendEntry(root, relative);
+        if (entry is null)
         {
-            if (ContainsLegacyBackendToken(relative))
-            {
-                violations.Add(relative);
-            }
-
-            var linkLines = linkTarget.Split('\n');
-            for (var index = 0; index < linkLines.Length; index++)
-            {
-                if (ContainsLegacyBackendToken(linkLines[index]))
-                {
-                    violations.Add($"{relative}:{index + 1}");
-                }
-            }
-
             return;
         }
 
+        string? linkTarget = new FileInfo(entry).LinkTarget;
+        if (linkTarget is not null)
+        {
+            AddLegacyBackendLinkViolations(relative, linkTarget, violations);
+            return;
+        }
+
+        AddLegacyBackendNameViolation(relative, violations);
+        string[]? lines = ReadLegacyBackendLines(File.ReadAllBytes(entry));
+        if (lines is not null)
+        {
+            AddLegacyBackendLineViolations(relative, lines, violations);
+        }
+    }
+
+    private static string? ResolveLegacyBackendEntry(string root, string relative)
+    {
+        string[] segments = SplitLegacyBackendRelativePath(relative);
+        var current = root;
+        for (var index = 0; index < segments.Length - 1; index++)
+        {
+            current = Path.Combine(current, segments[index]);
+            if (!IsLegacyBackendAncestorSafeDirectory(current))
+            {
+                return null;
+            }
+        }
+
+        return Path.Combine(current, segments[^1]);
+    }
+
+    private static string[] SplitLegacyBackendRelativePath(string relative)
+    {
+        string[] segments = relative.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+        if (Path.IsPathRooted(relative)
+            || segments.Length == 0
+            || Array.Exists(segments, segment => segment is "." or ".."))
+        {
+            throw new InvalidOperationException($"unsafe repository-relative path '{relative}'");
+        }
+
+        return segments;
+    }
+
+    private static bool IsLegacyBackendAncestorSafeDirectory(string path)
+    {
+        if (new DirectoryInfo(path).LinkTarget is not null)
+        {
+            return false;
+        }
+
+        FileAttributes attributes;
+        try
+        {
+            attributes = new DirectoryInfo(path).Attributes;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+
+        return attributes != (FileAttributes)(-1)
+            && (attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) == FileAttributes.Directory;
+    }
+
+    private static void AddLegacyBackendLinkViolations(
+        string relative,
+        string linkTarget,
+        List<string> violations)
+    {
+        AddLegacyBackendNameViolation(relative, violations);
+        AddLegacyBackendLineViolations(relative, linkTarget.Split('\n'), violations);
+    }
+
+    private static void AddLegacyBackendNameViolation(string relative, List<string> violations)
+    {
         if (ContainsLegacyBackendToken(relative))
         {
             violations.Add(relative);
         }
+    }
 
-        string[]? lines = ReadLegacyBackendLines(File.ReadAllBytes(entry));
-        if (lines is null)
-        {
-            return;
-        }
-
+    private static void AddLegacyBackendLineViolations(
+        string relative,
+        string[] lines,
+        List<string> violations)
+    {
         for (var index = 0; index < lines.Length; index++)
         {
             if (ContainsLegacyBackendToken(lines[index]))
@@ -985,6 +1133,66 @@ public sealed partial class StaticGuardrailTests
                 violations.Add($"{relative}:{index + 1}");
             }
         }
+    }
+
+    private static string ExtractScannerFilesystemDispatch(string source) =>
+        string.Join(
+            Environment.NewLine,
+            ScannerFilesystemDispatchSignatures.Select(signature => ExtractMethodBody(source, signature)));
+
+    private static string ExtractMethodBody(string source, string signature)
+    {
+        var start = source.IndexOf("\n    " + signature, StringComparison.Ordinal);
+        if (start < 0)
+        {
+            throw new InvalidOperationException($"{signature} was not found");
+        }
+
+        var open = source.IndexOf('{', start);
+        if (open < 0)
+        {
+            throw new InvalidOperationException($"{signature} body was not found");
+        }
+
+        var depth = 0;
+        for (var index = open; index < source.Length; index++)
+        {
+            depth += source[index] switch
+            {
+                '{' => 1,
+                '}' => -1,
+                _ => 0,
+            };
+            if (depth == 0)
+            {
+                return source[open..(index + 1)];
+            }
+        }
+
+        throw new InvalidOperationException($"{signature} body was not terminated");
+    }
+
+    private static string[] FindScannerFilesystemOperations(string dispatch)
+    {
+        var operations = new List<string>();
+        foreach (Match match in ScannerFilesystemCall.Matches(dispatch))
+        {
+            operations.Add($"{match.Groups["type"].Value}.{match.Groups["member"].Value}");
+        }
+
+        foreach (Match match in ScannerFilesystemProperty.Matches(dispatch))
+        {
+            var member = match.Groups["member"].Value;
+            var type = match.Groups["type"].Value;
+            operations.Add(type.Length > 0
+                ? $"{type}.{member}"
+                : $"{match.Groups["variable"].Value}.{member}");
+        }
+
+        return operations
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
     }
 
     private static bool ContainsLegacyBackendToken(string value) =>
