@@ -522,6 +522,9 @@ internal sealed partial class VmRunnerService(
         var channel = ShellQuote.Quote(channelDirectory);
         var channelExit = CleanupHoldChannelExitCode.ToString(CultureInfo.InvariantCulture);
         return TrustedChannelFunctions(expectedOwnerUid)
+            + $"verify_channel={channel}; "
+            + "verify_parent=\"${verify_channel%/*}\"; if [ -z \"$verify_parent\" ]; then verify_parent=/; fi; "
+            + $"if [ -e {channel} ] || [ -L {channel} ]; then "
             + $"if ! trusted_channel {channel}; then exit {channelExit}; fi; "
             + "trusted_entries=\"$(ls -A " + channel + " 2>/dev/null)\" || { echo \"cannot inspect the cleanup channel directory entries\" >&2; exit " + channelExit + "; }; "
             + "case \"\n$trusted_entries\n\" in *\"\n" + CleanupHoldFileName + "\n\"*) "
@@ -532,6 +535,13 @@ internal sealed partial class VmRunnerService(
             + "echo \"an installed-panel cleanup hold staging file is present for this run\" >&2; exit "
             + CleanupHoldStagingExitCode.ToString(CultureInfo.InvariantCulture)
             + "; esac; "
+            + "else "
+            + $"trusted_dir \"$verify_parent\" || exit {channelExit}; "
+            + "verify_parent_entries=\"$(ls -A \"$verify_parent\" 2>/dev/null)\" || { echo \"cannot inspect the cleanup channel parent directory entries\" >&2; exit " + channelExit + "; }; "
+            + "verify_name=\"${verify_channel##*/}\"; "
+            + "case \"\n$verify_parent_entries\n\" in *\"\n$verify_name\n\"*) echo \"the cleanup channel directory is listed in its parent but could not be inspected: $verify_channel\" >&2; exit " + channelExit + "; esac; "
+            + $"if [ -e {channel} ] || [ -L {channel} ]; then echo \"the cleanup channel directory changed while being inspected: $verify_channel\" >&2; exit {channelExit}; fi; "
+            + "fi; "
             + AgentScripts.Verify(pidPath, runId);
     }
 
