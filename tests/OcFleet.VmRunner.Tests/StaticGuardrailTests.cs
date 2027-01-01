@@ -438,15 +438,12 @@ public sealed partial class StaticGuardrailTests
         var source = File.ReadAllText(
             Path.Combine(RepositoryRoot(), "tests", "OcFleet.VmRunner.Tests", "StaticGuardrailTests.cs"));
         var dispatch = ExtractScannerFilesystemDispatch(source);
-        HashSet<string> allowed = new(AllowedScannerFilesystemOperations, StringComparer.Ordinal);
 
         // Act
-        var disallowed = FindScannerFilesystemOperations(dispatch)
-            .Where(operation => !allowed.Contains(operation))
-            .ToArray();
+        var violations = FindScannerReferentProbeViolations(dispatch);
 
         // Assert
-        Assert.Empty(disallowed);
+        Assert.Empty(violations);
     }
 
     // Test kind: true external-boundary integration test (process/Git and POSIX filesystem boundaries): the scanner stops at a symlinked parent component before accessing a tracked child.
@@ -988,15 +985,28 @@ public sealed partial class StaticGuardrailTests
         "private static void ScanLegacyBackendPath(",
         "private static string? ResolveLegacyBackendEntry(",
         "private static bool IsLegacyBackendAncestorSafeDirectory(",
+        "private static void AddLegacyBackendLinkViolations(",
     ];
 
-    private static readonly Regex ScannerFilesystemCall = new(
-        @"\b(?<type>File|Directory)\.(?<member>[A-Za-z_][A-Za-z0-9_]*)\s*\(",
-        RegexOptions.CultureInvariant);
+    private static readonly Regex ScannerFilesystemStatic = new(
+        @"\b(?<type>File|Directory)\.(?<member>[A-Za-z_][A-Za-z0-9_]*)(?<call>\s*\()?",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
 
-    private static readonly Regex ScannerFilesystemProperty = new(
-        @"(?:(?:new\s+(?<type>FileInfo|DirectoryInfo)\s*\([^)]*\))|(?<variable>[A-Za-z_][A-Za-z0-9_]*))\s*\.\s*(?<member>LinkTarget|Exists|Attributes)\b",
-        RegexOptions.CultureInvariant);
+    private static readonly Regex ScannerFilesystemConstructor = new(
+        @"\bnew\s+(?<type>FileInfo|DirectoryInfo|FileSystemInfo)\s*\(",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex ScannerChainedMember = new(
+        @"^\s*\.\s*(?<member>[A-Za-z_][A-Za-z0-9_]*)",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex ScannerReferentIdentifier = new(
+        @"\blinkTarget\b",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
 
     internal static string[] FindLegacyBackendReferences(string root) =>
         FindLegacyBackendReferences(root, new SystemProcessPort());
@@ -1154,6 +1164,11 @@ public sealed partial class StaticGuardrailTests
             throw new InvalidOperationException($"{signature} body was not found");
         }
 
+        return ExtractBraceBlock(source, open);
+    }
+
+    private static string ExtractBraceBlock(string source, int open)
+    {
         var depth = 0;
         for (var index = open; index < source.Length; index++)
         {
@@ -1169,24 +1184,53 @@ public sealed partial class StaticGuardrailTests
             }
         }
 
-        throw new InvalidOperationException($"{signature} body was not terminated");
+        throw new InvalidOperationException("brace block was not terminated");
+    }
+
+    private static string ExtractScannerLinkBranch(string dispatch)
+    {
+        const string marker = "if (linkTarget is not null)";
+        var markerIndex = dispatch.IndexOf(marker, StringComparison.Ordinal);
+        if (markerIndex < 0)
+        {
+            throw new InvalidOperationException("scanner link branch was not found");
+        }
+
+        var open = dispatch.IndexOf('{', markerIndex + marker.Length);
+        if (open < 0)
+        {
+            throw new InvalidOperationException("scanner link branch body was not found");
+        }
+
+        return ExtractBraceBlock(dispatch, open);
+    }
+
+    private static string[] FindScannerReferentProbeViolations(string dispatch)
+    {
+        HashSet<string> allowed = new(AllowedScannerFilesystemOperations, StringComparer.Ordinal);
+        var violations = new List<string>();
+        violations.AddRange(FindScannerFilesystemOperations(dispatch)
+            .Where(operation => !allowed.Contains(operation)));
+        violations.AddRange(FindScannerFilesystemOperations(ExtractScannerLinkBranch(dispatch))
+            .Select(operation => $"{operation} in link branch"));
+        violations.AddRange(FindScannerUnsafeFilesystemArguments(dispatch));
+        return violations
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
     }
 
     private static string[] FindScannerFilesystemOperations(string dispatch)
     {
         var operations = new List<string>();
-        foreach (Match match in ScannerFilesystemCall.Matches(dispatch))
+        foreach (Match match in ScannerFilesystemStatic.Matches(dispatch))
         {
             operations.Add($"{match.Groups["type"].Value}.{match.Groups["member"].Value}");
         }
 
-        foreach (Match match in ScannerFilesystemProperty.Matches(dispatch))
+        foreach (Match match in ScannerFilesystemConstructor.Matches(dispatch))
         {
-            var member = match.Groups["member"].Value;
-            var type = match.Groups["type"].Value;
-            operations.Add(type.Length > 0
-                ? $"{type}.{member}"
-                : $"{match.Groups["variable"].Value}.{member}");
+            operations.Add(ReadScannerConstructorAccess(dispatch, match).Operation);
         }
 
         return operations
@@ -1194,6 +1238,99 @@ public sealed partial class StaticGuardrailTests
             .OrderBy(value => value, StringComparer.Ordinal)
             .ToArray();
     }
+
+    private static string[] FindScannerUnsafeFilesystemArguments(string dispatch)
+    {
+        var violations = new List<string>();
+        violations.AddRange(FindUnsafeStaticFilesystemArguments(dispatch));
+        violations.AddRange(FindUnsafeConstructorFilesystemArguments(dispatch));
+        return violations
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static string[] FindUnsafeStaticFilesystemArguments(string dispatch)
+    {
+        var violations = new List<string>();
+        foreach (Match match in ScannerFilesystemStatic.Matches(dispatch))
+        {
+            if (!match.Groups["call"].Success)
+            {
+                continue;
+            }
+
+            var open = match.Index + match.Length - 1;
+            var (_, arguments) = ReadScannerCallArguments(dispatch, open);
+            var operation = $"{match.Groups["type"].Value}.{match.Groups["member"].Value}";
+            if (IsUnsafeStaticAccess(operation, arguments))
+            {
+                violations.Add($"{operation}({arguments})");
+            }
+        }
+
+        return [.. violations];
+    }
+
+    private static bool IsUnsafeStaticAccess(string operation, string arguments) =>
+        ReferencesReferent(arguments)
+        || (operation == "File.ReadAllBytes" && arguments != "entry");
+
+    private static string[] FindUnsafeConstructorFilesystemArguments(string dispatch)
+    {
+        var violations = new List<string>();
+        foreach (Match match in ScannerFilesystemConstructor.Matches(dispatch))
+        {
+            var (type, _, arguments) = ReadScannerConstructorAccess(dispatch, match);
+            if (IsUnsafeConstructorAccess(type, arguments))
+            {
+                violations.Add($"{type}({arguments})");
+            }
+        }
+
+        return [.. violations];
+    }
+
+    private static bool IsUnsafeConstructorAccess(string type, string arguments) =>
+        ReferencesReferent(arguments)
+        || (type == "FileInfo" && arguments != "entry")
+        || (type == "DirectoryInfo" && arguments != "path");
+
+    private static (string Type, string Operation, string Arguments) ReadScannerConstructorAccess(
+        string source,
+        Match match)
+    {
+        var type = match.Groups["type"].Value;
+        var open = match.Index + match.Length - 1;
+        var (close, arguments) = ReadScannerCallArguments(source, open);
+        var member = ScannerChainedMember.Match(source[(close + 1)..]);
+        return member.Success
+            ? (type, $"{type}.{member.Groups["member"].Value}", arguments)
+            : (type, $"{type}.ctor", arguments);
+    }
+
+    private static (int CloseIndex, string Arguments) ReadScannerCallArguments(string source, int open)
+    {
+        var depth = 0;
+        for (var index = open; index < source.Length; index++)
+        {
+            depth += source[index] switch
+            {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            if (depth == 0)
+            {
+                return (index, source[(open + 1)..index].Trim());
+            }
+        }
+
+        throw new InvalidOperationException("scanner filesystem call was not terminated");
+    }
+
+    private static bool ReferencesReferent(string arguments) =>
+        ScannerReferentIdentifier.IsMatch(arguments);
 
     private static bool ContainsLegacyBackendToken(string value) =>
         Array.Exists(LegacyBackendTokens, token => value.Contains(token, StringComparison.OrdinalIgnoreCase));
