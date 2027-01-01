@@ -183,7 +183,7 @@ public sealed partial class StaticGuardrailTests
         Assert.Empty(violations);
     }
 
-    // Test kind: state-based unit test over the repository legacy-backend scanner.
+    // Test kind: true external-boundary integration test: the scanner runs real Git to discover tracked files in a temporary repository.
     [Fact]
     public void LegacyBackendScannerDetectsTrackedNamesAndContentAndSkipsIgnoredPaths()
     {
@@ -229,7 +229,7 @@ public sealed partial class StaticGuardrailTests
         Assert.Equal([Path.Combine(".hidden", "note.txt") + ":2", nameHit], detected);
     }
 
-    // Test kind: state-based unit test over the repository legacy-backend scanner.
+    // Test kind: true external-boundary integration test: the scanner runs real Git to discover tracked files in a temporary repository.
     [Fact]
     public void LegacyBackendScannerDetectsTrackedFilesUnderGeneratedDirectories()
     {
@@ -310,13 +310,12 @@ public sealed partial class StaticGuardrailTests
         Assert.Contains("git probe timed out", error.Message, StringComparison.Ordinal);
     }
 
-    // Test kind: state-based unit test over the repository legacy-backend scanner.
+    // Test kind: state-based unit test over the repository legacy-backend scanner decoding with an owned process fake.
     [Fact]
     public void LegacyBackendScannerDetectsBomMarkedUtf16TextAndSkipsBinary()
     {
         // Arrange
         using var workspace = new TestWorkspace();
-        GitCheckout.Git(workspace.Root, "init", "--quiet", "--initial-branch=main");
         Directory.CreateDirectory(workspace.PathFor("docs"));
         var legacyCommand = "prl" + "ctl";
         var legacyDriver = "Parallel" + "s";
@@ -331,12 +330,71 @@ public sealed partial class StaticGuardrailTests
         File.WriteAllBytes(
             workspace.PathFor(Path.Combine("docs", "binary.bin")),
             [.. Encoding.UTF8.GetBytes(legacyDriver), 0]);
+        var process = new FakeProcessPort();
 
         // Act
-        var detected = FindLegacyBackendReferences(workspace.Root);
+        var detected = FindLegacyBackendReferences(workspace.Root, process);
 
         // Assert
         Assert.Equal([bigEndianHit + ":2", littleEndianHit + ":2"], detected);
+    }
+
+    // Test kind: true external-boundary integration test over the scanner filesystem traversal boundary.
+    [Fact]
+    public void LegacyBackendScannerPrunesExcludedDirectoriesAndDirectorySymlinksBeforeDescending()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var outside = Path.Combine(Path.GetTempPath(), "oc-fleet-vm-tests-outside-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outside);
+        var legacyDriver = "Parallel" + "s";
+        var trackedHit = Path.Combine("bin", "fleetctl");
+        Directory.CreateDirectory(workspace.PathFor("bin"));
+        Directory.CreateDirectory(workspace.PathFor("docs"));
+        Directory.CreateDirectory(workspace.PathFor(".git"));
+        File.WriteAllText(workspace.PathFor(trackedHit), "line one\n" + legacyDriver + "\n");
+        File.WriteAllText(workspace.PathFor(Path.Combine("docs", "clean.txt")), "clean\n");
+        File.WriteAllText(Path.Combine(outside, "leak.txt"), legacyDriver + "\n");
+        Directory.CreateSymbolicLink(workspace.PathFor(Path.Combine("docs", "linked")), outside);
+        var lockedDirectories = new[]
+        {
+            workspace.PathFor(Path.Combine(".git", "locked")),
+            workspace.PathFor(Path.Combine("bin", "untracked")),
+            workspace.PathFor("coverage"),
+        };
+        foreach (var directory in lockedDirectories)
+        {
+            Directory.CreateDirectory(directory);
+            File.SetUnixFileMode(directory, UnixFileMode.None);
+        }
+
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes("bin/fleetctl\0"), []),
+        };
+
+        try
+        {
+            // Act
+            var detected = FindLegacyBackendReferences(workspace.Root, process);
+
+            // Assert
+            Assert.Equal([trackedHit + ":2"], detected);
+        }
+        finally
+        {
+            foreach (var directory in lockedDirectories)
+            {
+                File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            Directory.Delete(outside, recursive: true);
+        }
     }
 
     // Test kind: state-based unit test proving ignored-directory filtering is repo-relative.
@@ -698,42 +756,106 @@ public sealed partial class StaticGuardrailTests
     {
         var fullRoot = Path.GetFullPath(root);
         HashSet<string> trackedPaths = GetTrackedLegacyBackendPaths(fullRoot, process);
+        HashSet<string> trackedDirectories = GetTrackedLegacyBackendDirectories(trackedPaths);
         var violations = new List<string>();
-        foreach (var path in Directory.EnumerateFiles(fullRoot, "*", SearchOption.AllDirectories))
+        VisitLegacyBackendDirectory(fullRoot, fullRoot, trackedPaths, trackedDirectories, violations);
+        return violations.OrderBy(value => value, StringComparer.Ordinal).ToArray();
+    }
+
+    private static HashSet<string> GetTrackedLegacyBackendDirectories(HashSet<string> trackedPaths)
+    {
+        var directories = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in trackedPaths)
         {
-            var relative = Path.GetRelativePath(fullRoot, path);
+            var separator = path.LastIndexOf('/');
+            while (separator > 0)
+            {
+                directories.Add(path[..separator]);
+                separator = path.LastIndexOf('/', separator - 1);
+            }
+        }
+
+        return directories;
+    }
+
+    private static void VisitLegacyBackendDirectory(
+        string fullRoot,
+        string directory,
+        HashSet<string> trackedPaths,
+        HashSet<string> trackedDirectories,
+        List<string> violations)
+    {
+        foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+        {
+            FileAttributes attributes = File.GetAttributes(entry);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                continue;
+            }
+
+            var relative = Path.GetRelativePath(fullRoot, entry);
             if (IsIgnoredLegacyBackendPath(relative))
             {
                 continue;
             }
 
-            var normalized = NormalizeLegacyBackendPath(relative);
-            if (IsGeneratedLegacyBackendPath(relative) && !trackedPaths.Contains(normalized))
+            if ((attributes & FileAttributes.Directory) != 0)
             {
+                VisitLegacyBackendSubdirectory(fullRoot, entry, relative, trackedPaths, trackedDirectories, violations);
                 continue;
             }
 
-            if (Array.Exists(LegacyBackendTokens, token => relative.Contains(token, StringComparison.OrdinalIgnoreCase)))
-            {
-                violations.Add(relative);
-            }
+            ScanLegacyBackendFile(entry, relative, trackedPaths, violations);
+        }
+    }
 
-            string[]? lines = ReadLegacyBackendLines(File.ReadAllBytes(path));
-            if (lines is null)
-            {
-                continue;
-            }
-
-            for (var index = 0; index < lines.Length; index++)
-            {
-                if (Array.Exists(LegacyBackendTokens, token => lines[index].Contains(token, StringComparison.OrdinalIgnoreCase)))
-                {
-                    violations.Add($"{relative}:{index + 1}");
-                }
-            }
+    private static void VisitLegacyBackendSubdirectory(
+        string fullRoot,
+        string entry,
+        string relative,
+        HashSet<string> trackedPaths,
+        HashSet<string> trackedDirectories,
+        List<string> violations)
+    {
+        var normalized = NormalizeLegacyBackendPath(relative);
+        if (IsGeneratedLegacyBackendPath(relative) && !trackedDirectories.Contains(normalized))
+        {
+            return;
         }
 
-        return violations.OrderBy(value => value, StringComparer.Ordinal).ToArray();
+        VisitLegacyBackendDirectory(fullRoot, entry, trackedPaths, trackedDirectories, violations);
+    }
+
+    private static void ScanLegacyBackendFile(
+        string entry,
+        string relative,
+        HashSet<string> trackedPaths,
+        List<string> violations)
+    {
+        var normalized = NormalizeLegacyBackendPath(relative);
+        if (IsGeneratedLegacyBackendPath(relative) && !trackedPaths.Contains(normalized))
+        {
+            return;
+        }
+
+        if (Array.Exists(LegacyBackendTokens, token => relative.Contains(token, StringComparison.OrdinalIgnoreCase)))
+        {
+            violations.Add(relative);
+        }
+
+        string[]? lines = ReadLegacyBackendLines(File.ReadAllBytes(entry));
+        if (lines is null)
+        {
+            return;
+        }
+
+        for (var index = 0; index < lines.Length; index++)
+        {
+            if (Array.Exists(LegacyBackendTokens, token => lines[index].Contains(token, StringComparison.OrdinalIgnoreCase)))
+            {
+                violations.Add($"{relative}:{index + 1}");
+            }
+        }
     }
 
     private static string[]? ReadLegacyBackendLines(byte[] bytes)

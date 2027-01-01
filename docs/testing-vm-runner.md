@@ -313,3 +313,5 @@ The selected-guest integration test is an opt-in true external-boundary check ag
 ```sh
 OC_FLEET_VM_INTEGRATION=1 dotnet test tests/OcFleet.VmRunner.Tests -c Release --filter "FullyQualifiedName~SelectedGuestIntegrationTests"
 ```
+
+The kept clone remains running after this check. When the proof is complete, stop it through the guarded root command (`bash scripts/oc-fleet-vm.sh exec --as-root -- shutdown -h +1`), wait for it to stop, and confirm with `oc-fleet-vm check` and `oc-fleet-vm provision --plan`; the guarded stop is recorded in the audit log.
