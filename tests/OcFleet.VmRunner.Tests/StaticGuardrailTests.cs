@@ -494,6 +494,36 @@ public sealed partial class StaticGuardrailTests
         Assert.Equal(expectedViolations, hasViolation);
     }
 
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer.
+    [Fact]
+    public void ScannerAncestorLinkOrderContractRejectsConditionalGuards()
+    {
+        // Arrange
+        (string Name, string Body)[] ancestorWalk =
+        [
+            ("conditionalBraced", "if (OperatingSystem.IsWindows()) { if (new DirectoryInfo(path).LinkTarget is not null) { return false; } } var x = new DirectoryInfo(path).Attributes;"),
+            ("conditionalUnbraced", "if (OperatingSystem.IsWindows()) if (new DirectoryInfo(path).LinkTarget is not null) return false; var x = new DirectoryInfo(path).Attributes;"),
+            ("elseBranch", "if (OperatingSystem.IsWindows()) { _ = 1; } else { if (new DirectoryInfo(path).LinkTarget is not null) { return false; } } var x = new DirectoryInfo(path).Attributes;"),
+            ("sameConditionalBlock", "if (OperatingSystem.IsWindows()) { if (new DirectoryInfo(path).LinkTarget is not null) { return false; } var x = new DirectoryInfo(path).Attributes; }"),
+        ];
+        var expectedViolations = new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            ["conditionalBraced"] = true,
+            ["conditionalUnbraced"] = true,
+            ["elseBranch"] = true,
+            ["sameConditionalBlock"] = false,
+        };
+
+        // Act
+        Dictionary<string, bool> hasViolation = ancestorWalk.ToDictionary(
+            entry => entry.Name,
+            entry => FindScannerAncestorLinkOrderViolations([entry]).Length > 0,
+            StringComparer.Ordinal);
+
+        // Assert
+        Assert.Equal(expectedViolations, hasViolation);
+    }
+
     // Test kind: true external-boundary integration test (process/Git and POSIX filesystem boundaries): the scanner stops at a symlinked parent component before accessing a tracked child.
     [Fact]
     public void ScannerSkipsTrackedFileUnderSymlinkedParent()
@@ -1089,7 +1119,11 @@ public sealed partial class StaticGuardrailTests
         string Member,
         int Index);
 
-    private readonly record struct ScannerLinkGuard(string ReceiverKey, int EndIndex);
+    private readonly record struct ScannerLinkGuard(
+        string ReceiverKey,
+        int StartIndex,
+        int EndIndex,
+        int EnclosingBlockEnd);
 
     internal static string[] FindLegacyBackendReferences(string root) =>
         FindLegacyBackendReferences(root, new SystemProcessPort());
@@ -1323,27 +1357,93 @@ public sealed partial class StaticGuardrailTests
         ScannerLinkGuard[] guards = ReadLinkTargetGuards(executable, variables);
         return accesses
             .Where(access => access.Member == "Attributes")
-            .Where(access => !HasPrecedingLinkTargetGuard(access, guards))
+            .Where(access => !HasDominatingLinkTargetGuard(executable, access, guards))
             .Select(access => FormatLinkOrderViolation(methodName, access, guards))
             .ToArray();
     }
 
-    private static bool HasPrecedingLinkTargetGuard(
+    private static bool HasDominatingLinkTargetGuard(
+        string source,
         ScannerDirectoryInfoAccess access,
         ScannerLinkGuard[] guards) =>
         Array.Exists(
             guards,
-            guard => guard.ReceiverKey == access.ReceiverKey && guard.EndIndex <= access.Index);
+            guard => guard.ReceiverKey == access.ReceiverKey
+                && guard.EndIndex <= access.Index
+                && IsStatementBoundary(source, guard.StartIndex)
+                && guard.EnclosingBlockEnd > access.Index);
 
     private static string FormatLinkOrderViolation(
         string methodName,
         ScannerDirectoryInfoAccess access,
         ScannerLinkGuard[] guards)
     {
-        var hasLaterGuard = Array.Exists(guards, guard => guard.ReceiverKey == access.ReceiverKey);
-        return hasLaterGuard
-            ? $"{methodName}: DirectoryInfo.Attributes on receiver '{access.Receiver}' precedes LinkTarget guard"
-            : $"{methodName}: DirectoryInfo.Attributes on receiver '{access.Receiver}' has no LinkTarget guard";
+        ScannerLinkGuard[] matching = Array.FindAll(
+            guards,
+            guard => guard.ReceiverKey == access.ReceiverKey);
+        if (matching.Length == 0)
+        {
+            return $"{methodName}: DirectoryInfo.Attributes on receiver '{access.Receiver}' has no LinkTarget guard";
+        }
+
+        return Array.Exists(matching, guard => guard.StartIndex < access.Index)
+            ? $"{methodName}: DirectoryInfo.Attributes on receiver '{access.Receiver}' is not guarded by a dominating LinkTarget skip on every path"
+            : $"{methodName}: DirectoryInfo.Attributes on receiver '{access.Receiver}' precedes LinkTarget guard";
+    }
+
+    private static bool IsStatementBoundary(string source, int index)
+    {
+        var cursor = index - 1;
+        while (cursor >= 0 && char.IsWhiteSpace(source[cursor]))
+        {
+            cursor--;
+        }
+
+        return cursor < 0 || source[cursor] is '{' or '}' or ';';
+    }
+
+    private static int FindEnclosingBlockOpen(string source, int index)
+    {
+        var opens = new Stack<int>();
+        for (var cursor = 0; cursor < index; cursor++)
+        {
+            if (source[cursor] == '{')
+            {
+                opens.Push(cursor);
+            }
+            else if (source[cursor] == '}' && opens.Count > 0)
+            {
+                opens.Pop();
+            }
+        }
+
+        return opens.Count == 0 ? -1 : opens.Peek();
+    }
+
+    private static int FindEnclosingBlockEnd(string source, int index)
+    {
+        var open = FindEnclosingBlockOpen(source, index);
+        if (open < 0)
+        {
+            return int.MaxValue;
+        }
+
+        var depth = 0;
+        for (var cursor = open; cursor < source.Length; cursor++)
+        {
+            depth += source[cursor] switch
+            {
+                '{' => 1,
+                '}' => -1,
+                _ => 0,
+            };
+            if (depth == 0)
+            {
+                return cursor;
+            }
+        }
+
+        return -1;
     }
 
     private static Dictionary<string, string> ReadDirectoryInfoVariables(string source)
@@ -1405,7 +1505,11 @@ public sealed partial class StaticGuardrailTests
                 continue;
             }
 
-            guards.Add(new ScannerLinkGuard(receiverKey, match.Index + match.Length));
+            guards.Add(new ScannerLinkGuard(
+                receiverKey,
+                match.Index,
+                match.Index + match.Length,
+                FindEnclosingBlockEnd(source, match.Index)));
         }
 
         return [.. guards];
