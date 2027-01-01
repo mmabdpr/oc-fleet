@@ -116,6 +116,12 @@ import type {
     LoopSessionDeps,
 } from "./loop-session.ts"
 import { loadPluginVersion, withPluginVersion } from "./version.ts"
+import { createSpawnActivity, type SpawnActivity } from "./spawn-activity.ts"
+import { SPAWN_ROLES, spawnTask, type SpawnTargetResult, type SpawnTaskInput } from "./task-spawn.ts"
+
+type SpawnActivityRegistry = typeof globalThis & { __ocFleetSpawnActivity?: SpawnActivity }
+
+const spawnActivityRegistry = globalThis as SpawnActivityRegistry
 
 type JsonObject = Record<string, unknown>
 interface LoopStatus {
@@ -483,6 +489,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const root = resolution.root
     const ownsTicker = !resolution.worktree
     const session = createSessionClient(ctx.session)
+    const spawnActivity = spawnActivityRegistry.__ocFleetSpawnActivity ?? createSpawnActivity(deps.clock)
+    spawnActivityRegistry.__ocFleetSpawnActivity = spawnActivity
     const pluginLog: FleetPluginLog =
         deps.pluginLog ??
         new PluginLog({
@@ -985,7 +993,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             return {
                 type: last.type,
-                text: last.type === "user" ? last.text.slice(0, 200) : null,
+                text: last.type === "user" ? (last.text?.slice(0, 200) ?? null) : null,
             }
         } catch (error) {
             consoleOutput.warn(`[oc-fleet] could not read loop messages: ${logMessage(error, sessionID)}`)
@@ -1621,7 +1629,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             })
             return owned?.id
         },
-        activity: (sessionID) => readLoopActivity(session, sessionID, deps.clock.now()),
+        activity: (sessionID) => readLoopActivity(session, sessionID, deps.clock.now(), spawnActivity),
         observe: (projectRoot, input) =>
             enginePort(projectRoot).call<LoopStallVerdict>("loop_stall_observe", input, projectRoot),
         observeRefresh: (projectRoot, input) =>
@@ -2534,6 +2542,65 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
+    const spawnToolResult = async (
+        projectRoot: string,
+        params: JsonObject,
+        requestSession: string,
+    ): Promise<{ content: string }> => {
+        for (const forbidden of ["location", "path", "directory"]) {
+            if (forbidden in params) {
+                throw new Error(`fleet_spawn does not accept a ${forbidden} input`)
+            }
+        }
+        if (params.model !== undefined && typeof params.model !== "string") {
+            throw new Error("fleet_spawn model must be a string")
+        }
+        const input: SpawnTaskInput = {
+            id: typeof params.id === "string" ? params.id : "",
+            role: (typeof params.role === "string" ? params.role : "") as SpawnTaskInput["role"],
+            slot: typeof params.slot === "string" ? params.slot : "",
+            brief: typeof params.brief === "string" ? params.brief : "",
+            ...(typeof params.model === "string" ? { model: params.model } : {}),
+        }
+        const caller = await session.get(requestSession)
+        const result = await spawnTask(
+            {
+                caller: {
+                    id: requestSession,
+                    agent: typeof caller.agent === "string" ? caller.agent : "",
+                },
+                session,
+                spawnActivity,
+                spawnTarget: async (targetInput) =>
+                    await enginePort(projectRoot).call<SpawnTargetResult>("spawn_target", targetInput, projectRoot),
+                attachWorker: async (attachInput) => {
+                    await enginePort(projectRoot).call(
+                        "tool",
+                        {
+                            name: "fleet_attach",
+                            input: { id: attachInput.id, session: attachInput.session },
+                            session: requestSession,
+                        },
+                        projectRoot,
+                    )
+                },
+                sleep: async (milliseconds) => {
+                    await new Promise<void>((resolveSleep) => setTimeout(resolveSleep, milliseconds))
+                },
+                log: ({ role, stage, outcome }) => {
+                    emit(
+                        projectRoot,
+                        "plugin.rpc.call",
+                        { method: pluginLogToken(`spawn.${role}.${stage}`, "unknown") },
+                        { outcome },
+                    )
+                },
+            },
+            input,
+        )
+        return { content: JSON.stringify(result) }
+    }
+
     const specialToolResult = async (
         name: string,
         projectRoot: string,
@@ -2557,6 +2624,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
         if (name === "fleet_capture_attachment") {
             return await captureAttachmentToolResult(projectRoot, params, requestSession)
+        }
+        if (name === "fleet_spawn") {
+            return await spawnToolResult(projectRoot, params, requestSession)
         }
         return undefined
     }
@@ -2899,6 +2969,7 @@ interface FleetToolCommandHandlers {
     readonly fleet_attach: ToolHandler
     readonly fleet_attach_file: ToolHandler
     readonly fleet_capture_attachment: ToolHandler
+    readonly fleet_spawn: ToolHandler
     readonly fleet_remove_attachment: ToolHandler
     readonly fleet_red: ToolHandler
     readonly fleet_green: ToolHandler
@@ -2990,6 +3061,7 @@ function fleetCommandHandlers(handlers: FleetToolHandlers): FleetToolCommandHand
         fleet_attach: runTool("fleet_attach"),
         fleet_attach_file: runTool("fleet_attach_file"),
         fleet_capture_attachment: runTool("fleet_capture_attachment"),
+        fleet_spawn: runTool("fleet_spawn"),
         fleet_remove_attachment: runTool("fleet_remove_attachment"),
         fleet_red: runTool("fleet_red"),
         fleet_green: runTool("fleet_green"),
@@ -3780,6 +3852,22 @@ function fleetToolEntries(
             description:
                 "Capture a pasted or attached file from the current OpenCode session's user messages and attach it to a task through the board attachment command. Matches an optional filename or mention (for example @pasted-image-1.png or [Image 1]); omits the reference to use the most recent file. Only embedded bytes from approved session attachments are read, never arbitrary filesystem paths. Missing, expired, or path-only attachments return a clear error without blocking other work.",
             input: schema({ id: { type: "string" }, reference: { type: "string" } }, ["id"]),
+        }),
+
+        commandTool(commands.fleet_spawn, {
+            name: "fleet_spawn",
+            description:
+                "Start a task-bound agent in its assigned worktree. Resolves the worktree from the board, creates a child of the caller, moves it to the verified linked checkout, reads it back, binds a worker, prompts, and blocks until the child finishes before returning the reply.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    role: { type: "string", enum: [...SPAWN_ROLES] },
+                    slot: { type: "string" },
+                    brief: { type: "string" },
+                    model: { type: "string" },
+                },
+                ["id", "role", "slot", "brief"],
+            ),
         }),
 
         queryTool(queries.fleet_attachments, {

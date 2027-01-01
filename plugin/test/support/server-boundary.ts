@@ -183,6 +183,7 @@ export function createHarness(options: HarnessOptions = {}) {
         switchAgent: [] as Array<{ sessionID: string; agent: string }>,
         update: [] as Array<{ sessionID: string; title?: string; archived?: boolean }>,
         remove: [] as string[],
+        move: [] as Array<{ sessionID: string; directory: string }>,
         context: [] as string[],
         forms: [] as string[],
         compact: [] as string[],
@@ -332,6 +333,7 @@ export function createHarness(options: HarnessOptions = {}) {
             })
         },
         remove: async (_sessionID: string): Promise<void> => undefined,
+        move: async (_input: { sessionID: string; directory: string }): Promise<unknown> => undefined,
         context: async (_sessionID: string): Promise<HostSessionMessage[]> => [],
         forms: async (_sessionID: string): Promise<HostSessionForm[]> => [],
         compact: async (_sessionID: string): Promise<void> => undefined,
@@ -457,6 +459,10 @@ export function createHarness(options: HarnessOptions = {}) {
             remove: async ({ sessionID }) => {
                 sessionCalls.remove.push(sessionID)
                 await behavior.remove(sessionID)
+            },
+            move: async (input) => {
+                sessionCalls.move.push(input)
+                return await behavior.move(input)
             },
             context: async ({ sessionID }) => {
                 sessionCalls.context.push(sessionID)

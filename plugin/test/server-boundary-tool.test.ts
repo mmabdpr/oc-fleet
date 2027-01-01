@@ -733,3 +733,231 @@ test("fleet_resume clears the engine pause through the tool contract", async () 
         await flush()
     }
 })
+
+// Test kind: collaboration. The server derives the caller identity from the
+// requesting session and passes it to the pure broker; a non-fleet caller is
+// rejected before any target lookup, create, move, bind, or prompt.
+test("fleet_spawn rejects a non-fleet caller without touching the host or engine", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.get = async (sessionID) =>
+            sessionInfo(sessionID, { agent: "fleet-worker", location: { directory: ROOT } })
+
+        // Act
+        const result = await h
+            .tool("fleet_spawn")
+            .execute(
+                { id: "T-1", role: "worker", slot: "slot-1", brief: "implement", model: "provider-x/model-y" },
+                { sessionID: "ses_worker" },
+            )
+
+        // Assert
+        assert.match(result.content, /^fleet error: .*caller/i)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.move, [])
+        assert.deepEqual(h.sessionCalls.prompt, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "spawn_target"),
+            false,
+        )
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "tool"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// Test kind: collaboration. A missing move capability rejects before create and
+// leaves no child to clean up.
+test("fleet_spawn rejects when the session host has no move capability", async () => {
+    // Arrange
+    const h = await harness()
+    const originalMove = h.host.session.move
+    try {
+        h.host.session.move = undefined
+        h.setEngine("spawn_target", () => ({
+            task: "T-1",
+            role: "worker",
+            directory: "/repo/.fleet/worktrees/T-1",
+            branch: "fleet/T-1",
+        }))
+
+        // Act
+        const result = await h
+            .tool("fleet_spawn")
+            .execute(
+                { id: "T-1", role: "worker", slot: "slot-1", brief: "implement", model: "provider-x/model-y" },
+                { sessionID: "ses_root" },
+            )
+
+        // Assert
+        assert.match(result.content, /^fleet error: .*move/i)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.prompt, [])
+        assert.deepEqual(h.sessionCalls.remove, [])
+    } finally {
+        h.host.session.move = originalMove
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// Test kind: contract. A path-like input is rejected by the server boundary and
+// never reaches the target lookup, session host, or engine.
+for (const forbidden of ["path", "location", "directory"]) {
+    test(`fleet_spawn rejects a ${forbidden} input before any lookup`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            const spawn = h.tool("fleet_spawn")
+
+            // Act
+            const result = await spawn.execute(
+                { id: "T-1", role: "worker", slot: "slot-1", brief: "implement", [forbidden]: "/repo" },
+                { sessionID: "ses_root" },
+            )
+
+            // Assert
+            assert.match(result.content, new RegExp(`^fleet error: fleet_spawn does not accept a ${forbidden}`))
+            assert.deepEqual(h.sessionCalls.create, [])
+            assert.deepEqual(h.engineCalls, [])
+        } finally {
+            h.runCleanup()
+            await flush()
+        }
+    })
+}
+
+// Test kind: contract. A wrong field type, missing fields, and a caller without
+// an agent fail closed without creating any session.
+const INVALID_SPAWN_CALLS = [
+    {
+        name: "a non-string model",
+        input: { id: "T-1", role: "worker", slot: "slot-1", brief: "implement", model: 42 },
+        agent: "fleet",
+        reason: /^fleet error: fleet_spawn model must be a string/,
+    },
+    { name: "no fields", input: {}, agent: "fleet", reason: /^fleet error: fleet_spawn requires a task id/ },
+    {
+        name: "a caller without an agent",
+        input: { id: "T-1", role: "worker", slot: "slot-1", brief: "implement" },
+        agent: null,
+        reason: /^fleet error: .*caller/i,
+    },
+]
+
+for (const call of INVALID_SPAWN_CALLS) {
+    test(`fleet_spawn fails closed for ${call.name}`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            h.behavior.get = async (sessionID) => sessionInfo(sessionID, { agent: call.agent })
+            const spawn = h.tool("fleet_spawn")
+
+            // Act
+            const result = await spawn.execute(call.input, { sessionID: "ses_root" })
+
+            // Assert
+            assert.match(result.content, call.reason)
+            assert.deepEqual(h.sessionCalls.create, [])
+            assert.equal(
+                h.engineCalls.some((entry) => entry.method === "spawn_target"),
+                false,
+            )
+        } finally {
+            h.runCleanup()
+            await flush()
+        }
+    })
+}
+
+// Test kind: collaboration. One delayed readback retry exercises the injected
+// sleep wiring; the child is still moved, read back, bound, and prompted.
+test("fleet_spawn retries a delayed worktree readback before prompting", async () => {
+    // Arrange
+    const h = await harness()
+    const spawnDirectory = "/repo/.fleet/worktrees/T-1"
+    let readbacks = 0
+    try {
+        h.setEngine("spawn_target", () => ({
+            task: "T-1",
+            role: "worker",
+            directory: spawnDirectory,
+            branch: "fleet/T-1",
+        }))
+        h.behavior.create = async (input) => ({
+            id: "ses_child",
+            parentID: input.parentID,
+            agent: input.agent,
+            title: input.title,
+            location: { directory: ROOT },
+            time: {},
+        })
+        h.behavior.move = async () => undefined
+        h.behavior.get = async (sessionID) => {
+            if (sessionID !== "ses_child") return sessionInfo(sessionID)
+            readbacks += 1
+            return {
+                id: "ses_child",
+                parentID: "ses_root",
+                agent: "fleet-worker",
+                title: "Fleet worker slot-1 T-1",
+                location: { directory: readbacks === 1 ? ROOT : spawnDirectory },
+                time: {},
+            }
+        }
+        h.behavior.context = async () => [{ type: "assistant", content: [{ type: "text", text: "delayed reply" }] }]
+
+        // Act
+        const result = await h
+            .tool("fleet_spawn")
+            .execute({ id: "T-1", role: "worker", slot: "slot-1", brief: "implement" }, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), {
+            session: "ses_child",
+            role: "worker",
+            directory: spawnDirectory,
+            reply: "delayed reply",
+        })
+        assert.equal(readbacks, 2)
+        assert.deepEqual(h.sessionCalls.prompt, [{ sessionID: "ses_child", text: "implement", delivery: "queue" }])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// Test kind: collaboration. The broker outcome reaches the log as a catalogued
+// record that names only the role and the stage.
+test("fleet_spawn logs the failing role and stage without the brief", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("spawn_target", () => {
+            throw new Error("target_status_rejected")
+        })
+        const spawn = h.tool("fleet_spawn")
+
+        // Act
+        await spawn.execute(
+            { id: "T-1", role: "worker", slot: "slot-1", brief: "secret brief" },
+            { sessionID: "ses_root" },
+        )
+
+        // Assert
+        const logged = h.pluginRecords
+            .map((entry) => entry.record)
+            .filter((record) => JSON.stringify(record).includes("spawn."))
+        assert.deepEqual(logged, [
+            { event: "plugin.rpc.call", attrs: { method: "spawn.worker.target" }, outcome: "error" },
+        ])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})

@@ -146,6 +146,7 @@ const COMMAND_TOOLS = [
     "fleet_recover",
     "fleet_recover_leases",
     "fleet_import",
+    "fleet_spawn",
 ] as const
 
 // Independent model of the engine dispatcher's classification. This is
@@ -169,6 +170,7 @@ const ENGINE_QUERY_METHODS = new Set<string>([
     "rules",
     "rules_review_status",
     "show",
+    "spawn_target",
     "stats",
     "status",
     "sync_plan",
@@ -271,6 +273,7 @@ const PLUGIN_PATH_TOOLS = new Set([
     "fleet_models",
     "fleet_model_recover",
     "fleet_loop_restart",
+    "fleet_spawn",
 ])
 
 function mismatchedEngineMethods(tools: readonly string[], expected: "query" | "command"): string[] {
@@ -406,6 +409,7 @@ function assertNoSessionCommands(h: Harness): void {
     assert.deepEqual(h.sessionCalls.switchAgent, [])
     assert.deepEqual(h.sessionCalls.update, [])
     assert.deepEqual(h.sessionCalls.remove, [])
+    assert.deepEqual(h.sessionCalls.move, [])
     assert.deepEqual(h.sessionCalls.compact, [])
     assert.deepEqual(h.sessionCalls.wait, [])
     assert.deepEqual(h.sessionCalls.create, [])
@@ -490,6 +494,32 @@ test("fleet_deliver accepts and documents the base_branch argument", async () =>
         assert.deepEqual(registration.input.required, ["id"])
         assert.match(registration.description, /base_branch/)
         assert.match(registration.description, /cancelled/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Test kind: contract. Clients supply only task/role/slot/brief/model; the worktree
+// path comes from the engine's spawn_target query and the broker never accepts a path input.
+test("fleet_spawn accepts only task, role, slot, brief, and model inputs", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        const registration = h.registrations.tools.get("fleet_spawn")
+
+        // Assert
+        assert.ok(registration)
+        assert.match(registration.description, /blocks until the child finishes/)
+        assert.deepEqual(Object.keys(registration.input.properties).sort(), ["brief", "id", "model", "role", "slot"])
+        assert.deepEqual(registration.input.required, ["id", "role", "slot", "brief"])
+        assert.deepEqual(registration.input.properties.role, {
+            type: "string",
+            enum: ["worker", "reviewer", "verifier", "architect", "scout"],
+        })
+        assert.equal("location" in registration.input.properties, false)
+        assert.equal("path" in registration.input.properties, false)
+        assert.equal("directory" in registration.input.properties, false)
     } finally {
         h.runCleanup()
     }
@@ -673,12 +703,57 @@ for (const name of COMMAND_TOOLS) {
                 },
             ]
         }
+        const spawnDirectory = "/repo/.fleet/worktrees/T-1"
+        let movedDirectory = ROOT
+        if (name === "fleet_spawn") {
+            h.setEngine("spawn_target", () => ({
+                task: "T-1",
+                role: "worker",
+                directory: spawnDirectory,
+                branch: "fleet/T-1",
+            }))
+            h.behavior.create = async (createInput) => ({
+                id: "ses_child",
+                parentID: createInput.parentID,
+                agent: createInput.agent,
+                title: createInput.title,
+                model: createInput.model,
+                location: { directory: ROOT },
+                time: {},
+            })
+            h.behavior.move = async ({ directory }) => {
+                movedDirectory = directory
+                return undefined
+            }
+            h.behavior.get = async (sessionID) => {
+                if (sessionID === "ses_child") {
+                    return {
+                        id: "ses_child",
+                        parentID: "ses_command",
+                        agent: "fleet-worker",
+                        title: "Fleet worker slot-1 T-1",
+                        location: { directory: movedDirectory },
+                        time: {},
+                    }
+                }
+                return sessionInfo(sessionID)
+            }
+            h.behavior.context = async () => [{ type: "assistant", content: [{ type: "text", text: "spawn reply" }] }]
+        }
         const input =
             name === "fleet_pause"
                 ? { reason: "maintenance" }
                 : name === "fleet_capture_attachment"
                   ? { id: "T-capture", reference: "@pasted-image-1.png" }
-                  : {}
+                  : name === "fleet_spawn"
+                    ? {
+                          id: "T-1",
+                          role: "worker",
+                          slot: "slot-1",
+                          brief: "implement",
+                          model: "provider-x/model-y",
+                      }
+                    : {}
         try {
             // Act
             const result = await h.tool(name).execute(input, { sessionID: "ses_command" })
@@ -686,9 +761,36 @@ for (const name of COMMAND_TOOLS) {
             // Assert
             assert.equal(result.content.startsWith("fleet error:"), false)
             assert.deepEqual(board.unknown, [])
-            assertNoSessionCommands(h)
+            if (name !== "fleet_spawn") {
+                assertNoSessionCommands(h)
+            }
             assertNoStorageWrites(h)
-            if (name === "fleet_pause") {
+            if (name === "fleet_spawn") {
+                assert.deepEqual(h.sessionCalls.create, [
+                    {
+                        title: "Fleet worker slot-1 T-1",
+                        agent: "fleet-worker",
+                        parentID: "ses_command",
+                        model: { providerID: "provider-x", id: "model-y" },
+                    },
+                ])
+                assert.deepEqual(h.sessionCalls.move, [{ sessionID: "ses_child", directory: spawnDirectory }])
+                assert.deepEqual(h.sessionCalls.prompt, [
+                    { sessionID: "ses_child", text: "implement", delivery: "queue" },
+                ])
+                assert.deepEqual(h.sessionCalls.wait, ["ses_child"])
+                assert.deepEqual(board.mutations, ["attach"])
+                assert.deepEqual(
+                    h.engineCalls.filter((call) => call.method === "spawn_target").map((call) => call.params),
+                    [{ id: "T-1", role: "worker" }],
+                )
+                assert.deepEqual(JSON.parse(result.content), {
+                    session: "ses_child",
+                    role: "worker",
+                    directory: spawnDirectory,
+                    reply: "spawn reply",
+                })
+            } else if (name === "fleet_pause") {
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
                     ["loop_pause", "loop_candidate_read", "loop_status"],
@@ -980,6 +1082,27 @@ test("tick RPC drives the engine tick command path and prompts the loop", async 
         assert.equal(h.sessionCalls.prompt[0]?.delivery, "queue")
         assert.equal(h.sessionCalls.create.length, 1)
         assertNoToolCall(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick observation reports a user message without text as absent", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    h.behavior.context = async () => [{ type: "user" }]
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await flush()
+
+        // Assert
+        const tick = h.engineCalls.findLast((call) => call.method === "loop_tick")
+        const session = tick?.params.session as Record<string, unknown> | undefined
+        assert.equal(session?.last_message_type, "user")
+        assert.equal(session?.last_message_text, null)
     } finally {
         h.runCleanup()
     }

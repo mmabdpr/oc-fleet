@@ -143,7 +143,10 @@ export interface SessionRecord {
 /** Structural session message the loop reads for context and observation. */
 export interface SessionMessage {
     readonly type: string
-    readonly text: string
+    /** Present on user messages; assistant messages carry `content` parts instead. */
+    readonly text?: string
+    readonly content?: readonly { readonly type: string; readonly text?: string }[]
+    readonly error?: { readonly message?: string }
     readonly files?: readonly AttachmentSourceEntry[]
     readonly tokens?: {
         readonly input?: number
@@ -199,6 +202,13 @@ export interface SessionCommand {
     switchAgent(sessionID: string, agent: string): Promise<void>
     update(sessionID: string, changes: { title?: string; archived?: boolean }): Promise<void>
     remove(sessionID: string): Promise<void>
+    /**
+     * Whether the host can move a session. Callers check this before creating a
+     * child that would have to be moved.
+     */
+    canMove(): boolean
+    /** Move a live session to another directory. Rejects when the host cannot move. */
+    move(sessionID: string, directory: string): Promise<void>
     compact(sessionID: string): Promise<void>
     wait(sessionID: string): Promise<void>
     create(input: { title: string; agent: string; parentID: string; model?: SessionModel }): Promise<SessionRecord>
@@ -262,6 +272,11 @@ export interface SessionHost {
      * the operation is unsupported rather than silently keeping the old model.
      */
     setModel?: (input: { sessionID: string; model: SessionModel }) => Promise<unknown>
+    /**
+     * Optional host capability: move a session to another working directory.
+     * Hosts that do not expose it leave this member undefined.
+     */
+    move?: (input: { sessionID: string; directory: string }) => Promise<unknown>
 }
 
 /** Collaborators the engine client needs from the host. */
@@ -349,6 +364,13 @@ export function createSessionClient(host: SessionHost): SessionClient {
         switchAgent: (sessionID, agent) => host.switchAgent({ sessionID, agent }),
         update: (sessionID, changes) => host.update({ sessionID, ...changes }),
         remove: (sessionID) => host.remove({ sessionID }),
+        canMove: () => typeof host.move === "function",
+        move: async (sessionID, directory) => {
+            if (typeof host.move !== "function") {
+                throw new Error("session host does not support move")
+            }
+            await host.move({ sessionID, directory })
+        },
         compact: async (sessionID) => {
             await host.compact({ sessionID })
         },

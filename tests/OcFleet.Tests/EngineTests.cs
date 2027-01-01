@@ -2272,6 +2272,71 @@ public sealed partial class EngineTests
     }
 
     [Fact]
+    public void BoardAdapterAttachSessionReplacesTheClaimOwnerWithTheWorkerSession()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        FleetBoard core = TestBoards.Open(repo.Root);
+        FleetTask added = core.AddTask(new AddTaskRequest
+        {
+            Title = "spawned task",
+            Acceptance = "done",
+            Size = TaskSize.Xs,
+            Ready = true,
+        });
+        FleetBoardAdapter board = BoardAdapter(core);
+        FleetTask claimed = board.ClaimTask(added.Id, "fleet-worker", "ses_parent", leaseMinutes: null);
+
+        // Act
+        FleetTask attached = board.AttachSession(claimed.Id, "ses_child");
+
+        // Assert
+        Assert.Equal("ses_child", attached.OwnerSession);
+        Assert.Equal("fleet-worker", attached.Owner);
+        Assert.Contains(
+            board.GetTask(added.Id, includeReviews: true, includeAttachments: false).Events!,
+            item => item.Kind == "session_attached");
+    }
+
+    [Fact]
+    public void BoardAdapterRecoverDeadOwnersReclaimsTaskAfterChildBindAndRemoval()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        FleetBoard core = TestBoards.Open(repo.Root);
+        FleetTask added = core.AddTask(new AddTaskRequest
+        {
+            Title = "prompt failure",
+            Acceptance = "done",
+            Size = TaskSize.Xs,
+            Ready = true,
+        });
+        FleetBoardAdapter board = BoardAdapter(core);
+        _ = board.ClaimTask(added.Id, "fleet-worker", "ses_parent", leaseMinutes: null);
+        FleetTask attached = board.AttachSession(added.Id, "ses_child");
+        var liveness = new SessionLivenessMap(new Dictionary<string, SessionLiveness>
+        {
+            [added.Id] = SessionLiveness.Missing with
+            {
+                Claim = new ObservedClaim(attached.OwnerSession, attached.LeaseUntil, attached.Attempts),
+            },
+        });
+
+        // Act
+        IReadOnlyList<RecoveredTask> recovered = board.RecoverDeadOwners(liveness, "fleet");
+
+        // Assert
+        RecoveredTask entry = Assert.Single(recovered);
+        Assert.Equal(added.Id, entry.Id);
+        Assert.Equal(TaskStatus.Ready, entry.Status);
+        Assert.Equal("dead_owner_requeued", entry.Cause);
+        FleetTask state = board.GetTask(added.Id, includeReviews: false, includeAttachments: false);
+        Assert.Equal(TaskStatus.Ready, state.Status);
+        Assert.Null(state.Owner);
+        Assert.Null(state.OwnerSession);
+    }
+
+    [Fact]
     public void BoardAdapterListAssumptionsReturnsEmpty()
     {
         // Arrange
@@ -9384,6 +9449,7 @@ public sealed partial class EngineTests
                 BoardReviews,
                 Initializer,
                 Quota,
+                new SpawnTarget(new SystemGitProbe(), TestFiles.FileSystem),
                 EffortSupport: EffortSupport,
                 EffortLog: EffortLog,
                 Overrides: Overrides);
@@ -9409,6 +9475,7 @@ public sealed partial class EngineTests
                 BoardReviews,
                 Initializer,
                 Quota,
+                new SpawnTarget(new SystemGitProbe(), TestFiles.FileSystem),
                 EffortSupport: EffortSupport,
                 EffortLog: EffortLog,
                 Overrides: Overrides,

@@ -215,6 +215,56 @@ public sealed class ActiveEntryEngineProofTests
         }
     }
 
+    // Test kind: true external-boundary integration test through the shipped
+    // Engine process boundary, real git linked checkout, and real board store.
+    [Fact]
+    public async Task EngineSpawnTargetResolvesClaimedLinkedWorktreeWithoutChangingBoard()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        (Process process, Task<string> stderr) = StartEngine(repo.Root);
+        try
+        {
+            JsonElement added = await Send(
+                process,
+                "add",
+                new
+                {
+                    root = repo.Root,
+                    title = "spawn target task",
+                    acceptance = "spawn_target resolves worktree",
+                    ready = true,
+                });
+            string taskId = added.GetProperty("id").GetString()!;
+            JsonElement claimed = await Send(
+                process,
+                "claim",
+                new { root = repo.Root, id = taskId, owner = "fleet-worker", session = "ses_worker" });
+            var worktree = claimed.GetProperty("worktree").GetString()!;
+            byte[] before = await File.ReadAllBytesAsync(FleetRoot.BoardPath(repo.Root));
+
+            // Act
+            JsonElement result = await Send(
+                process,
+                "spawn_target",
+                new { root = repo.Root, id = taskId, role = "worker" });
+
+            // Assert
+            Assert.Equal(taskId, result.GetProperty("task").GetString());
+            Assert.Equal("worker", result.GetProperty("role").GetString());
+            Assert.Equal(
+                GitRunner.Out(worktree, ["rev-parse", "--show-toplevel"])!.Trim(),
+                result.GetProperty("directory").GetString());
+            Assert.Equal($"fleet/{taskId}", result.GetProperty("branch").GetString());
+            byte[] after = await File.ReadAllBytesAsync(FleetRoot.BoardPath(repo.Root));
+            Assert.True(before.SequenceEqual(after), "spawn_target query must not mutate the board");
+        }
+        finally
+        {
+            await Stop(process, stderr);
+        }
+    }
+
     private static string BoardState(string root)
     {
         var connectionString = new SqliteConnectionStringBuilder
@@ -246,6 +296,47 @@ public sealed class ActiveEntryEngineProofTests
             reader.GetString(1),
             reader.GetInt64(2),
             reader.GetString(3));
+    }
+
+    // Test kind: true external-boundary integration test through the shipped
+    // Engine process boundary; an unclaimed task has no linked checkout target.
+    [Fact]
+    public async Task EngineSpawnTargetRejectsUnclaimedTaskWithoutChangingBoard()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        (Process process, Task<string> stderr) = StartEngine(repo.Root);
+        try
+        {
+            JsonElement added = await Send(
+                process,
+                "add",
+                new
+                {
+                    root = repo.Root,
+                    title = "unclaimed task",
+                    acceptance = "spawn_target rejects",
+                    ready = true,
+                });
+            string taskId = added.GetProperty("id").GetString()!;
+            byte[] before = await File.ReadAllBytesAsync(FleetRoot.BoardPath(repo.Root));
+
+            // Act
+            JsonElement response = await SendRaw(
+                process,
+                "spawn_target",
+                new { root = repo.Root, id = taskId, role = "worker" });
+
+            // Assert
+            Assert.True(response.TryGetProperty("error", out JsonElement error), response.GetRawText());
+            Assert.Equal("target_status_rejected", error.GetProperty("code").GetString());
+            byte[] after = await File.ReadAllBytesAsync(FleetRoot.BoardPath(repo.Root));
+            Assert.True(before.SequenceEqual(after), "rejected spawn_target must not mutate the board");
+        }
+        finally
+        {
+            await Stop(process, stderr);
+        }
     }
 
     private static string CorruptLifecyclePath(string root) =>

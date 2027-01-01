@@ -856,6 +856,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new FleetBoardReviewsPort(root, _clock, _fileSystem, new SqliteBoardTaskProbe(_fileSystem, _clock)),
                 new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
                 quotaPort,
+                new SpawnTarget(_boardGit, _fileSystem),
                 _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
                 _importPorts is null
                     ? CreateImportPort(root, _fileSystem, _receiptIngress?.PinFor(root))
@@ -961,6 +962,7 @@ internal sealed record EnginePorts(
     IEngineBoardReviewsPort BoardReviews,
     IEngineInitializerPort Initializer,
     IEngineQuotaPort Quota,
+    ISpawnTargetResolver SpawnTargets,
     IEngineBackupPort? Backup = null,
     IEngineImportPort? Import = null,
     IEffortVariantSupport? EffortSupport = null,
@@ -1117,6 +1119,7 @@ internal sealed class FleetEngine(
         ["board"] = new(BoardLifecycle.Bound, p => Board(p)),
         ["list"] = new(BoardLifecycle.Bound, p => List(p)),
         ["show"] = new(BoardLifecycle.Bound, p => Show(p)),
+        ["spawn_target"] = new(BoardLifecycle.Bound, p => SpawnTargetQuery(p)),
         ["add"] = new(BoardLifecycle.Bound, p => Add(p)),
         ["refine"] = new(BoardLifecycle.Bound, p => Refine(p)),
         ["dep"] = new(BoardLifecycle.Bound, p => Dependency(p)),
@@ -2332,6 +2335,19 @@ with(StringComparer.Ordinal),         "claim", "claim_next", "tool",
                 EffortSignals.FromTask(task),
                 config.EffortLevels,
                 config.EffortPins),
+        };
+    }
+
+    private object SpawnTargetQuery(JsonElement parameters)
+    {
+        FleetTask task = Board().GetTask(Required(parameters, "id"), includeReviews: false, includeAttachments: false);
+        SpawnTargetResult result = ports.SpawnTargets.Resolve(_root, task, Required(parameters, "role"));
+        return new
+        {
+            task = result.Task,
+            role = result.Role,
+            directory = result.Directory,
+            branch = result.Branch,
         };
     }
 

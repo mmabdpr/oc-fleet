@@ -272,6 +272,27 @@ for (const file of promptFiles) {
     })
 }
 
+const batchedSpawnPhrases = [
+    ["batched architect spawns", "spawn all needed architects in the same turn"],
+    ["design recording and overlap recheck", "record each design decision and recheck overlap"],
+    ["batched worker spawns", "spawn all claimed workers in the same turn"],
+] as const
+
+for (const file of promptFiles) {
+    test(`${file} batches architect and worker spawns instead of serializing claims`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const serialized = prompt.includes("before the next claim")
+        const missing = batchedSpawnPhrases.filter(([, phrase]) => !prompt.includes(phrase)).map(([label]) => label)
+
+        // Assert
+        assert.equal(serialized, false, "a claim must not wait for a spawn before the next claim")
+        assert.deepEqual(missing, [])
+    })
+}
+
 test("fleet and fleet-loop prompts carry identical stuck-work sections", () => {
     // Arrange
     const [loopPrompt, foregroundPrompt] = promptFiles.map(readPrompt)
