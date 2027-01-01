@@ -930,6 +930,27 @@ public sealed class FleetOpenContractTests
         return builder.ToString();
     }
 
+    private sealed class UnusedPicker : IFleetPicker
+    {
+        public Task<FleetPickResult> PickFolderAsync(string? startingDirectory) =>
+            throw new NotSupportedException();
+
+        public Task<FleetPickResult> PickArchiveAsync(string? startingDirectory) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class UnusedImport : IFleetImport
+    {
+        public FleetImportPreview Preview(string archive) =>
+            throw new NotSupportedException();
+
+        public FleetDestinationCheck CheckDestination(string destinationRoot) =>
+            throw new NotSupportedException();
+
+        public ImportFleetResult Import(string archive, string destinationRoot) =>
+            throw new NotSupportedException();
+    }
+
     private sealed record ImportComposition(
         FleetImportService Service,
         VerifyFleetHandler Verify,
@@ -1099,6 +1120,76 @@ public sealed class FleetOpenContractTests
         Assert.Null(loaded.Preferences.LastOpenedRoot);
         Assert.Empty(loaded.Preferences.RecentRoots);
         Assert.Null(loaded.Warning);
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void PreferencesLoadSkipsNullRecentRootEntriesWithoutWarning()
+    {
+        // Arrange
+        string directory = NewTempDirectory();
+        string path = Path.Combine(directory, "board-prototype.json");
+        File.WriteAllText(
+            path,
+            "{\"lastOpenedRoot\": null, \"recentRoots\": [\"/workspace/alder\", null, \"  \", \"/workspace/older\", null]}");
+        var preferences = new JsonFleetPreferences(new SystemFleetFileSystem(), path);
+
+        // Act
+        FleetPreferencesLoad loaded = preferences.Load();
+
+        // Assert
+        Assert.Null(loaded.Preferences.LastOpenedRoot);
+        Assert.Equal(["/workspace/alder", "/workspace/older"], loaded.Preferences.RecentRoots);
+        Assert.Null(loaded.Warning);
+    }
+
+    // Test kind: contract test.
+    [Theory]
+    [InlineData(
+        "0",
+        "needs a schema upgrade before it can open",
+        "Board schema 0 is older than this app (schema 1); open it with the Fleet CLI to upgrade.",
+        "Choose another folder. No schema upgrade was attempted.")]
+    [InlineData(
+        "2",
+        "needs a newer Fleet version before it can open",
+        "Board schema 2 is newer than this app (schema 1).",
+        "Choose another folder or update Fleet. No schema upgrade was attempted.")]
+    public void WorkflowFormatsRealInspectorSchemaOutputWithoutDuplication(
+        string schema,
+        string headline,
+        string detail,
+        string suffix)
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        ExecuteSql(temp.Root, "UPDATE meta SET value = '" + schema + "' WHERE key = 'schema'");
+        string preferencesPath = Path.Combine(NewTempDirectory(), "board-prototype.json");
+        File.WriteAllText(
+            preferencesPath,
+            JsonSerializer.Serialize(new Dictionary<string, object?> { ["lastOpenedRoot"] = temp.Root }));
+        var preferences = new JsonFleetPreferences(new SystemFleetFileSystem(), preferencesPath);
+        var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
+        var workflow = new FleetOpenWorkflow(
+            new UnusedPicker(),
+            preferences,
+            inspector,
+            new UnusedImport());
+        workflow.Start();
+
+        // Act
+        FleetInspection inspection = inspector.Inspect(temp.Root);
+        FleetOpenView view = workflow.CompleteOpen(inspection);
+
+        // Assert
+        Assert.Equal(FleetOpenPage.FolderValidation, view.Page);
+        string expectedNotice = "“" + inspection.Name + "” " + headline + ". " + detail + " " + suffix;
+        string noticeText = view.Notices.Single().Text;
+        Assert.Equal(expectedNotice, noticeText);
+        Assert.Equal(detail + " No upgrade attempted.", view.Summary.Single(row => row.Label == "Schema").Value);
+        Assert.DoesNotContain("uses Board schema", noticeText, StringComparison.Ordinal);
+        Assert.DoesNotContain("..", noticeText, StringComparison.Ordinal);
     }
 
     // Test kind: contract test.

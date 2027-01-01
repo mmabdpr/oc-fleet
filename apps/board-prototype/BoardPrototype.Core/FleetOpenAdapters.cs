@@ -46,8 +46,14 @@ public sealed class JsonFleetPreferences : IFleetPreferences
             string? last = string.IsNullOrWhiteSpace(document.LastOpenedRoot)
                 ? null
                 : document.LastOpenedRoot;
+            string[] recent = document.RecentRoots is null
+                ? []
+                : document.RecentRoots
+                    .Where(root => !string.IsNullOrWhiteSpace(root))
+                    .Select(root => root!)
+                    .ToArray();
             return new FleetPreferencesLoad(
-                new FleetPreferences(last, document.RecentRoots ?? []),
+                new FleetPreferences(last, recent),
                 null);
         }
         catch (FileNotFoundException)
@@ -116,7 +122,7 @@ public sealed class JsonFleetPreferences : IFleetPreferences
     {
         public string? LastOpenedRoot { get; init; }
 
-        public IReadOnlyList<string>? RecentRoots { get; init; }
+        public IReadOnlyList<string?>? RecentRoots { get; init; }
     }
 }
 

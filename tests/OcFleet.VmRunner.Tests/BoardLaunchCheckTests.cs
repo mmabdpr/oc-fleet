@@ -198,7 +198,11 @@ public sealed class BoardLaunchCheckTests
 
             if (screenshot is not null)
             {
-                File.WriteAllBytes(screenshot, PreviewScreenshotOverride ?? BoardTestData.DefaultPng);
+                byte[] previewBytes = PreviewScreenshotOverride
+                    ?? (IsDarkAppearance(args)
+                        ? BoardTestData.CreatePng(filterCycleStart: 3)
+                        : BoardTestData.DefaultPng);
+                File.WriteAllBytes(screenshot, previewBytes);
             }
 
             if (WriteValidReady)
@@ -209,6 +213,14 @@ public sealed class BoardLaunchCheckTests
             }
 
             return new FakeProcessHandle { Id = 66 };
+        }
+
+        private static bool IsDarkAppearance(List<string> args)
+        {
+            var index = args.IndexOf("--appearance");
+            return index >= 0
+                && index + 1 < args.Count
+                && string.Equals(args[index + 1], "dark", StringComparison.Ordinal);
         }
 
         private static string PreviewPage(string? preview, bool validation) => preview switch
@@ -401,12 +413,17 @@ public sealed class BoardLaunchCheckTests
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-cycle-warning.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-welcome.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-validation.png")));
-        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-confirm.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-confirm-dark.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-confirm-light.png")));
+        Assert.False(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-confirm.png")));
+        Assert.NotEqual(
+            File.ReadAllBytes(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-confirm-dark.png")),
+            File.ReadAllBytes(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-confirm-light.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-blocked.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-importing.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-success.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-error.png")));
+        Assert.Contains("--preview import-confirm --appearance dark", fixture.Launches[7], StringComparison.Ordinal);
         Assert.Contains("--preview import-confirm --appearance light", fixture.Launches[8], StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "ready.json")));
         Assert.Equal("launch-check", fixture.Guard.Surface);
@@ -653,6 +670,23 @@ public sealed class BoardLaunchCheckTests
         BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
 
         // Assert
+        Assert.Contains("identical", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for identical dark and light confirmation screenshots refusal.
+    [Fact]
+    public void LaunchCheckRejectsIdenticalDarkAndLightConfirmationScreenshots()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { PreviewScreenshotOverride = BoardTestData.DefaultPng };
+        BoardLaunchCheck service = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("import-confirm-dark", error.Message, StringComparison.Ordinal);
+        Assert.Contains("import-confirm-light", error.Message, StringComparison.Ordinal);
         Assert.Contains("identical", error.Message, StringComparison.Ordinal);
     }
 

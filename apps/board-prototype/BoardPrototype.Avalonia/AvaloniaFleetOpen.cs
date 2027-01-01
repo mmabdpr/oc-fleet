@@ -281,9 +281,13 @@ internal static class AvaloniaFleetOpenAdapter
             return BuildWelcome(view, actions, tokens);
         }
 
-        if (view.Page == FleetOpenPage.Opening)
+        if (view.Page is FleetOpenPage.Opening or FleetOpenPage.Verifying or FleetOpenPage.RecentInspection)
         {
-            return BuildOpening(view, actions, tokens);
+            return BuildLoading(
+                view,
+                actions,
+                tokens,
+                view.Page == FleetOpenPage.Opening ? "opening" : "loading");
         }
 
         return BuildSheet(view, actions, tokens);
@@ -294,7 +298,7 @@ internal static class AvaloniaFleetOpenAdapter
         FleetOpenActions actions,
         AvaloniaThemeTokens tokens)
     {
-        var stack = new StackPanel { Spacing = AvaloniaDesign.Space24 };
+        var stack = new StackPanel { Spacing = AvaloniaDesign.Space12 };
         stack.Children.Add(new StackPanel
         {
             Spacing = AvaloniaDesign.Space8,
@@ -326,7 +330,7 @@ internal static class AvaloniaFleetOpenAdapter
             Tag = "open-scroll",
             Content = new Border
             {
-                Padding = new Thickness(AvaloniaDesign.Space24),
+                Padding = new Thickness(AvaloniaDesign.Space24, AvaloniaDesign.Space16),
                 Child = stack,
             },
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -373,7 +377,7 @@ internal static class AvaloniaFleetOpenAdapter
                 },
             },
         };
-        Button action = BuildButton(button, actions, view.Page, tokens);
+        Border action = BuildButton(button, actions, view.Page, tokens);
         action.HorizontalAlignment = HorizontalAlignment.Right;
         action.VerticalAlignment = VerticalAlignment.Center;
         Border icon = ChoiceIcon("restore", "choice-icon:restore", tokens);
@@ -399,7 +403,7 @@ internal static class AvaloniaFleetOpenAdapter
             BorderBrush = view.Restore.IsEnabled ? tokens.BorderControl : tokens.BorderSubtle,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(AvaloniaDesign.Radius12),
-            Padding = new Thickness(AvaloniaDesign.Space16),
+            Padding = new Thickness(AvaloniaDesign.Space8),
             BoxShadow = view.Restore.IsEnabled ? Elevation1(tokens) : default,
             Child = layout,
         };
@@ -420,7 +424,7 @@ internal static class AvaloniaFleetOpenAdapter
         Control open = BuildChoiceCard(
             "Open existing",
             "Open Folder…",
-            "Choose an existing Fleet workspace folder on this computer. The folder opens in place; opening creates and modifies nothing.",
+            "Choose an existing Fleet workspace folder. It opens in place and is never modified.",
             "Native folder picker · no schema upgrade",
             folder,
             actions,
@@ -431,7 +435,7 @@ internal static class AvaloniaFleetOpenAdapter
         Control import = BuildChoiceCard(
             "Import",
             "Import Archive…",
-            "Restore a portable Fleet archive into a new or empty folder. You review a confirmation before anything is written.",
+            "Restore a portable Fleet archive into a new or empty folder. You review before anything is written.",
             "Native file picker · explicit confirmation · .zip",
             archive,
             actions,
@@ -457,9 +461,9 @@ internal static class AvaloniaFleetOpenAdapter
         string tag,
         string iconKind)
     {
-        Button action = BuildButton(button, actions, page, tokens);
+        Border action = BuildButton(button, actions, page, tokens);
         action.HorizontalAlignment = HorizontalAlignment.Stretch;
-        action.Tag = tag;
+        ((Button)action.Child!).Tag = tag;
         return new Border
         {
             Tag = "choice-" + iconKind,
@@ -467,7 +471,7 @@ internal static class AvaloniaFleetOpenAdapter
             BorderBrush = tokens.BorderSubtle,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(AvaloniaDesign.Radius8),
-            Padding = new Thickness(AvaloniaDesign.Space16),
+            Padding = new Thickness(AvaloniaDesign.Space8),
             BoxShadow = Elevation1(tokens),
             Child = new StackPanel
             {
@@ -542,7 +546,7 @@ internal static class AvaloniaFleetOpenAdapter
                 BorderBrush = tokens.BorderSubtle,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(AvaloniaDesign.Radius8),
-                Padding = new Thickness(AvaloniaDesign.Space16),
+                Padding = new Thickness(AvaloniaDesign.Space8),
                 Child = new StackPanel
                 {
                     Spacing = AvaloniaDesign.Space8,
@@ -559,7 +563,7 @@ internal static class AvaloniaFleetOpenAdapter
                         },
                         new TextBlock
                         {
-                            Text = "Open a folder or import an archive to get started. Workspaces you open appear here with their path, task count, and availability.",
+                            Text = "Open a folder or import an archive to get started.",
                             Tag = "recent-empty-description",
                             FontSize = AvaloniaDesign.Type12,
                             Foreground = tokens.TextWeak,
@@ -614,7 +618,7 @@ internal static class AvaloniaFleetOpenAdapter
         };
         if (recent.CanOpen)
         {
-            Button open = MakeButton(
+            Border open = MakeButton(
                 "recent-open:" + recent.Root,
                 "Open",
                 FleetOpenButtonKind.Secondary,
@@ -626,7 +630,7 @@ internal static class AvaloniaFleetOpenAdapter
         }
         else
         {
-            Button remove = MakeButton(
+            Border remove = MakeButton(
                 "recent-remove:" + recent.Root,
                 "Remove",
                 FleetOpenButtonKind.Secondary,
@@ -634,7 +638,7 @@ internal static class AvaloniaFleetOpenAdapter
                 false,
                 () => actions.RemoveRecent(recent.Root),
                 tokens);
-            Button locate = MakeButton(
+            Border locate = MakeButton(
                 "recent-locate:" + recent.Root,
                 "Locate…",
                 FleetOpenButtonKind.Secondary,
@@ -716,10 +720,11 @@ internal static class AvaloniaFleetOpenAdapter
         };
     }
 
-    private static Border BuildOpening(
+    private static Border BuildLoading(
         FleetOpenView view,
         FleetOpenActions actions,
-        AvaloniaThemeTokens tokens)
+        AvaloniaThemeTokens tokens,
+        string prefix)
     {
         var stack = new StackPanel
         {
@@ -731,14 +736,14 @@ internal static class AvaloniaFleetOpenAdapter
             {
                 new ProgressBar
                 {
-                    Tag = "opening-progress",
+                    Tag = prefix + "-progress",
                     IsIndeterminate = true,
                     Height = AvaloniaDesign.Space4,
                 },
                 new TextBlock
                 {
                     Text = view.Heading,
-                    Tag = "opening-heading",
+                    Tag = prefix + "-heading",
                     FontSize = AvaloniaDesign.Type25,
                     FontWeight = FontWeight.SemiBold,
                     Foreground = tokens.TextBase,
@@ -777,6 +782,7 @@ internal static class AvaloniaFleetOpenAdapter
         };
         var icon = new Border
         {
+            Tag = "sheet-icon",
             Width = AvaloniaDesign.Space32,
             Height = AvaloniaDesign.Space32,
             Background = toneBackground,
@@ -785,7 +791,8 @@ internal static class AvaloniaFleetOpenAdapter
             CornerRadius = new CornerRadius(AvaloniaDesign.Radius8),
             Child = new TextBlock
             {
-                Text = ToneGlyph(tone),
+                Tag = "sheet-glyph",
+                Text = PageGlyph(view.Page, tone),
                 FontSize = AvaloniaDesign.Type14,
                 FontWeight = FontWeight.Bold,
                 Foreground = toneForeground,
@@ -1081,7 +1088,7 @@ internal static class AvaloniaFleetOpenAdapter
         return row;
     }
 
-    private static Button BuildButton(
+    private static Border BuildButton(
         FleetOpenButtonView button,
         FleetOpenActions actions,
         FleetOpenPage page,
@@ -1119,7 +1126,7 @@ internal static class AvaloniaFleetOpenAdapter
         ,
     };
 
-    private static Button MakeButton(
+    private static Border MakeButton(
         string tag,
         string label,
         FleetOpenButtonKind kind,
@@ -1151,17 +1158,18 @@ internal static class AvaloniaFleetOpenAdapter
         };
         button.Classes.Set("busy", busy);
         button.Click += (_, _) => onClick();
-        button.GotFocus += (_, _) =>
+        var outline = new Border
         {
-            button.BorderBrush = tokens.FocusRing;
-            button.BorderThickness = new Thickness(AvaloniaDesign.FocusRingWidth);
+            Tag = "focus-outline:" + tag,
+            Padding = new Thickness(AvaloniaDesign.FocusRingWidth),
+            BorderThickness = new Thickness(AvaloniaDesign.FocusRingWidth),
+            BorderBrush = Brushes.Transparent,
+            CornerRadius = new CornerRadius(AvaloniaDesign.Radius12),
+            Child = button,
         };
-        button.LostFocus += (_, _) =>
-        {
-            button.BorderBrush = border;
-            button.BorderThickness = new Thickness(1);
-        };
-        return button;
+        button.GotFocus += (_, _) => outline.BorderBrush = tokens.FocusRing;
+        button.LostFocus += (_, _) => outline.BorderBrush = Brushes.Transparent;
+        return outline;
     }
 
     private static TextBlock Eyebrow(string text, AvaloniaThemeTokens tokens) => new()
@@ -1253,14 +1261,26 @@ internal static class AvaloniaFleetOpenAdapter
     private static FleetOpenButtonView ButtonFor(FleetOpenView view, string key) =>
         view.Buttons.First(button => string.Equals(button.Key, key, StringComparison.Ordinal));
 
-    private static FleetOpenTone PageTone(FleetOpenPage page) => page switch
+    internal static FleetOpenTone PageTone(FleetOpenPage page) => page switch
     {
+        FleetOpenPage.Welcome => FleetOpenTone.Neutral,
+        FleetOpenPage.Opening => FleetOpenTone.Info,
+        FleetOpenPage.Verifying => FleetOpenTone.Info,
+        FleetOpenPage.RecentInspection => FleetOpenTone.Info,
         FleetOpenPage.Preferences => FleetOpenTone.Info,
+        FleetOpenPage.FolderValidation => FleetOpenTone.Danger,
+        FleetOpenPage.BoardReadFailure => FleetOpenTone.Danger,
         FleetOpenPage.ReadOnly => FleetOpenTone.Warning,
         FleetOpenPage.ImportConfirm => FleetOpenTone.Info,
+        FleetOpenPage.ImportBlocked => FleetOpenTone.Warning,
+        FleetOpenPage.Importing => FleetOpenTone.Info,
         FleetOpenPage.ImportSuccess => FleetOpenTone.Success,
+        FleetOpenPage.ImportError => FleetOpenTone.Danger,
         _ => FleetOpenTone.Danger,
     };
+
+    private static string PageGlyph(FleetOpenPage page, FleetOpenTone tone) =>
+        page == FleetOpenPage.Importing ? "◌" : ToneGlyph(tone);
 
     private static (IBrush Foreground, IBrush Background) ToneBrushes(
         FleetOpenTone tone,
@@ -1540,7 +1560,7 @@ internal sealed class AvaloniaFleetOpenWindow
         }
         else
         {
-            _workflow.Start();
+            _workflow.StartDeferred();
         }
 
         ActiveOperation = HandlePendingAsync();
@@ -1564,7 +1584,10 @@ internal sealed class AvaloniaFleetOpenWindow
         if (args.Key == Key.Escape && _boardController is null)
         {
             args.Handled = true;
-            if (CurrentView.Page is FleetOpenPage.Opening or FleetOpenPage.Importing)
+            if (CurrentView.Page is FleetOpenPage.Opening
+                or FleetOpenPage.Verifying
+                or FleetOpenPage.RecentInspection
+                or FleetOpenPage.Importing)
             {
                 return;
             }
@@ -1630,6 +1653,20 @@ internal sealed class AvaloniaFleetOpenWindow
                     continue;
                 }
 
+                if (_workflow.PendingPreviewArchive is not null)
+                {
+                    await RunArchivePreviewAsync().ConfigureAwait(true);
+                    continue;
+                }
+
+                if (_workflow.PendingRecentRoots is not null)
+                {
+                    FleetInspection[] inspections = await Task.Run(
+                        () => _workflow.InspectPendingRecents()).ConfigureAwait(true);
+                    _workflow.CompleteRecentInspections(inspections);
+                    continue;
+                }
+
                 if (_workflow.PendingImport is not null)
                 {
                     await RunImportAsync().ConfigureAwait(true);
@@ -1643,6 +1680,20 @@ internal sealed class AvaloniaFleetOpenWindow
         finally
         {
             _handlingPending = false;
+        }
+    }
+
+    private async Task RunArchivePreviewAsync()
+    {
+        try
+        {
+            FleetArchivePreviewCheck check = await Task.Run(
+                () => _workflow.PerformPendingArchiveCheck()!).ConfigureAwait(true);
+            _workflow.CompleteArchivePreview(check);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            _workflow.FailImport(exception);
         }
     }
 

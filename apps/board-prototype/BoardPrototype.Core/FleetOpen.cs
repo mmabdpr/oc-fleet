@@ -143,6 +143,8 @@ public enum FleetOpenPage
     Welcome,
     Preferences,
     Opening,
+    Verifying,
+    RecentInspection,
     FolderValidation,
     BoardReadFailure,
     ReadOnly,
@@ -261,6 +263,13 @@ public static class FleetOpenFormatting
 /// <summary>One confirmed import request handed to the background import call.</summary>
 public sealed record FleetImportRequest(string Archive, string DestinationRoot);
 
+/// <summary>Result of reading an archive manifest and checking its default destination off the UI thread.</summary>
+public sealed record FleetArchivePreviewCheck(
+    string Archive,
+    FleetImportPreview Preview,
+    string Destination,
+    FleetDestinationCheck Check);
+
 /// <summary>
 /// Pure open/import state machine. Read paths only inspect through read-only
 /// ports; import writes only after explicit confirmation through the owned
@@ -299,6 +308,7 @@ public sealed class FleetOpenWorkflow
     private string? _importErrorText;
     private bool _importErrorTransient;
     private FleetBoardSession? _pendingBoard;
+    private bool _deferRecentInspection;
 
     public FleetOpenWorkflow(
         IFleetPicker picker,
@@ -319,6 +329,10 @@ public sealed class FleetOpenWorkflow
 
     public FleetImportRequest? PendingImport { get; private set; }
 
+    public string? PendingPreviewArchive { get; private set; }
+
+    public IReadOnlyList<string>? PendingRecentRoots { get; private set; }
+
     public FleetBoardSession? TakePendingBoard()
     {
         FleetBoardSession? board = _pendingBoard;
@@ -328,6 +342,23 @@ public sealed class FleetOpenWorkflow
 
     public FleetOpenView Start()
     {
+        _deferRecentInspection = false;
+        return StartCore();
+    }
+
+    /// <summary>
+    /// Starts the workflow while deferring recent-workspace inspection so a UI
+    /// host can run it off the UI thread and return results through
+    /// <see cref="CompleteRecentInspections"/>.
+    /// </summary>
+    public FleetOpenView StartDeferred()
+    {
+        _deferRecentInspection = true;
+        return StartCore();
+    }
+
+    private FleetOpenView StartCore()
+    {
         FleetPreferencesLoad loaded = _preferences.Load();
         _preferencesData = Normalize(loaded.Preferences);
         _preferenceWarning = loaded.Warning;
@@ -336,7 +367,46 @@ public sealed class FleetOpenWorkflow
             return StartOpening(_preferencesData.LastOpenedRoot, null);
         }
 
+        return ShowWelcomeOrPending();
+    }
+
+    private FleetOpenView ShowWelcomeOrPending()
+    {
+        if (_deferRecentInspection && _preferencesData.RecentRoots.Count > 0)
+        {
+            PendingRecentRoots = _preferencesData.RecentRoots.ToArray();
+            _page = FleetOpenPage.RecentInspection;
+            View = BuildRecentInspectionView();
+            return View;
+        }
+
         return BuildWelcomeView(_preferencesData, _preferenceWarning);
+    }
+
+    public FleetInspection[] InspectPendingRecents()
+    {
+        return PendingRecentRoots is null
+            ? []
+            : PendingRecentRoots.Select(InspectSafe).ToArray();
+    }
+
+    public FleetOpenView CompleteRecentInspections(IReadOnlyList<FleetInspection> inspections)
+    {
+        ArgumentNullException.ThrowIfNull(inspections);
+        if (_page != FleetOpenPage.RecentInspection)
+        {
+            return View;
+        }
+
+        if (inspections.Count != _preferencesData.RecentRoots.Count)
+        {
+            throw new ArgumentException(
+                "Recent inspections must match the saved recent workspace count.",
+                nameof(inspections));
+        }
+
+        PendingRecentRoots = null;
+        return BuildWelcomeView(_preferencesData, _preferenceWarning, inspections);
     }
 
     public FleetOpenView ShowPreferences()
@@ -369,8 +439,7 @@ public sealed class FleetOpenWorkflow
         _preferencesData = new FleetPreferences(last, remaining);
         SavePreferences();
         ResetTransientState();
-        _page = FleetOpenPage.Welcome;
-        return BuildWelcomeView(_preferencesData, _preferenceWarning);
+        return ShowWelcomeOrPending();
     }
 
     public async Task<FleetOpenView> ChooseFolderAsync()
@@ -473,24 +542,26 @@ public sealed class FleetOpenWorkflow
     {
         if (inspection.Status == FleetInspectionStatus.NeedsUpgrade)
         {
+            string detail = DetailSentence(inspection.Detail, "Board schema is older than this app.");
             return ShowValidationForInspection(
                 inspection,
                 "Fleet checked the selected folder before opening it. This board needs a schema upgrade before Fleet can open it.",
                 "Board needs a schema upgrade",
-                "“" + inspection.Name + "” uses " + (inspection.Detail ?? "an older schema")
-                + ". Open it with the Fleet CLI to upgrade it, or choose another folder. No schema upgrade was attempted.",
-                (inspection.Detail ?? "Board schema is older than this app.") + " No upgrade attempted.");
+                "“" + inspection.Name + "” needs a schema upgrade before it can open. " + detail
+                + " Choose another folder. No schema upgrade was attempted.",
+                detail + " No upgrade attempted.");
         }
 
         if (inspection.Status == FleetInspectionStatus.Outdated)
         {
+            string detail = DetailSentence(inspection.Detail, "Board schema is newer than this app.");
             return ShowValidationForInspection(
                 inspection,
                 "Fleet checked the selected folder before opening it. This board needs a newer Fleet version.",
                 "Board schema is too new",
-                "“" + inspection.Name + "” uses " + (inspection.Detail ?? "a newer schema")
-                + ". Choose another folder or update Fleet. No schema upgrade was attempted.",
-                (inspection.Detail ?? "Board schema is newer than this app.") + " No upgrade attempted.");
+                "“" + inspection.Name + "” needs a newer Fleet version before it can open. " + detail
+                + " Choose another folder or update Fleet. No schema upgrade was attempted.",
+                detail + " No upgrade attempted.");
         }
 
         if (inspection.Status == FleetInspectionStatus.NotLocal)
@@ -540,14 +611,17 @@ public sealed class FleetOpenWorkflow
 
     public FleetOpenView Cancel()
     {
-        if (_page is FleetOpenPage.Opening or FleetOpenPage.Importing or FleetOpenPage.Welcome)
+        if (_page is FleetOpenPage.Opening
+            or FleetOpenPage.Verifying
+            or FleetOpenPage.RecentInspection
+            or FleetOpenPage.Importing
+            or FleetOpenPage.Welcome)
         {
             return View;
         }
 
         ResetTransientState();
-        _page = FleetOpenPage.Welcome;
-        return BuildWelcomeView(_preferencesData, _preferenceWarning);
+        return ShowWelcomeOrPending();
     }
 
     public FleetOpenView Done()
@@ -558,8 +632,7 @@ public sealed class FleetOpenWorkflow
         }
 
         ResetTransientState();
-        _page = FleetOpenPage.Welcome;
-        return BuildWelcomeView(_preferencesData, _preferenceWarning);
+        return ShowWelcomeOrPending();
     }
 
     public async Task<FleetOpenView> ChooseArchiveAsync()
@@ -680,12 +753,13 @@ public sealed class FleetOpenWorkflow
     public FleetOpenView FailImport(Exception failure)
     {
         ArgumentNullException.ThrowIfNull(failure);
-        if (_page != FleetOpenPage.Importing)
+        if (_page != FleetOpenPage.Importing && _page != FleetOpenPage.Verifying)
         {
             return View;
         }
 
         PendingImport = null;
+        PendingPreviewArchive = null;
         ImportError error = Classify(failure);
         _importErrorTitle = error.Title;
         _importErrorText = error.Text;
@@ -704,7 +778,7 @@ public sealed class FleetOpenWorkflow
 
         if (_preview is null || _destination is null)
         {
-            return PreviewArchive(_archivePath);
+            return BeginPreviewArchive(_archivePath);
         }
 
         _destinationCheck = CheckDestinationSafe(_destination);
@@ -736,6 +810,7 @@ public sealed class FleetOpenWorkflow
     private FleetOpenView StartOpening(string? root, string? replaceRecentRoot)
     {
         ResetImportState();
+        PendingRecentRoots = null;
         _inspection = null;
         _pendingBoard = null;
         _replaceRecentRoot = replaceRecentRoot;
@@ -820,30 +895,46 @@ public sealed class FleetOpenWorkflow
                 null);
         }
 
-        return PreviewArchive(normalized);
+        return BeginPreviewArchive(normalized);
     }
 
-    private FleetOpenView PreviewArchive(string archivePath)
+    private FleetOpenView BeginPreviewArchive(string archivePath)
     {
+        ResetImportState();
         _archivePath = archivePath;
-        _preview = null;
-        _destination = null;
-        _destinationCheck = null;
-        _importResult = null;
-        FleetImportPreview preview;
-        try
+        PendingPreviewArchive = archivePath;
+        _page = FleetOpenPage.Verifying;
+        View = BuildVerifyingView();
+        return View;
+    }
+
+    public FleetArchivePreviewCheck? PerformPendingArchiveCheck()
+    {
+        if (PendingPreviewArchive is not { } archive)
         {
-            preview = _import.Preview(archivePath);
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            return ShowImportError(exception, archivePath);
+            return null;
         }
 
-        _preview = preview;
-        _destination = DefaultDestination(archivePath);
-        _destinationCheck = CheckDestinationSafe(_destination);
-        _page = IsDestinationUsable(_destinationCheck)
+        FleetImportPreview preview = _import.Preview(archive);
+        string destination = DefaultDestination(archive);
+        FleetDestinationCheck check = CheckDestinationSafe(destination);
+        return new FleetArchivePreviewCheck(archive, preview, destination, check);
+    }
+
+    public FleetOpenView CompleteArchivePreview(FleetArchivePreviewCheck check)
+    {
+        ArgumentNullException.ThrowIfNull(check);
+        if (_page != FleetOpenPage.Verifying)
+        {
+            return View;
+        }
+
+        PendingPreviewArchive = null;
+        _archivePath = check.Archive;
+        _preview = check.Preview;
+        _destination = check.Destination;
+        _destinationCheck = check.Check;
+        _page = IsDestinationUsable(check.Check)
             ? FleetOpenPage.ImportConfirm
             : FleetOpenPage.ImportBlocked;
         View = BuildImportConfirmOrBlockedView();
@@ -878,6 +969,7 @@ public sealed class FleetOpenWorkflow
         _importErrorText = error.Text;
         _importErrorTransient = error.Transient;
         PendingImport = null;
+        PendingPreviewArchive = null;
         _importResult = null;
         _page = FleetOpenPage.ImportError;
         View = BuildImportErrorView();
@@ -1003,8 +1095,8 @@ public sealed class FleetOpenWorkflow
                     FleetOpenTone.Warning,
                     "Board opened without a schema upgrade",
                     inspection.Name
-                    + " is not writable, or its board uses a newer schema than this app. "
-                    + "Fleet opened it read-only; board edits and Fleet loop actions stay disabled."),
+                    + " is not writable. Fleet opened it read-only; "
+                    + "board edits and Fleet loop actions stay disabled."),
             ],
             [
                 new FleetOpenSummaryRow(
@@ -1049,6 +1141,58 @@ public sealed class FleetOpenWorkflow
             null);
     }
 
+    private static FleetOpenView BuildVerifyingView()
+    {
+        return new FleetOpenView(
+            FleetOpenPage.Verifying,
+            "Fleet",
+            "Import Archive · Checking",
+            "Checking archive…",
+            "Verifying the archive and destination without writing anything.",
+            true,
+            false,
+            [],
+            [],
+            DisabledRestore,
+            [],
+            null,
+            [
+                Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, false, string.Empty),
+                Button("checking", "Checking…", FleetOpenButtonKind.Primary, false, string.Empty, isBusy: true),
+            ],
+            string.Empty,
+            null);
+    }
+
+    private static FleetOpenView BuildRecentInspectionView()
+    {
+        return new FleetOpenView(
+            FleetOpenPage.RecentInspection,
+            "Fleet",
+            "Welcome",
+            "Checking recent Fleets…",
+            "Inspecting recent workspaces without changing any files.",
+            true,
+            false,
+            [],
+            [],
+            DisabledRestore,
+            [],
+            null,
+            [
+                Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, false, string.Empty),
+                Button("checking", "Checking…", FleetOpenButtonKind.Primary, false, string.Empty, isBusy: true),
+            ],
+            string.Empty,
+            null);
+    }
+
+    private static string DetailSentence(string? detail, string fallback)
+    {
+        string value = string.IsNullOrWhiteSpace(detail) ? fallback : detail.Trim();
+        return value[^1] is '.' or '!' or '?' ? value : value + ".";
+    }
+
     private FleetOpenView BuildPreferencesView()
     {
         List<FleetOpenNotice> notices = [];
@@ -1088,12 +1232,29 @@ public sealed class FleetOpenWorkflow
         FleetPreferences preferences,
         string? warning)
     {
-        List<FleetOpenRecentView> recentViews = [];
-        FleetInspection? lastInspection = null;
+        List<FleetInspection> inspections = [];
         foreach (string root in preferences.RecentRoots)
         {
-            FleetInspection inspection = InspectSafe(root);
-            if (string.Equals(root, preferences.LastOpenedRoot, StringComparison.Ordinal))
+            inspections.Add(InspectSafe(root));
+        }
+
+        return BuildWelcomeView(preferences, warning, inspections);
+    }
+
+    private FleetOpenView BuildWelcomeView(
+        FleetPreferences preferences,
+        string? warning,
+        IReadOnlyList<FleetInspection> inspections)
+    {
+        List<FleetOpenRecentView> recentViews = [];
+        FleetInspection? lastInspection = null;
+        for (int index = 0; index < inspections.Count; index++)
+        {
+            FleetInspection inspection = inspections[index];
+            if (string.Equals(
+                preferences.RecentRoots[index],
+                preferences.LastOpenedRoot,
+                StringComparison.Ordinal))
             {
                 lastInspection = inspection;
             }
@@ -1114,8 +1275,7 @@ public sealed class FleetOpenWorkflow
             "Fleet",
             "Welcome",
             "Welcome to Fleet",
-            "Open a Fleet workspace to view its board, or import a portable archive into a new folder. "
-            + "No terminal commands required.",
+            "Open a Fleet workspace to view its board, or import a portable archive into a new folder.",
             false,
             false,
             notices,
@@ -1259,6 +1419,8 @@ public sealed class FleetOpenWorkflow
             true,
             [new FleetOpenNotice(FleetOpenTone.Danger, noticeTitle, noticeText)],
             [
+                new FleetOpenSummaryRow("Archive", preview.ArchiveName),
+                new FleetOpenSummaryRow("Contents", contents),
                 new FleetOpenSummaryRow("Destination", destination, badge),
                 new FleetOpenSummaryRow("Existing files", existing),
                 new FleetOpenSummaryRow(
@@ -1479,7 +1641,7 @@ public sealed class FleetOpenWorkflow
             label,
             inspection.Status switch
             {
-                FleetInspectionStatus.Available => FleetOpenTone.Info,
+                FleetInspectionStatus.Available => FleetOpenTone.Success,
                 FleetInspectionStatus.Empty => FleetOpenTone.Neutral,
                 FleetInspectionStatus.ReadOnly => FleetOpenTone.Warning,
                 FleetInspectionStatus.Outdated or FleetInspectionStatus.NeedsUpgrade => FleetOpenTone.Warning,
@@ -1606,8 +1768,13 @@ public sealed class FleetOpenWorkflow
     private static FleetPreferences Normalize(FleetPreferences preferences)
     {
         List<string> roots = [];
-        foreach (string root in preferences.RecentRoots)
+        foreach (string? root in preferences.RecentRoots)
         {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                continue;
+            }
+
             string trimmed = root.Trim();
             if (trimmed.Length > 0
                 && !roots.Contains(trimmed, StringComparer.Ordinal)
@@ -1635,6 +1802,7 @@ public sealed class FleetOpenWorkflow
     private void ResetTransientState()
     {
         PendingOpenRoot = null;
+        PendingRecentRoots = null;
         _pendingBoard = null;
         _replaceRecentRoot = null;
         _inspection = null;
@@ -1646,6 +1814,7 @@ public sealed class FleetOpenWorkflow
     private void ResetImportState()
     {
         PendingImport = null;
+        PendingPreviewArchive = null;
         _archivePath = null;
         _preview = null;
         _destination = null;
@@ -1836,9 +2005,8 @@ public sealed class FleetOpenWorkflow
     private sealed record ImportError(string Title, string Text, bool Transient);
 }
 /// <summary>
-/// Deterministic read-only preview views for visual review of import states.
-/// They render the same framework-neutral descriptors as the live workflow
-/// without touching preferences, pickers, or destination files.
+/// Deterministic preview views for visual checks of import states. Each preview
+/// runs the same workflow state machine against in-memory ports.
 /// </summary>
 public static class FleetOpenPreviewViews
 {
@@ -1851,212 +2019,119 @@ public static class FleetOpenPreviewViews
     private const string ArchiveName = "alder-backup.zip";
     private const string ArchivePath = "/Users/alex/Downloads/alder-backup.zip";
     private const string Destination = "/Users/alex/Fleets/alder";
-    private const string ContentsText = "Fleet backup schema 1 · 3 manifest entries, including board.sqlite3 and rules.json.";
-    private const string WritesText =
-        "Creates a new Fleet workspace at the destination; existing files are never overwritten.";
+    private const string RecentRoot = "/Users/alex/Fleets/previous";
 
     public static FleetOpenView Create(string preview) => preview switch
     {
-        ImportConfirm => Confirm(),
-        ImportBlocked => Blocked(),
-        Importing => ImportingView(),
-        ImportSuccess => Success(),
-        ImportError => Error(),
+        ImportConfirm or ImportBlocked or Importing or ImportSuccess or ImportError => Build(preview),
         _ => throw new ArgumentException($"unknown preview '{preview}'.", nameof(preview)),
     };
 
-    private static FleetOpenView Confirm() => new(
-        FleetOpenPage.ImportConfirm,
-        "Fleet",
-        "Import Archive · Confirm",
-        "Import “" + ArchiveName + "”?",
-        "Review what will be imported. Nothing is written until you choose Import Archive; "
-        + "Cancel leaves the destination untouched.",
-        false,
-        true,
-        [new FleetOpenNotice(FleetOpenTone.Info, "Explicit confirmation", FleetOpenWorkflow.ConfirmNoticeText)],
-        Summary("New folder"),
-        DisabledRestore,
-        [],
-        ImportView("New folder"),
-        [
-            Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, true, "cancel"),
-            Button("change-destination", "Change Destination…", FleetOpenButtonKind.Secondary, true, "cancel"),
-            Button("confirm-import", "Import Archive", FleetOpenButtonKind.Primary, true, "cancel"),
-        ],
-        "cancel",
-        null);
+    private static FleetOpenView Build(string preview)
+    {
+        var workflow = new FleetOpenWorkflow(
+            new PreviewPicker(),
+            new PreviewPreferences(),
+            new PreviewInspector(),
+            new PreviewImport(preview == ImportBlocked));
+        workflow.Start();
+        workflow.ShowPreferences();
+        workflow.Cancel();
+        workflow.ChooseArchiveAsync().GetAwaiter().GetResult();
+        FleetArchivePreviewCheck check = workflow.PerformPendingArchiveCheck()!;
+        workflow.CompleteArchivePreview(check);
+        workflow.ChangeDestinationAsync().GetAwaiter().GetResult();
+        if (preview == Importing)
+        {
+            return workflow.ConfirmImport();
+        }
 
-    private static FleetOpenView Blocked() => new(
-        FleetOpenPage.ImportBlocked,
-        "Fleet",
-        "Import Archive · Destination blocked",
-        "Destination is not empty",
-        "Import needs a new or empty folder. Nothing has been written; existing files are never overwritten.",
-        false,
-        true,
-        [
-            new FleetOpenNotice(
-                FleetOpenTone.Danger,
-                "Destination is not empty",
-                Destination + " already contains files. Import won’t overwrite them. "
-                + "Change Destination… to choose a new or empty folder."),
-        ],
-        [
-            new FleetOpenSummaryRow("Destination", Destination, "Not empty"),
-            new FleetOpenSummaryRow("Existing files", "notes.txt, draft.txt"),
-            new FleetOpenSummaryRow(
-                "Writes",
-                "Blocked — no files will be written until you choose a new or empty destination."),
-        ],
-        DisabledRestore,
-        [],
-        ImportView("Not empty"),
-        [
-            Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, true, "cancel"),
-            Button("change-destination", "Change Destination…", FleetOpenButtonKind.Secondary, true, "cancel"),
-            Button("confirm-import", "Import Archive", FleetOpenButtonKind.Primary, false, "cancel"),
-        ],
-        "cancel",
-        "Import Archive is unavailable while the destination is not empty. "
-        + "Change Destination… reopens the folder picker.");
+        if (preview == ImportSuccess)
+        {
+            workflow.ConfirmImport();
+            ImportFleetResult result = workflow.PerformPendingImport()!;
+            return workflow.CompleteImport(result);
+        }
 
-    private static FleetOpenView ImportingView() => new(
-        FleetOpenPage.Importing,
-        "Fleet",
-        "Import Archive · In progress",
-        "Importing " + ArchiveName + "…",
-        "Writing to " + Destination
-        + ". The destination stays untouched until the final atomic commit.",
-        true,
-        true,
-        [],
-        [
-            new FleetOpenSummaryRow("Archive", ArchiveName),
-            new FleetOpenSummaryRow("Destination", Destination),
-            new FleetOpenSummaryRow("Contents", ContentsText),
-        ],
-        DisabledRestore,
-        [],
-        new FleetOpenImportView(
-            ArchiveName,
-            ArchivePath,
-            ContentsText,
-            Destination,
-            "New folder",
-            WritesText,
-            false,
-            [],
-            Entries,
-            "Importing archive into a new Fleet workspace…",
-            FleetOpenWorkflow.CancelDuringImportReason),
-        [
-            Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, false, string.Empty),
-            Button("importing", "Importing…", FleetOpenButtonKind.Primary, false, string.Empty, isBusy: true),
-        ],
-        string.Empty,
-        FleetOpenWorkflow.CancelDuringImportReason);
+        if (preview == ImportError)
+        {
+            workflow.ConfirmImport();
+            return workflow.FailImport(new FleetException(
+                "The archive checksum does not match its manifest.",
+                "backup_checksum_mismatch"));
+        }
 
-    private static FleetOpenView Success() => new(
-        FleetOpenPage.ImportSuccess,
-        "Fleet",
-        "Import Archive · Complete",
-        "alder is ready",
-        "The archive was imported into a new Fleet workspace.",
-        false,
-        true,
-        [
-            new FleetOpenNotice(
-                FleetOpenTone.Success,
-                "Archive imported",
-                "alder was created at /Users/alex/Fleets/alder from 3 manifest entries, "
-                + "including board.sqlite3 and rules.json."),
-        ],
-        [
-            new FleetOpenSummaryRow("Destination", Destination),
-            new FleetOpenSummaryRow("Source archive", ArchiveName),
-            new FleetOpenSummaryRow(
-                "Next",
-                "Open the workspace to view its board. Opening does not upgrade its schema."),
-        ],
-        DisabledRestore,
-        [],
-        null,
-        [
-            Button("done", "Done", FleetOpenButtonKind.Secondary, true, "open-imported"),
-            Button("open-imported", "Open alder", FleetOpenButtonKind.Primary, true, "open-imported"),
-        ],
-        "open-imported",
-        null);
+        return workflow.View;
+    }
 
-    private static FleetOpenView Error() => new(
-        FleetOpenPage.ImportError,
-        "Fleet",
-        "Import Archive · Failed",
-        "Import failed — destination untouched",
-        "Only an explicit, successful confirmed import creates files.",
-        false,
-        true,
-        [
-            new FleetOpenNotice(
-                FleetOpenTone.Danger,
-                "Archive verification failed",
-                "The archive did not pass verification. Nothing was written and the destination is unchanged. "
-                + "Choose another archive."),
-        ],
-        [
-            new FleetOpenSummaryRow("Archive", ArchiveName),
-            new FleetOpenSummaryRow("Destination", Destination + " · unchanged"),
-            new FleetOpenSummaryRow("Staging", "Not created."),
-        ],
-        DisabledRestore,
-        [],
-        null,
-        [
-            Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, true, "cancel"),
-            Button(
-                "choose-archive",
-                "Choose Another Archive…",
-                FleetOpenButtonKind.Primary,
-                true,
-                "cancel"),
-        ],
-        "cancel",
-        null);
+    private static IReadOnlyList<string> Entries =>
+        ["board.sqlite3", "rules.json", "attachments/todo.png"];
 
-    private static IReadOnlyList<string> Entries => ["board.sqlite3", "rules.json", "attachments/todo.png"];
+    private sealed class PreviewPicker : IFleetPicker
+    {
+        public Task<FleetPickResult> PickFolderAsync(string? startingDirectory) =>
+            Task.FromResult(FleetPickResult.Selected(Destination));
 
-    private static FleetOpenRestoreView DisabledRestore =>
-        new(false, string.Empty, string.Empty, "No Fleet to Restore", string.Empty);
+        public Task<FleetPickResult> PickArchiveAsync(string? startingDirectory) =>
+            Task.FromResult(FleetPickResult.Selected(ArchivePath));
+    }
 
-    private static IReadOnlyList<FleetOpenSummaryRow> Summary(string badge) =>
-    [
-        new FleetOpenSummaryRow("Archive", ArchiveName),
-        new FleetOpenSummaryRow("Contents", ContentsText),
-        new FleetOpenSummaryRow("Destination", Destination, badge),
-        new FleetOpenSummaryRow("Writes", WritesText),
-    ];
+    private sealed class PreviewPreferences : IFleetPreferences
+    {
+        public string Location => "/Users/alex/Fleets/preferences.json";
 
-    private static FleetOpenImportView ImportView(string badge) =>
-        new(
-            ArchiveName,
-            ArchivePath,
-            ContentsText,
-            Destination,
-            badge,
-            WritesText,
-            false,
-            [],
-            Entries,
-            string.Empty,
-            null);
+        public FleetPreferencesLoad Load() =>
+            new(new FleetPreferences(null, [RecentRoot]), null);
 
-    private static FleetOpenButtonView Button(
-        string key,
-        string label,
-        FleetOpenButtonKind kind,
-        bool enabled,
-        string focusKey,
-        bool isBusy = false) =>
-        new(key, label, kind, enabled, isBusy, string.Equals(focusKey, key, StringComparison.Ordinal));
+        public void Save(FleetPreferences preferences)
+        {
+        }
+    }
+
+    private sealed class PreviewInspector : IFleetInspector
+    {
+        public FleetInspection Inspect(string root) =>
+            new(FleetInspectionStatus.Missing, root, "previous", "The folder is no longer there.", null);
+    }
+
+    private sealed class PreviewImport(bool blocked) : IFleetImport
+    {
+        public FleetImportPreview Preview(string archive) =>
+            new(
+                archive,
+                ArchiveName,
+                FleetBackupFormat.Schema,
+                FleetBackupFormat.Format,
+                false,
+                [],
+                Entries,
+                ["attachments/todo.png"],
+                Entries.Count);
+
+        public FleetDestinationCheck CheckDestination(string destinationRoot) =>
+            blocked
+                ? new FleetDestinationCheck(
+                    FleetDestinationStatus.Blocked,
+                    "folder is not empty",
+                    ["notes.txt", "draft.txt"])
+                : new FleetDestinationCheck(FleetDestinationStatus.New, "New folder", []);
+
+        public ImportFleetResult Import(string archive, string destinationRoot) =>
+            new()
+            {
+                Archive = archive,
+                Schema = FleetBackupFormat.Schema,
+                Format = FleetBackupFormat.Format,
+                IncludesConfig = false,
+                Warnings = [],
+                Entries = Entries
+                    .Select(path => new BackupManifestEntry
+                    {
+                        Path = path,
+                        ByteSize = 1,
+                        Sha256 = new string('a', 64),
+                    })
+                    .ToArray(),
+            };
+    }
 }

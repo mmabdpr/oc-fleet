@@ -1551,7 +1551,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new FleetOpenActionRecorder();
-            FleetOpenRecentView available = new("/workspace/alder", "Alder", "~/alder", "4 tasks", "Available", FleetOpenTone.Info, true, false);
+            FleetOpenRecentView available = new("/workspace/alder", "Alder", "~/alder", "4 tasks", "Available", FleetOpenTone.Success, true, false);
             FleetOpenRecentView empty = new("/workspace/empty", "Empty", "~/empty", "0 tasks", "Empty board", FleetOpenTone.Neutral, true, false);
             FleetOpenRecentView readOnly = new("/workspace/ro", "RO", "~/ro", "1 tasks · Read-only", "Read-only", FleetOpenTone.Warning, true, false);
             FleetOpenRecentView missing = new("/workspace/missing", "Missing", "~/missing", "no board", "Folder missing", FleetOpenTone.Danger, false, true);
@@ -1566,7 +1566,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             // Assert
             Assert.Contains("Reopen the workspace", ByTag<TextBlock>(content, "restore-description").Text, StringComparison.Ordinal);
             Assert.Equal("Restore Alder", ByTag<Button>(content, "restore-last").Content);
-            Assert.Equal("● Available", Descendants(content).OfType<TextBlock>().Single(text => text.Text == "● Available").Text);
+            Assert.Equal("✓ Available", Descendants(content).OfType<TextBlock>().Single(text => text.Text == "✓ Available").Text);
             Assert.Equal("○ Empty board", Descendants(content).OfType<TextBlock>().Single(text => text.Text == "○ Empty board").Text);
             Assert.Equal("▲ Read-only", Descendants(content).OfType<TextBlock>().Single(text => text.Text == "▲ Read-only").Text);
             Assert.Equal("! Folder missing", Descendants(content).OfType<TextBlock>().Single(text => text.Text == "! Folder missing").Text);
@@ -1630,8 +1630,9 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Grid restoreLayout = ByTag<Grid>(content, "restore-layout");
             Assert.Equal(3, restoreLayout.ColumnDefinitions.Count);
             Button restore = ByTag<Button>(content, "restore-last");
-            Assert.Equal(2, Grid.GetColumn(restore));
-            Assert.Equal(HorizontalAlignment.Right, restore.HorizontalAlignment);
+            Border restoreOutline = Assert.IsType<Border>(restore.Parent);
+            Assert.Equal(2, Grid.GetColumn(restoreOutline));
+            Assert.Equal(HorizontalAlignment.Right, restoreOutline.HorizontalAlignment);
             Border disabledCard = ByTag<Border>(content, "restore-card");
             Assert.Same(AvaloniaThemePalettes.Dark.Inset, disabledCard.Background);
             Assert.Equal(0, disabledCard.BoxShadow.Count);
@@ -1645,7 +1646,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 "~/alder",
                 "4 tasks",
                 "Available",
-                FleetOpenTone.Info,
+                FleetOpenTone.Success,
                 true,
                 false);
             FleetOpenView enabled = OpenWelcomeView(restoreEnabled: true, [recent]);
@@ -1738,6 +1739,85 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
     }
 
     // Test kind: state-based unit/microtest (open/import render projection).
+    [Theory]
+    [InlineData(FleetOpenPage.Verifying, "Checking archive…")]
+    [InlineData(FleetOpenPage.RecentInspection, "Checking recent Fleets…")]
+    public void OpenAdapterRendersLoadingStatesForArchiveVerificationAndRecentInspection(
+        FleetOpenPage page,
+        string heading)
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = new(
+                page,
+                "Fleet",
+                "Loading",
+                heading,
+                "Checking without writing anything.",
+                true,
+                false,
+                [],
+                [],
+                DisabledOpenRestore(),
+                [],
+                null,
+                [
+                    OpenButton("cancel", "Cancel", FleetOpenButtonKind.Secondary, false, false, false),
+                    OpenButton("checking", "Checking…", FleetOpenButtonKind.Primary, false, true, false),
+                ],
+                string.Empty,
+                null);
+
+            // Act
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Assert
+            Assert.Equal(heading, ByTag<TextBlock>(content, "loading-heading").Text);
+            Assert.True(ByTag<ProgressBar>(content, "loading-progress").IsIndeterminate);
+            Assert.False(ByTag<Button>(content, "cancel").IsEnabled);
+            Button busy = ByTag<Button>(content, "checking");
+            Assert.Equal("◌ Checking…", busy.Content);
+            Assert.False(busy.IsEnabled);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (welcome default viewport).
+    [Fact]
+    public void OpenAdapterWelcomeEmptyRecentsFitsTheDefaultWindowViewport()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenWelcomeView(false, []);
+            var window = new Window
+            {
+                Width = 700,
+                Height = 660,
+                Content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions),
+            };
+            window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            // Act
+            ScrollViewer scroll = ByTag<ScrollViewer>(window, "open-scroll");
+            window.UpdateLayout();
+
+            // Assert
+            Assert.True(
+                scroll.Extent.Height <= scroll.Viewport.Height,
+                $"Welcome content extent {scroll.Extent.Height} exceeds viewport {scroll.Viewport.Height}.");
+            Border empty = ByTag<Border>(window, "recent-empty");
+            Assert.True(empty.IsEffectivelyVisible);
+            Assert.True(empty.Bounds.Height > 0);
+            window.Close();
+        });
+    }
+
+    // Test kind: state-based unit/microtest (open/import render projection).
     [Fact]
     public void OpenAdapterRendersEverySheetPageToneNoticeSummaryAndProgressState()
     {
@@ -1822,17 +1902,54 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
     // Test kind: state-based unit/microtest (open/import render projection).
     [Theory]
-    [InlineData(FleetOpenPage.Preferences)]
-    [InlineData(FleetOpenPage.ReadOnly)]
-    [InlineData(FleetOpenPage.ImportSuccess)]
-    [InlineData(FleetOpenPage.FolderValidation)]
-    public void OpenAdapterRendersSheetPageTonesAndPreferencesCopy(FleetOpenPage page)
+    [InlineData(FleetOpenPage.Welcome, FleetOpenTone.Neutral)]
+    [InlineData(FleetOpenPage.Opening, FleetOpenTone.Info)]
+    [InlineData(FleetOpenPage.Verifying, FleetOpenTone.Info)]
+    [InlineData(FleetOpenPage.RecentInspection, FleetOpenTone.Info)]
+    [InlineData(FleetOpenPage.Preferences, FleetOpenTone.Info)]
+    [InlineData(FleetOpenPage.FolderValidation, FleetOpenTone.Danger)]
+    [InlineData(FleetOpenPage.BoardReadFailure, FleetOpenTone.Danger)]
+    [InlineData(FleetOpenPage.ReadOnly, FleetOpenTone.Warning)]
+    [InlineData(FleetOpenPage.ImportConfirm, FleetOpenTone.Info)]
+    [InlineData(FleetOpenPage.ImportBlocked, FleetOpenTone.Warning)]
+    [InlineData(FleetOpenPage.Importing, FleetOpenTone.Info)]
+    [InlineData(FleetOpenPage.ImportSuccess, FleetOpenTone.Success)]
+    [InlineData(FleetOpenPage.ImportError, FleetOpenTone.Danger)]
+    public void PageToneMapsEveryPageToItsSemanticTone(FleetOpenPage page, FleetOpenTone expected)
+    {
+        Assert.Equal(expected, AvaloniaFleetOpenAdapter.PageTone(page));
+    }
+
+    [Theory]
+    [InlineData(FleetOpenPage.Preferences, FleetOpenTone.Info, "●")]
+    [InlineData(FleetOpenPage.ReadOnly, FleetOpenTone.Warning, "▲")]
+    [InlineData(FleetOpenPage.ImportSuccess, FleetOpenTone.Success, "✓")]
+    [InlineData(FleetOpenPage.FolderValidation, FleetOpenTone.Danger, "!")]
+    [InlineData(FleetOpenPage.BoardReadFailure, FleetOpenTone.Danger, "!")]
+    [InlineData(FleetOpenPage.ImportConfirm, FleetOpenTone.Info, "●")]
+    [InlineData(FleetOpenPage.ImportBlocked, FleetOpenTone.Warning, "▲")]
+    [InlineData(FleetOpenPage.Importing, FleetOpenTone.Info, "◌")]
+    [InlineData(FleetOpenPage.ImportError, FleetOpenTone.Danger, "!")]
+    [InlineData((FleetOpenPage)999, FleetOpenTone.Danger, "!")]
+    public void OpenAdapterRendersSheetPageTonesAndPreferencesCopy(
+        FleetOpenPage page,
+        FleetOpenTone expectedTone,
+        string expectedGlyph)
     {
         RunUi(() =>
         {
             // Arrange
             var recorder = new FleetOpenActionRecorder();
             FleetOpenView view = OpenSheetView(page, "Eyebrow", "Heading", false, [], [], null);
+            AvaloniaThemeTokens tokens = AvaloniaThemePalettes.Dark;
+            (IBrush foreground, IBrush background) = expectedTone switch
+            {
+                FleetOpenTone.Info => (tokens.StatusInfo, tokens.StatusInfoBg),
+                FleetOpenTone.Success => (tokens.StatusSuccess, tokens.StatusSuccessBg),
+                FleetOpenTone.Warning => (tokens.StatusWarn, tokens.StatusWarnBg),
+                FleetOpenTone.Neutral => (tokens.StatusNeutral, tokens.Inset),
+                _ => (tokens.StatusDanger, tokens.StatusDangerBg),
+            };
 
             // Act
             Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
@@ -1843,6 +1960,12 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Assert.Equal(
                 page == FleetOpenPage.Preferences,
                 Descendants(content).OfType<TextBlock>().Any(text => text.Text == "Saved outside every workspace repository."));
+            Border icon = ByTag<Border>(content, "sheet-icon");
+            Assert.Same(background, icon.Background);
+            Assert.Same(foreground, icon.BorderBrush);
+            TextBlock glyph = ByTag<TextBlock>(content, "sheet-glyph");
+            Assert.Equal(expectedGlyph, glyph.Text);
+            Assert.Same(foreground, glyph.Foreground);
         });
     }
 
@@ -1886,14 +2009,19 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
             // Act
             Button cancel = ByTag<Button>(window, "cancel");
+            Border cancelOutline = Assert.IsType<Border>(cancel.Parent);
             cancel.Focus();
             Dispatcher.UIThread.RunJobs();
-            Assert.Same(AvaloniaThemePalettes.Dark.FocusRing, cancel.BorderBrush);
-            Assert.Equal(2, cancel.BorderThickness.Left);
+            Assert.Same(AvaloniaThemePalettes.Dark.FocusRing, cancelOutline.BorderBrush);
+            Assert.Equal(2, cancelOutline.BorderThickness.Left);
+            Assert.Equal(2, cancelOutline.Padding.Left);
+            Assert.Same(AvaloniaThemePalettes.Dark.BorderControl, cancel.BorderBrush);
+            Assert.Equal(1, cancel.BorderThickness.Left);
             ByTag<Button>(window, "back").Focus();
             Dispatcher.UIThread.RunJobs();
 
             // Assert
+            Assert.Same(Brushes.Transparent, cancelOutline.BorderBrush);
             Assert.Same(AvaloniaThemePalettes.Dark.BorderControl, cancel.BorderBrush);
             Assert.Equal(1, cancel.BorderThickness.Left);
             foreach (string key in OpenSheetButtonKeys)
@@ -1913,6 +2041,60 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Assert.Equal(1, recorder.ConfirmImportCalls);
             Assert.Equal(1, recorder.OpenImportedCalls);
             Assert.Equal(1, recorder.DoneCalls);
+            window.Close();
+        });
+    }
+
+    // Test kind: collaboration test (open/import primary focus outline in light appearance).
+    [Fact]
+    public void OpenAdapterDrawsOutsideFocusOutlineForPrimaryButtonInLightAppearance()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenSheetView(
+                FleetOpenPage.ImportConfirm,
+                "Import Archive · Confirm",
+                "Import “alder.zip”?",
+                false,
+                [],
+                [],
+                null) with
+            {
+                Buttons =
+                [
+                    OpenButton("cancel", "Cancel", FleetOpenButtonKind.Secondary, true, false, false),
+                    OpenButton("confirm-import", "Import Archive", FleetOpenButtonKind.Primary, true, false, false),
+                ],
+            };
+            var window = new Window
+            {
+                Width = 900,
+                Height = 800,
+                Content = AvaloniaFleetOpenAdapter.BuildContent(
+                    view,
+                    recorder.Actions,
+                    AvaloniaThemePalettes.Light),
+            };
+            window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Button primary = ByTag<Button>(window, "confirm-import");
+            Border outline = Assert.IsType<Border>(primary.Parent);
+            Assert.Same(Brushes.Transparent, outline.BorderBrush);
+
+            // Act
+            primary.Focus();
+            Dispatcher.UIThread.RunJobs();
+
+            // Assert
+            Assert.Same(AvaloniaThemePalettes.Light.FocusRing, outline.BorderBrush);
+            Assert.NotSame(AvaloniaThemePalettes.Light.Accent, outline.BorderBrush);
+            Assert.Same(AvaloniaThemePalettes.Light.Accent, primary.Background);
+            Assert.Equal(2, outline.BorderThickness.Left);
+            Assert.Equal(2, outline.Padding.Left);
+            Assert.Equal(1, primary.BorderThickness.Left);
             window.Close();
         });
     }
@@ -2755,6 +2937,97 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
         });
     }
 
+    // Test kind: collaboration test (headless open window archive verification failure).
+    [Fact]
+    public async Task OpenWindowArchivePreviewFailureShowsLiveErrorWithoutStartingImport()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing", withBoard: false);
+                harness.Picker.QueueArchive(FleetPickResult.Selected("/tmp/broken.zip"));
+                harness.Import.PreviewFailure = new IOException("archive could not be read");
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse([]),
+                    harness.Picker,
+                    new ManualHostScheduler());
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "choose-archive"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.ImportError, host.Workflow.View.Page);
+                Assert.Equal(1, harness.Import.PreviewCalls);
+                Assert.Equal(0, harness.Import.ImportCalls);
+                Assert.Equal(
+                    "Import failed — destination untouched",
+                    ByTag<TextBlock>(host.Window, "sheet-heading").Text);
+                Assert.Contains(
+                    Descendants(host.Window).OfType<TextBlock>(),
+                    text => text.Text == "Import could not finish");
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window recent inspection loading state).
+    [Fact]
+    public async Task OpenWindowShowsRecentInspectionLoadingWhileInspecting()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/workspace/recent", withBoard: false);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(null, ["/workspace/recent"]),
+                    null);
+                using var gate = new ManualResetEventSlim(false);
+                harness.Inspector.Gate = gate;
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse([]),
+                    harness.Picker,
+                    new ManualHostScheduler());
+                host.Window.Show();
+                if (!harness.Inspector.Started.Wait(TimeSpan.FromSeconds(5)))
+                {
+                    throw new TimeoutException("recent inspection did not start");
+                }
+
+                try
+                {
+                    // Act
+                    Dispatcher.UIThread.RunJobs();
+
+                    // Assert
+                    Assert.Equal(
+                        "Checking recent Fleets…",
+                        ByTag<TextBlock>(host.Window, "loading-heading").Text);
+                    Assert.True(ByTag<ProgressBar>(host.Window, "loading-progress").IsIndeterminate);
+                    Assert.False(ByTag<Button>(host.Window, "cancel").IsEnabled);
+                }
+                finally
+                {
+                    gate.Set();
+                    await host.ActiveOperation;
+                    Dispatcher.UIThread.RunJobs();
+                    host.Window.Close();
+                }
+
+                return true;
+            },
+            CancellationToken.None);
+    }
+
     // Test kind: collaboration test (headless open window close during inspect).
     [Fact]
     public async Task OpenWindowClosedDuringInspectionDoesNotRenderAfterClose()
@@ -2809,21 +3082,23 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 await host.ActiveOperation;
                 Dispatcher.UIThread.RunJobs();
 
-                // Act
                 Click(ByTag<Button>(host.Window, "open-folder"));
-                Assert.True(harness.Inspector.Started.Wait(TimeSpan.FromSeconds(5)));
-                Dispatcher.UIThread.RunJobs();
-                host.Window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
-                Dispatcher.UIThread.RunJobs();
-                Click(ByTag<Button>(host.Window, "cancel"));
+                if (!harness.Inspector.Started.Wait(TimeSpan.FromSeconds(5)))
+                {
+                    throw new TimeoutException("inspection did not start");
+                }
+
                 Dispatcher.UIThread.RunJobs();
 
-                // Assert
-                Assert.Equal(FleetOpenPage.Opening, host.Workflow.View.Page);
-                Assert.Equal(1, harness.Inspector.InspectCalls);
+                // Act
+                host.Window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                host.Window.KeyRelease(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                Dispatcher.UIThread.RunJobs();
                 gate.Set();
                 await host.ActiveOperation;
                 Dispatcher.UIThread.RunJobs();
+
+                // Assert
                 Assert.Equal(1, harness.Inspector.InspectCalls);
                 Assert.NotNull(ByTag<TextBox>(host.Window, "filter"));
                 host.Window.Close();
@@ -2867,19 +3142,23 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 await host.ActiveOperation;
                 Dispatcher.UIThread.RunJobs();
 
-                // Act
                 Click(ByTag<Button>(host.Window, "confirm-import"));
-                Assert.True(harness.Import.ImportStarted.Wait(TimeSpan.FromSeconds(5)));
-                Dispatcher.UIThread.RunJobs();
-                host.Window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                if (!harness.Import.ImportStarted.Wait(TimeSpan.FromSeconds(5)))
+                {
+                    throw new TimeoutException("import did not start");
+                }
+
                 Dispatcher.UIThread.RunJobs();
 
-                // Assert
-                Assert.Equal(FleetOpenPage.Importing, host.Workflow.View.Page);
-                Assert.Equal(1, harness.Import.ImportCalls);
+                // Act
+                host.Window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                host.Window.KeyRelease(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                Dispatcher.UIThread.RunJobs();
                 gate.Set();
                 await host.ActiveOperation;
                 Dispatcher.UIThread.RunJobs();
+
+                // Assert
                 Assert.Equal(1, harness.Import.ImportCalls);
                 Assert.Equal(FleetOpenPage.ImportSuccess, host.Workflow.View.Page);
                 Assert.Equal("open-imported", host.Workflow.View.FocusKey);
@@ -2925,6 +3204,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 firstPick.SetResult(FleetPickResult.Selected(temp.Root));
                 await Task.Run(() => Assert.True(harness.Inspector.Started.Wait(TimeSpan.FromSeconds(5))));
                 Dispatcher.UIThread.RunJobs();
+                Click(ByTag<Button>(host.Window, "preferences"));
                 secondPick.SetResult(FleetPickResult.Selected(temp.Root));
                 await secondOperation;
                 Dispatcher.UIThread.RunJobs();
@@ -3191,7 +3471,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
         "Fleet",
         "Welcome",
         "Welcome to Fleet",
-        "Open a Fleet workspace to view its board, or import a portable archive into a new folder. No terminal commands required.",
+        "Open a Fleet workspace to view its board, or import a portable archive into a new folder.",
         false,
         false,
         [],
@@ -3468,7 +3748,11 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
         public FleetDestinationCheck CheckResult { get; set; } =
             new(FleetDestinationStatus.New, "New folder", []);
 
+        public Exception? PreviewFailure { get; set; }
+
         public Exception? ImportFailure { get; set; }
+
+        public int PreviewCalls { get; private set; }
 
         public ManualResetEventSlim? ImportGate { get; set; }
 
@@ -3476,8 +3760,15 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
         public int ImportCalls { get; private set; }
 
-        public FleetImportPreview Preview(string archive) =>
-            PreviewResult ?? new FleetImportPreview(
+        public FleetImportPreview Preview(string archive)
+        {
+            PreviewCalls++;
+            if (PreviewFailure is not null)
+            {
+                throw PreviewFailure;
+            }
+
+            return PreviewResult ?? new FleetImportPreview(
                 archive,
                 Path.GetFileName(archive),
                 1,
@@ -3487,6 +3778,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 [".fleet/board.sqlite3"],
                 [],
                 1);
+        }
 
         public FleetDestinationCheck CheckDestination(string destinationRoot) => CheckResult;
 

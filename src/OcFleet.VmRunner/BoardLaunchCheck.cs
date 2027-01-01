@@ -159,14 +159,14 @@ internal sealed partial class BoardLaunchCheck(
                 name: "validation",
                 extraArguments: []);
             var previewPreferences = Path.Combine(preferencesDirectory, "import-preview.json");
-            byte[] confirmBytes = RunPreview(
+            byte[] confirmDarkBytes = RunPreview(
                 app,
                 runDirectory,
                 previewPreferences,
                 validationRoot: null,
                 page: "ImportConfirm",
-                name: "import-confirm",
-                extraArguments: ["--preview", "import-confirm"]);
+                name: "import-confirm-dark",
+                extraArguments: ["--preview", "import-confirm", "--appearance", "dark"]);
             byte[] confirmLightBytes = RunPreview(
                 app,
                 runDirectory,
@@ -175,6 +175,11 @@ internal sealed partial class BoardLaunchCheck(
                 page: "ImportConfirm",
                 name: "import-confirm-light",
                 extraArguments: ["--preview", "import-confirm", "--appearance", "light"]);
+            RequireDifferent(
+                confirmDarkBytes,
+                confirmLightBytes,
+                "import-confirm-dark",
+                "import-confirm-light");
             byte[] blockedBytes = RunPreview(
                 app,
                 runDirectory,
@@ -218,7 +223,7 @@ internal sealed partial class BoardLaunchCheck(
                     cycleBytes,
                     welcomeBytes,
                     validationBytes,
-                    confirmBytes,
+                    confirmDarkBytes,
                     confirmLightBytes,
                     blockedBytes,
                     importingBytes,
@@ -517,7 +522,7 @@ internal sealed partial class BoardLaunchCheck(
         byte[] cycleScreenshot,
         byte[] welcomeScreenshot,
         byte[] validationScreenshot,
-        byte[] confirmScreenshot,
+        byte[] confirmDarkScreenshot,
         byte[] confirmLightScreenshot,
         byte[] blockedScreenshot,
         byte[] importingScreenshot,
@@ -531,7 +536,7 @@ internal sealed partial class BoardLaunchCheck(
         WriteIfChanged(Path.Combine(directory, "board-prototype-cycle-warning.png"), cycleScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-welcome.png"), welcomeScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-validation.png"), validationScreenshot);
-        WriteIfChanged(Path.Combine(directory, "fleet-open-import-confirm.png"), confirmScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-confirm-dark.png"), confirmDarkScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-import-confirm-light.png"), confirmLightScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-import-blocked.png"), blockedScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-importing.png"), importingScreenshot);
