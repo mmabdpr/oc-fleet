@@ -1142,30 +1142,6 @@ public sealed class BoardHostControllerTests
         Assert.Equal(views, harness.Surface.Views.Count);
     }
 
-    // Test kind: collaboration test.
-    [Fact]
-    public void NoFleetWorkspacePublishesNeutralNoFleetOpenStatus()
-    {
-        // Arrange
-        var harness = new Harness(BoardHostOptions.Parse([]));
-        harness.Controller.WorkspaceRoot = "/work/demo";
-        harness.Controller.WorkspaceOpen = false;
-        using var status = NewStatusItemPort();
-
-        // Act
-        harness.Controller.AttachStatusItem(
-            status,
-            new ScriptedPauseReadPort(new LoopPauseState()),
-            new RecordingWindowPort());
-
-        // Assert
-        BoardStatusItemView shown = Assert.Single(status.Views);
-        Assert.Equal(BoardStatusItemState.NoFleetOpen, shown.State);
-        Assert.Equal("First launch", shown.UpdatedLabel);
-        Assert.Equal("No Fleet open", shown.StatusLabel);
-        Assert.Null(shown.Counts);
-    }
-
     // Test kind: state-based unit/microtest.
     [Fact]
     public void TryLoadInitialReturnsFalseForFailureAndPreservesTheLastSnapshot()

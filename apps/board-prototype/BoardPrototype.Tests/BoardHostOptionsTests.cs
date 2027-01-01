@@ -233,7 +233,11 @@ public sealed class BoardHostOptionsTests
     [InlineData("importing")]
     [InlineData("import-success")]
     [InlineData("import-error")]
-    public void ParseAcceptsEachImportPreviewState(string preview)
+    [InlineData("welcome-recents")]
+    [InlineData("opening")]
+    [InlineData("read-only")]
+    [InlineData("board-read-failure")]
+    public void ParseAcceptsEachPreviewState(string preview)
     {
         // Arrange
         string[] args = ["--preview", preview];
@@ -258,7 +262,7 @@ public sealed class BoardHostOptionsTests
         // Assert
         ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains(
-            "option '--preview' needs 'import-confirm', 'import-blocked', 'importing', 'import-success', or 'import-error'",
+            "option '--preview' needs 'import-confirm', 'import-blocked', 'importing', 'import-success', 'import-error', 'welcome-recents', 'opening', 'read-only', or 'board-read-failure'",
             argument.Message,
             StringComparison.Ordinal);
     }

@@ -11,7 +11,6 @@ public enum BoardStatusItemState
     Running,
     Paused,
     Error,
-    NoFleetOpen,
 }
 
 /// <summary>The template-safe glyph category for the status item and popover.</summary>
@@ -22,7 +21,6 @@ public enum BoardStatusGlyph
     FilledCircle,
     TwoBars,
     Exclamation,
-    Dot,
 }
 
 /// <summary>The read-only or window actions the status item can raise.</summary>
@@ -95,16 +93,10 @@ public static class BoardStatusPresenter
         LoopPauseState pause,
         string workspaceRoot,
         DateTimeOffset? lastGoodAt,
-        bool workspaceOpen = true,
         bool pauseUnavailable = false)
     {
         ArgumentNullException.ThrowIfNull(pause);
         ArgumentNullException.ThrowIfNull(workspaceRoot);
-
-        if (!workspaceOpen)
-        {
-            return PresentNoFleet();
-        }
 
         if (error is not null)
         {
@@ -213,23 +205,6 @@ public static class BoardStatusPresenter
             ? "Fleet loop paused for scheduled peak hours. No ticks run while paused."
             : $"Fleet loop paused for scheduled peak hours ({pause.Window} UTC). No ticks run while paused.";
     }
-
-    private static BoardStatusItemView PresentNoFleet() =>
-        new(
-            BoardStatusItemState.NoFleetOpen,
-            BoardStatusGlyph.Dot,
-            "Fleet status: No Fleet open. Opens Fleet popover.",
-            "No Fleet open",
-            "Fleet",
-            "No workspace open",
-            "First launch",
-            null,
-            "Status appears here after a workspace is open.",
-            "No Fleet open yet",
-            "Restoring a Fleet, opening a workspace folder, and importing an archive are not available yet.",
-            "Refresh",
-            false,
-            false);
 
     private static BoardStatusItemView PresentLoading(string workspaceRoot)
     {

@@ -47,6 +47,8 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
         "open-read-only", "change-destination", "confirm-import", "open-imported", "done", "unknown",
     ];
 
+    private static readonly string[] ChoiceButtonTags = ["open-folder", "choose-archive"];
+
     private static readonly HeadlessUnitTestSession Session =
         HeadlessUnitTestSession.StartNew(
             typeof(HeadlessTestApplication),
@@ -1530,22 +1532,74 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Button chooseFolder = ByTag<Button>(content, "open-folder");
             Assert.Equal("Choose Folder…", chooseFolder.Content);
             Assert.Equal("Choose Archive…", ByTag<Button>(content, "choose-archive").Content);
-
-            // Act
-            Click(preferences);
-            Click(chooseFolder);
-            Click(ByTag<Button>(content, "choose-archive"));
-
-            // Assert
-            Assert.Equal(1, recorder.ShowPreferencesCalls);
-            Assert.Equal(1, recorder.ChooseFolderCalls);
-            Assert.Equal(1, recorder.ChooseArchiveCalls);
         });
     }
 
     // Test kind: state-based unit/microtest (open/import render projection).
     [Fact]
-    public void OpenAdapterRendersEnabledRestoreAndRecentStatusRowsWithMatchingActions()
+    public void OpenAdapterWelcomePreferencesButtonInvokesShowPreferences()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenWelcomeView(restoreEnabled: false, []);
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Act
+            Click(ByTag<Button>(content, "preferences"));
+
+            // Assert
+            Assert.Equal(1, recorder.ShowPreferencesCalls);
+            Assert.Equal(0, recorder.ChooseFolderCalls);
+            Assert.Equal(0, recorder.ChooseArchiveCalls);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Fact]
+    public void OpenAdapterWelcomeOpenFolderButtonInvokesChooseFolder()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenWelcomeView(restoreEnabled: false, []);
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Act
+            Click(ByTag<Button>(content, "open-folder"));
+
+            // Assert
+            Assert.Equal(1, recorder.ChooseFolderCalls);
+            Assert.Equal(0, recorder.ShowPreferencesCalls);
+            Assert.Equal(0, recorder.ChooseArchiveCalls);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Fact]
+    public void OpenAdapterWelcomeChooseArchiveButtonInvokesChooseArchive()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenWelcomeView(restoreEnabled: false, []);
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Act
+            Click(ByTag<Button>(content, "choose-archive"));
+
+            // Assert
+            Assert.Equal(1, recorder.ChooseArchiveCalls);
+            Assert.Equal(0, recorder.ShowPreferencesCalls);
+            Assert.Equal(0, recorder.ChooseFolderCalls);
+        });
+    }
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Fact]
+    public void OpenAdapterRendersEnabledRestoreAndRecentStatusRows()
     {
         RunUi(() =>
         {
@@ -1580,24 +1634,39 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Assert.NotNull(ByTag<Button>(content, "recent-locate:/workspace/corrupt"));
             Assert.Same(AvaloniaThemePalettes.Dark.StatusDanger, ByTag<Border>(content, "recent-row:/workspace/missing").BorderBrush);
             Assert.Same(AvaloniaThemePalettes.Dark.BorderSubtle, ByTag<Border>(content, "recent-row:/workspace/alder").BorderBrush);
-
-            // Act
-            Click(ByTag<Button>(content, "restore-last"));
-            Click(ByTag<Button>(content, "recent-open:/workspace/alder"));
-            Click(ByTag<Button>(content, "recent-remove:/workspace/missing"));
-            Click(ByTag<Button>(content, "recent-locate:/workspace/missing"));
-
-            // Assert
-            Assert.Equal(1, recorder.RestoreLastCalls);
-            Assert.Equal(["/workspace/alder"], recorder.OpenRecentCalls);
-            Assert.Equal(["/workspace/missing"], recorder.RemoveRecentCalls);
-            Assert.Equal(["/workspace/missing"], recorder.LocateRecentCalls);
         });
     }
 
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Theory]
+    [InlineData("restore-last")]
+    [InlineData("recent-open:/workspace/alder")]
+    [InlineData("recent-remove:/workspace/missing")]
+    [InlineData("recent-locate:/workspace/missing")]
+    public void OpenAdapterWelcomeActionButtonsInvokeOnlyTheirCallback(string tag)
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenRecentView available = new("/workspace/alder", "Alder", "~/alder", "4 tasks", "Available", FleetOpenTone.Success, true, false);
+            FleetOpenRecentView missing = new("/workspace/missing", "Missing", "~/missing", "no board", "Folder missing", FleetOpenTone.Danger, false, true);
+            FleetOpenView view = OpenWelcomeView(restoreEnabled: true, [available, missing]);
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Act
+            Click(ByTag<Button>(content, tag));
+
+            // Assert
+            Assert.Equal(tag == "restore-last" ? 1 : 0, recorder.RestoreLastCalls);
+            Assert.Equal(tag == "recent-open:/workspace/alder" ? ["/workspace/alder"] : [], recorder.OpenRecentCalls);
+            Assert.Equal(tag == "recent-remove:/workspace/missing" ? ["/workspace/missing"] : [], recorder.RemoveRecentCalls);
+            Assert.Equal(tag == "recent-locate:/workspace/missing" ? ["/workspace/missing"] : [], recorder.LocateRecentCalls);
+        });
+    }
     // Test kind: state-based unit/microtest (open/import mockup parity).
     [Fact]
-    public void OpenAdapterWelcomeMatchesMockupIconsRestoreLayoutEmptyStateAndElevations()
+    public void OpenAdapterWelcomeDisabledMatchesMockupIconsLayoutEmptyStateAndElevations()
     {
         RunUi(() =>
         {
@@ -1609,6 +1678,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Control content = AvaloniaFleetOpenAdapter.BuildContent(disabled, recorder.Actions);
 
             // Assert
+            AvaloniaThemeTokens tokens = AvaloniaThemePalettes.Dark;
             Assert.NotNull(ByTag<Border>(content, "choice-icon:restore"));
             Assert.NotNull(ByTag<Border>(content, "choice-icon:open-folder"));
             Assert.NotNull(ByTag<Border>(content, "choice-icon:import"));
@@ -1620,6 +1690,10 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 "Open a folder or import an archive to get started",
                 ByTag<TextBlock>(content, "recent-empty-description").Text,
                 StringComparison.Ordinal);
+            Avalonia.Controls.Shapes.Rectangle emptyBorder = ByTag<Avalonia.Controls.Shapes.Rectangle>(content, "recent-empty-border");
+            Assert.NotNull(emptyBorder.StrokeDashArray);
+            Assert.Equal(2, emptyBorder.StrokeDashArray.Count);
+            Assert.Same(tokens.BorderSubtle, emptyBorder.Stroke);
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "CONTINUE · UNAVAILABLE");
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "OPEN EXISTING");
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "IMPORT");
@@ -1634,12 +1708,33 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Assert.Equal(2, Grid.GetColumn(restoreOutline));
             Assert.Equal(HorizontalAlignment.Right, restoreOutline.HorizontalAlignment);
             Border disabledCard = ByTag<Border>(content, "restore-card");
-            Assert.Same(AvaloniaThemePalettes.Dark.Inset, disabledCard.Background);
+            Assert.Same(tokens.Inset, disabledCard.Background);
             Assert.Equal(0, disabledCard.BoxShadow.Count);
             Assert.True(ByTag<Border>(content, "choice-open-folder").BoxShadow.Count > 0);
             Assert.True(ByTag<Border>(content, "choice-import").BoxShadow.Count > 0);
+            Button preferences = ByTag<Button>(content, "preferences");
+            Assert.Equal(Colors.Transparent, Assert.IsAssignableFrom<ISolidColorBrush>(preferences.Background).Color);
+            Assert.Equal(Colors.Transparent, Assert.IsAssignableFrom<ISolidColorBrush>(preferences.BorderBrush).Color);
+            Assert.Same(tokens.TextWeak, preferences.Foreground);
+            Assert.Equal(AvaloniaDesign.Space12, preferences.Padding.Left);
+            foreach (string tag in ChoiceButtonTags)
+            {
+                Button action = ByTag<Button>(content, tag);
+                Border outline = Assert.IsType<Border>(action.Parent);
+                Assert.Equal(HorizontalAlignment.Stretch, outline.HorizontalAlignment);
+                Assert.Equal(HorizontalAlignment.Stretch, action.HorizontalAlignment);
+            }
+        });
+    }
 
+    // Test kind: state-based unit/microtest (open/import mockup parity).
+    [Fact]
+    public void OpenAdapterWelcomeEnabledRestoreUsesElevatedPanelAndContinueEyebrow()
+    {
+        RunUi(() =>
+        {
             // Arrange
+            var recorder = new FleetOpenActionRecorder();
             FleetOpenRecentView recent = new(
                 "/workspace/alder",
                 "Alder",
@@ -1662,7 +1757,6 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Assert.Contains(Descendants(enabledContent).OfType<TextBlock>(), text => text.Text == "CONTINUE");
         });
     }
-
     // Test kind: state-based unit/microtest (open/import light confirmation parity).
     [Fact]
     public void OpenAdapterRendersLightImportConfirmationWithSheetElevation()
@@ -1819,7 +1913,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
     // Test kind: state-based unit/microtest (open/import render projection).
     [Fact]
-    public void OpenAdapterRendersEverySheetPageToneNoticeSummaryAndProgressState()
+    public void OpenAdapterRendersImportingSheetWithNoticesSummaryProgressAndActionNote()
     {
         RunUi(() =>
         {
@@ -1869,8 +1963,17 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Assert.NotNull(ByTag<Border>(content, "badge:Destination"));
             Assert.Equal(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Destination").FontFamily);
             Assert.NotEqual(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Writes").FontFamily);
+        });
+    }
 
-            // Act
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Fact]
+    public void OpenAdapterRendersConfirmSheetWithoutProgressBannerNoteOrBadge()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
             FleetOpenView confirm = OpenSheetView(
                 FleetOpenPage.ImportConfirm,
                 "Import Archive · Confirm",
@@ -1890,6 +1993,8 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                     [],
                     string.Empty,
                     null));
+
+            // Act
             Control confirmContent = AvaloniaFleetOpenAdapter.BuildContent(confirm, recorder.Actions);
 
             // Assert
@@ -1900,6 +2005,36 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
         });
     }
 
+    // Test kind: state-based unit/microtest (open/import mockup parity).
+    [Fact]
+    public void OpenAdapterRendersSummaryBeforeNoticesOnImportConfirmAndBlockedSheets()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView confirm = FleetOpenPreviewViews.Create(FleetOpenPreviewViews.ImportConfirm);
+            FleetOpenView blocked = FleetOpenPreviewViews.Create(FleetOpenPreviewViews.ImportBlocked);
+
+            // Act
+            Control confirmContent = AvaloniaFleetOpenAdapter.BuildContent(confirm, recorder.Actions);
+            Control blockedContent = AvaloniaFleetOpenAdapter.BuildContent(blocked, recorder.Actions);
+
+            // Assert
+            Assert.True(confirm.SummaryBeforeNotices);
+            Assert.True(blocked.SummaryBeforeNotices);
+            foreach (Control content in new[] { confirmContent, blockedContent })
+            {
+                Border sheet = ByTag<Border>(content, "sheet");
+                var stack = Assert.IsType<StackPanel>(sheet.Child);
+                List<Control> children = [.. stack.Children];
+                int summaryIndex = children.FindIndex(child => child is Border border && Equals(border.Tag, "summary"));
+                int noticeIndex = children.FindIndex(child => child is Border border && border.Tag is string tag && tag.StartsWith("banner:", StringComparison.Ordinal));
+                Assert.True(summaryIndex >= 0);
+                Assert.True(noticeIndex > summaryIndex);
+            }
+        });
+    }
     // Test kind: state-based unit/microtest (open/import render projection).
     [Theory]
     [InlineData(FleetOpenPage.Welcome, FleetOpenTone.Neutral)]
@@ -1920,14 +2055,15 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
         Assert.Equal(expected, AvaloniaFleetOpenAdapter.PageTone(page));
     }
 
+    // Test kind: state-based unit/microtest (open/import render projection).
     [Theory]
     [InlineData(FleetOpenPage.Preferences, FleetOpenTone.Info, "●")]
-    [InlineData(FleetOpenPage.ReadOnly, FleetOpenTone.Warning, "▲")]
+    [InlineData(FleetOpenPage.ReadOnly, FleetOpenTone.Warning, "!")]
     [InlineData(FleetOpenPage.ImportSuccess, FleetOpenTone.Success, "✓")]
     [InlineData(FleetOpenPage.FolderValidation, FleetOpenTone.Danger, "!")]
     [InlineData(FleetOpenPage.BoardReadFailure, FleetOpenTone.Danger, "!")]
-    [InlineData(FleetOpenPage.ImportConfirm, FleetOpenTone.Info, "●")]
-    [InlineData(FleetOpenPage.ImportBlocked, FleetOpenTone.Warning, "▲")]
+    [InlineData(FleetOpenPage.ImportConfirm, FleetOpenTone.Info, "")]
+    [InlineData(FleetOpenPage.ImportBlocked, FleetOpenTone.Warning, "!")]
     [InlineData(FleetOpenPage.Importing, FleetOpenTone.Info, "◌")]
     [InlineData(FleetOpenPage.ImportError, FleetOpenTone.Danger, "!")]
     [InlineData((FleetOpenPage)999, FleetOpenTone.Danger, "!")]
@@ -1963,12 +2099,20 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Border icon = ByTag<Border>(content, "sheet-icon");
             Assert.Same(background, icon.Background);
             Assert.Same(foreground, icon.BorderBrush);
-            TextBlock glyph = ByTag<TextBlock>(content, "sheet-glyph");
-            Assert.Equal(expectedGlyph, glyph.Text);
-            Assert.Same(foreground, glyph.Foreground);
+            Control glyphControl = ByTag<Control>(content, "sheet-glyph");
+            if (page == FleetOpenPage.ImportConfirm)
+            {
+                Avalonia.Controls.Shapes.Path download = Assert.IsType<Avalonia.Controls.Shapes.Path>(glyphControl);
+                Assert.Same(foreground, download.Stroke);
+            }
+            else
+            {
+                TextBlock glyph = Assert.IsType<TextBlock>(glyphControl);
+                Assert.Equal(expectedGlyph, glyph.Text);
+                Assert.Same(foreground, glyph.Foreground);
+            }
         });
     }
-
     // Test kind: collaboration test (open/import button wiring).
     [Fact]
     public void OpenAdapterWiresEverySheetButtonKeyAndFocusRingLifecycle()
@@ -2418,7 +2562,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
     // Test kind: collaboration test (headless open window status lifecycle).
     [Fact]
-    public async Task OpenWindowCloseHidesAndOpenBoardRestoresWhileStatusInstalled()
+    public async Task OpenWindowCloseHidesWindowWithoutDisposingInstalledStatus()
     {
         await Session.Dispatch(
             async () =>
@@ -2452,6 +2596,40 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 Assert.False(closed);
                 Assert.True(status.IsInstalled);
                 Assert.Equal(0, status.DisposeCalls);
+                scheduler.RunDelayed();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(1, status.DisposeCalls);
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window status lifecycle).
+    [Fact]
+    public async Task OpenBoardStatusActionRestoresHiddenWindowWhileStatusInstalled()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Preferences.LoadResult = new FleetPreferencesLoad(
+                    new FleetPreferences(temp.Root, [temp.Root]),
+                    null);
+                var status = new OpenStatusPort();
+                var scheduler = new CapturingHostScheduler();
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse(["--exit-after-ms", "25"]),
+                    harness.Picker,
+                    scheduler,
+                    status);
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                host.Window.Close();
+                Dispatcher.UIThread.RunJobs();
 
                 // Act
                 status.Raise(BoardStatusAction.OpenBoard);
@@ -2459,16 +2637,14 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
                 // Assert
                 Assert.True(host.Window.IsVisible);
-                Assert.False(closed);
+                Assert.True(status.IsInstalled);
                 scheduler.RunDelayed();
                 Dispatcher.UIThread.RunJobs();
-                Assert.True(closed);
                 Assert.Equal(1, status.DisposeCalls);
                 return true;
             },
             CancellationToken.None);
     }
-
     // Test kind: collaboration test (headless open window status lifecycle).
     [Fact]
     public async Task OpenWindowCloseHidesAndDockReopenRestoresWhileStatusInstalled()
@@ -2644,7 +2820,7 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
     // Test kind: collaboration test (headless open window).
     [Fact]
-    public async Task OpenWindowValidationEscapePreferencesAndChooseAnotherFolderFlow()
+    public async Task OpenWindowOpenFolderValidationShowsSheetAndDisablesPreferences()
     {
         await Session.Dispatch(
             async () =>
@@ -2652,7 +2828,6 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 // Arrange
                 var harness = new OpenWindowHarness("/missing/workspace", withBoard: false);
                 harness.Picker.QueueFolder(FleetPickResult.Selected("/missing/workspace"));
-                harness.Picker.QueueFolder(FleetPickResult.Cancelled);
                 AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
                 host.Window.Show();
                 host.Window.UpdateLayout();
@@ -2667,12 +2842,62 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 Assert.Equal(FleetOpenPage.FolderValidation, host.Workflow.View.Page);
                 Assert.Equal("Can’t open “workspace”", ByTag<TextBlock>(host.Window, "sheet-heading").Text);
                 Assert.False(ByTag<Button>(host.Window, "preferences").IsEnabled);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowChooseAnotherFolderCancelKeepsValidationSheet()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing/workspace", withBoard: false);
+                harness.Picker.QueueFolder(FleetPickResult.Selected("/missing/workspace"));
+                harness.Picker.QueueFolder(FleetPickResult.Cancelled);
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                Click(ByTag<Button>(host.Window, "open-folder"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
 
                 // Act
                 Click(ByTag<Button>(host.Window, "choose-folder"));
                 await host.ActiveOperation;
                 Dispatcher.UIThread.RunJobs();
+
+                // Assert
                 Assert.Equal(FleetOpenPage.FolderValidation, host.Workflow.View.Page);
+                Assert.Equal("choose-folder", host.Workflow.View.FocusKey);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowEscapeDismissesValidationSheetToWelcome()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing/workspace", withBoard: false);
+                harness.Picker.QueueFolder(FleetPickResult.Selected("/missing/workspace"));
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                Click(ByTag<Button>(host.Window, "open-folder"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
 
                 // Act
                 host.Window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
@@ -2681,20 +2906,69 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
                 // Assert
                 Assert.Equal(FleetOpenPage.Welcome, host.Workflow.View.Page);
-                Click(ByTag<Button>(host.Window, "preferences"));
-                await host.ActiveOperation;
-                Dispatcher.UIThread.RunJobs();
-                Assert.Equal(FleetOpenPage.Preferences, host.Workflow.View.Page);
-                Click(ByTag<Button>(host.Window, "back"));
-                await host.ActiveOperation;
-                Dispatcher.UIThread.RunJobs();
-                Assert.Equal(FleetOpenPage.Welcome, host.Workflow.View.Page);
+                Assert.True(ByTag<Button>(host.Window, "preferences").IsEnabled);
                 host.Window.Close();
                 return true;
             },
             CancellationToken.None);
     }
 
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowPreferencesButtonShowsPreferences()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing/workspace", withBoard: false);
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "preferences"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.Preferences, host.Workflow.View.Page);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window).
+    [Fact]
+    public async Task OpenWindowBackButtonReturnsFromPreferencesToWelcome()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing/workspace", withBoard: false);
+                AvaloniaFleetOpenWindow host = new(harness.Services, BoardHostOptions.Parse([]), harness.Picker, new ManualHostScheduler());
+                host.Window.Show();
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                Click(ByTag<Button>(host.Window, "preferences"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                Click(ByTag<Button>(host.Window, "back"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(FleetOpenPage.Welcome, host.Workflow.View.Page);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
     // Test kind: collaboration test (headless open window).
     [Fact]
     public async Task OpenWindowImportConfirmBlocksCloseWhileApplyingThenSuccessOpensBoard()
@@ -3277,6 +3551,86 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                 Grid root = Assert.IsType<Grid>(host.Window.Content);
                 Assert.Same(AvaloniaThemePalettes.Light.Canvas, root.Background);
                 Assert.Same(AvaloniaThemePalettes.Light.Canvas, host.Window.Background);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window light appearance).
+    [Fact]
+    public async Task OpenWindowOpeningBoardFromLightWelcomeSwitchesWindowToDarkTheme()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                using var temp = new TestBoardRoot();
+                temp.SeedWithFixture();
+                var harness = new OpenWindowHarness(temp.Root, withBoard: true);
+                harness.Picker.QueueFolder(FleetPickResult.Selected(temp.Root));
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse(["--appearance", "light"]),
+                    harness.Picker,
+                    new ManualHostScheduler());
+                host.Window.Show();
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Same(AvaloniaThemePalettes.Light.Canvas, host.Window.Background);
+                Assert.Equal(FleetOpenPage.Welcome, host.Workflow.View.Page);
+
+                // Act
+                Click(ByTag<Button>(host.Window, "open-folder"));
+                await host.ActiveOperation;
+                Dispatcher.UIThread.RunJobs();
+
+                // Assert
+                Assert.Equal(ThemeVariant.Dark, host.Window.RequestedThemeVariant);
+                Assert.Same(AvaloniaThemePalettes.Dark.Canvas, host.Window.Background);
+                Assert.NotNull(ByTag<TextBox>(host.Window, "filter"));
+                Assert.Equal(1440, host.Window.Width);
+                host.Window.Close();
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test (headless open window light appearance).
+    [Fact]
+    public async Task OpenWindowWelcomeChoiceButtonsAndOutlinesStretchAcrossCards()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var harness = new OpenWindowHarness("/missing", withBoard: false);
+                AvaloniaFleetOpenWindow host = new(
+                    harness.Services,
+                    BoardHostOptions.Parse(["--appearance", "light"]),
+                    harness.Picker,
+                    new ManualHostScheduler());
+                host.Window.Show();
+                await host.ActiveOperation;
+                host.Window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+
+                // Act
+                host.Window.UpdateLayout();
+
+                // Assert
+                foreach (string tag in ChoiceButtonTags)
+                {
+                    Button button = ByTag<Button>(host.Window, tag);
+                    Border outline = Assert.IsType<Border>(button.Parent);
+                    Assert.Equal(HorizontalAlignment.Stretch, outline.HorizontalAlignment);
+                    Assert.Equal(HorizontalAlignment.Stretch, button.HorizontalAlignment);
+                    Assert.True(outline.Bounds.Width > 200);
+                    Assert.True(button.Bounds.Width > 200);
+                    Assert.True(button.Bounds.Width >= outline.Bounds.Width - 8.5);
+                    Assert.True(button.Bounds.Width <= outline.Bounds.Width);
+                }
+
                 host.Window.Close();
                 return true;
             },

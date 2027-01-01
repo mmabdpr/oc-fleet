@@ -300,40 +300,6 @@ public sealed class BoardStatusItemTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void NoFleetOpenShowsFirstLaunchCopyAndOnlyOffersOpenBoard()
-    {
-        // Arrange
-        var pause = new LoopPauseState { Paused = true };
-
-        // Act
-        BoardStatusItemView view = BoardStatusPresenter.Present(
-            snapshot: null,
-            error: null,
-            pause,
-            "/work/demo",
-            lastGoodAt: null,
-            workspaceOpen: false);
-
-        // Assert
-        Assert.Equal(BoardStatusItemState.NoFleetOpen, view.State);
-        Assert.Equal(BoardStatusGlyph.Dot, view.Glyph);
-        Assert.Equal("Fleet status: No Fleet open. Opens Fleet popover.", view.AccessibleLabel);
-        Assert.Equal("No Fleet open", view.StatusLabel);
-        Assert.Equal("Fleet", view.WorkspaceName);
-        Assert.Equal("No workspace open", view.WorkspacePath);
-        Assert.Equal("First launch", view.UpdatedLabel);
-        Assert.Null(view.Counts);
-        Assert.Equal("Status appears here after a workspace is open.", view.Detail);
-        Assert.Equal("No Fleet open yet", view.NoticeTitle);
-        Assert.Equal(
-            "Restoring a Fleet, opening a workspace folder, and importing an archive are not available yet.",
-            view.NoticeText);
-        Assert.False(view.RefreshEnabled);
-        Assert.False(view.RefreshBusy);
-    }
-
-    // Test kind: state-based unit test.
-    [Fact]
     public void PauseReadFailureKeepsTheRunningBoardAndReportsPauseUnavailable()
     {
         // Arrange

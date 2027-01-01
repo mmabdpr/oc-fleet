@@ -212,6 +212,38 @@ internal sealed partial class BoardLaunchCheck(
                 page: "ImportError",
                 name: "import-error",
                 extraArguments: ["--preview", "import-error"]);
+            byte[] welcomeRecentsBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "Welcome",
+                name: "welcome-recents",
+                extraArguments: ["--preview", "welcome-recents"]);
+            byte[] openingBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "Opening",
+                name: "opening",
+                extraArguments: ["--preview", "opening"]);
+            byte[] readOnlyBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ReadOnly",
+                name: "read-only",
+                extraArguments: ["--preview", "read-only"]);
+            byte[] boardReadFailureBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "BoardReadFailure",
+                name: "board-read-failure",
+                extraArguments: ["--preview", "board-read-failure"]);
 
             if (evidenceDirectory is not null)
             {
@@ -228,7 +260,11 @@ internal sealed partial class BoardLaunchCheck(
                     blockedBytes,
                     importingBytes,
                     successBytes,
-                    errorBytes);
+                    errorBytes,
+                    welcomeRecentsBytes,
+                    openingBytes,
+                    readOnlyBytes,
+                    boardReadFailureBytes);
             }
 
             output.WriteLine("board launch check evidence verified");
@@ -527,7 +563,11 @@ internal sealed partial class BoardLaunchCheck(
         byte[] blockedScreenshot,
         byte[] importingScreenshot,
         byte[] successScreenshot,
-        byte[] errorScreenshot)
+        byte[] errorScreenshot,
+        byte[] welcomeRecentsScreenshot,
+        byte[] openingScreenshot,
+        byte[] readOnlyScreenshot,
+        byte[] boardReadFailureScreenshot)
     {
         Directory.CreateDirectory(directory);
         WriteIfChanged(Path.Combine(directory, "board-prototype.png"), defaultScreenshot);
@@ -542,6 +582,10 @@ internal sealed partial class BoardLaunchCheck(
         WriteIfChanged(Path.Combine(directory, "fleet-open-importing.png"), importingScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-import-success.png"), successScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-import-error.png"), errorScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-welcome-recents.png"), welcomeRecentsScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-opening.png"), openingScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-read-only.png"), readOnlyScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-board-read-failure.png"), boardReadFailureScreenshot);
         WriteIfChanged(Path.Combine(directory, "ready.json"), ReadyPayload.NormalizedEvidence());
     }
 

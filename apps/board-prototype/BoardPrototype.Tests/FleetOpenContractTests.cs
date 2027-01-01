@@ -1194,7 +1194,7 @@ public sealed class FleetOpenContractTests
 
     // Test kind: contract test.
     [Fact]
-    public void InspectorReportsNeedsUpgradeForMissingMetaTableAndInvalidSchemaMarker()
+    public void InspectorReportsNeedsUpgradeForMissingMetaTable()
     {
         // Arrange
         string root = NewTempDirectory();
@@ -1221,11 +1221,17 @@ public sealed class FleetOpenContractTests
         // Assert
         Assert.Equal(FleetInspectionStatus.NeedsUpgrade, missingMeta.Status);
         Assert.Contains("schema marker is missing", missingMeta.Detail, StringComparison.Ordinal);
+    }
 
+    // Test kind: contract test.
+    [Fact]
+    public void InspectorReportsNeedsUpgradeForInvalidSchemaMarker()
+    {
         // Arrange
         using var temp = new TestBoardRoot();
         temp.SeedWithFixture();
         ExecuteSql(temp.Root, "UPDATE meta SET value = 'not-a-number' WHERE key = 'schema'");
+        var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
 
         // Act
         FleetInspection invalidSchema = inspector.Inspect(temp.Root);

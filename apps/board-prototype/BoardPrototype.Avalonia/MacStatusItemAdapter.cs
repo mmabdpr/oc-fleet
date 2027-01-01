@@ -868,7 +868,6 @@ internal sealed class MacStatusItemAdapter : IStatusItemPort
             BoardStatusItemState.Paused => (palette.StatusWarnBg, palette.StatusWarn),
             BoardStatusItemState.Error => (palette.StatusDangerBg, palette.StatusDanger),
             BoardStatusItemState.Loading => (palette.StatusInfoBg, palette.StatusInfo),
-            BoardStatusItemState.NoFleetOpen => (palette.Inset, palette.TextWeak),
             _ => (palette.Inset, palette.TextWeak),
         };
 
@@ -986,9 +985,6 @@ internal sealed class MacStatusItemAdapter : IStatusItemPort
             case BoardStatusGlyph.FilledCircle:
                 FillOval(left + 2, bottom + 2, 8, 8);
                 break;
-            case BoardStatusGlyph.Dot:
-                FillRoundedRect(left + 3, bottom + 3, 6, 6, 1.5);
-                break;
             case BoardStatusGlyph.HollowRing:
                 StrokeOval(left + 2, bottom + 2, 8, 8, 2);
                 break;
@@ -1071,17 +1067,6 @@ internal sealed class MacStatusItemAdapter : IStatusItemPort
                 parentHeight,
                 owned: true);
         }
-    }
-
-    private void AddFolderOutline(IntPtr parent, Palette palette, double parentHeight)
-    {
-        IntPtr color = palette.TextWeak;
-        IntPtr body = CreateSurface(14.6, 11.3, palette.Clear, 1.7, color, 1.25);
-        AddLocal(parent, body, 8.7, 9.8, 14.6, 11.3, parentHeight, owned: true);
-        IntPtr rim = CreateSurface(14.6, 1.25, color, 0.6);
-        AddLocal(parent, rim, 8.7, 13.2, 14.6, 1.25, parentHeight, owned: true);
-        IntPtr dash = CreateSurface(6.75, 1.25, color, 0.6);
-        AddLocal(parent, dash, 12.6, 17.7, 6.75, 1.25, parentHeight, owned: true);
     }
 
     private void AddEmptyMark(IntPtr parent, Palette palette, double parentHeight)
@@ -1434,17 +1419,6 @@ internal sealed class MacStatusItemAdapter : IStatusItemPort
                     24,
                     owned: true);
                 break;
-            case BoardStatusItemState.NoFleetOpen:
-                AddLocal(
-                    chip,
-                    CreateSurface(6, 6, palette.StatusNeutral, 1.5),
-                    left + 3,
-                    top + 3,
-                    6,
-                    6,
-                    24,
-                    owned: true);
-                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(state), state, "unsupported status state");
         }
@@ -1564,8 +1538,7 @@ internal sealed class MacStatusItemAdapter : IStatusItemPort
         return api.SendPtr0(window, Sel("firstResponder"));
     }
 
-    private bool IsButtonEnabled(IntPtr button) =>
-        buttons.TryGetValue(button, out ButtonStyle? style) && style.Enabled;
+    private bool IsButtonEnabled(IntPtr button) => buttons[button].Enabled;
 
     private void ApplyKeyViewLoop()
     {
@@ -1578,18 +1551,13 @@ internal sealed class MacStatusItemAdapter : IStatusItemPort
     private void ApplyKeyViewLoop(IntPtr root, IntPtr open, IntPtr refresh)
     {
         api.SendVoid1(root, Sel("setNextKeyView:"), open);
-        api.SendVoid1(open, Sel("setNextKeyView:"), refresh == IntPtr.Zero ? open : refresh);
-        if (refresh != IntPtr.Zero)
-        {
-            api.SendVoid1(refresh, Sel("setNextKeyView:"), open);
-        }
+        api.SendVoid1(open, Sel("setNextKeyView:"), refresh);
+        api.SendVoid1(refresh, Sel("setNextKeyView:"), open);
     }
 
     private void FocusAction(string action)
     {
-        IntPtr targetButton = action == RefreshAction &&
-            refreshButton != IntPtr.Zero &&
-            IsButtonEnabled(refreshButton)
+        IntPtr targetButton = action == RefreshAction && IsButtonEnabled(refreshButton)
             ? refreshButton
             : openButton;
         if (targetButton != IntPtr.Zero && contentView != IntPtr.Zero)
@@ -1794,11 +1762,6 @@ internal sealed class MacStatusItemAdapter : IStatusItemPort
             palette);
         AddButtonItems(items, open, openRing, top, OpenBoardAction);
         top += ButtonHeight;
-        if (view.State == BoardStatusItemState.NoFleetOpen)
-        {
-            return top;
-        }
-
         top += InnerGap;
         (IntPtr refresh, IntPtr refreshRing) = CreateButton(
             view.RefreshLabel,
@@ -1871,7 +1834,6 @@ internal sealed class MacStatusItemAdapter : IStatusItemPort
 
     private static string RootAccessibilityLabel(BoardStatusItemView view) => view.State switch
     {
-        BoardStatusItemState.NoFleetOpen => "Fleet status, no Fleet open",
         BoardStatusItemState.Loading => "Fleet status, loading",
         BoardStatusItemState.Empty => $"Fleet status for {view.WorkspaceName}, empty board",
         BoardStatusItemState.Paused => $"Fleet status for {view.WorkspaceName}, paused",
@@ -1882,7 +1844,7 @@ internal sealed class MacStatusItemAdapter : IStatusItemPort
     };
 
     private static IntPtr ButtonByAction(List<LayoutItem> items, string actionSelector) =>
-        items.Find(item => item.Action == actionSelector)?.View ?? IntPtr.Zero;
+        items.Single(item => item.Action == actionSelector).View;
 
     private void BuildHeader(
         BoardStatusItemView view,
@@ -2061,14 +2023,7 @@ internal sealed class MacStatusItemAdapter : IStatusItemPort
         IntPtr dashed = CreateDashedBorder(layoutContentWidth, noticeHeight, 8, palette.BorderSubtle);
         AddLocal(emptyCard, dashed, 0, 0, layoutContentWidth, noticeHeight, noticeHeight, owned: true);
         IntPtr iconBox = CreateSurface(32, 32, palette.Raised, 8, palette.BorderSubtle, 1);
-        if (state == BoardStatusItemState.NoFleetOpen)
-        {
-            AddFolderOutline(iconBox, palette, 32);
-        }
-        else
-        {
-            AddEmptyMark(iconBox, palette, 32);
-        }
+        AddEmptyMark(iconBox, palette, 32);
 
         AddLocal(emptyCard, iconBox, 16, 16, 32, 32, noticeHeight, owned: true);
         IntPtr emptyTitle = CreateLabel(title, 14, bold: true, wrapping: false, palette.TextBase);

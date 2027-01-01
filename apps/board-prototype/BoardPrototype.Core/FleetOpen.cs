@@ -236,7 +236,14 @@ public sealed record FleetOpenView(
     FleetOpenImportView? Import,
     IReadOnlyList<FleetOpenButtonView> Buttons,
     string FocusKey,
-    string? ActionNote);
+    string? ActionNote)
+{
+    /// <summary>
+    /// Gets whether the sheet renders the summary panel before its notice
+    /// banners, matching the import confirmation and blocked mockups.
+    /// </summary>
+    public bool SummaryBeforeNotices { get; init; }
+}
 
 /// <summary>Text helpers for path display in the open/import workflow.</summary>
 public static class FleetOpenFormatting
@@ -1379,7 +1386,10 @@ public sealed class FleetOpenWorkflow
                 Button("confirm-import", "Import Archive", FleetOpenButtonKind.Primary, true, "cancel"),
             ],
             "cancel",
-            null);
+            null)
+        {
+            SummaryBeforeNotices = true,
+        };
         View = view;
         return view;
     }
@@ -1447,7 +1457,10 @@ public sealed class FleetOpenWorkflow
                 Button("confirm-import", "Import Archive", FleetOpenButtonKind.Primary, false, "cancel"),
             ],
             "cancel",
-            note);
+            note)
+        {
+            SummaryBeforeNotices = true,
+        };
         View = view;
         return view;
     }
@@ -2015,23 +2028,34 @@ public static class FleetOpenPreviewViews
     public const string Importing = "importing";
     public const string ImportSuccess = "import-success";
     public const string ImportError = "import-error";
+    public const string WelcomeRecents = "welcome-recents";
+    public const string Opening = "opening";
+    public const string ReadOnly = "read-only";
+    public const string BoardReadFailure = "board-read-failure";
 
     private const string ArchiveName = "alder-backup.zip";
     private const string ArchivePath = "/Users/alex/Downloads/alder-backup.zip";
     private const string Destination = "/Users/alex/Fleets/alder";
     private const string RecentRoot = "/Users/alex/Fleets/previous";
+    private const string BirchRoot = "/Users/alex/Fleets/birch";
+    private const string ReadOnlyRoot = "/Users/alex/Fleets/archive";
+    private const string BrokenRoot = "/Users/alex/Fleets/broken";
 
     public static FleetOpenView Create(string preview) => preview switch
     {
-        ImportConfirm or ImportBlocked or Importing or ImportSuccess or ImportError => Build(preview),
+        ImportConfirm or ImportBlocked or Importing or ImportSuccess or ImportError => BuildImport(preview),
+        WelcomeRecents => BuildWelcomeRecents(),
+        Opening => BuildOpening(),
+        ReadOnly => BuildReadOnly(),
+        BoardReadFailure => BuildBoardReadFailure(),
         _ => throw new ArgumentException($"unknown preview '{preview}'.", nameof(preview)),
     };
 
-    private static FleetOpenView Build(string preview)
+    private static FleetOpenView BuildImport(string preview)
     {
         var workflow = new FleetOpenWorkflow(
             new PreviewPicker(),
-            new PreviewPreferences(),
+            new PreviewPreferences(null, [RecentRoot]),
             new PreviewInspector(),
             new PreviewImport(preview == ImportBlocked));
         workflow.Start();
@@ -2064,6 +2088,104 @@ public static class FleetOpenPreviewViews
         return workflow.View;
     }
 
+    private static FleetOpenView BuildWelcomeRecents()
+    {
+        var inspector = new PreviewInspector(new Dictionary<string, FleetInspection>
+        {
+            [Destination] = new(
+                FleetInspectionStatus.Available,
+                Destination,
+                "Alder Workspace",
+                null,
+                PreviewSession(Destination, "Alder Workspace", false, false)),
+            [BirchRoot] = new(
+                FleetInspectionStatus.Empty,
+                BirchRoot,
+                "Birch Fleet",
+                null,
+                PreviewSession(BirchRoot, "Birch Fleet", true, false)),
+            [RecentRoot] = new(
+                FleetInspectionStatus.Missing,
+                RecentRoot,
+                "Cedar Workspace",
+                "The folder is no longer there.",
+                null),
+        });
+        var workflow = new FleetOpenWorkflow(
+            new PreviewPicker(),
+            new PreviewPreferences(Destination, [Destination, BirchRoot, RecentRoot]),
+            inspector,
+            new PreviewImport(false));
+        workflow.Start();
+        FleetInspection inspection = workflow.Inspect(Destination);
+        workflow.CompleteOpen(inspection);
+        workflow.ShowPreferences();
+        return workflow.Cancel();
+    }
+
+    private static FleetOpenView BuildOpening()
+    {
+        var workflow = new FleetOpenWorkflow(
+            new PreviewPicker(),
+            new PreviewPreferences(Destination, [Destination]),
+            new PreviewInspector(),
+            new PreviewImport(false));
+        return workflow.Start();
+    }
+
+    private static FleetOpenView BuildReadOnly()
+    {
+        var inspector = new PreviewInspector(new Dictionary<string, FleetInspection>
+        {
+            [ReadOnlyRoot] = new(
+                FleetInspectionStatus.ReadOnly,
+                ReadOnlyRoot,
+                "Archive Workspace",
+                null,
+                PreviewSession(ReadOnlyRoot, "Archive Workspace", false, true)),
+        });
+        var workflow = new FleetOpenWorkflow(
+            new PreviewPicker(),
+            new PreviewPreferences(ReadOnlyRoot, [ReadOnlyRoot]),
+            inspector,
+            new PreviewImport(false));
+        workflow.Start();
+        FleetInspection inspection = workflow.Inspect(ReadOnlyRoot);
+        return workflow.CompleteOpen(inspection);
+    }
+
+    private static FleetOpenView BuildBoardReadFailure()
+    {
+        var inspector = new PreviewInspector(new Dictionary<string, FleetInspection>
+        {
+            [BrokenRoot] = new(
+                FleetInspectionStatus.Corrupt,
+                BrokenRoot,
+                "Broken Workspace",
+                "The board database could not be read.",
+                null),
+        });
+        var workflow = new FleetOpenWorkflow(
+            new PreviewPicker(),
+            new PreviewPreferences(BrokenRoot, [BrokenRoot]),
+            inspector,
+            new PreviewImport(false));
+        workflow.Start();
+        FleetInspection inspection = workflow.Inspect(BrokenRoot);
+        return workflow.CompleteOpen(inspection);
+    }
+
+    private static FleetBoardSession PreviewSession(
+        string root,
+        string name,
+        bool isEmpty,
+        bool isReadOnly)
+    {
+        BoardReadComposition composition = BoardReadComposition.CreateNoWorkspace();
+        BoardView view = composition.Client.ConfigureLaunchState(null, null, null, null);
+        return new FleetBoardSession(root, name, composition.Client, view, isEmpty, isReadOnly, composition.LoopPause);
+    }
+
     private static IReadOnlyList<string> Entries =>
         ["board.sqlite3", "rules.json", "attachments/todo.png"];
 
@@ -2076,12 +2198,13 @@ public static class FleetOpenPreviewViews
             Task.FromResult(FleetPickResult.Selected(ArchivePath));
     }
 
-    private sealed class PreviewPreferences : IFleetPreferences
+    private sealed class PreviewPreferences(string? lastOpenedRoot, IReadOnlyList<string> recentRoots)
+        : IFleetPreferences
     {
         public string Location => "/Users/alex/Fleets/preferences.json";
 
         public FleetPreferencesLoad Load() =>
-            new(new FleetPreferences(null, [RecentRoot]), null);
+            new(new FleetPreferences(lastOpenedRoot, recentRoots), null);
 
         public void Save(FleetPreferences preferences)
         {
@@ -2090,8 +2213,20 @@ public static class FleetOpenPreviewViews
 
     private sealed class PreviewInspector : IFleetInspector
     {
-        public FleetInspection Inspect(string root) =>
-            new(FleetInspectionStatus.Missing, root, "previous", "The folder is no longer there.", null);
+        private readonly IReadOnlyDictionary<string, FleetInspection>? _inspections;
+
+        public PreviewInspector()
+        {
+        }
+
+        public PreviewInspector(IReadOnlyDictionary<string, FleetInspection> inspections)
+        {
+            _inspections = inspections;
+        }
+
+        public FleetInspection Inspect(string root) => _inspections is not null
+            ? _inspections[root]
+            : new FleetInspection(FleetInspectionStatus.Missing, root, "previous", "The folder is no longer there.", null);
     }
 
     private sealed class PreviewImport(bool blocked) : IFleetImport

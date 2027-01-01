@@ -248,7 +248,9 @@ internal static class AvaloniaFleetOpenAdapter
             view.Page == FleetOpenPage.Welcome,
             false,
             actions.ShowPreferences,
-            tokens);
+            tokens,
+            ghost: true,
+            compact: true);
         preferences.HorizontalAlignment = HorizontalAlignment.Right;
         var bar = new Grid
         {
@@ -463,7 +465,9 @@ internal static class AvaloniaFleetOpenAdapter
     {
         Border action = BuildButton(button, actions, page, tokens);
         action.HorizontalAlignment = HorizontalAlignment.Stretch;
-        ((Button)action.Child!).Tag = tag;
+        var inner = (Button)action.Child!;
+        inner.HorizontalAlignment = HorizontalAlignment.Stretch;
+        inner.Tag = tag;
         return new Border
         {
             Tag = "choice-" + iconKind,
@@ -543,31 +547,45 @@ internal static class AvaloniaFleetOpenAdapter
             {
                 Tag = "recent-empty",
                 Background = tokens.Panel,
-                BorderBrush = tokens.BorderSubtle,
-                BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(AvaloniaDesign.Radius8),
-                Padding = new Thickness(AvaloniaDesign.Space8),
-                Child = new StackPanel
+                Child = new Grid
                 {
-                    Spacing = AvaloniaDesign.Space8,
                     Children =
                     {
-                        ChoiceIcon("empty", "recent-empty-icon", tokens),
-                        new TextBlock
+                        new Avalonia.Controls.Shapes.Rectangle
                         {
-                            Text = "No recent Fleets yet",
-                            Tag = "recent-empty-title",
-                            FontSize = AvaloniaDesign.Type14,
-                            FontWeight = FontWeight.SemiBold,
-                            Foreground = tokens.TextBase,
+                            Tag = "recent-empty-border",
+                            Stroke = tokens.BorderSubtle,
+                            StrokeThickness = 1,
+                            StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 4, 4 },
+                            RadiusX = AvaloniaDesign.Radius8,
+                            RadiusY = AvaloniaDesign.Radius8,
+                            IsHitTestVisible = false,
                         },
-                        new TextBlock
+                        new StackPanel
                         {
-                            Text = "Open a folder or import an archive to get started.",
-                            Tag = "recent-empty-description",
-                            FontSize = AvaloniaDesign.Type12,
-                            Foreground = tokens.TextWeak,
-                            TextWrapping = TextWrapping.Wrap,
+                            Spacing = AvaloniaDesign.Space8,
+                            Margin = new Thickness(AvaloniaDesign.Space16),
+                            Children =
+                            {
+                                ChoiceIcon("empty", "recent-empty-icon", tokens),
+                                new TextBlock
+                                {
+                                    Text = "No recent Fleets yet",
+                                    Tag = "recent-empty-title",
+                                    FontSize = AvaloniaDesign.Type14,
+                                    FontWeight = FontWeight.SemiBold,
+                                    Foreground = tokens.TextBase,
+                                },
+                                new TextBlock
+                                {
+                                    Text = "Open a folder or import an archive to get started.",
+                                    Tag = "recent-empty-description",
+                                    FontSize = AvaloniaDesign.Type12,
+                                    Foreground = tokens.TextWeak,
+                                    TextWrapping = TextWrapping.Wrap,
+                                },
+                            },
                         },
                     },
                 },
@@ -789,16 +807,7 @@ internal static class AvaloniaFleetOpenAdapter
             BorderBrush = toneForeground,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(AvaloniaDesign.Radius8),
-            Child = new TextBlock
-            {
-                Tag = "sheet-glyph",
-                Text = PageGlyph(view.Page, tone),
-                FontSize = AvaloniaDesign.Type14,
-                FontWeight = FontWeight.Bold,
-                Foreground = toneForeground,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
+            Child = BuildSheetIcon(view.Page, tone, toneForeground),
         };
         var headingStack = new StackPanel
         {
@@ -846,8 +855,13 @@ internal static class AvaloniaFleetOpenAdapter
             });
         }
 
+        if (view.SummaryBeforeNotices && view.Summary.Count > 0)
+        {
+            stack.Children.Add(BuildSummary(view.Summary, tokens));
+        }
+
         AddNotices(stack, view.Notices, tokens);
-        if (view.Summary.Count > 0)
+        if (!view.SummaryBeforeNotices && view.Summary.Count > 0)
         {
             stack.Children.Add(BuildSummary(view.Summary, tokens));
         }
@@ -939,12 +953,23 @@ internal static class AvaloniaFleetOpenAdapter
                     ColumnSpacing = AvaloniaDesign.Space8,
                     Children =
                     {
-                        new TextBlock
+                        new Border
                         {
-                            Text = ToneGlyph(notice.Tone),
-                            FontWeight = FontWeight.Bold,
-                            Foreground = foreground,
+                            Width = 20,
+                            Height = 20,
+                            CornerRadius = new CornerRadius(10),
+                            Background = foreground,
                             VerticalAlignment = VerticalAlignment.Top,
+                            Child = new TextBlock
+                            {
+                                Text = NoticeGlyph(notice.Tone),
+                                FontSize = AvaloniaDesign.Type12,
+                                FontWeight = FontWeight.Bold,
+                                Foreground = tokens.StatusOnFill,
+                                HorizontalAlignment = HorizontalAlignment.Center,
+                                VerticalAlignment = VerticalAlignment.Center,
+                                TextAlignment = TextAlignment.Center,
+                            },
                         },
                         body,
                     },
@@ -1026,6 +1051,7 @@ internal static class AvaloniaFleetOpenAdapter
 
         return new Border
         {
+            Tag = "summary",
             Background = tokens.Inset,
             BorderBrush = tokens.BorderSubtle,
             BorderThickness = new Thickness(1),
@@ -1133,11 +1159,20 @@ internal static class AvaloniaFleetOpenAdapter
         bool enabled,
         bool busy,
         Action onClick,
-        AvaloniaThemeTokens tokens)
+        AvaloniaThemeTokens tokens,
+        bool ghost = false,
+        bool compact = false)
     {
         IBrush background = kind == FleetOpenButtonKind.Primary ? tokens.Accent : tokens.Raised;
         IBrush border = kind == FleetOpenButtonKind.Primary ? tokens.Accent : tokens.BorderControl;
         IBrush foreground = kind == FleetOpenButtonKind.Primary ? tokens.TextInverse : tokens.TextBase;
+        if (ghost)
+        {
+            background = enabled ? Brushes.Transparent : tokens.Inset;
+            border = enabled ? Brushes.Transparent : tokens.BorderSubtle;
+            foreground = enabled ? tokens.TextWeak : tokens.TextMuted;
+        }
+
         var button = new Button
         {
             Tag = tag,
@@ -1145,7 +1180,7 @@ internal static class AvaloniaFleetOpenAdapter
             IsEnabled = enabled,
             MinHeight = AvaloniaDesign.TargetDesktop,
             MinWidth = AvaloniaDesign.TargetDesktop,
-            Padding = new Thickness(AvaloniaDesign.Space16, 0),
+            Padding = new Thickness(compact ? AvaloniaDesign.Space12 : AvaloniaDesign.Space16, 0),
             FontSize = AvaloniaDesign.Type14,
             FontWeight = FontWeight.SemiBold,
             Foreground = foreground,
@@ -1279,8 +1314,59 @@ internal static class AvaloniaFleetOpenAdapter
         _ => FleetOpenTone.Danger,
     };
 
-    private static string PageGlyph(FleetOpenPage page, FleetOpenTone tone) =>
-        page == FleetOpenPage.Importing ? "◌" : ToneGlyph(tone);
+    private static Control BuildSheetIcon(
+        FleetOpenPage page,
+        FleetOpenTone tone,
+        IBrush foreground)
+    {
+        if (page == FleetOpenPage.ImportConfirm)
+        {
+            return new Avalonia.Controls.Shapes.Path
+            {
+                Tag = "sheet-glyph",
+                Data = Geometry.Parse("M8 1.8v8.4M4.8 7.4 8 10.6l3.2-3.2M2 12.2v1.2a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-1.2"),
+                Stroke = foreground,
+                StrokeThickness = 1.5,
+                StrokeLineCap = PenLineCap.Round,
+                StrokeJoin = PenLineJoin.Round,
+                Fill = null,
+                Width = 16,
+                Height = 16,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+        }
+
+        return new TextBlock
+        {
+            Tag = "sheet-glyph",
+            Text = PageGlyph(page, tone),
+            FontSize = AvaloniaDesign.Type14,
+            FontWeight = FontWeight.Bold,
+            Foreground = foreground,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    private static string PageGlyph(FleetOpenPage page, FleetOpenTone tone) => page switch
+    {
+        FleetOpenPage.ImportBlocked or FleetOpenPage.ReadOnly => "!",
+        FleetOpenPage.Importing => "◌",
+        FleetOpenPage.ImportSuccess => "✓",
+        FleetOpenPage.FolderValidation or FleetOpenPage.BoardReadFailure or FleetOpenPage.ImportError => "!",
+        FleetOpenPage.Preferences or FleetOpenPage.ImportConfirm => ToneGlyph(tone),
+        _ => ToneGlyph(tone),
+    };
+
+    private static string NoticeGlyph(FleetOpenTone tone) => tone switch
+    {
+        FleetOpenTone.Info => "i",
+        FleetOpenTone.Success => "✓",
+        FleetOpenTone.Warning => "!",
+        FleetOpenTone.Danger => "!",
+        _ => "○",
+    };
 
     private static (IBrush Foreground, IBrush Background) ToneBrushes(
         FleetOpenTone tone,
@@ -1494,6 +1580,7 @@ internal sealed class AvaloniaFleetOpenWindow
     {
         ArgumentNullException.ThrowIfNull(session);
         Window.Background = AvaloniaThemePalettes.Dark.Canvas;
+        Window.RequestedThemeVariant = ThemeVariant.Dark;
         Window.Width = 1440;
         Window.Height = 900;
         Window.MinWidth = 960;

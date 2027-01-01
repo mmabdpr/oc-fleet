@@ -173,10 +173,11 @@ public sealed record BoardHostOptions(
         private static string ParsePreview(IReadOnlyList<string> args, ref int index, string flag)
         {
             var raw = NextValue(args, ref index, flag);
-            if (raw is not ("import-confirm" or "import-blocked" or "importing" or "import-success" or "import-error"))
+            if (raw is not ("import-confirm" or "import-blocked" or "importing" or "import-success" or "import-error"
+                or "welcome-recents" or "opening" or "read-only" or "board-read-failure"))
             {
                 throw new ArgumentException(
-                    $"option '{flag}' needs 'import-confirm', 'import-blocked', 'importing', 'import-success', or 'import-error'. {Usage}");
+                    $"option '{flag}' needs 'import-confirm', 'import-blocked', 'importing', 'import-success', 'import-error', 'welcome-recents', 'opening', 'read-only', or 'board-read-failure'. {Usage}");
             }
 
             return raw;

@@ -215,7 +215,6 @@ public sealed class BoardHostController
             pause,
             WorkspaceRoot,
             lastGoodAt,
-            WorkspaceOpen,
             pauseUnavailable);
         bool changed = !Equals(currentStatus, next);
         currentStatus = next;
