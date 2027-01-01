@@ -297,8 +297,8 @@ public sealed class FleetOpenWorkflow
     public const int MaxRecentRoots = 8;
 
     public const string ConfirmNoticeText =
-        "Nothing is written before you choose Import Archive. If the import is cancelled or fails, "
-        + "the destination is left exactly as it is now.";
+        "Nothing is written before you choose Import Archive. Cancel before confirming leaves the destination untouched; "
+        + "a failed import attempts to roll back files it already moved.";
 
     public const string CancelDuringImportReason =
         "Import cannot be cancelled once it starts. Cancel returns when the import finishes.";
@@ -1491,7 +1491,8 @@ public sealed class FleetOpenWorkflow
             "Import Archive · In progress",
             "Importing " + preview.ArchiveName + "…",
             "Writing to " + destination
-            + ". The destination stays untouched until the final atomic commit.",
+            + ". Files are moved into the destination as import applies; "
+            + "a failure attempts rollback, but a process crash can leave partial files.",
             true,
             true,
             [],
@@ -1577,7 +1578,9 @@ public sealed class FleetOpenWorkflow
     {
         string? archiveName = _archivePath is null ? null : Path.GetFileName(_archivePath);
         string destinationRow = _destination is null ? "—" : _destination + " · unchanged";
-        string stagingRow = _destination is null ? "Not created." : "Removed; no partial workspace remains.";
+        string stagingRow = _destination is null
+            ? "Not created."
+            : "Staging removed; destination rollback is best-effort.";
         List<FleetOpenButtonView> buttons =
         [
             Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, true, "cancel"),
@@ -1808,7 +1811,7 @@ public sealed class FleetOpenWorkflow
         _preferencesData = Normalize(new FleetPreferences(
             root,
             recents.Take(MaxRecentRoots).ToArray(),
-            Stamp(root, null)));
+            Stamp(root)));
         _replaceRecentRoot = null;
         SavePreferences();
     }
@@ -1827,7 +1830,7 @@ public sealed class FleetOpenWorkflow
         _preferencesData = Normalize(new FleetPreferences(
             _preferencesData.LastOpenedRoot,
             recents.Take(MaxRecentRoots).ToArray(),
-            Stamp(destination, _preferencesData.LastOpenedRoot)));
+            Stamp(destination)));
         SavePreferences();
     }
 
@@ -1919,17 +1922,12 @@ public sealed class FleetOpenWorkflow
         return remaining.Count == 0 ? null : remaining;
     }
 
-    private Dictionary<string, DateTimeOffset>? Stamp(string root, string? preserveRoot)
+    private Dictionary<string, DateTimeOffset>? Stamp(string root)
     {
         Dictionary<string, DateTimeOffset> timestamps = _preferencesData.LastOpenedAt is null
             ? new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal)
             : new Dictionary<string, DateTimeOffset>(_preferencesData.LastOpenedAt, StringComparer.Ordinal);
         timestamps[root] = _utcNow();
-        if (preserveRoot is null && string.Equals(_preferencesData.LastOpenedRoot, root, StringComparison.Ordinal))
-        {
-            return timestamps;
-        }
-
         return timestamps;
     }
 
@@ -2151,6 +2149,7 @@ public static class FleetOpenPreviewViews
     public const string ImportError = "import-error";
     public const string WelcomeRecents = "welcome-recents";
     public const string Opening = "opening";
+    public const string Verifying = "verifying";
     public const string ReadOnly = "read-only";
     public const string BoardReadFailure = "board-read-failure";
 
@@ -2167,6 +2166,7 @@ public static class FleetOpenPreviewViews
         ImportConfirm or ImportBlocked or Importing or ImportSuccess or ImportError => BuildImport(preview),
         WelcomeRecents => BuildWelcomeRecents(),
         Opening => BuildOpening(),
+        Verifying => BuildVerifying(),
         ReadOnly => BuildReadOnly(),
         BoardReadFailure => BuildBoardReadFailure(),
         _ => throw new ArgumentException($"unknown preview '{preview}'.", nameof(preview)),
@@ -2261,6 +2261,20 @@ public static class FleetOpenPreviewViews
             new PreviewImport(false),
             () => PreviewNow);
         return workflow.Start();
+    }
+
+    private static FleetOpenView BuildVerifying()
+    {
+        var workflow = new FleetOpenWorkflow(
+            new PreviewPicker(),
+            new PreviewPreferences(null, [RecentRoot]),
+            new PreviewInspector(),
+            new PreviewImport(false),
+            () => PreviewNow);
+        workflow.Start();
+        workflow.ShowPreferences();
+        workflow.Cancel();
+        return workflow.ChooseArchiveAsync().GetAwaiter().GetResult();
     }
 
     private static FleetOpenView BuildReadOnly()

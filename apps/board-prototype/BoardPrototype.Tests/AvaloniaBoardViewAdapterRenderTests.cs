@@ -2,6 +2,7 @@ using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Input;
@@ -42,6 +43,17 @@ public sealed class HeadlessTestApplication : Application
 public sealed partial class AvaloniaBoardViewAdapterRenderTests
 {
     private static readonly string[] ChoiceButtonTags = ["open-folder", "choose-archive"];
+    private static readonly string[] SummaryLabels =
+    [
+        "Workspace",
+        "Archive",
+        "Source archive",
+        "Location",
+        "Selected folder",
+        "Destination",
+        "Existing files",
+        "Writes",
+    ];
 
     private static readonly HeadlessUnitTestSession Session =
         HeadlessUnitTestSession.StartNew(
@@ -2121,6 +2133,93 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
     // Test kind: state-based unit/microtest (open/import render projection).
     [Fact]
+    public void OpenAdapterRendersSummaryLabelsSemiboldAndMonospaceValues()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenSheetView(
+                FleetOpenPage.ImportConfirm,
+                "Import Archive · Confirm",
+                "Import “alder-backup.zip”?",
+                false,
+                [],
+                [
+                    new FleetOpenSummaryRow("Workspace", "Archive Workspace · ~/Fleets/archive"),
+                    new FleetOpenSummaryRow("Archive", "alder-backup.zip"),
+                    new FleetOpenSummaryRow("Source archive", "alder-backup.zip"),
+                    new FleetOpenSummaryRow("Location", "/Users/alex/Fleets/preferences.json"),
+                    new FleetOpenSummaryRow("Selected folder", "~/Fleets/alder"),
+                    new FleetOpenSummaryRow("Destination", "/tmp/alder"),
+                    new FleetOpenSummaryRow("Existing files", "notes.txt"),
+                    new FleetOpenSummaryRow("Writes", "Creates files"),
+                ],
+                null);
+
+            // Act
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Assert
+            foreach (string label in SummaryLabels)
+            {
+                Assert.Equal(
+                    FontWeight.SemiBold,
+                    ByTag<TextBlock>(content, "summary-label:" + label).FontWeight);
+            }
+
+            Assert.Equal(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Archive").FontFamily);
+            Assert.Equal(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Source archive").FontFamily);
+            Assert.Equal(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Location").FontFamily);
+            Assert.Equal(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Selected folder").FontFamily);
+            Assert.Equal(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Destination").FontFamily);
+            Assert.Equal(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Existing files").FontFamily);
+            Assert.NotEqual(AvaloniaDesign.Mono, ByTag<TextBlock>(content, "summary:Writes").FontFamily);
+            TextBlock workspace = ByTag<TextBlock>(content, "summary:Workspace");
+            Assert.NotNull(workspace.Inlines);
+            List<Run> runs = workspace.Inlines!.OfType<Run>().ToList();
+            Assert.Equal(2, runs.Count);
+            Assert.Equal("Archive Workspace · ", runs[0].Text);
+            Assert.NotEqual(AvaloniaDesign.Mono, runs[0].FontFamily);
+            Assert.Equal("~/Fleets/archive", runs[1].Text);
+            Assert.Equal(AvaloniaDesign.Mono, runs[1].FontFamily);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Fact]
+    public void OpenAdapterRendersWorkspaceSummaryWithoutPathAsPlainTextAndInlineReadOnlyChip()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new FleetOpenActionRecorder();
+            FleetOpenView view = OpenSheetView(
+                FleetOpenPage.ReadOnly,
+                "Open Folder · Archive",
+                "Opened read-only",
+                false,
+                [],
+                [
+                    new FleetOpenSummaryRow("Workspace", "Archive Workspace"),
+                    new FleetOpenSummaryRow("Mode", string.Empty, "Read-only", true),
+                ],
+                null);
+
+            // Act
+            Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
+
+            // Assert
+            TextBlock workspace = ByTag<TextBlock>(content, "summary:Workspace");
+            Assert.Equal("Archive Workspace", workspace.Text);
+            Assert.NotEqual(AvaloniaDesign.Mono, workspace.FontFamily);
+            Border chip = ByTag<Border>(content, "summary-chip:Mode");
+            Assert.Equal(HorizontalAlignment.Left, chip.HorizontalAlignment);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (open/import render projection).
+    [Fact]
     public void OpenAdapterWelcomeUsesMockupBodyAndCardSpacing()
     {
         RunUi(() =>
@@ -2346,8 +2445,18 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
             Control content = AvaloniaFleetOpenAdapter.BuildContent(view, recorder.Actions);
 
             // Assert
-            Assert.Equal(heading, ByTag<TextBlock>(content, "loading-heading").Text);
-            Assert.True(ByTag<ProgressBar>(content, "loading-progress").IsIndeterminate);
+            TextBlock headingBlock = ByTag<TextBlock>(content, "loading-heading");
+            Assert.Equal(heading, headingBlock.Text);
+            Assert.Equal(AvaloniaDesign.Type20, headingBlock.FontSize);
+            Assert.Equal(HorizontalAlignment.Left, headingBlock.HorizontalAlignment);
+            Assert.Equal(TextAlignment.Left, headingBlock.TextAlignment);
+            TextBlock description = ByTag<TextBlock>(content, "loading-description");
+            Assert.Equal(TextAlignment.Left, description.TextAlignment);
+            Assert.Equal(HorizontalAlignment.Left, description.HorizontalAlignment);
+            Assert.NotNull(ByTag<Border>(content, "loading-spinner"));
+            Assert.NotNull(ByTag<Border>(content, "loading-spinner-accent"));
+            Assert.NotNull(ByTag<StackPanel>(content, "loading-skeleton"));
+            Assert.DoesNotContain(Descendants(content).OfType<ProgressBar>(), bar => Equals(bar.Tag, "loading-progress"));
             Assert.False(ByTag<Button>(content, "cancel").IsEnabled);
             Button busy = ByTag<Button>(content, "checking");
             Assert.Equal("◌ Checking…", busy.Content);
@@ -4800,10 +4909,12 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
                     Dispatcher.UIThread.RunJobs();
 
                     // Assert
-                    Assert.Equal(
-                        "Checking recent Fleets…",
-                        ByTag<TextBlock>(host.Window, "loading-heading").Text);
-                    Assert.True(ByTag<ProgressBar>(host.Window, "loading-progress").IsIndeterminate);
+                    TextBlock heading = ByTag<TextBlock>(host.Window, "loading-heading");
+                    Assert.Equal("Checking recent Fleets…", heading.Text);
+                    Assert.Equal(AvaloniaDesign.Type20, heading.FontSize);
+                    Assert.Equal(HorizontalAlignment.Left, heading.HorizontalAlignment);
+                    Assert.NotNull(ByTag<Border>(host.Window, "loading-spinner"));
+                    Assert.DoesNotContain(Descendants(host.Window).OfType<ProgressBar>(), bar => Equals(bar.Tag, "loading-progress"));
                     Assert.False(ByTag<Button>(host.Window, "cancel").IsEnabled);
                 }
                 finally

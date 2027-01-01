@@ -232,6 +232,7 @@ public sealed class BoardLaunchCheckTests
             "import-error" => "ImportError",
             "welcome-recents" => "Welcome",
             "opening" => "Opening",
+            "verifying" => "Verifying",
             "read-only" => "ReadOnly",
             "board-read-failure" => "BoardReadFailure",
             _ => validation ? "FolderValidation" : "Welcome",
@@ -388,14 +389,14 @@ public sealed class BoardLaunchCheckTests
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(17, fixture.Launches.Count);
+        Assert.Equal(18, fixture.Launches.Count);
         Assert.Equal(
             ["oc-fleet-demo", "oc-fleet-cycle", "refresh-root"],
             fixture.SeedRoots.Select(Path.GetFileName));
         Assert.All(
             fixture.Launches,
             launch => Assert.DoesNotContain("--root", launch, StringComparison.Ordinal));
-        Assert.Equal(17, fixture.LaunchEnvironments.Count);
+        Assert.Equal(18, fixture.LaunchEnvironments.Count);
         Assert.All(
             fixture.LaunchEnvironments,
             environment =>
@@ -431,12 +432,14 @@ public sealed class BoardLaunchCheckTests
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-opening.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-read-only.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-board-read-failure.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-verifying.png")));
         Assert.Contains("--preview import-confirm --appearance dark", fixture.Launches[7], StringComparison.Ordinal);
         Assert.Contains("--preview import-confirm --appearance light", fixture.Launches[8], StringComparison.Ordinal);
         Assert.Contains("--preview welcome-recents", fixture.Launches[13], StringComparison.Ordinal);
         Assert.Contains("--preview opening", fixture.Launches[14], StringComparison.Ordinal);
         Assert.Contains("--preview read-only", fixture.Launches[15], StringComparison.Ordinal);
         Assert.Contains("--preview board-read-failure", fixture.Launches[16], StringComparison.Ordinal);
+        Assert.Contains("--preview verifying", fixture.Launches[17], StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "ready.json")));
         Assert.Equal("launch-check", fixture.Guard.Surface);
         Assert.Contains(

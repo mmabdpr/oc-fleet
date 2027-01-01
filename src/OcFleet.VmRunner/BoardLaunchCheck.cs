@@ -244,6 +244,14 @@ internal sealed partial class BoardLaunchCheck(
                 page: "BoardReadFailure",
                 name: "board-read-failure",
                 extraArguments: ["--preview", "board-read-failure"]);
+            byte[] verifyingBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "Verifying",
+                name: "verifying",
+                extraArguments: ["--preview", "verifying"]);
 
             if (evidenceDirectory is not null)
             {
@@ -264,7 +272,8 @@ internal sealed partial class BoardLaunchCheck(
                     welcomeRecentsBytes,
                     openingBytes,
                     readOnlyBytes,
-                    boardReadFailureBytes);
+                    boardReadFailureBytes,
+                    verifyingBytes);
             }
 
             output.WriteLine("board launch check evidence verified");
@@ -567,7 +576,8 @@ internal sealed partial class BoardLaunchCheck(
         byte[] welcomeRecentsScreenshot,
         byte[] openingScreenshot,
         byte[] readOnlyScreenshot,
-        byte[] boardReadFailureScreenshot)
+        byte[] boardReadFailureScreenshot,
+        byte[] verifyingScreenshot)
     {
         Directory.CreateDirectory(directory);
         WriteIfChanged(Path.Combine(directory, "board-prototype.png"), defaultScreenshot);
@@ -586,6 +596,7 @@ internal sealed partial class BoardLaunchCheck(
         WriteIfChanged(Path.Combine(directory, "fleet-open-opening.png"), openingScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-read-only.png"), readOnlyScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-board-read-failure.png"), boardReadFailureScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-verifying.png"), verifyingScreenshot);
         WriteIfChanged(Path.Combine(directory, "ready.json"), ReadyPayload.NormalizedEvidence());
     }
 

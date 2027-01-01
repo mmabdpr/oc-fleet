@@ -3,6 +3,7 @@ using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
@@ -751,7 +752,20 @@ internal static class AvaloniaFleetOpenAdapter
     private static Border BuildOpening(
         FleetOpenView view,
         FleetOpenActions actions,
-        AvaloniaThemeTokens tokens)
+        AvaloniaThemeTokens tokens) =>
+        BuildLoadingLayout(view, actions, tokens, "opening");
+
+    private static Border BuildLoading(
+        FleetOpenView view,
+        FleetOpenActions actions,
+        AvaloniaThemeTokens tokens) =>
+        BuildLoadingLayout(view, actions, tokens, "loading");
+
+    private static Border BuildLoadingLayout(
+        FleetOpenView view,
+        FleetOpenActions actions,
+        AvaloniaThemeTokens tokens,
+        string prefix)
     {
         var stack = new StackPanel { Spacing = AvaloniaDesign.Space24 };
         var loading = new StackPanel
@@ -769,7 +783,7 @@ internal static class AvaloniaFleetOpenAdapter
             {
                 new Border
                 {
-                    Tag = "opening-spinner",
+                    Tag = prefix + "-spinner",
                     Width = AvaloniaDesign.Space32,
                     Height = AvaloniaDesign.Space32,
                     CornerRadius = new CornerRadius(AvaloniaDesign.Space16),
@@ -779,7 +793,7 @@ internal static class AvaloniaFleetOpenAdapter
                 },
                 new Border
                 {
-                    Tag = "opening-spinner-accent",
+                    Tag = prefix + "-spinner-accent",
                     Width = AvaloniaDesign.Space12,
                     Height = 3,
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -792,7 +806,7 @@ internal static class AvaloniaFleetOpenAdapter
         loading.Children.Add(new TextBlock
         {
             Text = view.Heading,
-            Tag = "opening-heading",
+            Tag = prefix + "-heading",
             FontSize = AvaloniaDesign.Type20,
             FontWeight = FontWeight.SemiBold,
             Foreground = tokens.TextBase,
@@ -803,7 +817,7 @@ internal static class AvaloniaFleetOpenAdapter
         loading.Children.Add(new TextBlock
         {
             Text = view.Description,
-            Tag = "opening-description",
+            Tag = prefix + "-description",
             FontSize = AvaloniaDesign.Type14,
             Foreground = tokens.TextWeak,
             TextWrapping = TextWrapping.Wrap,
@@ -813,14 +827,14 @@ internal static class AvaloniaFleetOpenAdapter
         });
         var skeleton = new StackPanel
         {
-            Tag = "opening-skeleton",
+            Tag = prefix + "-skeleton",
             Spacing = AvaloniaDesign.Space8,
         };
         for (int index = 0; index < 2; index++)
         {
             skeleton.Children.Add(new Border
             {
-                Tag = "opening-skeleton-row",
+                Tag = prefix + "-skeleton-row",
                 Height = 56,
                 CornerRadius = new CornerRadius(AvaloniaDesign.Radius8),
                 Background = tokens.Inset,
@@ -831,7 +845,7 @@ internal static class AvaloniaFleetOpenAdapter
 
         skeleton.Children.Add(new Border
         {
-            Tag = "opening-skeleton-line",
+            Tag = prefix + "-skeleton-line",
             Height = AvaloniaDesign.Space12,
             Width = 360,
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -840,7 +854,7 @@ internal static class AvaloniaFleetOpenAdapter
         });
         skeleton.Children.Add(new Border
         {
-            Tag = "opening-skeleton-line",
+            Tag = prefix + "-skeleton-line",
             Height = AvaloniaDesign.Space12,
             Width = 200,
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -850,53 +864,6 @@ internal static class AvaloniaFleetOpenAdapter
         loading.Children.Add(skeleton);
         stack.Children.Add(loading);
         stack.Children.Add(BuildButtons(view, actions, tokens));
-        return new Border
-        {
-            Background = tokens.Canvas,
-            Padding = new Thickness(AvaloniaDesign.Space24),
-            Child = stack,
-        };
-    }
-
-    private static Border BuildLoading(
-        FleetOpenView view,
-        FleetOpenActions actions,
-        AvaloniaThemeTokens tokens)
-    {
-        var stack = new StackPanel
-        {
-            Spacing = AvaloniaDesign.Space16,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            MaxWidth = 480,
-            Children =
-            {
-                new ProgressBar
-                {
-                    Tag = "loading-progress",
-                    IsIndeterminate = true,
-                    Height = AvaloniaDesign.Space4,
-                },
-                new TextBlock
-                {
-                    Text = view.Heading,
-                    Tag = "loading-heading",
-                    FontSize = AvaloniaDesign.Type25,
-                    FontWeight = FontWeight.SemiBold,
-                    Foreground = tokens.TextBase,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                },
-                new TextBlock
-                {
-                    Text = view.Description,
-                    FontSize = AvaloniaDesign.Type14,
-                    Foreground = tokens.TextWeak,
-                    TextWrapping = TextWrapping.Wrap,
-                    TextAlignment = TextAlignment.Center,
-                },
-                BuildButtons(view, actions, tokens),
-            },
-        };
         return new Border
         {
             Background = tokens.Canvas,
@@ -1099,6 +1066,16 @@ internal static class AvaloniaFleetOpenAdapter
         }
     }
 
+    private static readonly string[] MonoSummaryLabels =
+    [
+        "Selected folder",
+        "Destination",
+        "Existing files",
+        "Archive",
+        "Source archive",
+        "Location",
+    ];
+
     private static Border BuildSummary(
         IReadOnlyList<FleetOpenSummaryRow> rows,
         AvaloniaThemeTokens tokens)
@@ -1108,16 +1085,35 @@ internal static class AvaloniaFleetOpenAdapter
         {
             var value = new TextBlock
             {
-                Text = row.Value,
                 Tag = "summary:" + row.Label,
                 FontSize = AvaloniaDesign.Type12,
                 Foreground = tokens.TextBase,
                 TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            if (row.Label is "Selected folder" or "Destination" or "Existing files")
+            if (row.Label == "Workspace")
             {
-                value.FontFamily = AvaloniaDesign.Mono;
+                int separator = row.Value.IndexOf(" · ", StringComparison.Ordinal);
+                if (separator >= 0)
+                {
+                    value.Inlines = new InlineCollection
+                    {
+                        new Run(row.Value[..(separator + 3)]),
+                        new Run(row.Value[(separator + 3)..]) { FontFamily = AvaloniaDesign.Mono },
+                    };
+                }
+                else
+                {
+                    value.Text = row.Value;
+                }
+            }
+            else
+            {
+                value.Text = row.Value;
+                if (Array.IndexOf(MonoSummaryLabels, row.Label) >= 0)
+                {
+                    value.FontFamily = AvaloniaDesign.Mono;
+                }
             }
 
             var valueGrid = new Grid
@@ -1127,11 +1123,13 @@ internal static class AvaloniaFleetOpenAdapter
             };
             if (row.BadgeOnly && row.Badge is not null)
             {
-                valueGrid.Children.Add(BuildStatusChip(
+                Border chip = BuildStatusChip(
                     row.Badge,
                     FleetOpenTone.Warning,
                     tokens,
-                    "summary-chip:" + row.Label));
+                    "summary-chip:" + row.Label);
+                chip.HorizontalAlignment = HorizontalAlignment.Left;
+                valueGrid.Children.Add(chip);
             }
             else
             {
@@ -1168,7 +1166,9 @@ internal static class AvaloniaFleetOpenAdapter
                     new TextBlock
                     {
                         Text = row.Label,
+                        Tag = "summary-label:" + row.Label,
                         FontSize = AvaloniaDesign.Type12,
+                        FontWeight = FontWeight.SemiBold,
                         Foreground = tokens.TextMuted,
                         VerticalAlignment = VerticalAlignment.Top,
                     },
