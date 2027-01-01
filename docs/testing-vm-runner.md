@@ -7,6 +7,7 @@ The VM test runner (`scripts/oc-fleet-vm.sh`, implemented by `src/OcFleet.VmRunn
 - A host with `tart-ui` on `PATH` and the reserved base VM `ui-test-base` present and stopped.
 - A local policy file at `.fleet/vm-targets.json` in the repository root (gitignored).
 - The guest clone is created from the immutable base with `tart-ui new SELECTED`; the runner never boots the base itself and never invokes raw `tart run`, `--dir`, host shares, or host UI.
+- The selected guest workflow is the macOS Tart clone created from the reserved base. Linux guest notes and earlier Linux results in this document are historical; they are not current proof or a required guest.
 
 ## Selected clone policy and allowlist
 
@@ -159,9 +160,9 @@ Every probe is audited as a provision step with a satisfied or missing outcome.
 
 ## Installed-panel suite
 
-`run --suite installed-panel` verifies the installed Desktop host in the guest and must never run against the host. It requires an arm64 guest running either macOS 13 or later with OpenCode Desktop 2.6.1, or Ubuntu 26.04 with the packaged Desktop. For the maintained macOS clone, install the app first by following [macOS guest provisioning](testing-tui-harness.md#macos-guest-provisioning).
+`run --suite installed-panel` verifies the installed Desktop host in the guest and must never run against the host. The maintained selected guest is an arm64 macOS 13 or later Tart clone with OpenCode Desktop 2.6.1; install the app first by following [macOS guest provisioning](testing-tui-harness.md#macos-guest-provisioning). Earlier Ubuntu 26.04 guest notes and results are historical and are not a current proof or a required guest.
 
-The full suite has passed live on a macOS 26.6.2 arm64 guest with OpenCode Desktop 2.6.1. The standalone `installed-panel probe` command has no live run of its own; the suite performs the same checks before it starts. No live pass has been recorded on an Ubuntu guest. A Linux guest also depends on the isolation guard accepting its DMI value: the `Apple Virtualization Generic Platform` DMI signal is unverified in a live Linux guest, and a mismatch still needs a hypervisor file or CPU flag or the runner guard refuses.
+The full suite has passed live on a macOS 26.6.2 arm64 guest with OpenCode Desktop 2.6.1. The standalone `installed-panel probe` command has no live run of its own; the suite performs the same checks before it starts. Historically, no live pass was recorded on an Ubuntu guest; a Linux guest also depended on the isolation guard accepting its DMI value, and the `Apple Virtualization Generic Platform` DMI signal was unverified in a live Linux guest.
 
 ## Installed-host spawn suite
 

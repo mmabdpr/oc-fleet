@@ -267,6 +267,78 @@ public sealed partial class StaticGuardrailTests
         Assert.Equal([trackedContentHit + ":2", trackedNameHit], detected);
     }
 
+    // Test kind: state-based unit test over the repository legacy-backend scanner.
+    [Fact]
+    public void LegacyBackendScannerFailsWithGitDiagnosticWhenTrackedDiscoveryFails()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var diagnostic = "fatal: not a git repository (or any of the parent directories): .git";
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(128, [], Encoding.UTF8.GetBytes(diagnostic + "\n")),
+        };
+
+        // Act
+        var error = Assert.Throws<InvalidOperationException>(
+            () => FindLegacyBackendReferences(workspace.Root, process));
+
+        // Assert
+        Assert.Contains("git ls-files -z", error.Message, StringComparison.Ordinal);
+        Assert.Contains("128", error.Message, StringComparison.Ordinal);
+        Assert.Contains(diagnostic, error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test over the repository legacy-backend scanner.
+    [Fact]
+    public void LegacyBackendScannerReportsTimeoutWhenTrackedDiscoveryTimesOut()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(124, [], Encoding.UTF8.GetBytes("git probe timed out"), TimedOut: true),
+        };
+
+        // Act
+        var error = Assert.Throws<InvalidOperationException>(
+            () => FindLegacyBackendReferences(workspace.Root, process));
+
+        // Assert
+        Assert.Contains("git ls-files -z", error.Message, StringComparison.Ordinal);
+        Assert.Contains("timed out", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("git probe timed out", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test over the repository legacy-backend scanner.
+    [Fact]
+    public void LegacyBackendScannerDetectsBomMarkedUtf16TextAndSkipsBinary()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        GitCheckout.Git(workspace.Root, "init", "--quiet", "--initial-branch=main");
+        Directory.CreateDirectory(workspace.PathFor("docs"));
+        var legacyCommand = "prl" + "ctl";
+        var legacyDriver = "Parallel" + "s";
+        var bigEndianHit = Path.Combine("docs", "utf16-be.txt");
+        var littleEndianHit = Path.Combine("docs", "utf16-le.txt");
+        File.WriteAllBytes(
+            workspace.PathFor(littleEndianHit),
+            [0xFF, 0xFE, .. Encoding.Unicode.GetBytes("line one\n" + legacyDriver + " driver\n")]);
+        File.WriteAllBytes(
+            workspace.PathFor(bigEndianHit),
+            [0xFE, 0xFF, .. Encoding.BigEndianUnicode.GetBytes("line one\n" + legacyCommand + "\n")]);
+        File.WriteAllBytes(
+            workspace.PathFor(Path.Combine("docs", "binary.bin")),
+            [.. Encoding.UTF8.GetBytes(legacyDriver), 0]);
+
+        // Act
+        var detected = FindLegacyBackendReferences(workspace.Root);
+
+        // Assert
+        Assert.Equal([bigEndianHit + ":2", littleEndianHit + ":2"], detected);
+    }
+
     // Test kind: state-based unit test proving ignored-directory filtering is repo-relative.
     [Fact]
     public void PythonGuardrailDetectsTrackedPythonUnderWorktreeLikeAncestor()
@@ -619,10 +691,13 @@ public sealed partial class StaticGuardrailTests
 
     private static readonly string[] LegacyBackendTokens = ["parallel" + "s", "prl" + "ctl"];
 
-    internal static string[] FindLegacyBackendReferences(string root)
+    internal static string[] FindLegacyBackendReferences(string root) =>
+        FindLegacyBackendReferences(root, new SystemProcessPort());
+
+    internal static string[] FindLegacyBackendReferences(string root, IProcessPort process)
     {
         var fullRoot = Path.GetFullPath(root);
-        HashSet<string>? trackedPaths = TryGetTrackedLegacyBackendPaths(fullRoot);
+        HashSet<string> trackedPaths = GetTrackedLegacyBackendPaths(fullRoot, process);
         var violations = new List<string>();
         foreach (var path in Directory.EnumerateFiles(fullRoot, "*", SearchOption.AllDirectories))
         {
@@ -633,7 +708,7 @@ public sealed partial class StaticGuardrailTests
             }
 
             var normalized = NormalizeLegacyBackendPath(relative);
-            if (IsGeneratedLegacyBackendPath(relative) && (trackedPaths is null || !trackedPaths.Contains(normalized)))
+            if (IsGeneratedLegacyBackendPath(relative) && !trackedPaths.Contains(normalized))
             {
                 continue;
             }
@@ -643,13 +718,12 @@ public sealed partial class StaticGuardrailTests
                 violations.Add(relative);
             }
 
-            byte[] bytes = File.ReadAllBytes(path);
-            if (Array.IndexOf(bytes, (byte)0) >= 0)
+            string[]? lines = ReadLegacyBackendLines(File.ReadAllBytes(path));
+            if (lines is null)
             {
                 continue;
             }
 
-            string[] lines = Encoding.UTF8.GetString(bytes).Split('\n');
             for (var index = 0; index < lines.Length; index++)
             {
                 if (Array.Exists(LegacyBackendTokens, token => lines[index].Contains(token, StringComparison.OrdinalIgnoreCase)))
@@ -660,6 +734,26 @@ public sealed partial class StaticGuardrailTests
         }
 
         return violations.OrderBy(value => value, StringComparer.Ordinal).ToArray();
+    }
+
+    private static string[]? ReadLegacyBackendLines(byte[] bytes)
+    {
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        {
+            return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2).Split('\n');
+        }
+
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+        {
+            return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2).Split('\n');
+        }
+
+        if (Array.IndexOf(bytes, (byte)0) >= 0)
+        {
+            return null;
+        }
+
+        return Encoding.UTF8.GetString(bytes).Split('\n');
     }
 
     internal static bool IsIgnoredLegacyBackendPath(string relativePath)
@@ -680,13 +774,24 @@ public sealed partial class StaticGuardrailTests
                 or "artifacts" or "coverage" or "TestResults" or ".DS_Store");
     }
 
-    private static HashSet<string>? TryGetTrackedLegacyBackendPaths(string fullRoot)
+    private static HashSet<string> GetTrackedLegacyBackendPaths(string fullRoot, IProcessPort process)
     {
-        ProcessResult result = new SystemProcessPort().Run(
+        const string command = "git ls-files -z";
+        ProcessResult result = process.Run(
             new ProcessRequest("git", ["ls-files", "-z"], fullRoot, ScrubGitEnvironment: true));
         if (!result.Succeeded)
         {
-            return null;
+            var status = result.TimedOut ? "timed out" : $"exited with status {result.ExitCode}";
+            var diagnostic = result.StdErr.Trim();
+            if (diagnostic.Length == 0)
+            {
+                diagnostic = result.StdOut.Trim();
+            }
+
+            var message = diagnostic.Length == 0
+                ? $"{command} failed in '{fullRoot}': {status}."
+                : $"{command} failed in '{fullRoot}': {status}: {diagnostic}";
+            throw new InvalidOperationException(message);
         }
 
         var paths = new HashSet<string>(StringComparer.Ordinal);

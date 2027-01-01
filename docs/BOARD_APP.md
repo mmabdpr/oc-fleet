@@ -201,7 +201,7 @@ bash apps/board-prototype/scripts/package.sh \
 
 `--rids host` resolves to the runtime identifier of the machine running the command, so the suite smoke-launches the guest's own artifact without hardcoding the guest platform. A host invocation of `bash apps/board-prototype/scripts/package.sh --smoke` exits nonzero with the isolation error before any package output is written.
 
-The smoke launch restores and builds the fixture from locked dependencies, runs it to seed a demo board, extracts the host archive into a temporary directory, checks the extracted contents and permissions, launches the packaged executable with `--ready-file`, `--screenshot`, and `--exit-after-ms 900`, and asserts the ready payload (8 columns, 10 cards, no error), a valid PNG screenshot, and a clean exit. Every build and `--verify` run checks each target archive's presence, byte size, and SHA-256 digest against the manifest and checksum file. Archive contents and permissions are extracted and checked only for the current host artifact during `--smoke`; on a Linux arm64 VM guest the packaged smoke launch and the non-AppKit board launch checks run while the macOS AppKit contract tests report skipped, and the real AppKit status-item contract and screenshot capture run on the selected macOS VM guest. The VM runner uses macOS clones; earlier Linux arm64 guest package and native board suite results are historical and are not claimed for the current macOS clone. The board suite, including the packaged smoke launch, has passed live in a selected macOS clone. Windows archive contents and native launches require a Windows host or guest, which this repository's runner does not provision, so Windows runtime behavior is not claimed.
+The smoke launch restores and builds the fixture from locked dependencies, runs it to seed a demo board, extracts the host archive into a temporary directory, checks the extracted contents and permissions, launches the packaged executable with `--ready-file`, `--screenshot`, and `--exit-after-ms 900`, and asserts the ready payload (8 columns, 10 cards, no error), a valid PNG screenshot, and a clean exit. Every build and `--verify` run checks each target archive's presence, byte size, and SHA-256 digest against the manifest and checksum file. Archive contents and permissions are extracted and checked only for the current host artifact during `--smoke`; the real AppKit status-item contract and screenshot capture run on the selected macOS clone. The VM runner uses macOS clones; earlier Linux arm64 guest package and native board suite results (which reported the macOS AppKit contract tests as skipped) are historical and are not claimed for the current macOS clone. The board suite, including the packaged smoke launch, has passed live in a selected macOS clone. Windows archive contents and native launches require a Windows host or guest, which this repository's runner does not provision, so Windows runtime behavior is not claimed.
 
 ### Installing and running a release
 
@@ -232,7 +232,7 @@ The packaged app has the same read-only scope as the source build: eight read-on
 
 ## Measured performance and budgets
 
-The figures below come from a VM run at source commit
+The historical figures below come from a VM run at source commit
 `32bd5fd034efe24d0bf58175d3e6df8798068b34` inside the Linux arm64 VM guest
 (Ubuntu 26.04 LTS, kernel 7.0.0.48). Rerunning
 `apps/board-prototype/scripts/measure.sh <output-path>` takes new measurements
