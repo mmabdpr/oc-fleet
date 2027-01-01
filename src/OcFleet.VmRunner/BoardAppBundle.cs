@@ -149,10 +149,16 @@ internal interface IBoardInstallFileSystem
 
     string ComputeFileHash(string path);
 
+    /// <summary>Returns a stable device and inode identity for an existing directory.</summary>
     string GetDirectoryIdentity(string path);
 
     bool TryMoveDirectoryExclusive(string source, string destination);
 
+    /// <summary>
+    /// Acquires an exclusive interprocess lock for the install parent identified
+    /// by the directory at <paramref name="canonicalDestination"/>, independent of
+    /// temporary-directory settings, and holds it until disposal.
+    /// </summary>
     IDisposable AcquireLock(string canonicalDestination);
 }
 
