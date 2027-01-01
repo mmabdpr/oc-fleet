@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
+import { fileURLToPath } from "node:url"
 import { type IsolationChannel } from "./e2e/harness/isolation-channel.ts"
 import {
     canonicalPath,
@@ -52,6 +53,10 @@ function virtualized(): IsolationRuntimeProbe {
     return { virtualization: () => "hypervisor" }
 }
 
+function appleDmi(): IsolationRuntimeProbe {
+    return { virtualization: () => "dmi:apple virtualization" }
+}
+
 function bareMetal(): IsolationRuntimeProbe {
     return { virtualization: () => null }
 }
@@ -62,6 +67,12 @@ function vmScenario(overrides: Record<string, string | undefined> = {}): Record<
         [UI_ISOLATION_RUN_ENV]: "run-1",
         ...overrides,
     }
+}
+
+function extractVendorList(source: string, pattern: RegExp): string[] {
+    const body = pattern.exec(source)?.[1]
+    if (!body) throw new Error(`vendor list not found for ${String(pattern)}`)
+    return [...body.matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? "")
 }
 
 type RefusalScenario = {
@@ -115,6 +126,15 @@ const refusalScenarios: RefusalScenario[] = [
         cwd: `${VM_REPO}/plugin`,
         channel: silentChannel(),
         expected: /did not attest this run/,
+    },
+    {
+        name: "an Apple Virtualization DMI probe with a channel that does not answer",
+        marker: "vm",
+        env: vmScenario(),
+        cwd: `${VM_REPO}/plugin`,
+        channel: silentChannel(),
+        expected: /did not attest this run/,
+        probe: appleDmi(),
     },
     {
         name: "a channel that answers a different challenge",
@@ -519,6 +539,109 @@ test("detectVirtualization treats missing Linux facts as bare metal", () => {
 
     // Assert
     assert.equal(result, null)
+})
+
+test("detectVirtualization recognizes the Apple Virtualization DMI value on Linux", () => {
+    // Arrange
+    const facts: Record<string, string> = {
+        "/sys/class/dmi/id/product_name": "Apple Virtualization Generic Platform\n",
+    }
+
+    // Act
+    const result = detectVirtualization(
+        "linux",
+        (path) => facts[path],
+        () => null,
+    )
+
+    // Assert
+    assert.equal(result, "dmi:apple virtualization")
+})
+
+for (const product of ["MacBookPro16,1", "Mac14,2", "Apple Inc.", "ThinkPad"]) {
+    test(`detectVirtualization reports no signal for the non-virtual DMI product ${product}`, () => {
+        // Arrange
+        const facts: Record<string, string> = {
+            "/sys/class/dmi/id/product_name": `${product}\n`,
+        }
+
+        // Act
+        const result = detectVirtualization(
+            "linux",
+            (path) => facts[path],
+            () => null,
+        )
+
+        // Assert
+        assert.equal(result, null)
+    })
+}
+
+test("the plugin harness and VM runner isolation guards share the same DMI virtualization vendor list", () => {
+    // Arrange
+    const harnessSource = readFileSync(
+        fileURLToPath(new URL("./e2e/harness/runtime-isolation.ts", import.meta.url)),
+        "utf8",
+    )
+    const guardSource = readFileSync(
+        fileURLToPath(new URL("../../src/OcFleet.VmRunner/GuestGuard.cs", import.meta.url)),
+        "utf8",
+    )
+
+    // Act
+    const harnessVendors = extractVendorList(harnessSource, /const vendors = \[([^\]]*)\]/s)
+    const guardVendors = extractVendorList(guardSource, /VirtualizationVendors\s*=\s*\[([^\]]*)\]/s)
+
+    // Assert
+    assert.deepEqual(harnessVendors, guardVendors)
+    assert.ok(harnessVendors.includes("apple virtualization"))
+    assert.ok(!harnessVendors.includes("apple"))
+})
+
+test("the VM testing guides state that both isolation guards accept the Apple Virtualization DMI value", () => {
+    // Arrange
+    const guides = [
+        {
+            name: "docs/testing-tui-harness.md",
+            text: readFileSync(fileURLToPath(new URL("../../docs/testing-tui-harness.md", import.meta.url)), "utf8"),
+        },
+        {
+            name: "docs/testing-vm-runner.md",
+            text: readFileSync(fileURLToPath(new URL("../../docs/testing-vm-runner.md", import.meta.url)), "utf8"),
+        },
+    ]
+    const acceptance =
+        "both the c# runner isolation guard and the plugin harness isolation guard accept the apple virtualization generic platform dmi value through the apple virtualization phrase"
+
+    // Act
+    const normalized = guides.map((guide) => ({
+        name: guide.name,
+        text: guide.text.replaceAll("`", "").replace(/\s+/g, " ").toLowerCase(),
+    }))
+
+    // Assert
+    for (const guide of normalized) {
+        assert.ok(
+            guide.text.includes(acceptance),
+            `${guide.name} must state that both guards accept the Apple Virtualization DMI value`,
+        )
+        assert.ok(guide.text.includes("apple virtualization generic platform"))
+        assert.ok(!guide.text.includes("does not accept this dmi value"))
+    }
+})
+
+test("the VM runner guide requires channel attestation even when a supported virtualization signal is present", () => {
+    // Arrange
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/testing-vm-runner.md", import.meta.url)), "utf8")
+
+    // Act
+    const collapsed = guide.replaceAll("`", "").replace(/\s+/g, " ").toLowerCase()
+
+    // Assert
+    assert.ok(!collapsed.includes("either guard refuses only when"))
+    assert.ok(collapsed.includes("the kernel-signal check fails when none of the supported signals is present"))
+    assert.ok(collapsed.includes("the root-owned channel and nonce attestation below are still required"))
+    assert.ok(collapsed.includes("a recognized dmi value alone does not authorize a run"))
 })
 
 test("the production virtualization probe reports the macOS kernel signal", () => {
