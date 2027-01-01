@@ -978,6 +978,7 @@ public sealed partial class StaticGuardrailTests
         "DirectoryInfo.LinkTarget",
         "FileInfo.LinkTarget",
         "File.ReadAllBytes",
+        "Path.Combine",
     ];
 
     private static readonly string[] ScannerFilesystemDispatchSignatures =
@@ -989,7 +990,7 @@ public sealed partial class StaticGuardrailTests
     ];
 
     private static readonly Regex ScannerFilesystemStatic = new(
-        @"\b(?<type>File|Directory)\.(?<member>[A-Za-z_][A-Za-z0-9_]*)(?<call>\s*\()?",
+        @"\b(?<type>File|Directory|Path)\.(?<member>[A-Za-z_][A-Za-z0-9_]*)(?<call>\s*\()?",
         RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
