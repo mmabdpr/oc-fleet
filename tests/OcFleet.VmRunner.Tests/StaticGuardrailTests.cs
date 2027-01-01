@@ -29,7 +29,7 @@ public sealed partial class StaticGuardrailTests
 
     private static readonly string[] ForbiddenAdapterTokens = ["--dir", "--graphics", "--clipboard", "prl" + "ctl", "qemu", "Parallel" + "s"];
 
-    private static readonly string[] RemovedDocsTokens = ["--apply", "legacy", "hypervisor vendor"];
+    private static readonly string[] RemovedDocsTokens = ["--apply", "legacy", "hypervisor vendor", "shutdown -h"];
 
     private static readonly string[] HostedGuardTokens =
     [
@@ -169,7 +169,7 @@ public sealed partial class StaticGuardrailTests
         Assert.DoesNotContain("ProcessRequest(\"tart", cliSource, StringComparison.Ordinal);
     }
 
-    // Test kind: state-based unit test scanning all repository file names and text.
+    // Test kind: true external-boundary integration test (process/Git and filesystem boundaries): the scanner runs real Git to list tracked files and walks the repository checkout.
     [Fact]
     public void VmRunnerSourceAndDocsContainNoLegacyBackend()
     {
@@ -265,6 +265,55 @@ public sealed partial class StaticGuardrailTests
 
         // Assert
         Assert.Equal([trackedContentHit + ":2", trackedNameHit], detected);
+    }
+
+    // Test kind: true external-boundary integration test (process/Git and filesystem boundaries): the scanner runs real Git to discover a tracked symlink and walks the temporary checkout without following link targets.
+    [Fact]
+    public void LegacyBackendScannerDetectsTrackedSymlinkNamesWithoutFollowingTargets()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var outside = Path.Combine(Path.GetTempPath(), "oc-fleet-vm-tests-symlink-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outside);
+        GitCheckout.Git(workspace.Root, "init", "--quiet", "--initial-branch=main");
+        var legacyCommand = "prl" + "ctl";
+        var legacyDriver = "Parallel" + "s";
+        Directory.CreateDirectory(workspace.PathFor("bin"));
+        Directory.CreateDirectory(workspace.PathFor("docs"));
+        Directory.CreateDirectory(workspace.PathFor("obj"));
+        var cleanTarget = Path.Combine("bin", "fleetctl");
+        File.WriteAllText(workspace.PathFor(cleanTarget), "#!/bin/sh\necho clean\n");
+        var trackedLink = Path.Combine("bin", legacyCommand);
+        File.CreateSymbolicLink(workspace.PathFor(trackedLink), "fleetctl");
+        var outsideTarget = Path.Combine(outside, "target.txt");
+        File.WriteAllText(outsideTarget, legacyDriver + "\n");
+        File.CreateSymbolicLink(workspace.PathFor(Path.Combine("docs", "clean-link.txt")), outsideTarget);
+        File.CreateSymbolicLink(workspace.PathFor(Path.Combine("obj", legacyCommand + "-untracked")), outsideTarget);
+        GitCheckout.Git(workspace.Root, "add", "bin");
+        GitCheckout.Git(
+            workspace.Root,
+            "-c", "user.name=fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false",
+            "commit", "--quiet", "-m", "fixture");
+
+        try
+        {
+            // Act
+            var detected = FindLegacyBackendReferences(workspace.Root);
+
+            // Assert
+            Assert.Equal([trackedLink], detected);
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
     }
 
     // Test kind: state-based unit test over the repository legacy-backend scanner.
@@ -788,14 +837,15 @@ public sealed partial class StaticGuardrailTests
         foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
         {
             FileAttributes attributes = File.GetAttributes(entry);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            var relative = Path.GetRelativePath(fullRoot, entry);
+            if (IsIgnoredLegacyBackendPath(relative))
             {
                 continue;
             }
 
-            var relative = Path.GetRelativePath(fullRoot, entry);
-            if (IsIgnoredLegacyBackendPath(relative))
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
+                ScanLegacyBackendLink(relative, trackedPaths, violations);
                 continue;
             }
 
@@ -806,6 +856,23 @@ public sealed partial class StaticGuardrailTests
             }
 
             ScanLegacyBackendFile(entry, relative, trackedPaths, violations);
+        }
+    }
+
+    private static void ScanLegacyBackendLink(
+        string relative,
+        HashSet<string> trackedPaths,
+        List<string> violations)
+    {
+        var normalized = NormalizeLegacyBackendPath(relative);
+        if (IsGeneratedLegacyBackendPath(relative) && !trackedPaths.Contains(normalized))
+        {
+            return;
+        }
+
+        if (ContainsLegacyBackendToken(relative))
+        {
+            violations.Add(relative);
         }
     }
 
@@ -838,7 +905,7 @@ public sealed partial class StaticGuardrailTests
             return;
         }
 
-        if (Array.Exists(LegacyBackendTokens, token => relative.Contains(token, StringComparison.OrdinalIgnoreCase)))
+        if (ContainsLegacyBackendToken(relative))
         {
             violations.Add(relative);
         }
@@ -851,12 +918,15 @@ public sealed partial class StaticGuardrailTests
 
         for (var index = 0; index < lines.Length; index++)
         {
-            if (Array.Exists(LegacyBackendTokens, token => lines[index].Contains(token, StringComparison.OrdinalIgnoreCase)))
+            if (ContainsLegacyBackendToken(lines[index]))
             {
                 violations.Add($"{relative}:{index + 1}");
             }
         }
     }
+
+    private static bool ContainsLegacyBackendToken(string value) =>
+        Array.Exists(LegacyBackendTokens, token => value.Contains(token, StringComparison.OrdinalIgnoreCase));
 
     private static string[]? ReadLegacyBackendLines(byte[] bytes)
     {
