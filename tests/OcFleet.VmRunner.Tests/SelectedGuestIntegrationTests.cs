@@ -9,7 +9,7 @@ namespace OcFleet.VmRunner.Tests;
 /// </summary>
 public sealed class SelectedGuestIntegrationTests
 {
-    // Test kind: true external-boundary integration test (opt-in only).
+    // Test kind: true external-boundary integration test (opt-in only; launches the shipped Release executable against the selected clone).
     [Fact]
     public void SelectedAssignedGuestIsHeadlessAndAcceptsACommandWhenOptedIn()
     {
@@ -19,14 +19,32 @@ public sealed class SelectedGuestIntegrationTests
             return;
         }
 
+        var executable = Path.Combine(
+            RepositoryRoot(),
+            "src",
+            "OcFleet.VmRunner",
+            "bin",
+            "Release",
+            "net11.0",
+            OperatingSystem.IsWindows() ? "OcFleet.VmRunner.exe" : "OcFleet.VmRunner");
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? tartHome = Environment.GetEnvironmentVariable("TART_HOME");
+        if (tartHome is not null)
+        {
+            environment["TART_HOME"] = tartHome;
+        }
+
         // Act
-        var exit = RunSelectedGuestExec(
-            new SystemProcessPort(),
-            name => Environment.GetEnvironmentVariable(name),
-            Environment.CurrentDirectory);
+        ProcessResult result = new SystemProcessPort().Run(new ProcessRequest(
+            executable,
+            ["exec", "--", "true"],
+            RepositoryRoot(),
+            Environment: environment));
 
         // Assert
-        Assert.Equal(0, exit);
+        Assert.True(
+            result.Succeeded,
+            $"shipped executable selected guest exec failed with exit {result.ExitCode}: {result.StdErr}");
     }
 
     // Test kind: collaboration test over CliApplication, the default Tart driver, and the owned process port with a temporary receipt and clone identity fixture.
@@ -149,5 +167,16 @@ public sealed class SelectedGuestIntegrationTests
         return request.Arguments.Count > 0 && request.Arguments[0] == "exec"
             ? new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), [])
             : new ProcessResult(0, [], []);
+    }
+
+    private static string RepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        return directory?.FullName ?? throw new InvalidOperationException("repository root was not found");
     }
 }

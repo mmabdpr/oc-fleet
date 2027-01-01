@@ -639,6 +639,33 @@ public sealed partial class StaticGuardrailTests
         Assert.Empty(violationsByCase["unconditional"]);
     }
 
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer and method extraction.
+    [Fact]
+    public void ScannerAncestorLinkOrderContractRejectsFormFeedConditionalDirectives()
+    {
+        // Arrange
+        const string resolve = "    private static string? ResolveLegacyBackendEntry(string root, string relative)\n    {\n        return root;\n    }";
+        const string inactiveAncestor = "    private static bool IsLegacyBackendAncestorSafeDirectory(string path)\n    {\n\f#if false\n        _ = path;\n        if (new DirectoryInfo(path).LinkTarget is not null)\n        {\n            return false;\n        }\n\f#endif\n        var x = new DirectoryInfo(path).Attributes;\n        return true;\n    }";
+        const string unconditionalAncestor = "    private static bool IsLegacyBackendAncestorSafeDirectory(string path)\n    {\n        _ = path;\n        if (new DirectoryInfo(path).LinkTarget is not null)\n        {\n            return false;\n        }\n        var x = new DirectoryInfo(path).Attributes;\n        return true;\n    }";
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["formFeedInactive"] = "class Fixture\n{\n" + resolve + "\n" + inactiveAncestor + "\n}",
+            ["unconditional"] = "class Fixture\n{\n" + resolve + "\n" + unconditionalAncestor + "\n}",
+        };
+
+        // Act
+        Dictionary<string, string[]> violationsByCase = sources.ToDictionary(
+            pair => pair.Key,
+            pair => FindScannerAncestorLinkOrderViolations(ExtractScannerAncestorWalk(pair.Value)),
+            StringComparer.Ordinal);
+
+        // Assert
+        var inactive = Assert.Single(violationsByCase["formFeedInactive"]);
+        Assert.Contains("IsLegacyBackendAncestorSafeDirectory", inactive, StringComparison.Ordinal);
+        Assert.Contains("conditional compilation", inactive, StringComparison.Ordinal);
+        Assert.Empty(violationsByCase["unconditional"]);
+    }
+
     // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer.
     [Fact]
     public void ScannerAncestorLinkOrderContractIgnoresDirectiveLookalikesInCommentsAndLiterals()
@@ -1269,7 +1296,7 @@ public sealed partial class StaticGuardrailTests
         TimeSpan.FromSeconds(1));
 
     private static readonly Regex ScannerConditionalDirective = new(
-        @"^[ \t]*#[ \t]*(?<keyword>if|elif|else|endif)\b",
+        @"^[ \t\v\f\p{Zs}]*#[ \t\v\f\p{Zs}]*(?<keyword>if|elif|else|endif)\b",
         RegexOptions.CultureInvariant | RegexOptions.Multiline,
         TimeSpan.FromSeconds(1));
 
