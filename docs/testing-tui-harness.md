@@ -158,6 +158,15 @@ Runner support for live installed-panel verification is tracked in
 [Provisioning probes](testing-vm-runner.md#provisioning-probes), and
 [Verification](testing-vm-runner.md#verification).
 
+Both the C# runner isolation guard and the plugin harness isolation guard
+accept the `Apple Virtualization Generic Platform` DMI value through the
+`apple virtualization` phrase. The C# guard is used by the runner CLI and the
+installed-panel check, and the plugin harness guard is
+`plugin/test/e2e/harness/runtime-isolation.ts`. The value is unverified in a
+live guest until a live pass captures the actual guest DMI value; the channel,
+nonce, run, and repository checks still fail closed when they are missing or
+mismatched.
+
 #### macOS guest provisioning
 
 The suite runs in the arm64 macOS clone (macOS 13 or later) with OpenCode
