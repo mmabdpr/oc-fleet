@@ -75,6 +75,18 @@ function extractVendorList(source: string, pattern: RegExp): string[] {
     return [...body.matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? "")
 }
 
+function markdownSection(text: string, heading: string): string {
+    const start = text.indexOf(`${heading}\n`)
+    if (start === -1) throw new Error(`markdown section not found: ${heading}`)
+    const rest = text.slice(start + heading.length)
+    const next = rest.search(/\n## /)
+    return next === -1 ? rest : rest.slice(0, next)
+}
+
+function normalizedMarkdown(text: string): string {
+    return text.replaceAll("`", "").replace(/\s+/g, " ").toLowerCase()
+}
+
 type RefusalScenario = {
     name: string
     marker: IsolationMarker
@@ -598,36 +610,71 @@ test("the plugin harness and VM runner isolation guards share the same DMI virtu
     assert.ok(!harnessVendors.includes("apple"))
 })
 
-test("the VM testing guides state that both isolation guards accept the Apple Virtualization DMI value", () => {
+test("the VM runner isolation guard section documents the shared Apple Virtualization DMI phrase", () => {
     // Arrange
-    const guides = [
-        {
-            name: "docs/testing-tui-harness.md",
-            text: readFileSync(fileURLToPath(new URL("../../docs/testing-tui-harness.md", import.meta.url)), "utf8"),
-        },
-        {
-            name: "docs/testing-vm-runner.md",
-            text: readFileSync(fileURLToPath(new URL("../../docs/testing-vm-runner.md", import.meta.url)), "utf8"),
-        },
-    ]
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/testing-vm-runner.md", import.meta.url)), "utf8")
+    const section = markdownSection(guide, "## Isolation guard")
     const acceptance =
-        "both the c# runner isolation guard and the plugin harness isolation guard accept the apple virtualization generic platform dmi value through the apple virtualization phrase"
+        "both the c# runner and typescript harness guards recognize apple virtualization generic platform via the apple virtualization dmi phrase. this dmi value has not been verified in a live linux guest."
 
     // Act
-    const normalized = guides.map((guide) => ({
-        name: guide.name,
-        text: guide.text.replaceAll("`", "").replace(/\s+/g, " ").toLowerCase(),
-    }))
+    const normalized = normalizedMarkdown(section)
 
     // Assert
-    for (const guide of normalized) {
-        assert.ok(
-            guide.text.includes(acceptance),
-            `${guide.name} must state that both guards accept the Apple Virtualization DMI value`,
-        )
-        assert.ok(guide.text.includes("apple virtualization generic platform"))
-        assert.ok(!guide.text.includes("does not accept this dmi value"))
-    }
+    assert.ok(
+        normalized.includes(acceptance),
+        "the shared isolation section must describe both guards and the unverified DMI value",
+    )
+    assert.ok(!normalized.includes("does not accept this dmi value"))
+})
+
+test("the installed-panel suite guide describes the C# isolation guard and its alternate Linux signals", () => {
+    // Arrange
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/testing-vm-runner.md", import.meta.url)), "utf8")
+    const section = markdownSection(guide, "## Installed-panel suite")
+    const acceptance =
+        "the installed-panel suite uses the c# runner isolation guard. on linux, a matching dmi vendor phrase, a supported hypervisor file, or a hypervisor cpu flag can satisfy the kernel-signal check. run attestation is still required."
+
+    // Act
+    const normalized = normalizedMarkdown(section)
+
+    // Assert
+    assert.ok(
+        normalized.includes(acceptance),
+        "the installed-panel suite section must describe only the C# guard and the alternate Linux signals",
+    )
+    assert.ok(
+        section.includes("(#isolation-guard)"),
+        "the installed-panel suite section must link to the shared isolation guard section",
+    )
+    assert.ok(
+        !normalized.includes("typescript"),
+        "the installed-panel suite section must not require the TypeScript guard",
+    )
+    assert.ok(
+        !normalized.includes("both isolation guards"),
+        "the installed-panel suite section must not require both isolation guards",
+    )
+    assert.ok(!normalized.includes("dmi match"), "the installed-panel suite section must not require a DMI match")
+})
+
+test("the TUI testing guide links to the shared isolation guard instead of duplicating the DMI comparison", () => {
+    // Arrange
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/testing-tui-harness.md", import.meta.url)), "utf8")
+
+    // Act
+    const normalized = normalizedMarkdown(guide)
+
+    // Assert
+    assert.ok(
+        guide.includes("(testing-vm-runner.md#isolation-guard)"),
+        "the TUI guide must link to the shared isolation guard section",
+    )
+    assert.ok(!normalized.includes("both the c# runner"), "the TUI guide must not duplicate the two-guard comparison")
+    assert.ok(
+        !normalized.includes("apple virtualization"),
+        "the TUI guide must not duplicate the Apple Virtualization DMI details",
+    )
 })
 
 test("the VM runner guide requires channel attestation even when a supported virtualization signal is present", () => {
