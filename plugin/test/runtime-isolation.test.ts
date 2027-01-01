@@ -69,12 +69,6 @@ function vmScenario(overrides: Record<string, string | undefined> = {}): Record<
     }
 }
 
-function extractVendorList(source: string, pattern: RegExp): string[] {
-    const body = pattern.exec(source)?.[1]
-    if (!body) throw new Error(`vendor list not found for ${String(pattern)}`)
-    return [...body.matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? "")
-}
-
 function markdownSection(text: string, heading: string): string {
     const start = text.indexOf(`${heading}\n`)
     if (start === -1) throw new Error(`markdown section not found: ${heading}`)
@@ -553,28 +547,26 @@ test("detectVirtualization treats missing Linux facts as bare metal", () => {
     assert.equal(result, null)
 })
 
-test("detectVirtualization recognizes the Apple Virtualization DMI value on Linux", () => {
-    // Arrange
-    const facts: Record<string, string> = {
-        "/sys/class/dmi/id/product_name": "Apple Virtualization Generic Platform\n",
-    }
+// Parity contract with the VM runner guard: GuestGuardTests exercises
+// GuestGuard.Verify through the same product names, accepting the Apple
+// Virtualization DMI value and refusing the physical/non-virtual products
+// below. Both guards are exercised through their public verification paths
+// rather than private source declarations, so behavior-preserving refactors
+// stay green and an unused vendor list fails these behavior checks.
+const sharedDmiVirtualizationCases: readonly { product: string; detected: string | null }[] = [
+    { product: "Apple Virtualization Generic Platform", detected: "dmi:apple virtualization" },
+    { product: "MacBookPro16,1", detected: null },
+    { product: "Mac14,2", detected: null },
+    { product: "Apple Inc.", detected: null },
+    { product: "ThinkPad", detected: null },
+]
 
-    // Act
-    const result = detectVirtualization(
-        "linux",
-        (path) => facts[path],
-        () => null,
-    )
-
-    // Assert
-    assert.equal(result, "dmi:apple virtualization")
-})
-
-for (const product of ["MacBookPro16,1", "Mac14,2", "Apple Inc.", "ThinkPad"]) {
-    test(`detectVirtualization reports no signal for the non-virtual DMI product ${product}`, () => {
+for (const { product, detected } of sharedDmiVirtualizationCases) {
+    test(`detectVirtualization matches the VM runner guard DMI case for ${product}`, () => {
         // Arrange
         const facts: Record<string, string> = {
             "/sys/class/dmi/id/product_name": `${product}\n`,
+            "/proc/cpuinfo": "flags : none\n",
         }
 
         // Act
@@ -585,30 +577,42 @@ for (const product of ["MacBookPro16,1", "Mac14,2", "Apple Inc.", "ThinkPad"]) {
         )
 
         // Assert
-        assert.equal(result, null)
+        assert.equal(result, detected)
     })
 }
 
-test("the plugin harness and VM runner isolation guards share the same DMI virtualization vendor list", () => {
-    // Arrange
-    const harnessSource = readFileSync(
-        fileURLToPath(new URL("./e2e/harness/runtime-isolation.ts", import.meta.url)),
-        "utf8",
-    )
-    const guardSource = readFileSync(
-        fileURLToPath(new URL("../../src/OcFleet.VmRunner/GuestGuard.cs", import.meta.url)),
-        "utf8",
-    )
+for (const { product, detected } of sharedDmiVirtualizationCases) {
+    test(`the verifier matches the VM runner guard DMI case for ${product} through the production probe`, async () => {
+        // Arrange
+        const facts: Record<string, string> = {
+            "/sys/class/dmi/id/product_name": `${product}\n`,
+            "/proc/cpuinfo": "flags : none\n",
+        }
+        const verifier = createRuntimeIsolationVerifier({
+            env: vmScenario(),
+            cwd: `${VM_REPO}/plugin`,
+            channel: echoChannel(),
+            probe: {
+                virtualization: () =>
+                    currentSystemVirtualization(
+                        "linux",
+                        (path) => facts[path],
+                        () => null,
+                    ),
+            },
+        })
 
-    // Act
-    const harnessVendors = extractVendorList(harnessSource, /const vendors = \[([^\]]*)\]/s)
-    const guardVendors = extractVendorList(guardSource, /VirtualizationVendors\s*=\s*\[([^\]]*)\]/s)
+        // Act
+        const reason = await verifier.verify("vm")
 
-    // Assert
-    assert.deepEqual(harnessVendors, guardVendors)
-    assert.ok(harnessVendors.includes("apple virtualization"))
-    assert.ok(!harnessVendors.includes("apple"))
-})
+        // Assert
+        if (detected === null) {
+            assert.match(reason ?? "", /does not report a virtualized kernel/)
+        } else {
+            assert.equal(reason, null)
+        }
+    })
+}
 
 test("the VM runner isolation guard section documents the shared Apple Virtualization DMI phrase", () => {
     // Arrange
