@@ -2528,6 +2528,11 @@ public sealed class VmRunnerServiceTests
     [Fact]
     public void RecoverClearsTwoStaleRecordsWhenChannelsAreProvablyAbsent()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
@@ -2560,6 +2565,11 @@ public sealed class VmRunnerServiceTests
     [Fact]
     public void RecoverKeepsTwoStaleRecordsWhenGeneratedVerificationReturns77()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
@@ -2596,6 +2606,11 @@ public sealed class VmRunnerServiceTests
     [Fact]
     public void RecoverKeepsRecordWhenAbsentChannelHasLiveMarkerAndStopFailsOnMissingPidRecord()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
@@ -3314,6 +3329,37 @@ public sealed class VmRunnerServiceTests
     }
 
     // Test kind: contract test for the read-only recovery verification script rejecting a
+    // channel directory that appears between the parent listing and the re-check.
+    [Fact]
+    public void VerifyStaleRunScriptRejectsChannelCreatedWhileBeingInspected()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        const string runId = "run-changed";
+        var channelRoot = CreateTrustedChannelRoot(workspace);
+        var channelDirectory = Path.Combine(channelRoot, runId);
+        var script = VmRunnerService.VerifyStaleRunScript(
+            AgentScripts.PidPath(channelDirectory, runId),
+            runId,
+            channelDirectory,
+            CurrentUserId());
+
+        // Act
+        (int ExitCode, string Output, string Error) result = RunShell(
+            $"ps() {{ printf '%s\\n' init; }}; ls() {{ if [ \"$1\" = \"-A\" ]; then command mkdir -p \"{channelDirectory}\"; return 0; else command ls \"$@\"; fi; }}; " + script);
+
+        // Assert
+        Assert.Equal(77, result.ExitCode);
+        Assert.Contains("changed while being inspected", result.Error, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(channelDirectory));
+    }
+
+    // Test kind: contract test for the read-only recovery verification script rejecting a
     // dangling symlink channel path through a real shell.
     [Fact]
     public void VerifyStaleRunScriptRejectsSymlinkChannelPath()
@@ -3376,9 +3422,9 @@ public sealed class VmRunnerServiceTests
     }
 
     // Test kind: contract test for the read-only recovery verification script reporting a missing
-    // channel directory through a real shell without checking the guest agent.
+    // channel root through a real shell without checking the guest agent.
     [Fact]
-    public void VerifyStaleRunScriptReportsMissingChannelDirectory()
+    public void VerifyStaleRunScriptReportsMissingChannelRoot()
     {
         if (OperatingSystem.IsWindows())
         {
