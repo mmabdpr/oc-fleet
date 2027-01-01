@@ -132,7 +132,7 @@ public sealed class BoardLaunchCheckTests
                 : null;
             if (lastRoot is null || !File.Exists(Path.Combine(lastRoot, ".fleet", "board.sqlite3")))
             {
-                return WritePreviewReady(ready, screenshot, lastRoot);
+                return WritePreviewReady(args, ready, screenshot, lastRoot);
             }
 
             return WriteBoardReady(args, ready, screenshot, lastRoot);
@@ -184,7 +184,11 @@ public sealed class BoardLaunchCheckTests
             return index >= 0 ? args[index + 1] : null;
         }
 
-        private FakeProcessHandle WritePreviewReady(string ready, string? screenshot, string? lastRoot)
+        private FakeProcessHandle WritePreviewReady(
+            List<string> args,
+            string ready,
+            string? screenshot,
+            string? lastRoot)
         {
             var validation = lastRoot is not null;
             if (validation && MutatePreviewRoot)
@@ -199,12 +203,23 @@ public sealed class BoardLaunchCheckTests
 
             if (WriteValidReady)
             {
-                var page = validation ? "FolderValidation" : "Welcome";
+                var preview = ArgumentValue(args, "--preview");
+                var page = PreviewPage(preview, validation);
                 File.WriteAllBytes(ready, PreviewReadyJson(page, screenshot, ReadyAt));
             }
 
             return new FakeProcessHandle { Id = 66 };
         }
+
+        private static string PreviewPage(string? preview, bool validation) => preview switch
+        {
+            "import-confirm" => "ImportConfirm",
+            "import-blocked" => "ImportBlocked",
+            "importing" => "Importing",
+            "import-success" => "ImportSuccess",
+            "import-error" => "ImportError",
+            _ => validation ? "FolderValidation" : "Welcome",
+        };
 
         private static string? ReadLastRoot(string preferences)
         {
@@ -357,14 +372,14 @@ public sealed class BoardLaunchCheckTests
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(7, fixture.Launches.Count);
+        Assert.Equal(13, fixture.Launches.Count);
         Assert.Equal(
             ["oc-fleet-demo", "oc-fleet-cycle", "refresh-root"],
             fixture.SeedRoots.Select(Path.GetFileName));
         Assert.All(
             fixture.Launches,
             launch => Assert.DoesNotContain("--root", launch, StringComparison.Ordinal));
-        Assert.Equal(7, fixture.LaunchEnvironments.Count);
+        Assert.Equal(13, fixture.LaunchEnvironments.Count);
         Assert.All(
             fixture.LaunchEnvironments,
             environment =>
@@ -386,6 +401,13 @@ public sealed class BoardLaunchCheckTests
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-cycle-warning.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-welcome.png")));
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-validation.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-confirm.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-confirm-light.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-blocked.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-importing.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-success.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "fleet-open-import-error.png")));
+        Assert.Contains("--preview import-confirm --appearance light", fixture.Launches[8], StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "ready.json")));
         Assert.Equal("launch-check", fixture.Guard.Surface);
         Assert.Contains(

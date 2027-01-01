@@ -145,7 +145,8 @@ internal sealed partial class BoardLaunchCheck(
                 Path.Combine(preferencesDirectory, "welcome-missing.json"),
                 validationRoot: null,
                 page: "Welcome",
-                name: "welcome");
+                name: "welcome",
+                extraArguments: []);
             var nonFleetRoot = Path.Combine(tempRoot, "non-fleet");
             Directory.CreateDirectory(nonFleetRoot);
             var validationPreferences = WritePreferences(preferencesDirectory, "validation.json", nonFleetRoot);
@@ -155,7 +156,57 @@ internal sealed partial class BoardLaunchCheck(
                 validationPreferences,
                 validationRoot: nonFleetRoot,
                 page: "FolderValidation",
-                name: "validation");
+                name: "validation",
+                extraArguments: []);
+            var previewPreferences = Path.Combine(preferencesDirectory, "import-preview.json");
+            byte[] confirmBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ImportConfirm",
+                name: "import-confirm",
+                extraArguments: ["--preview", "import-confirm"]);
+            byte[] confirmLightBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ImportConfirm",
+                name: "import-confirm-light",
+                extraArguments: ["--preview", "import-confirm", "--appearance", "light"]);
+            byte[] blockedBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ImportBlocked",
+                name: "import-blocked",
+                extraArguments: ["--preview", "import-blocked"]);
+            byte[] importingBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "Importing",
+                name: "importing",
+                extraArguments: ["--preview", "importing"]);
+            byte[] successBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ImportSuccess",
+                name: "import-success",
+                extraArguments: ["--preview", "import-success"]);
+            byte[] errorBytes = RunPreview(
+                app,
+                runDirectory,
+                previewPreferences,
+                validationRoot: null,
+                page: "ImportError",
+                name: "import-error",
+                extraArguments: ["--preview", "import-error"]);
 
             if (evidenceDirectory is not null)
             {
@@ -166,7 +217,13 @@ internal sealed partial class BoardLaunchCheck(
                     topologicalBytes,
                     cycleBytes,
                     welcomeBytes,
-                    validationBytes);
+                    validationBytes,
+                    confirmBytes,
+                    confirmLightBytes,
+                    blockedBytes,
+                    importingBytes,
+                    successBytes,
+                    errorBytes);
             }
 
             output.WriteLine("board launch check evidence verified");
@@ -218,20 +275,24 @@ internal sealed partial class BoardLaunchCheck(
         string preferencesPath,
         string? validationRoot,
         string page,
-        string name)
+        string name,
+        IReadOnlyList<string> extraArguments)
     {
         var readyFile = Path.Combine(runDirectory, name + "-ready.json");
         var screenshot = Path.Combine(runDirectory, name + ".png");
+        List<string> arguments =
+        [
+            "--ready-file",
+            readyFile,
+            "--screenshot",
+            screenshot,
+            "--exit-after-ms",
+            "900",
+        ];
+        arguments.AddRange(extraArguments);
         using IProcessHandle handle = launcher.Start(
             app,
-            [
-                "--ready-file",
-                readyFile,
-                "--screenshot",
-                screenshot,
-                "--exit-after-ms",
-                "900",
-            ],
+            arguments,
             repoRoot,
             PreferencesEnvironment(preferencesPath));
         _ = launcher.WaitForReady(
@@ -455,7 +516,13 @@ internal sealed partial class BoardLaunchCheck(
         byte[] topologicalScreenshot,
         byte[] cycleScreenshot,
         byte[] welcomeScreenshot,
-        byte[] validationScreenshot)
+        byte[] validationScreenshot,
+        byte[] confirmScreenshot,
+        byte[] confirmLightScreenshot,
+        byte[] blockedScreenshot,
+        byte[] importingScreenshot,
+        byte[] successScreenshot,
+        byte[] errorScreenshot)
     {
         Directory.CreateDirectory(directory);
         WriteIfChanged(Path.Combine(directory, "board-prototype.png"), defaultScreenshot);
@@ -464,6 +531,12 @@ internal sealed partial class BoardLaunchCheck(
         WriteIfChanged(Path.Combine(directory, "board-prototype-cycle-warning.png"), cycleScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-welcome.png"), welcomeScreenshot);
         WriteIfChanged(Path.Combine(directory, "fleet-open-validation.png"), validationScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-confirm.png"), confirmScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-confirm-light.png"), confirmLightScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-blocked.png"), blockedScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-importing.png"), importingScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-success.png"), successScreenshot);
+        WriteIfChanged(Path.Combine(directory, "fleet-open-import-error.png"), errorScreenshot);
         WriteIfChanged(Path.Combine(directory, "ready.json"), ReadyPayload.NormalizedEvidence());
     }
 

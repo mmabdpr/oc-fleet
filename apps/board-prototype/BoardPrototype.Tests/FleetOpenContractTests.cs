@@ -299,7 +299,7 @@ public sealed class FleetOpenContractTests
 
     // Test kind: contract test.
     [Fact]
-    public void InspectorReportsOutdatedForMissingAttachmentsSchemaAndLeavesTheBoardUnchanged()
+    public void InspectorReportsNeedsUpgradeForOlderAttachmentsSchemaAndLeavesTheBoardUnchanged()
     {
         // Arrange
         using var temp = new TestBoardRoot();
@@ -312,14 +312,35 @@ public sealed class FleetOpenContractTests
         FleetInspection inspection = inspector.Inspect(temp.Root);
 
         // Assert
-        Assert.Equal(FleetInspectionStatus.Outdated, inspection.Status);
+        Assert.Equal(FleetInspectionStatus.NeedsUpgrade, inspection.Status);
         Assert.Contains("upgrade", inspection.Detail, StringComparison.Ordinal);
         Assert.Equal(before, temp.DirectorySnapshot());
     }
 
     // Test kind: contract test.
     [Fact]
-    public void InspectorReportsOutdatedForMissingTaskTagsColumnAndLeavesTheBoardUnchanged()
+    public void InspectorReportsNeedsUpgradeForOlderSchemaVersionAndLeavesTheBoardUnchanged()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        ExecuteSql(temp.Root, "UPDATE meta SET value = '0' WHERE key = 'schema'");
+        string before = temp.DirectorySnapshot();
+        var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
+
+        // Act
+        FleetInspection inspection = inspector.Inspect(temp.Root);
+
+        // Assert
+        Assert.Equal(FleetInspectionStatus.NeedsUpgrade, inspection.Status);
+        Assert.Contains("older", inspection.Detail, StringComparison.Ordinal);
+        Assert.Contains("upgrade", inspection.Detail, StringComparison.Ordinal);
+        Assert.Equal(before, temp.DirectorySnapshot());
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void InspectorReportsNeedsUpgradeForMissingTaskTagsColumnAndLeavesTheBoardUnchanged()
     {
         // Arrange
         using var temp = new TestBoardRoot();
@@ -332,7 +353,7 @@ public sealed class FleetOpenContractTests
         FleetInspection inspection = inspector.Inspect(temp.Root);
 
         // Assert
-        Assert.Equal(FleetInspectionStatus.Outdated, inspection.Status);
+        Assert.Equal(FleetInspectionStatus.NeedsUpgrade, inspection.Status);
         Assert.Contains("upgrade", inspection.Detail, StringComparison.Ordinal);
         Assert.Equal(before, temp.DirectorySnapshot());
     }
@@ -381,11 +402,119 @@ public sealed class FleetOpenContractTests
 
             // Assert
             Assert.Equal(FleetInspectionStatus.Unreadable, inspection.Status);
+            Assert.Equal(temp.Root, inspection.Root);
+            Assert.Equal(Path.GetFileName(temp.Root), inspection.Name);
             Assert.NotNull(inspection.Detail);
         }
         finally
         {
             File.SetUnixFileMode(boardPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void InspectorReportsMissingForANonexistentRootWithoutCreatingIt()
+    {
+        // Arrange
+        string root = Path.Combine(Path.GetTempPath(), "fleet-missing-" + Guid.NewGuid().ToString("N"));
+        var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
+
+        // Act
+        FleetInspection inspection = inspector.Inspect(root);
+
+        // Assert
+        Assert.Equal(FleetInspectionStatus.Missing, inspection.Status);
+        Assert.Equal(Path.GetFullPath(root), inspection.Root);
+        Assert.Equal(Path.GetFileName(root), inspection.Name);
+        Assert.False(Directory.Exists(root));
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void InspectorReportsMissingForAnEmptyFleetDirectoryWithoutWriting()
+    {
+        // Arrange
+        string root = NewTempDirectory();
+        Directory.CreateDirectory(Path.Combine(root, ".fleet"));
+        string before = SnapshotDirectory(root);
+        var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
+
+        // Act
+        FleetInspection inspection = inspector.Inspect(root);
+
+        // Assert
+        Assert.Equal(FleetInspectionStatus.Missing, inspection.Status);
+        Assert.Equal(Path.GetFileName(root), inspection.Name);
+        Assert.Equal(before, SnapshotDirectory(root));
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void InspectorReportsUnreadableWithRootAndNameWhenTheWorkspaceDirectoryDeniesAccess()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        File.SetUnixFileMode(temp.Root, UnixFileMode.None);
+        try
+        {
+            var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
+
+            // Act
+            FleetInspection inspection = inspector.Inspect(temp.Root);
+
+            // Assert
+            Assert.Equal(FleetInspectionStatus.Unreadable, inspection.Status);
+            Assert.Equal(temp.Root, inspection.Root);
+            Assert.Equal(Path.GetFileName(temp.Root), inspection.Name);
+            Assert.NotNull(inspection.Detail);
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                temp.Root,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void InspectorReportsUnreadableWithRootAndNameWhenTheFleetDirectoryDeniesAccess()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        string fleetDirectory = Path.Combine(temp.Root, ".fleet");
+        File.SetUnixFileMode(fleetDirectory, UnixFileMode.None);
+        try
+        {
+            var inspector = new SqliteFleetInspector(new SystemFleetFileSystem());
+
+            // Act
+            FleetInspection inspection = inspector.Inspect(temp.Root);
+
+            // Assert
+            Assert.Equal(FleetInspectionStatus.Unreadable, inspection.Status);
+            Assert.Equal(temp.Root, inspection.Root);
+            Assert.Equal(Path.GetFileName(temp.Root), inspection.Name);
+            Assert.NotNull(inspection.Detail);
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                fleetDirectory,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
     }
 
@@ -405,6 +534,8 @@ public sealed class FleetOpenContractTests
 
         // Assert
         Assert.Equal(FleetInspectionStatus.Unreadable, inspection.Status);
+        Assert.Equal(temp.Root, inspection.Root);
+        Assert.Equal(Path.GetFileName(temp.Root), inspection.Name);
         Assert.NotNull(inspection.Detail);
         Assert.Equal(before, temp.DirectorySnapshot());
     }
@@ -972,7 +1103,7 @@ public sealed class FleetOpenContractTests
 
     // Test kind: contract test.
     [Fact]
-    public void InspectorReportsOutdatedForMissingMetaTableAndInvalidSchemaMarker()
+    public void InspectorReportsNeedsUpgradeForMissingMetaTableAndInvalidSchemaMarker()
     {
         // Arrange
         string root = NewTempDirectory();
@@ -997,7 +1128,7 @@ public sealed class FleetOpenContractTests
         FleetInspection missingMeta = inspector.Inspect(root);
 
         // Assert
-        Assert.Equal(FleetInspectionStatus.Outdated, missingMeta.Status);
+        Assert.Equal(FleetInspectionStatus.NeedsUpgrade, missingMeta.Status);
         Assert.Contains("schema marker is missing", missingMeta.Detail, StringComparison.Ordinal);
 
         // Arrange
@@ -1009,7 +1140,7 @@ public sealed class FleetOpenContractTests
         FleetInspection invalidSchema = inspector.Inspect(temp.Root);
 
         // Assert
-        Assert.Equal(FleetInspectionStatus.Outdated, invalidSchema.Status);
+        Assert.Equal(FleetInspectionStatus.NeedsUpgrade, invalidSchema.Status);
         Assert.Contains("schema marker is invalid", invalidSchema.Detail, StringComparison.Ordinal);
     }
 

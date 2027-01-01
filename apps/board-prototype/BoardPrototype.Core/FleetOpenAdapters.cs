@@ -197,17 +197,69 @@ public sealed class SqliteFleetInspector(IFleetFileSystem files) : IFleetInspect
         }
         catch (SqliteException exception) when (IsCannotOpen(exception))
         {
-            if (!files.FileExists(boardPath))
-            {
-                return new FleetInspection(
-                    FleetInspectionStatus.Missing,
-                    fullRoot,
-                    name,
-                    "The folder doesn’t contain a Fleet board or rules.",
-                    null);
-            }
+            return InspectCannotOpen(fullRoot, name, boardPath, exception);
+        }
+    }
 
-            return Unreadable(fullRoot, name, "The board could not be opened: " + exception.Message);
+    private FleetInspection InspectCannotOpen(
+        string fullRoot,
+        string name,
+        string boardPath,
+        SqliteException exception)
+    {
+        string message = "The board could not be opened: " + exception.Message;
+        if (!files.DirectoryExists(fullRoot))
+        {
+            return Missing(fullRoot, name);
+        }
+
+        if (files.FileExists(boardPath))
+        {
+            return Unreadable(name, fullRoot, message);
+        }
+
+        if (!DirectoryCanList(fullRoot))
+        {
+            return Unreadable(name, fullRoot, message);
+        }
+
+        string fleetDirectory = Path.GetDirectoryName(boardPath)!;
+        if (!files.DirectoryExists(fleetDirectory))
+        {
+            return Missing(fullRoot, name);
+        }
+
+        if (!FleetDirectoryCanList(fleetDirectory))
+        {
+            return Unreadable(name, fullRoot, message);
+        }
+
+        return Missing(fullRoot, name);
+    }
+
+    private bool FleetDirectoryCanList(string fleetDirectory)
+    {
+        try
+        {
+            _ = files.GetFileSystemEntries(fleetDirectory);
+            return true;
+        }
+        catch (Exception listing) when (listing is UnauthorizedAccessException or IOException)
+        {
+            return false;
+        }
+    }
+
+    private bool DirectoryCanList(string directory)
+    {
+        try
+        {
+            _ = files.GetFileSystemEntries(directory);
+            return true;
+        }
+        catch (Exception listing) when (listing is UnauthorizedAccessException or IOException)
+        {
+            return false;
         }
     }
 
@@ -215,17 +267,12 @@ public sealed class SqliteFleetInspector(IFleetFileSystem files) : IFleetInspect
     {
         if (!HasTable(connection, "tasks"))
         {
-            return new FleetInspection(
-                FleetInspectionStatus.Missing,
-                fullRoot,
-                name,
-                "The folder doesn’t contain a Fleet board or rules.",
-                null);
+            return Missing(fullRoot, name);
         }
 
         if (!HasTable(connection, "meta"))
         {
-            return Outdated(
+            return NeedsUpgrade(
                 fullRoot,
                 name,
                 "The board schema marker is missing; open it with the Fleet CLI to upgrade.");
@@ -233,15 +280,16 @@ public sealed class SqliteFleetInspector(IFleetFileSystem files) : IFleetInspect
 
         string? schemaRaw = ReadMeta(connection, "schema");
         if (!int.TryParse(schemaRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int schema)
-            || schema <= 0)
+            || schema < 0)
         {
-            return Outdated(
+            return NeedsUpgrade(
                 fullRoot,
                 name,
                 "The board schema marker is invalid; open it with the Fleet CLI to upgrade.");
         }
 
-        if (schema != FleetInitializer.SchemaVersion)
+        int comparison = schema.CompareTo(FleetInitializer.SchemaVersion);
+        if (comparison > 0)
         {
             return Outdated(
                 fullRoot,
@@ -251,11 +299,22 @@ public sealed class SqliteFleetInspector(IFleetFileSystem files) : IFleetInspect
                 + FleetInitializer.SchemaVersion.ToString(CultureInfo.InvariantCulture) + ").");
         }
 
+        if (comparison < 0)
+        {
+            return NeedsUpgrade(
+                fullRoot,
+                name,
+                "Board schema " + schema.ToString(CultureInfo.InvariantCulture)
+                + " is older than this app (schema "
+                + FleetInitializer.SchemaVersion.ToString(CultureInfo.InvariantCulture)
+                + "); open it with the Fleet CLI to upgrade.");
+        }
+
         bool hasAttachments = HasTable(connection, "attachments");
         bool hasTagsColumn = HasColumn(connection, "tasks", "tags_json");
         if (!hasAttachments || !hasTagsColumn)
         {
-            return Outdated(
+            return NeedsUpgrade(
                 fullRoot,
                 name,
                 "The board uses an older schema that needs an upgrade; open it with the Fleet CLI.");
@@ -293,7 +352,7 @@ public sealed class SqliteFleetInspector(IFleetFileSystem files) : IFleetInspect
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            return Unreadable(fullRoot, name, "The board could not be read: " + exception.Message);
+            return Unreadable(name, fullRoot, "The board could not be read: " + exception.Message);
         }
     }
 
@@ -335,6 +394,17 @@ public sealed class SqliteFleetInspector(IFleetFileSystem files) : IFleetInspect
     private static bool IsReadOnly(string root, string boardPath) =>
         (File.GetAttributes(root) & FileAttributes.ReadOnly) != 0
         || (File.GetAttributes(boardPath) & FileAttributes.ReadOnly) != 0;
+
+    private static FleetInspection Missing(string root, string name) =>
+        new(
+            FleetInspectionStatus.Missing,
+            root,
+            name,
+            "The folder doesn’t contain a Fleet board or rules.",
+            null);
+
+    private static FleetInspection NeedsUpgrade(string root, string name, string detail) =>
+        new(FleetInspectionStatus.NeedsUpgrade, root, name, detail, null);
 
     private static FleetInspection Outdated(string root, string name, string detail) =>
         new(FleetInspectionStatus.Outdated, root, name, detail, null);

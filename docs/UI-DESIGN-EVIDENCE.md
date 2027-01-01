@@ -205,23 +205,7 @@ surviving surfaces:
   statuses, detail, help, prompts, dialogs, menus, rules, maintenance, sync,
   glossary, restart confirmation, and loop status overlays at panel, popup, and
   narrow widths.
-- **Fleet board app** — Welcome (no-root launch, ranked restore/open/import
-  choices, native folder and archive picker explanation, and no menu bar status
-  item), default (1440 × 900 read-only eight-lane board after opening or
-  restoring a Fleet with the status item installed), filtered detail (active
-  filter with all eight lanes visible and a task detail modal overlay), and
-  missing-board read error (last-good board visible with Refresh recovery). The
-  native launch check verifies the default, filtered, and missing-board error
-  states, their generated screenshots, Welcome and non-Fleet validation previews,
-  and read-only behavior; the VM capture harness verifies the Welcome window has
-  no status item and the restored Fleet shows the Running status item popover
-  and menu bar actions. Launch screenshots and measurement evidence are written
-  to ignored run artifact paths rather than committed. The retired No Fleet
-  launch/menu-bar baseline is not acceptance evidence and is replaced by the
-  Welcome-without-status-item and restored-Fleet captures. The app contract
-  records the token, state, and target constraints; the current app
-  implementation does not implement all reviewed tokens, targets, and states;
-  see [docs/BOARD_APP.md](BOARD_APP.md).
+- **Fleet board app** — Welcome (no-root launch, v3 mockup parity with card icons, right-aligned Restore action, unavailable Restore surface, empty Recent Fleets state, two elevation levels, and no menu bar status item), default (1440 × 900 read-only eight-lane board after opening or restoring a Fleet with the status item installed), filtered detail (active filter with all eight lanes visible and a task detail modal overlay), missing-board read error (last-good board visible with Refresh recovery), and import states (confirmation in dark and light appearance, blocked destination, importing, success, and error). The native launch check verifies the default, filtered, topological, cycle-warning, and read-error board states, Welcome and non-Fleet validation previews, the five import preview states including light confirmation, and read-only behavior; the VM capture harness verifies the Welcome window has no status item and the restored Fleet shows the Running status item popover and menu bar actions. Launch screenshots and measurement evidence are written to ignored run artifact paths rather than committed. The retired No Fleet launch/menu-bar baseline is not acceptance evidence and is replaced by the Welcome-without-status-item and restored-Fleet captures; the retained presenter/native No Fleet projection stays unreachable on shipped launches under the recorded architect decision. The app follows system/light/dark appearance on open/import surfaces with light import confirmation parity, while the board view remains dark as a documented exception. The app contract records the token, state, and target constraints; the current app implementation does not implement all reviewed tokens, targets, and states; see [docs/BOARD_APP.md](BOARD_APP.md).
 - **Proposed board app priority action** — one write action, designed in
   [docs/design/README.md](design/README.md#proposed-task-action-change-priority)
   as a proposal, not implemented, and with its review status tracked on the

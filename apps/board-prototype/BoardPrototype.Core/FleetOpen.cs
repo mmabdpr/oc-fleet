@@ -57,6 +57,7 @@ public enum FleetInspectionStatus
     Missing,
     Corrupt,
     Unreadable,
+    NeedsUpgrade,
     Outdated,
     NotLocal,
 }
@@ -270,13 +271,12 @@ public sealed class FleetOpenWorkflow
 {
     public const int MaxRecentRoots = 8;
 
-    private const string ConfirmNoticeText =
-        "Import uses the existing owned import port. If the import is cancelled or fails, "
+    public const string ConfirmNoticeText =
+        "Nothing is written before you choose Import Archive. If the import is cancelled or fails, "
         + "the destination is left exactly as it is now.";
 
-    private const string CancelDuringImportReason =
-        "Import cannot be cancelled once it starts because the import port has no cancellation signal; "
-        + "Cancel returns when the import finishes.";
+    public const string CancelDuringImportReason =
+        "Import cannot be cancelled once it starts. Cancel returns when the import finishes.";
 
     private readonly IFleetPicker _picker;
     private readonly IFleetPreferences _preferences;
@@ -471,6 +471,17 @@ public sealed class FleetOpenWorkflow
 
     private FleetOpenView ShowInspectionValidation(FleetInspection inspection)
     {
+        if (inspection.Status == FleetInspectionStatus.NeedsUpgrade)
+        {
+            return ShowValidationForInspection(
+                inspection,
+                "Fleet checked the selected folder before opening it. This board needs a schema upgrade before Fleet can open it.",
+                "Board needs a schema upgrade",
+                "“" + inspection.Name + "” uses " + (inspection.Detail ?? "an older schema")
+                + ". Open it with the Fleet CLI to upgrade it, or choose another folder. No schema upgrade was attempted.",
+                (inspection.Detail ?? "Board schema is older than this app.") + " No upgrade attempted.");
+        }
+
         if (inspection.Status == FleetInspectionStatus.Outdated)
         {
             return ShowValidationForInspection(
@@ -938,7 +949,7 @@ public sealed class FleetOpenWorkflow
                 "Nothing — no files were created, modified, or migrated."),
             new FleetOpenSummaryRow(
                 "Schema",
-                "Opened with WithoutSchemaUpgrade; no upgrade attempted."),
+                "Opened without a schema upgrade; no upgrade attempted."),
         ];
         if (!string.IsNullOrWhiteSpace(inspection.Detail))
         {
@@ -1002,7 +1013,7 @@ public sealed class FleetOpenWorkflow
                 new FleetOpenSummaryRow("Mode", "Read-only", "Read-only"),
                 new FleetOpenSummaryRow(
                     "Schema",
-                    "Opened with WithoutSchemaUpgrade; no migration ran."),
+                    "Opened without a schema upgrade; no migration ran."),
             ],
             DisabledRestore,
             [],
@@ -1091,7 +1102,7 @@ public sealed class FleetOpenWorkflow
         }
 
         FleetOpenRestoreView restore = BuildRestore(lastInspection);
-        const string focus = "open-folder";
+        string focus = restore.IsEnabled ? "restore-last" : "open-folder";
         List<FleetOpenNotice> notices = [];
         if (warning is not null)
         {
@@ -1353,7 +1364,7 @@ public sealed class FleetOpenWorkflow
                 new FleetOpenSummaryRow("Source archive", preview.ArchiveName),
                 new FleetOpenSummaryRow(
                     "Next",
-                    "Open the workspace to view its board. Opening uses WithoutSchemaUpgrade."),
+                    "Open the workspace to view its board. Opening does not upgrade its schema."),
             ],
             DisabledRestore,
             [],
@@ -1429,12 +1440,25 @@ public sealed class FleetOpenWorkflow
             return new FleetOpenRestoreView(
                 false,
                 string.Empty,
-                string.Empty,
-                "No Fleet to restore",
-                "No last Fleet yet. Choose a folder or import an archive to get started.");
+                "Disabled because Recent Fleets is empty.",
+                "No Fleet to Restore",
+                "No last Fleet yet. This choice becomes available after you open a folder or import an archive.");
         }
 
         string path = FleetOpenFormatting.DisplayPath(inspection.Root, HomeDirectory);
+        if (!inspection.IsOpenable)
+        {
+            string reason = string.IsNullOrWhiteSpace(inspection.Detail)
+                ? StatusLabel(inspection.Status)
+                : inspection.Detail;
+            return new FleetOpenRestoreView(
+                false,
+                inspection.Name,
+                "Disabled because the last Fleet can’t be opened · " + path,
+                "Restore unavailable",
+                "The last Fleet can’t be opened: " + reason);
+        }
+
         string meta = MetaFor(inspection) + " · " + path;
         return new FleetOpenRestoreView(
             true,
@@ -1458,7 +1482,7 @@ public sealed class FleetOpenWorkflow
                 FleetInspectionStatus.Available => FleetOpenTone.Info,
                 FleetInspectionStatus.Empty => FleetOpenTone.Neutral,
                 FleetInspectionStatus.ReadOnly => FleetOpenTone.Warning,
-                FleetInspectionStatus.Outdated => FleetOpenTone.Warning,
+                FleetInspectionStatus.Outdated or FleetInspectionStatus.NeedsUpgrade => FleetOpenTone.Warning,
                 _ => FleetOpenTone.Danger,
             },
             inspection.IsOpenable,
@@ -1490,6 +1514,7 @@ public sealed class FleetOpenWorkflow
         FleetInspectionStatus.Missing => "Folder missing",
         FleetInspectionStatus.Corrupt => "Board unreadable",
         FleetInspectionStatus.Unreadable => "Folder unreadable",
+        FleetInspectionStatus.NeedsUpgrade => "Needs upgrade",
         FleetInspectionStatus.Outdated => "Needs newer app",
         _ => "Not on this computer",
     };
@@ -1647,8 +1672,33 @@ public sealed class FleetOpenWorkflow
         + " · " + preview.EntryCount.ToString(CultureInfo.InvariantCulture)
         + " manifest entries, including " + KeyFiles(preview.Entries) + ".";
 
-    private static string KeyFiles(IReadOnlyList<string> entries) =>
-        entries.Count == 0 ? "no files" : string.Join(", ", entries);
+    private static string KeyFiles(IReadOnlyList<string> entries)
+    {
+        string[] preferred =
+        [
+            FleetBackupFormat.BoardSnapshotPath,
+            FleetRoot.RulesName,
+            FleetBackupFormat.ConfigPath,
+        ];
+        HashSet<string> present = new(StringComparer.Ordinal);
+        foreach (string entry in entries)
+        {
+            string fileName = Path.GetFileName(entry.TrimEnd('/', '\\'));
+            if (preferred.Contains(fileName, StringComparer.Ordinal))
+            {
+                _ = present.Add(fileName);
+            }
+        }
+
+        string[] keys = preferred.Where(present.Contains).ToArray();
+        return keys.Length switch
+        {
+            0 => entries.Count == 0 ? "no files" : "archive files",
+            1 => keys[0],
+            2 => keys[0] + " and " + keys[1],
+            _ => string.Join(", ", keys[..^1]) + " and " + keys[^1],
+        };
+    }
 
     private static string DefaultDestination(string archive)
     {
@@ -1692,7 +1742,7 @@ public sealed class FleetOpenWorkflow
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     private static FleetOpenRestoreView DisabledRestore =>
-        new(false, string.Empty, string.Empty, "No Fleet to restore", string.Empty);
+        new(false, string.Empty, string.Empty, "No Fleet to Restore", string.Empty);
 
     private static FleetOpenButtonView Button(
         string key,
@@ -1784,4 +1834,229 @@ public sealed class FleetOpenWorkflow
     };
 
     private sealed record ImportError(string Title, string Text, bool Transient);
+}
+/// <summary>
+/// Deterministic read-only preview views for visual review of import states.
+/// They render the same framework-neutral descriptors as the live workflow
+/// without touching preferences, pickers, or destination files.
+/// </summary>
+public static class FleetOpenPreviewViews
+{
+    public const string ImportConfirm = "import-confirm";
+    public const string ImportBlocked = "import-blocked";
+    public const string Importing = "importing";
+    public const string ImportSuccess = "import-success";
+    public const string ImportError = "import-error";
+
+    private const string ArchiveName = "alder-backup.zip";
+    private const string ArchivePath = "/Users/alex/Downloads/alder-backup.zip";
+    private const string Destination = "/Users/alex/Fleets/alder";
+    private const string ContentsText = "Fleet backup schema 1 · 3 manifest entries, including board.sqlite3 and rules.json.";
+    private const string WritesText =
+        "Creates a new Fleet workspace at the destination; existing files are never overwritten.";
+
+    public static FleetOpenView Create(string preview) => preview switch
+    {
+        ImportConfirm => Confirm(),
+        ImportBlocked => Blocked(),
+        Importing => ImportingView(),
+        ImportSuccess => Success(),
+        ImportError => Error(),
+        _ => throw new ArgumentException($"unknown preview '{preview}'.", nameof(preview)),
+    };
+
+    private static FleetOpenView Confirm() => new(
+        FleetOpenPage.ImportConfirm,
+        "Fleet",
+        "Import Archive · Confirm",
+        "Import “" + ArchiveName + "”?",
+        "Review what will be imported. Nothing is written until you choose Import Archive; "
+        + "Cancel leaves the destination untouched.",
+        false,
+        true,
+        [new FleetOpenNotice(FleetOpenTone.Info, "Explicit confirmation", FleetOpenWorkflow.ConfirmNoticeText)],
+        Summary("New folder"),
+        DisabledRestore,
+        [],
+        ImportView("New folder"),
+        [
+            Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, true, "cancel"),
+            Button("change-destination", "Change Destination…", FleetOpenButtonKind.Secondary, true, "cancel"),
+            Button("confirm-import", "Import Archive", FleetOpenButtonKind.Primary, true, "cancel"),
+        ],
+        "cancel",
+        null);
+
+    private static FleetOpenView Blocked() => new(
+        FleetOpenPage.ImportBlocked,
+        "Fleet",
+        "Import Archive · Destination blocked",
+        "Destination is not empty",
+        "Import needs a new or empty folder. Nothing has been written; existing files are never overwritten.",
+        false,
+        true,
+        [
+            new FleetOpenNotice(
+                FleetOpenTone.Danger,
+                "Destination is not empty",
+                Destination + " already contains files. Import won’t overwrite them. "
+                + "Change Destination… to choose a new or empty folder."),
+        ],
+        [
+            new FleetOpenSummaryRow("Destination", Destination, "Not empty"),
+            new FleetOpenSummaryRow("Existing files", "notes.txt, draft.txt"),
+            new FleetOpenSummaryRow(
+                "Writes",
+                "Blocked — no files will be written until you choose a new or empty destination."),
+        ],
+        DisabledRestore,
+        [],
+        ImportView("Not empty"),
+        [
+            Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, true, "cancel"),
+            Button("change-destination", "Change Destination…", FleetOpenButtonKind.Secondary, true, "cancel"),
+            Button("confirm-import", "Import Archive", FleetOpenButtonKind.Primary, false, "cancel"),
+        ],
+        "cancel",
+        "Import Archive is unavailable while the destination is not empty. "
+        + "Change Destination… reopens the folder picker.");
+
+    private static FleetOpenView ImportingView() => new(
+        FleetOpenPage.Importing,
+        "Fleet",
+        "Import Archive · In progress",
+        "Importing " + ArchiveName + "…",
+        "Writing to " + Destination
+        + ". The destination stays untouched until the final atomic commit.",
+        true,
+        true,
+        [],
+        [
+            new FleetOpenSummaryRow("Archive", ArchiveName),
+            new FleetOpenSummaryRow("Destination", Destination),
+            new FleetOpenSummaryRow("Contents", ContentsText),
+        ],
+        DisabledRestore,
+        [],
+        new FleetOpenImportView(
+            ArchiveName,
+            ArchivePath,
+            ContentsText,
+            Destination,
+            "New folder",
+            WritesText,
+            false,
+            [],
+            Entries,
+            "Importing archive into a new Fleet workspace…",
+            FleetOpenWorkflow.CancelDuringImportReason),
+        [
+            Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, false, string.Empty),
+            Button("importing", "Importing…", FleetOpenButtonKind.Primary, false, string.Empty, isBusy: true),
+        ],
+        string.Empty,
+        FleetOpenWorkflow.CancelDuringImportReason);
+
+    private static FleetOpenView Success() => new(
+        FleetOpenPage.ImportSuccess,
+        "Fleet",
+        "Import Archive · Complete",
+        "alder is ready",
+        "The archive was imported into a new Fleet workspace.",
+        false,
+        true,
+        [
+            new FleetOpenNotice(
+                FleetOpenTone.Success,
+                "Archive imported",
+                "alder was created at /Users/alex/Fleets/alder from 3 manifest entries, "
+                + "including board.sqlite3 and rules.json."),
+        ],
+        [
+            new FleetOpenSummaryRow("Destination", Destination),
+            new FleetOpenSummaryRow("Source archive", ArchiveName),
+            new FleetOpenSummaryRow(
+                "Next",
+                "Open the workspace to view its board. Opening does not upgrade its schema."),
+        ],
+        DisabledRestore,
+        [],
+        null,
+        [
+            Button("done", "Done", FleetOpenButtonKind.Secondary, true, "open-imported"),
+            Button("open-imported", "Open alder", FleetOpenButtonKind.Primary, true, "open-imported"),
+        ],
+        "open-imported",
+        null);
+
+    private static FleetOpenView Error() => new(
+        FleetOpenPage.ImportError,
+        "Fleet",
+        "Import Archive · Failed",
+        "Import failed — destination untouched",
+        "Only an explicit, successful confirmed import creates files.",
+        false,
+        true,
+        [
+            new FleetOpenNotice(
+                FleetOpenTone.Danger,
+                "Archive verification failed",
+                "The archive did not pass verification. Nothing was written and the destination is unchanged. "
+                + "Choose another archive."),
+        ],
+        [
+            new FleetOpenSummaryRow("Archive", ArchiveName),
+            new FleetOpenSummaryRow("Destination", Destination + " · unchanged"),
+            new FleetOpenSummaryRow("Staging", "Not created."),
+        ],
+        DisabledRestore,
+        [],
+        null,
+        [
+            Button("cancel", "Cancel", FleetOpenButtonKind.Secondary, true, "cancel"),
+            Button(
+                "choose-archive",
+                "Choose Another Archive…",
+                FleetOpenButtonKind.Primary,
+                true,
+                "cancel"),
+        ],
+        "cancel",
+        null);
+
+    private static IReadOnlyList<string> Entries => ["board.sqlite3", "rules.json", "attachments/todo.png"];
+
+    private static FleetOpenRestoreView DisabledRestore =>
+        new(false, string.Empty, string.Empty, "No Fleet to Restore", string.Empty);
+
+    private static IReadOnlyList<FleetOpenSummaryRow> Summary(string badge) =>
+    [
+        new FleetOpenSummaryRow("Archive", ArchiveName),
+        new FleetOpenSummaryRow("Contents", ContentsText),
+        new FleetOpenSummaryRow("Destination", Destination, badge),
+        new FleetOpenSummaryRow("Writes", WritesText),
+    ];
+
+    private static FleetOpenImportView ImportView(string badge) =>
+        new(
+            ArchiveName,
+            ArchivePath,
+            ContentsText,
+            Destination,
+            badge,
+            WritesText,
+            false,
+            [],
+            Entries,
+            string.Empty,
+            null);
+
+    private static FleetOpenButtonView Button(
+        string key,
+        string label,
+        FleetOpenButtonKind kind,
+        bool enabled,
+        string focusKey,
+        bool isBusy = false) =>
+        new(key, label, kind, enabled, isBusy, string.Equals(focusKey, key, StringComparison.Ordinal));
 }
