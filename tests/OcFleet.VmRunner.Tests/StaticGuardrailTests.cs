@@ -446,6 +446,22 @@ public sealed partial class StaticGuardrailTests
         Assert.Empty(violations);
     }
 
+    // Test kind: source contract test over the repository legacy-backend scanner's executable ancestor walk.
+    [Fact]
+    public void ScannerChecksAncestorLinkTargetBeforeAttributes()
+    {
+        // Arrange
+        var source = File.ReadAllText(
+            Path.Combine(RepositoryRoot(), "tests", "OcFleet.VmRunner.Tests", "StaticGuardrailTests.cs"));
+        var ancestorWalk = ExtractScannerAncestorWalk(source);
+
+        // Act
+        var violations = FindScannerAncestorLinkOrderViolations(ancestorWalk);
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
     // Test kind: true external-boundary integration test (process/Git and POSIX filesystem boundaries): the scanner stops at a symlinked parent component before accessing a tracked child.
     [Fact]
     public void ScannerSkipsTrackedFileUnderSymlinkedParent()
@@ -1009,6 +1025,40 @@ public sealed partial class StaticGuardrailTests
         RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
+    private static readonly string[] ScannerAncestorWalkSignatures =
+    [
+        "private static string? ResolveLegacyBackendEntry(",
+        "private static bool IsLegacyBackendAncestorSafeDirectory(",
+    ];
+
+    private static readonly Regex ScannerDirectoryInfoAssignment = new(
+        @"\b(?:DirectoryInfo\s+)?(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+DirectoryInfo\s*\(\s*(?<path>[^()]*?)\s*\)\s*;",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex ScannerDirectoryInfoMember = new(
+        @"(?:new\s+DirectoryInfo\s*\(\s*(?<newPath>[^()]*?)\s*\)|(?<variable>[A-Za-z_][A-Za-z0-9_]*))\s*\.\s*(?<member>[A-Za-z_][A-Za-z0-9_]*)",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex ScannerLinkTargetGuard = new(
+        @"\bif\s*\(\s*(?:new\s+DirectoryInfo\s*\(\s*(?<newPath>[^()]*?)\s*\)|(?<variable>[A-Za-z_][A-Za-z0-9_]*))\s*\.\s*LinkTarget\s+(?:is\s+not\s+null|!=\s*null)\s*\)\s*(?<body>\{[^{}]*\}|[^;{}]+;)",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex ScannerImmediateSkip = new(
+        @"^(?:return|continue|break|throw)\b",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private readonly record struct ScannerDirectoryInfoAccess(
+        string Receiver,
+        string ReceiverKey,
+        string Member,
+        int Index);
+
+    private readonly record struct ScannerLinkGuard(string ReceiverKey, int EndIndex);
+
     internal static string[] FindLegacyBackendReferences(string root) =>
         FindLegacyBackendReferences(root, new SystemProcessPort());
 
@@ -1204,6 +1254,262 @@ public sealed partial class StaticGuardrailTests
         }
 
         return ExtractBraceBlock(dispatch, open);
+    }
+
+    private static (string Name, string Body)[] ExtractScannerAncestorWalk(string source) =>
+        ScannerAncestorWalkSignatures
+            .Select(signature => (Name: signature, Body: ExtractMethodBody(source, signature)))
+            .ToArray();
+
+    private static string[] FindScannerAncestorLinkOrderViolations((string Name, string Body)[] ancestorWalk)
+    {
+        var violations = new List<string>();
+        foreach (var (name, body) in ancestorWalk)
+        {
+            violations.AddRange(FindAncestorMethodLinkOrderViolations(name, body));
+        }
+
+        return violations
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static string[] FindAncestorMethodLinkOrderViolations(string methodName, string body)
+    {
+        var executable = StripScannerCommentsAndLiterals(body);
+        Dictionary<string, string> variables = ReadDirectoryInfoVariables(executable);
+        ScannerDirectoryInfoAccess[] accesses = ReadDirectoryInfoMemberAccesses(executable, variables);
+        ScannerLinkGuard[] guards = ReadLinkTargetGuards(executable, variables);
+        return accesses
+            .Where(access => access.Member == "Attributes")
+            .Where(access => !HasPrecedingLinkTargetGuard(access, guards))
+            .Select(access => FormatLinkOrderViolation(methodName, access, guards))
+            .ToArray();
+    }
+
+    private static bool HasPrecedingLinkTargetGuard(
+        ScannerDirectoryInfoAccess access,
+        ScannerLinkGuard[] guards) =>
+        Array.Exists(
+            guards,
+            guard => guard.ReceiverKey == access.ReceiverKey && guard.EndIndex <= access.Index);
+
+    private static string FormatLinkOrderViolation(
+        string methodName,
+        ScannerDirectoryInfoAccess access,
+        ScannerLinkGuard[] guards)
+    {
+        var hasLaterGuard = Array.Exists(guards, guard => guard.ReceiverKey == access.ReceiverKey);
+        return hasLaterGuard
+            ? $"{methodName}: DirectoryInfo.Attributes on receiver '{access.Receiver}' precedes LinkTarget guard"
+            : $"{methodName}: DirectoryInfo.Attributes on receiver '{access.Receiver}' has no LinkTarget guard";
+    }
+
+    private static Dictionary<string, string> ReadDirectoryInfoVariables(string source)
+    {
+        var variables = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (Match match in ScannerDirectoryInfoAssignment.Matches(source))
+        {
+            variables[match.Groups["name"].Value] =
+                NormalizeScannerPathExpression(match.Groups["path"].Value);
+        }
+
+        return variables;
+    }
+
+    private static ScannerDirectoryInfoAccess[] ReadDirectoryInfoMemberAccesses(
+        string source,
+        Dictionary<string, string> variables)
+    {
+        var accesses = new List<ScannerDirectoryInfoAccess>();
+        foreach (Match match in ScannerDirectoryInfoMember.Matches(source))
+        {
+            var member = match.Groups["member"].Value;
+            if (member is not ("LinkTarget" or "Attributes"))
+            {
+                continue;
+            }
+
+            var newPath = match.Groups["newPath"];
+            var variable = match.Groups["variable"];
+            var receiverKey = newPath.Success
+                ? NormalizeScannerPathExpression(newPath.Value)
+                : variables.GetValueOrDefault(variable.Value);
+            if (receiverKey is null)
+            {
+                continue;
+            }
+
+            var receiver = newPath.Success ? $"new DirectoryInfo({receiverKey})" : variable.Value;
+            accesses.Add(new ScannerDirectoryInfoAccess(receiver, receiverKey, member, match.Index));
+        }
+
+        return [.. accesses];
+    }
+
+    private static ScannerLinkGuard[] ReadLinkTargetGuards(
+        string source,
+        Dictionary<string, string> variables)
+    {
+        var guards = new List<ScannerLinkGuard>();
+        foreach (Match match in ScannerLinkTargetGuard.Matches(source))
+        {
+            var newPath = match.Groups["newPath"];
+            var variable = match.Groups["variable"];
+            var receiverKey = newPath.Success
+                ? NormalizeScannerPathExpression(newPath.Value)
+                : variables.GetValueOrDefault(variable.Value);
+            if (receiverKey is null || !IsImmediateSkipBody(match.Groups["body"].Value))
+            {
+                continue;
+            }
+
+            guards.Add(new ScannerLinkGuard(receiverKey, match.Index + match.Length));
+        }
+
+        return [.. guards];
+    }
+
+    private static bool IsImmediateSkipBody(string body)
+    {
+        var trimmed = body.Trim();
+        if (trimmed.StartsWith('{') && trimmed.EndsWith('}'))
+        {
+            trimmed = trimmed[1..^1].TrimStart();
+        }
+
+        return ScannerImmediateSkip.IsMatch(trimmed);
+    }
+
+    private static string NormalizeScannerPathExpression(string expression) =>
+        string.Concat(expression.Where(character => !char.IsWhiteSpace(character)));
+
+    private static string StripScannerCommentsAndLiterals(string source)
+    {
+        var result = new StringBuilder(source.Length);
+        var index = 0;
+        while (index < source.Length)
+        {
+            var current = source[index];
+            var next = index + 1 < source.Length ? source[index + 1] : '\0';
+            if (current == '/' && next == '/')
+            {
+                index = SkipLineComment(source, index, result);
+                continue;
+            }
+
+            if (current == '/' && next == '*')
+            {
+                index = SkipBlockComment(source, index, result);
+                continue;
+            }
+
+            if (current == '"' || current == '\'')
+            {
+                index = SkipQuotedLiteral(source, index, result, current);
+                continue;
+            }
+
+            result.Append(current);
+            index++;
+        }
+
+        return result.ToString();
+    }
+
+    private static int SkipLineComment(string source, int start, StringBuilder result)
+    {
+        var index = start;
+        while (index < source.Length && source[index] != '\n')
+        {
+            index++;
+        }
+
+        if (index < source.Length)
+        {
+            result.Append('\n');
+            index++;
+        }
+
+        return index;
+    }
+
+    private static int SkipBlockComment(string source, int start, StringBuilder result)
+    {
+        var index = start + 2;
+        while (index < source.Length && !IsBlockCommentEnd(source, index))
+        {
+            if (source[index] == '\n')
+            {
+                result.Append('\n');
+            }
+
+            index++;
+        }
+
+        return Math.Min(index + 2, source.Length);
+    }
+
+    private static bool IsBlockCommentEnd(string source, int index) =>
+        source[index] == '*' && index + 1 < source.Length && source[index + 1] == '/';
+
+    private static int SkipQuotedLiteral(string source, int start, StringBuilder result, char quote)
+    {
+        var verbatim = quote == '"' && result.Length > 0 && result[result.Length - 1] == '@';
+        var index = start + 1;
+        while (index < source.Length)
+        {
+            var current = source[index];
+            if (IsQuotedLiteralTerminator(source, index, current, quote, verbatim))
+            {
+                return index + 1;
+            }
+
+            index = SkipQuotedLiteralStep(source, index, current, verbatim, result);
+        }
+
+        return index;
+    }
+
+    private static bool IsQuotedLiteralTerminator(
+        string source,
+        int index,
+        char current,
+        char quote,
+        bool verbatim)
+    {
+        if (current != quote)
+        {
+            return false;
+        }
+
+        return !verbatim || index + 1 >= source.Length || source[index + 1] != '"';
+    }
+
+    private static int SkipQuotedLiteralStep(
+        string source,
+        int index,
+        char current,
+        bool verbatim,
+        StringBuilder result)
+    {
+        if (verbatim && current == '"' && index + 1 < source.Length && source[index + 1] == '"')
+        {
+            return index + 2;
+        }
+
+        if (!verbatim && current == '\\' && index + 1 < source.Length)
+        {
+            return index + 2;
+        }
+
+        if (current == '\n')
+        {
+            result.Append('\n');
+        }
+
+        return index + 1;
     }
 
     private static string[] FindScannerReferentProbeViolations(string dispatch)
