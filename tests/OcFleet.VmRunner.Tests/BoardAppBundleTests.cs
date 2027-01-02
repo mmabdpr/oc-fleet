@@ -71,7 +71,7 @@ public sealed class BoardAppBundleTests
 
         public Action<string>? OnDeleteDirectory { get; set; }
 
-        public Func<string, byte[]>? ReadAllBytesOverride { get; set; }
+        public Action<string, string, Action<string, byte[], uint>>? ReadImportFilesOverride { get; set; }
 
         public bool FileExists(string path) => _inner.FileExists(path);
 
@@ -156,10 +156,23 @@ public sealed class BoardAppBundleTests
                 subdirectoryName,
                 fileName);
 
+        public void ReadImportFiles(
+            string directoryPath,
+            string expectedDirectoryIdentity,
+            Action<string, byte[], uint> onFile)
+        {
+            if (ReadImportFilesOverride is not null)
+            {
+                ReadImportFilesOverride(directoryPath, expectedDirectoryIdentity, onFile);
+                return;
+            }
+
+            _inner.ReadImportFiles(directoryPath, expectedDirectoryIdentity, onFile);
+        }
+
         public void WriteAllText(string path, string contents) => _inner.WriteAllText(path, contents);
 
-        public byte[] ReadAllBytes(string path) =>
-            ReadAllBytesOverride is null ? _inner.ReadAllBytes(path) : ReadAllBytesOverride(path);
+        public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
 
         public void WriteAllBytes(string path, byte[] contents) => _inner.WriteAllBytes(path, contents);
 
@@ -255,6 +268,7 @@ public sealed class BoardAppBundleTests
         public bool CreateExecutable { get; set; } = true;
         public bool CreateNestedFiles { get; set; } = true;
         public Action<string, string>? AfterDitto { get; set; }
+        public Action<string>? AfterPublish { get; set; }
         public Func<ProcessRequest, ProcessResult?>? OverrideRun { get; set; }
 
         public AppFixture(string? lockRoot = null, BoardInstallRename? rename = null)
@@ -440,6 +454,7 @@ public sealed class BoardAppBundleTests
                 File.WriteAllText(Path.Combine(nested, "liba.dylib"), "nested");
             }
 
+            AfterPublish?.Invoke(destination);
             return Ok();
         }
 
@@ -879,6 +894,139 @@ public sealed class BoardAppBundleTests
         var inspect = requests.Single(request => request.FileName == "codesign" && request.Arguments[0] == "-d");
         Assert.Equal(["-d", "--verbose=4", bundle], inspect.Arguments);
         Assert.DoesNotContain("xcodebuild", requests.Select(request => request.FileName));
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunRefusesASymbolicLinkFileInThePublishScratch()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var existing = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var outside = fixture.Workspace.PathFor("outside.txt");
+        File.WriteAllText(outside, "outside");
+        fixture.AfterPublish = scratch =>
+            File.CreateSymbolicLink(Path.Combine(scratch, "linked.txt"), outside);
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot read published files", board.Message, StringComparison.Ordinal);
+        Assert.Contains("symbolic link", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "codesign");
+        Assert.DoesNotContain("installed ", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Equal("old", File.ReadAllText(Path.Combine(existing, "old-marker.txt")));
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunRefusesASymbolicLinkDirectoryInThePublishScratch()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var outside = fixture.Workspace.PathFor("outside-dir");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "linked.txt"), "outside");
+        fixture.AfterPublish = scratch =>
+            Directory.CreateSymbolicLink(Path.Combine(scratch, "linked-dir"), outside);
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot read published files", board.Message, StringComparison.Ordinal);
+        Assert.Contains("symbolic link", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "codesign");
+        Assert.DoesNotContain("built ", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem special entries.
+    [Fact]
+    public void RunRefusesANonRegularEntryInThePublishScratch()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        fixture.AfterPublish = scratch =>
+        {
+            var fifo = Path.Combine(scratch, "pipe");
+            var start = new ProcessStartInfo("/usr/bin/mkfifo")
+            {
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+            };
+            start.ArgumentList.Add(fifo);
+            using var process = Process.Start(start)!;
+            process.WaitForExit();
+            if (process.ExitCode != 0)
+            {
+                throw new InvalidOperationException($"mkfifo failed: {process.StandardError.ReadToEnd()}");
+            }
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot read published files", board.Message, StringComparison.Ordinal);
+        Assert.Contains("not a regular file", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "codesign");
+    }
+
+    // Test kind: contract test with real filesystem.
+    [Fact]
+    public void RunPreservesNestedPublishedFileBytesAndExecutableMode()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        byte[] nestedBytes = [0, 1, 2, 255, 10];
+        fixture.AfterPublish = scratch =>
+        {
+            var nested = Path.Combine(scratch, "nested");
+            Directory.CreateDirectory(nested);
+            var tool = Path.Combine(nested, "tool.sh");
+            File.WriteAllBytes(tool, nestedBytes);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(tool, (UnixFileMode)0x1ED);
+            }
+        };
+
+        // Act
+        var exitCode = fixture.Run(fixture.Options());
+
+        // Assert
+        Assert.Equal(0, exitCode);
+        var bundle = fixture.BuiltBundlePath;
+        var imported = Path.Combine(bundle, "Contents", "MacOS", "nested", "tool.sh");
+        Assert.Equal(nestedBytes, File.ReadAllBytes(imported));
+        Assert.Equal((UnixFileMode)0x1ED, File.GetUnixFileMode(imported));
     }
 
     // Test kind: collaboration test.
@@ -6995,6 +7143,248 @@ public sealed class BoardAppBundleTests
         Assert.Contains("not supported on Windows", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
     }
 
+    // Test kind: contract test with real filesystem.
+    [Fact]
+    public void SystemFileSystemReadImportFilesReadsNestedBytesAndModeFromDescriptor()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var scratch = workspace.PathFor("scratch");
+        var nested = Path.Combine(scratch, "nested");
+        Directory.CreateDirectory(nested);
+        var top = Path.Combine(scratch, "top.txt");
+        var tool = Path.Combine(nested, "tool.sh");
+        var plain = Path.Combine(nested, "plain.txt");
+        byte[] topBytes = [1, 2, 3];
+        byte[] toolBytes = [0, 255, 10];
+        byte[] plainBytes = [4, 5];
+        File.WriteAllBytes(top, topBytes);
+        File.WriteAllBytes(tool, toolBytes);
+        File.WriteAllBytes(plain, plainBytes);
+        File.SetUnixFileMode(top, (UnixFileMode)0x1A4);
+        File.SetUnixFileMode(tool, (UnixFileMode)0x1ED);
+        File.SetUnixFileMode(plain, (UnixFileMode)0x1A4);
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(scratch);
+        var imported = new List<(string Relative, byte[] Contents, uint Mode)>();
+
+        // Act
+        files.ReadImportFiles(
+            scratch,
+            identity,
+            (relative, contents, mode) => imported.Add((relative, contents, mode)));
+
+        // Assert
+        Assert.Equal(3, imported.Count);
+        Assert.Equal("nested/plain.txt", imported[0].Relative);
+        Assert.Equal(plainBytes, imported[0].Contents);
+        Assert.Equal(0x1A4u, imported[0].Mode);
+        Assert.Equal("nested/tool.sh", imported[1].Relative);
+        Assert.Equal(toolBytes, imported[1].Contents);
+        Assert.Equal(0x1EDu, imported[1].Mode);
+        Assert.Equal("top.txt", imported[2].Relative);
+        Assert.Equal(topBytes, imported[2].Contents);
+        Assert.Equal(0x1A4u, imported[2].Mode);
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void SystemFileSystemReadImportFilesRejectsAFileReplacedByASymbolicLinkBeforeOpen()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var scratch = workspace.PathFor("scratch");
+        Directory.CreateDirectory(scratch);
+        var target = Path.Combine(scratch, "target.txt");
+        File.WriteAllText(target, "inside");
+        var outside = workspace.PathFor("outside.txt");
+        File.WriteAllText(outside, "outside");
+        var replaced = false;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            null,
+            null,
+            null,
+            path =>
+            {
+                if (!string.Equals(path, target, StringComparison.Ordinal) || replaced)
+                {
+                    return;
+                }
+
+                File.Delete(target);
+                File.CreateSymbolicLink(target, outside);
+                replaced = true;
+            });
+        var identity = files.GetDirectoryIdentity(scratch);
+        var imported = 0;
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadImportFiles(scratch, identity, (_, _, _) => imported++));
+
+        // Assert
+        Assert.True(replaced);
+        Assert.Equal(0, imported);
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot read published file", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void SystemFileSystemReadImportFilesRejectsADirectoryReplacedByASymbolicLinkBeforeOpen()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var scratch = workspace.PathFor("scratch");
+        var nested = Path.Combine(scratch, "nested");
+        Directory.CreateDirectory(nested);
+        File.WriteAllText(Path.Combine(nested, "inside.txt"), "inside");
+        var outside = workspace.PathFor("outside");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "inside.txt"), "outside");
+        var replaced = false;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            null,
+            null,
+            null,
+            path =>
+            {
+                if (!string.Equals(path, nested, StringComparison.Ordinal) || replaced)
+                {
+                    return;
+                }
+
+                Directory.Delete(nested, recursive: true);
+                Directory.CreateSymbolicLink(nested, outside);
+                replaced = true;
+            });
+        var identity = files.GetDirectoryIdentity(scratch);
+        var imported = 0;
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadImportFiles(scratch, identity, (_, _, _) => imported++));
+
+        // Assert
+        Assert.True(replaced);
+        Assert.Equal(0, imported);
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot read directory", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void SystemFileSystemReadImportFilesReadsDescriptorBytesAndModeAfterPathSwap()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var scratch = workspace.PathFor("scratch");
+        Directory.CreateDirectory(scratch);
+        var target = Path.Combine(scratch, "target.txt");
+        byte[] original = [7, 8, 9];
+        File.WriteAllBytes(target, original);
+        File.SetUnixFileMode(target, (UnixFileMode)0x1ED);
+        var aside = workspace.PathFor("target.aside");
+        var outside = workspace.PathFor("outside.txt");
+        File.WriteAllBytes(outside, [1, 1, 1]);
+        var replaced = false;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            path =>
+            {
+                if (!string.Equals(path, target, StringComparison.Ordinal) || replaced)
+                {
+                    return;
+                }
+
+                File.Move(target, aside);
+                File.CreateSymbolicLink(target, outside);
+                replaced = true;
+            });
+        var identity = files.GetDirectoryIdentity(scratch);
+        var imported = new List<(string Relative, byte[] Contents, uint Mode)>();
+
+        // Act
+        files.ReadImportFiles(
+            scratch,
+            identity,
+            (relative, contents, mode) => imported.Add((relative, contents, mode)));
+
+        // Assert
+        Assert.True(replaced);
+        var entry = Assert.Single(imported);
+        Assert.Equal("target.txt", entry.Relative);
+        Assert.Equal(original, entry.Contents);
+        Assert.Equal(0x1EDu, entry.Mode);
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void SystemFileSystemReadImportDirectoryDescriptorRejectsAnInvalidDescriptor()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var files = new SystemBoardInstallFileSystem();
+        LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(BoardInstallPlatform.MacOs);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadImportDirectoryDescriptor(-1, "/missing", flags, (_, _, _) => { }));
+
+        // Assert
+        Assert.Contains("cannot read directory /missing", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with owned platform double.
+    [Fact]
+    public void SystemFileSystemReadImportFilesRejectsWindows()
+    {
+        // Arrange
+        var files = new SystemBoardInstallFileSystem(BoardInstallPlatform.Windows, null, null);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadImportFiles("bundle", "identity", (_, _, _) => { }));
+
+        // Assert
+        Assert.Contains("not supported on Windows", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
     // Test kind: state-based unit test.
     [Theory]
     [InlineData("MacOs", 0x800)]
@@ -7306,15 +7696,14 @@ public sealed class BoardAppBundleTests
 
         // Arrange
         using var fixture = new AppFixture();
-        fixture.Files.ReadAllBytesOverride = path =>
+        fixture.Files.ReadImportFilesOverride = (directory, identity, onFile) =>
         {
-            if (path.Contains(".publish-", StringComparison.Ordinal)
-                && string.Equals(Path.GetFileName(path), "BoardPrototype", StringComparison.Ordinal))
+            if (directory.Contains(".publish-", StringComparison.Ordinal))
             {
                 throw new IOException("read denied");
             }
 
-            return new SystemBoardInstallFileSystem().ReadAllBytes(path);
+            new SystemBoardInstallFileSystem().ReadImportFiles(directory, identity, onFile);
         };
 
         // Act
@@ -7322,7 +7711,38 @@ public sealed class BoardAppBundleTests
 
         // Assert
         var board = Assert.IsType<BoardException>(exception);
-        Assert.Contains("cannot read published file", board.Message, StringComparison.Ordinal);
+        Assert.Contains("cannot read published files", board.Message, StringComparison.Ordinal);
+        Assert.Contains("read denied", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "codesign");
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunReportsPublishedFilesReadUnauthorizedAccess()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        fixture.Files.ReadImportFilesOverride = (directory, identity, onFile) =>
+        {
+            if (directory.Contains(".publish-", StringComparison.Ordinal))
+            {
+                throw new UnauthorizedAccessException("read denied");
+            }
+
+            new SystemBoardInstallFileSystem().ReadImportFiles(directory, identity, onFile);
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot read published files", board.Message, StringComparison.Ordinal);
         Assert.Contains("read denied", board.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "codesign");
     }

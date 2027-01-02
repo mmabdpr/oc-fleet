@@ -368,6 +368,16 @@ internal interface IBoardInstallFileSystem
         string subdirectoryName,
         string fileName);
 
+    /// <summary>
+    /// Enumerates regular files below a verified directory without following
+    /// symbolic links, reading each file's bytes and permission bits from the
+    /// same opened descriptor and reporting its relative path.
+    /// </summary>
+    void ReadImportFiles(
+        string directoryPath,
+        string expectedDirectoryIdentity,
+        Action<string, byte[], uint> onFile);
+
     void WriteAllText(string path, string contents);
 
     byte[] ReadAllBytes(string path);
@@ -463,6 +473,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
     private readonly Func<uint> _effectiveUid;
     private readonly UnlinkAtCall _unlinkAt;
     private readonly Action<string>? _beforeOpenFile;
+    private readonly Action<string>? _afterOpenFile;
 
     public SystemBoardInstallFileSystem()
         : this(null, null, null)
@@ -475,7 +486,8 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         string? lockRoot = null,
         Func<uint>? effectiveUid = null,
         UnlinkAtCall? unlinkAt = null,
-        Action<string>? beforeOpenFile = null)
+        Action<string>? beforeOpenFile = null,
+        Action<string>? afterOpenFile = null)
     {
         _platform = platform ?? DetectPlatform(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS());
         _rename = rename ?? new BoardInstallRename(
@@ -487,6 +499,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         _effectiveUid = effectiveUid ?? (() => BoardInstallNativeCalls.GetEuid());
         _unlinkAt = unlinkAt ?? BoardInstallNativeCalls.UnlinkAt;
         _beforeOpenFile = beforeOpenFile;
+        _afterOpenFile = afterOpenFile;
     }
 
     internal static BoardInstallPlatform DetectPlatform(bool windows, bool macOs)
@@ -1764,7 +1777,150 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         return ReadDescriptorText(fileGuard.Descriptor);
     }
 
-    internal static unsafe string ReadDescriptorText(int descriptor)
+    public void ReadImportFiles(
+        string directoryPath,
+        string expectedDirectoryIdentity,
+        Action<string, byte[], uint> onFile)
+    {
+        if (_platform == BoardInstallPlatform.Windows)
+        {
+            throw new IOException("directory identity is not supported on Windows");
+        }
+
+        LockOpenFlags flags = GetLockOpenFlags(_platform);
+        int descriptor = OpenBoundParentDirectory(directoryPath, expectedDirectoryIdentity, flags);
+        ReadImportDirectory(descriptor, directoryPath, string.Empty, flags, onFile);
+    }
+
+    internal void ReadImportDirectoryDescriptor(
+        int descriptor,
+        string path,
+        LockOpenFlags flags,
+        Action<string, byte[], uint> onFile) =>
+        ReadImportDirectory(descriptor, path, string.Empty, flags, onFile);
+
+    private void ReadImportDirectory(
+        int descriptor,
+        string path,
+        string relative,
+        LockOpenFlags flags,
+        Action<string, byte[], uint> onFile)
+    {
+        IntPtr stream = BoardInstallUnixNative.Host.FdOpenDir(descriptor);
+        if (stream == IntPtr.Zero)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            CloseQuietly(descriptor);
+            throw new IOException($"cannot read directory {path}: error {error}");
+        }
+
+        try
+        {
+            int directory = BoardInstallNativeCalls.DirFd(stream);
+            var names = new List<string>();
+            while (true)
+            {
+                IntPtr entry = BoardInstallUnixNative.Host.ReadDir(stream);
+                if (entry == IntPtr.Zero)
+                {
+                    break;
+                }
+
+                int recordLength = Marshal.ReadInt16(entry, 16);
+                var buffer = new byte[recordLength];
+                Marshal.Copy(entry, buffer, 0, recordLength);
+                var name = ParseDirentName(buffer, _platform);
+                if (name is "." or "..")
+                {
+                    continue;
+                }
+
+                names.Add(name);
+            }
+
+            names.Sort(StringComparer.Ordinal);
+            foreach (var name in names)
+            {
+                var childRelative = relative.Length == 0 ? name : relative + "/" + name;
+                ReadImportEntry(
+                    directory,
+                    name,
+                    Path.Combine(path, name),
+                    childRelative,
+                    flags,
+                    onFile);
+            }
+        }
+        finally
+        {
+            _ = BoardInstallNativeCalls.CloseDir(stream);
+        }
+    }
+
+    private void ReadImportEntry(
+        int parentDescriptor,
+        string name,
+        string path,
+        string relative,
+        LockOpenFlags flags,
+        Action<string, byte[], uint> onFile)
+    {
+        UnixFileMetadata metadata = ReadChildMetadata(
+            parentDescriptor,
+            name,
+            path,
+            GetNoFollowFlag(_platform),
+            _platform);
+        if (metadata.IsSymbolicLink)
+        {
+            throw new IOException($"cannot read published file {path}: symbolic link");
+        }
+
+        _beforeOpenFile?.Invoke(path);
+        if (metadata.IsDirectory)
+        {
+            int child = BoardInstallNativeCalls.OpenAt(
+                parentDescriptor,
+                name,
+                OpenReadOnly | flags.Directory | flags.NoFollow | flags.CloseOnExec,
+                0);
+            if (child < 0)
+            {
+                throw new IOException(
+                    $"cannot read directory {path}: error {Marshal.GetLastPInvokeError()}");
+            }
+
+            ReadImportDirectory(child, path, relative, flags, onFile);
+            return;
+        }
+
+        int descriptor = BoardInstallNativeCalls.OpenAt(
+            parentDescriptor,
+            name,
+            OpenReadOnly | flags.NoFollow | flags.CloseOnExec | flags.NonBlock,
+            0);
+        if (descriptor < 0)
+        {
+            throw new IOException(
+                $"cannot read published file {path}: error {Marshal.GetLastPInvokeError()}");
+        }
+
+        using var file = new DescriptorGuard(descriptor);
+        _afterOpenFile?.Invoke(path);
+        UnixFileMetadata opened = ReadDescriptorMetadata(
+            file.Descriptor,
+            _platform,
+            RuntimeInformation.ProcessArchitecture);
+        if (!opened.IsRegularFile)
+        {
+            throw new IOException($"cannot read published file {path}: not a regular file");
+        }
+
+        byte[] contents = ReadDescriptorBytes(file.Descriptor);
+        onFile(relative, contents, opened.Mode & PermissionBits);
+    }
+
+    internal static unsafe byte[] ReadDescriptorBytes(int descriptor)
     {
         using var memory = new MemoryStream();
         byte* buffer = stackalloc byte[4096];
@@ -1785,7 +1941,12 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             memory.Write(new ReadOnlySpan<byte>(buffer, (int)read));
         }
 
-        memory.Position = 0;
+        return memory.ToArray();
+    }
+
+    internal static string ReadDescriptorText(int descriptor)
+    {
+        using var memory = new MemoryStream(ReadDescriptorBytes(descriptor), writable: false);
         using var reader = new StreamReader(
             memory,
             Encoding.UTF8,
@@ -3106,7 +3267,7 @@ internal sealed partial class BoardAppBundle(
             throw new BoardException("board app publish did not produce Contents/MacOS/BoardPrototype");
         }
 
-        ImportPublishedFiles(scratch, bundle);
+        ImportPublishedFiles(scratch, scratchIdentity, bundle);
         VerifyBundleBinding(bundle);
         RemovePublishScratch(binding, scratch, scratchIdentity);
 
@@ -3134,53 +3295,57 @@ internal sealed partial class BoardAppBundle(
         }
     }
 
-    private void ImportPublishedFiles(string scratch, BoardBundleBinding bundle)
+    private void ImportPublishedFiles(
+        string scratch,
+        string scratchIdentity,
+        BoardBundleBinding bundle)
     {
         var directoryIdentities = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [bundle.MacOSPath] = bundle.MacOSIdentity,
         };
-        string[] published = files.EnumerateFiles(scratch)
-            .Select(path => Path.GetRelativePath(scratch, path))
-            .OrderBy(path => path, StringComparer.Ordinal)
-            .ToArray();
-        foreach (var relative in published)
+        try
         {
-            var destination = Path.Combine(bundle.MacOSPath, relative);
-            var directory = Path.GetDirectoryName(destination)!;
-            var pending = new Stack<string>();
-            var ancestor = directory;
-            while (!directoryIdentities.ContainsKey(ancestor))
-            {
-                pending.Push(ancestor);
-                ancestor = Path.GetDirectoryName(ancestor)!;
-            }
-
-            var parentIdentity = directoryIdentities[ancestor];
-            while (pending.Count > 0)
-            {
-                var path = pending.Pop();
-                parentIdentity = CreateBoundDirectory(path, parentIdentity, "published directory", false);
-                directoryIdentities[path] = parentIdentity;
-            }
-
-            var source = Path.Combine(scratch, relative);
-            byte[] contents;
-            uint sourceMode;
-            try
-            {
-                contents = files.ReadAllBytes(source);
-                sourceMode = files.GetFileMode(source);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                throw new BoardException($"cannot read published file {source}: {error.Message}");
-            }
-
-            var mode = SystemBoardInstallFileSystem.DefaultFileMode
-                | (sourceMode & SystemBoardInstallFileSystem.ExecutableBits);
-            WriteBoundFile(directory, directoryIdentities[directory], Path.GetFileName(destination), contents, mode);
+            files.ReadImportFiles(
+                scratch,
+                scratchIdentity,
+                (relative, contents, sourceMode) =>
+                    ImportPublishedFile(relative, contents, sourceMode, bundle, directoryIdentities));
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new BoardException($"cannot read published files from {scratch}: {error.Message}");
+        }
+    }
+
+    private void ImportPublishedFile(
+        string relative,
+        byte[] contents,
+        uint sourceMode,
+        BoardBundleBinding bundle,
+        Dictionary<string, string> directoryIdentities)
+    {
+        var destination = Path.Combine(bundle.MacOSPath, relative);
+        var directory = Path.GetDirectoryName(destination)!;
+        var pending = new Stack<string>();
+        var ancestor = directory;
+        while (!directoryIdentities.ContainsKey(ancestor))
+        {
+            pending.Push(ancestor);
+            ancestor = Path.GetDirectoryName(ancestor)!;
+        }
+
+        var parentIdentity = directoryIdentities[ancestor];
+        while (pending.Count > 0)
+        {
+            var path = pending.Pop();
+            parentIdentity = CreateBoundDirectory(path, parentIdentity, "published directory", false);
+            directoryIdentities[path] = parentIdentity;
+        }
+
+        var mode = SystemBoardInstallFileSystem.DefaultFileMode
+            | (sourceMode & SystemBoardInstallFileSystem.ExecutableBits);
+        WriteBoundFile(directory, directoryIdentities[directory], Path.GetFileName(destination), contents, mode);
     }
 
     private void WriteBoundFile(
