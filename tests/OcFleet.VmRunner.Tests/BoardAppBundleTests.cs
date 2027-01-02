@@ -5464,6 +5464,108 @@ public sealed class BoardAppBundleTests
         Assert.True(File.Exists(Path.Combine(target, "Contents", "MacOS", "BoardPrototype")));
     }
 
+    // Test kind: contract test with real macOS filesystem metadata.
+    [Fact]
+    public void MacOsHostDirectoryMetadataUsesTheNativeInodeLayout()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        Directory.CreateDirectory(parent);
+        var child = Path.Combine(parent, "child");
+        var files = new SystemBoardInstallFileSystem();
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+
+        // Act
+        var created = files.CreateDirectory(child, parentIdentity);
+
+        // Assert
+        Assert.True(Directory.Exists(child));
+        Assert.Equal(files.GetDirectoryIdentity(child), created);
+    }
+
+    // Test kind: contract test with real macOS filesystem directory entries.
+    [Fact]
+    public void MacOsHostRecursiveCleanupUsesTheNativeDirectoryEntries()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var victim = workspace.PathFor("victim");
+        var nested = Path.Combine(victim, "Contents", "MacOS");
+        Directory.CreateDirectory(nested);
+        File.WriteAllText(Path.Combine(nested, "BoardPrototype"), "payload");
+        var files = new SystemBoardInstallFileSystem();
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        files.DeleteDirectory(victim, victimIdentity);
+
+        // Assert
+        Assert.False(Directory.Exists(victim));
+        Assert.Empty(Directory.GetFileSystemEntries(workspace.Root));
+    }
+
+    // Test kind: contract test with real macOS filesystem directory entries.
+    [Fact]
+    public void MacOsHostDescriptorCleanupReadsTheNativeDirectoryEntries()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var victim = workspace.PathFor("victim");
+        var nested = Path.Combine(victim, "Contents", "MacOS");
+        Directory.CreateDirectory(nested);
+        File.WriteAllText(Path.Combine(nested, "BoardPrototype"), "payload");
+        var files = new SystemBoardInstallFileSystem();
+        LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(BoardInstallPlatform.MacOs);
+        int descriptor = BoardInstallNativeCalls.Open(
+            victim,
+            flags.Directory | flags.NoFollow | flags.CloseOnExec,
+            0);
+        if (descriptor < 0)
+        {
+            throw new IOException("fixture failed to open the victim directory");
+        }
+
+        // Act
+        files.DeleteDirectoryDescriptor(descriptor, victim, flags);
+
+        // Assert
+        Assert.Empty(Directory.GetFileSystemEntries(victim));
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(true, Architecture.X64, true)]
+    [InlineData(true, Architecture.Arm64, false)]
+    [InlineData(false, Architecture.X64, false)]
+    [InlineData(false, Architecture.Arm64, false)]
+    public void UnixNativeCallsSelectInode64EntryPointsOnlyForIntelMacOs(
+        bool isMacOs,
+        Architecture architecture,
+        bool expected)
+    {
+        // Act
+        BoardInstallUnixNative calls = BoardInstallUnixNative.For(isMacOs, architecture);
+
+        // Assert
+        Assert.Equal(expected, calls.UsesInode64);
+    }
+
     // Test kind: state-based unit test.
     [Fact]
     public void ParseUnixMetadataReadsMacOsDirectoryLayout()
@@ -6369,7 +6471,6 @@ public sealed class BoardAppBundleTests
         var contents = Path.Combine(bundle, "Contents");
         Directory.CreateDirectory(contents);
         var plistPath = Path.Combine(contents, "Info.plist");
-        File.WriteAllText(plistPath, "long existing contents");
         var files = new SystemBoardInstallFileSystem();
         var contentsIdentity = files.GetDirectoryIdentity(contents);
         byte[] expected = Encoding.UTF8.GetBytes("short");
@@ -6382,6 +6483,41 @@ public sealed class BoardAppBundleTests
         // Assert
         Assert.Equal(expected, File.ReadAllBytes(plistPath));
         Assert.Equal((UnixFileMode)0x1ED, File.GetUnixFileMode(plistPath));
+    }
+
+    // Test kind: contract test with real filesystem.
+    [Fact]
+    public void SystemFileSystemWriteFileInDirectoryRefusesAnOccupiedLeafWithoutChangingIt()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var directory = workspace.PathFor("directory");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "Info.plist");
+        byte[] original = Encoding.UTF8.GetBytes("original contents");
+        File.WriteAllBytes(path, original);
+        File.SetUnixFileMode(path, (UnixFileMode)0x1E8);
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(directory);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.WriteFileInDirectory(
+                directory,
+                identity,
+                "Info.plist",
+                Encoding.UTF8.GetBytes("replacement"),
+                SystemBoardInstallFileSystem.DefaultFileMode));
+
+        // Assert
+        Assert.Contains("already exists", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Equal((UnixFileMode)0x1E8, File.GetUnixFileMode(path));
     }
 
     // Test kind: contract test with real filesystem.
@@ -6861,15 +6997,15 @@ public sealed class BoardAppBundleTests
 
     // Test kind: state-based unit test.
     [Theory]
-    [InlineData("MacOs", 0x400)]
-    [InlineData("Linux", 0x200)]
-    public void GetTruncateFlagMatchesThePlatform(string platformName, int expected)
+    [InlineData("MacOs", 0x800)]
+    [InlineData("Linux", 0x80)]
+    public void GetExclusiveFlagMatchesThePlatform(string platformName, int expected)
     {
         // Arrange
         BoardInstallPlatform platform = Enum.Parse<BoardInstallPlatform>(platformName);
 
         // Act
-        var flag = SystemBoardInstallFileSystem.GetTruncateFlag(platform);
+        var flag = SystemBoardInstallFileSystem.GetExclusiveFlag(platform);
 
         // Assert
         Assert.Equal(expected, flag);

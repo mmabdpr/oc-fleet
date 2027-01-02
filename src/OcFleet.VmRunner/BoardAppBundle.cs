@@ -67,14 +67,23 @@ internal static partial class BoardInstallNativeCalls
     [LibraryImport("libc", EntryPoint = "fstatat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     internal static unsafe partial int FstatAt(int directory, string path, byte* buffer, int flags);
 
+    [LibraryImport("libc", EntryPoint = "fstatat$INODE64", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    internal static unsafe partial int FstatAtInode64(int directory, string path, byte* buffer, int flags);
+
     [LibraryImport("libc", EntryPoint = "unlinkat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial int UnlinkAt(int directory, string path, int flags);
 
     [LibraryImport("libc", EntryPoint = "fdopendir", SetLastError = true)]
     internal static partial IntPtr FdOpenDir(int descriptor);
 
+    [LibraryImport("libc", EntryPoint = "fdopendir$INODE64", SetLastError = true)]
+    internal static partial IntPtr FdOpenDirInode64(int descriptor);
+
     [LibraryImport("libc", EntryPoint = "readdir", SetLastError = true)]
     internal static partial IntPtr ReadDir(IntPtr directory);
+
+    [LibraryImport("libc", EntryPoint = "readdir$INODE64", SetLastError = true)]
+    internal static partial IntPtr ReadDirInode64(IntPtr directory);
 
     [LibraryImport("libc", EntryPoint = "closedir", SetLastError = true)]
     internal static partial int CloseDir(IntPtr directory);
@@ -88,8 +97,14 @@ internal static partial class BoardInstallNativeCalls
     [LibraryImport("libc", EntryPoint = "lstat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     internal static unsafe partial int Lstat(string path, byte* buffer);
 
+    [LibraryImport("libc", EntryPoint = "lstat$INODE64", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    internal static unsafe partial int LstatInode64(string path, byte* buffer);
+
     [LibraryImport("libc", EntryPoint = "fstat", SetLastError = true)]
     internal static unsafe partial int Fstat(int descriptor, byte* buffer);
+
+    [LibraryImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)]
+    internal static unsafe partial int FstatInode64(int descriptor, byte* buffer);
 
     [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial int Open(string path, int flags, uint mode);
@@ -117,6 +132,63 @@ internal static partial class BoardInstallNativeCalls
 
     [LibraryImport("libc", EntryPoint = "write", SetLastError = true)]
     internal static unsafe partial nint Write(int descriptor, byte* buffer, nuint count);
+}
+
+internal unsafe delegate int FstatAtCall(int directory, string path, byte* buffer, int flags);
+
+internal unsafe delegate int LstatCall(string path, byte* buffer);
+
+internal unsafe delegate int FstatCall(int descriptor, byte* buffer);
+
+internal delegate IntPtr FdOpenDirCall(int descriptor);
+
+internal delegate IntPtr ReadDirCall(IntPtr directory);
+
+/// <summary>
+/// Selects the host libc stat and directory entry points. Intel macOS exposes
+/// the 64-bit inode layouts through the SDK's $INODE64 symbols while arm64 macOS
+/// and Linux use the unsuffixed symbols.
+/// </summary>
+internal sealed class BoardInstallUnixNative(
+    bool usesInode64,
+    FstatAtCall fstatAt,
+    LstatCall lstat,
+    FstatCall fstat,
+    FdOpenDirCall fdOpenDir,
+    ReadDirCall readDir)
+{
+    internal bool UsesInode64 { get; } = usesInode64;
+
+    internal static unsafe BoardInstallUnixNative For(bool isMacOs, Architecture architecture) =>
+        isMacOs && architecture == Architecture.X64
+            ? new BoardInstallUnixNative(
+                true,
+                BoardInstallNativeCalls.FstatAtInode64,
+                BoardInstallNativeCalls.LstatInode64,
+                BoardInstallNativeCalls.FstatInode64,
+                BoardInstallNativeCalls.FdOpenDirInode64,
+                BoardInstallNativeCalls.ReadDirInode64)
+            : new BoardInstallUnixNative(
+                false,
+                BoardInstallNativeCalls.FstatAt,
+                BoardInstallNativeCalls.Lstat,
+                BoardInstallNativeCalls.Fstat,
+                BoardInstallNativeCalls.FdOpenDir,
+                BoardInstallNativeCalls.ReadDir);
+
+    internal static BoardInstallUnixNative Host { get; } =
+        For(OperatingSystem.IsMacOS(), RuntimeInformation.ProcessArchitecture);
+
+    internal unsafe int FstatAt(int directory, string path, byte* buffer, int flags) =>
+        fstatAt(directory, path, buffer, flags);
+
+    internal unsafe int Lstat(string path, byte* buffer) => lstat(path, buffer);
+
+    internal unsafe int Fstat(int descriptor, byte* buffer) => fstat(descriptor, buffer);
+
+    internal IntPtr FdOpenDir(int descriptor) => fdOpenDir(descriptor);
+
+    internal IntPtr ReadDir(IntPtr directory) => readDir(directory);
 }
 
 internal readonly record struct UnixFileMetadata(
@@ -303,9 +375,10 @@ internal interface IBoardInstallFileSystem
     void WriteAllBytes(string path, byte[] contents);
 
     /// <summary>
-    /// Writes bytes to a file inside a verified directory without following
+    /// Exclusively creates a file inside a verified directory without following
     /// symbolic links at the directory or file entry, applying the requested
-    /// permission bits through the opened descriptor.
+    /// permission bits through the opened descriptor. An occupied leaf is
+    /// refused without modifying it.
     /// </summary>
     void WriteFileInDirectory(
         string directoryPath,
@@ -458,8 +531,8 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
     internal static int GetNoFollowFlag(BoardInstallPlatform platform) =>
         platform == BoardInstallPlatform.MacOs ? 0x20 : 0x100;
 
-    internal static int GetTruncateFlag(BoardInstallPlatform platform) =>
-        platform == BoardInstallPlatform.MacOs ? 0x400 : 0x200;
+    internal static int GetExclusiveFlag(BoardInstallPlatform platform) =>
+        platform == BoardInstallPlatform.MacOs ? 0x800 : 0x80;
 
     internal static string ParseDirentName(ReadOnlySpan<byte> entry, BoardInstallPlatform platform)
     {
@@ -556,7 +629,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
 
         byte* buffer = stackalloc byte[512];
-        if (BoardInstallNativeCalls.Lstat(path, buffer) != 0)
+        if (BoardInstallUnixNative.Host.Lstat(path, buffer) != 0)
         {
             throw new IOException(
                 $"cannot identify directory {path}: error {Marshal.GetLastPInvokeError()}");
@@ -576,7 +649,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
 
         byte* buffer = stackalloc byte[512];
-        if (BoardInstallNativeCalls.Fstat(descriptor, buffer) != 0)
+        if (BoardInstallUnixNative.Host.Fstat(descriptor, buffer) != 0)
         {
             throw new IOException(
                 $"cannot identify file descriptor {descriptor}: error {Marshal.GetLastPInvokeError()}");
@@ -1600,7 +1673,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         BoardInstallPlatform platform)
     {
         byte* buffer = stackalloc byte[512];
-        if (BoardInstallNativeCalls.FstatAt(parentDescriptor, name, buffer, flags) != 0)
+        if (BoardInstallUnixNative.Host.FstatAt(parentDescriptor, name, buffer, flags) != 0)
         {
             throw new IOException(
                 $"cannot identify {path}: error {Marshal.GetLastPInvokeError()}");
@@ -1768,15 +1841,26 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         int descriptor = BoardInstallNativeCalls.OpenAt(
             directory.Descriptor,
             fileName,
-            OpenWriteOnly | flags.Create | flags.NoFollow | flags.CloseOnExec | GetTruncateFlag(_platform),
+            OpenWriteOnly | flags.Create | GetExclusiveFlag(_platform) | flags.NoFollow | flags.CloseOnExec,
             DefaultFileMode);
         if (descriptor < 0)
         {
             int error = Marshal.GetLastPInvokeError();
-            throw new IOException(
-                error == flags.Loop
-                    ? $"cannot write file {filePath}: symbolic link"
-                    : $"cannot write file {filePath}: error {error}");
+            if (error == AlreadyExists)
+            {
+                UnixFileMetadata existing = ReadChildMetadata(
+                    directory.Descriptor,
+                    fileName,
+                    filePath,
+                    GetNoFollowFlag(_platform),
+                    _platform);
+                throw new IOException(
+                    existing.IsSymbolicLink
+                        ? $"cannot write file {filePath}: symbolic link"
+                        : $"cannot write file {filePath}: already exists");
+            }
+
+            throw new IOException($"cannot write file {filePath}: error {error}");
         }
 
         using var file = new DescriptorGuard(descriptor);
@@ -1985,7 +2069,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
 
     private void DeleteDirectoryStream(int descriptor, string path, LockOpenFlags flags)
     {
-        IntPtr stream = BoardInstallNativeCalls.FdOpenDir(descriptor);
+        IntPtr stream = BoardInstallUnixNative.Host.FdOpenDir(descriptor);
         if (stream == IntPtr.Zero)
         {
             int error = Marshal.GetLastPInvokeError();
@@ -2008,7 +2092,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         int directory = BoardInstallNativeCalls.DirFd(stream);
         while (true)
         {
-            IntPtr entry = BoardInstallNativeCalls.ReadDir(stream);
+            IntPtr entry = BoardInstallUnixNative.Host.ReadDir(stream);
             if (entry == IntPtr.Zero)
             {
                 break;
