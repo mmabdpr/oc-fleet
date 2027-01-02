@@ -134,7 +134,7 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
             path,
             FileMode.Open,
             FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete);
+            FileShare.Read);
         using var buffer = new MemoryStream();
         stream.CopyTo(buffer);
         return buffer.ToArray();
