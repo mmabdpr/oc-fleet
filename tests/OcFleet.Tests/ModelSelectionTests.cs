@@ -615,6 +615,8 @@ public sealed class ModelSelectionTests : IDisposable
 
         public byte[] ReadAllBytes(string path) => inner.ReadAllBytes(path);
 
+        public byte[] ReadAllBytesShared(string path) => inner.ReadAllBytesShared(path);
+
         public void WriteAllBytes(string path, byte[] content) => inner.WriteAllBytes(path, content);
 
         public void Move(string source, string destination)

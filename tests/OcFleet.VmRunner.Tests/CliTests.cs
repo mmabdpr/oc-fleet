@@ -46,7 +46,12 @@ public sealed class CliTests
 
         public GuestGuard Guard() => new(Facts, Client, Probe, Nonces, Paths);
 
-        public CliApplication Build(Func<VmPolicy, IVmDriver>? driverFactory = null, IVmBatchSource? batchSource = null) => new(
+        public CliApplication Build(
+            Func<VmPolicy, IVmDriver>? driverFactory = null,
+            IVmBatchSource? batchSource = null,
+            IBoardProbe? boardProbe = null,
+            IBoardInstallFileSystem? installFileSystem = null,
+            Func<BoardAppOptions, int>? boardAppRunner = null) => new(
             Process,
             Clock,
             RunIds,
@@ -57,10 +62,18 @@ public sealed class CliTests
             driverFactory ?? (_ => Driver),
             Output,
             Error,
-            batchSource);
+            batchSource,
+            boardProbe,
+            installFileSystem,
+            boardAppRunner);
 
-        public int Run(string[] args, Func<VmPolicy, IVmDriver>? driverFactory = null) =>
-            Build(driverFactory).Run(args, Environment, Workspace.Root);
+        public int Run(
+            string[] args,
+            Func<VmPolicy, IVmDriver>? driverFactory = null,
+            IBoardProbe? boardProbe = null,
+            IBoardInstallFileSystem? installFileSystem = null,
+            Func<BoardAppOptions, int>? boardAppRunner = null) =>
+            Build(driverFactory, null, boardProbe, installFileSystem, boardAppRunner).Run(args, Environment, Workspace.Root);
 
         public static ProcessResult DefaultExecute(ExecCommand command)
         {
@@ -976,6 +989,9 @@ public sealed class CliTests
     private static readonly string[] BoardMeasureUnknownOptionArgs = ["board", "measure", "out.json", "--bad"];
     private static readonly string[] BoardPackageUnknownOptionArgs = ["board", "package", "--bad"];
     private static readonly string[] BoardPackageInvalidEpochArgs = ["board", "package", "--source-date-epoch", "abc"];
+    private static readonly string[] BoardAppMissingRootArgs = ["board", "app"];
+    private static readonly string[] BoardAppUnknownOptionArgs = ["board", "app", "--bad"];
+    private static readonly string[] BoardAppMissingRootValueArgs = ["board", "app", "--root"];
 
     // Test kind: state-based unit test for board subcommand argument validation.
     public static TheoryData<string[]> InvalidBoardArguments() =>
@@ -991,6 +1007,9 @@ public sealed class CliTests
         BoardMeasureUnknownOptionArgs,
         BoardPackageUnknownOptionArgs,
         BoardPackageInvalidEpochArgs,
+        BoardAppMissingRootArgs,
+        BoardAppUnknownOptionArgs,
+        BoardAppMissingRootValueArgs,
     ];
 
     // Test kind: state-based unit test for board subcommand argument validation.
@@ -1084,6 +1103,86 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(2, exit);
+    }
+
+    private sealed class CliBoardProbe : IBoardProbe
+    {
+        public bool HasBoard(string root) => true;
+    }
+
+    // Test kind: collaboration test for board app dispatch and parsing.
+    [Fact]
+    public void CliBoardAppParsesAllOptionsIntoBoardAppOptions()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var root = fixture.Workspace.PathFor("board-root");
+        Directory.CreateDirectory(root);
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        BoardAppOptions? captured = null;
+
+        // Act
+        var exit = fixture.Run(
+        [
+            "board",
+            "app",
+            "--root", root,
+            "--identity", "Apple Development: Developer (TEAM123456)",
+            "--install",
+            "--install-dir", installDirectory,
+        ],
+        boardAppRunner: options =>
+        {
+            captured = options;
+            return 7;
+        });
+
+        // Assert
+        Assert.Equal(7, exit);
+        Assert.NotNull(captured);
+        Assert.Equal(root, captured!.Root);
+        Assert.Equal("Apple Development: Developer (TEAM123456)", captured.Identity);
+        Assert.True(captured.Install);
+        Assert.Equal(installDirectory, captured.InstallDirectory);
+        Assert.Empty(fixture.Process.Requests);
+        Assert.Empty(fixture.Error.ToString());
+        Assert.False(Directory.Exists(fixture.Workspace.PathFor("artifacts")));
+    }
+
+    // Test kind: collaboration test for board app default wiring and root preflight.
+    [Fact]
+    public void CliBoardAppUsesTheDefaultProbeAndRejectsAnEmptyRoot()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var root = fixture.Workspace.PathFor("empty-root");
+        Directory.CreateDirectory(root);
+
+        // Act
+        var exit = fixture.Run(["board", "app", "--root", root]);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("not an initialized fleet board", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Process.Requests);
+        Assert.Empty(Directory.GetFileSystemEntries(root));
+    }
+
+    // Test kind: collaboration test for board app error mapping.
+    [Fact]
+    public void CliBoardAppReportsInvalidRootAsBoardFailure()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(
+            ["board", "app", "--root", fixture.Workspace.PathFor("missing")],
+            boardProbe: new CliBoardProbe());
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("--root directory does not exist", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test for top-level catch behavior.

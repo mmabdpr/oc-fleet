@@ -131,6 +131,7 @@ public sealed class OpenCodeOverrideTests : IDisposable
         public void WriteAllText(string path, string contents, System.Text.Encoding encoding) => _inner.WriteAllText(path, contents, encoding);
         public void AppendAllText(string path, string contents, System.Text.Encoding encoding) => _inner.AppendAllText(path, contents, encoding);
         public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
+        public byte[] ReadAllBytesShared(string path) => _inner.ReadAllBytesShared(path);
         public void WriteAllBytes(string path, byte[] content) => _inner.WriteAllBytes(path, content);
         public void Move(string source, string destination) => _inner.Move(source, destination);
         public void MoveWithoutOverwrite(string source, string destination) => _inner.MoveWithoutOverwrite(source, destination);

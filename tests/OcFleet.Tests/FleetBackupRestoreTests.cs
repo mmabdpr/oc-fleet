@@ -2121,6 +2121,8 @@ internal sealed class BackupTestFileSystem : IFleetFileSystem
 
     public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
 
+    public byte[] ReadAllBytesShared(string path) => _inner.ReadAllBytesShared(path);
+
     public void WriteAllBytes(string path, byte[] content) => _inner.WriteAllBytes(path, content);
 
     public void Move(string source, string destination)
