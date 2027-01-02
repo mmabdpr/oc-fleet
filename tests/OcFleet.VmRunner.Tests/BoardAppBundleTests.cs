@@ -5273,7 +5273,7 @@ public sealed class BoardAppBundleTests
         Directory.CreateDirectory(decoy);
         fixture.Files.AcquireLockOverride = _ =>
         {
-            Directory.Delete(installDirectory, recursive: true);
+            Directory.Move(installDirectory, fixture.Workspace.PathFor("displaced-applications"));
             Directory.CreateSymbolicLink(installDirectory, decoy);
             return new MemoryStream();
         };
@@ -5864,7 +5864,10 @@ public sealed class BoardAppBundleTests
         using var workspace = new TestWorkspace();
         var file = workspace.PathFor("file");
         File.WriteAllText(file, "content");
-        LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(BoardInstallPlatform.MacOs);
+        LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(
+            SystemBoardInstallFileSystem.DetectPlatform(
+                OperatingSystem.IsWindows(),
+                OperatingSystem.IsMacOS()));
 
         // Act
         var exception = Record.Exception(
