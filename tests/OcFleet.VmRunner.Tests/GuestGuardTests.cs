@@ -198,6 +198,37 @@ public sealed class GuestGuardTests
         Assert.Null(result.StandardError);
     }
 
+    // Test kind: state-based unit test. Vendor-list parity matrix shared with
+    // plugin/test/runtime-isolation.test.ts: each fixture supplies only a DMI
+    // product name and no hypervisor type or CPU flag.
+    [Theory]
+    [InlineData("QEMU Standard PC")]
+    [InlineData("VMware Virtual Platform")]
+    [InlineData("VirtualBox")]
+    [InlineData("KVM")]
+    [InlineData("Google Compute Engine")]
+    [InlineData("Apple Virtualization Generic Platform")]
+    [InlineData("Virtual Machine")]
+    public void GuestGuardAcceptsEverySupportedDmiVendorPhraseWithoutOtherSignals(string product)
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Probe.FileReader = path => path switch
+        {
+            "/sys/class/dmi/id/product_name" => product,
+            "/proc/cpuinfo" => "flags : none",
+            _ => null,
+        };
+        GuestGuard guard = fixture.Build();
+
+        // Act
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
+
+        // Assert
+        Assert.Equal(0, result.ExitCode);
+        Assert.Null(result.StandardError);
+    }
+
     // Test kind: state-based unit test.
     [Fact]
     public void GuestGuardRefusesTartAppleVirtualizationDmiWithNonRootOwnedSocket()
