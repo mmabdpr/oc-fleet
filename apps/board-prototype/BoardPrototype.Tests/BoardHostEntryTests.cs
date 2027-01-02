@@ -1,4 +1,7 @@
+using System.Text;
 using BoardPrototype.Core;
+using BoardPrototype.Desktop;
+using OcFleet.Core;
 
 namespace BoardPrototype.Tests;
 
@@ -163,7 +166,7 @@ public sealed class BoardHostEntryTests
         string[] args = ["--root", temp.Root, "--sort", "unknown"];
 
         // Act
-        var exitCode = BoardHostEntry.Run(args, temp.Root, launcher, error);
+        var exitCode = BoardHostEntry.Run(args, temp.Root, null, new InMemoryFleetFileSystem(), launcher, error);
 
         // Assert
         Assert.Equal(2, exitCode);
@@ -183,7 +186,7 @@ public sealed class BoardHostEntryTests
         string[] args = ["--root", temp.Root];
 
         // Act
-        var exitCode = BoardHostEntry.Run(args, temp.Root, launcher, error);
+        var exitCode = BoardHostEntry.Run(args, temp.Root, null, new InMemoryFleetFileSystem(), launcher, error);
 
         // Assert
         Assert.Equal(7, exitCode);
@@ -205,7 +208,7 @@ public sealed class BoardHostEntryTests
         using var error = new StringWriter();
 
         // Act
-        var exitCode = BoardHostEntry.Run(["--unknown"], temp.Root, launcher, error);
+        var exitCode = BoardHostEntry.Run(["--unknown"], temp.Root, null, new InMemoryFleetFileSystem(), launcher, error);
 
         // Assert
         Assert.Equal(2, exitCode);
@@ -223,12 +226,71 @@ public sealed class BoardHostEntryTests
         using var error = new StringWriter();
 
         // Act
-        var exitCode = BoardHostEntry.Run(["--root", temp.Root], temp.Root, launcher, error);
+        var exitCode = BoardHostEntry.Run(["--root", temp.Root], temp.Root, null, new InMemoryFleetFileSystem(), launcher, error);
 
         // Assert
         Assert.Equal(1, exitCode);
         Assert.Equal(0, launcher.Calls);
         Assert.Contains("no fleet board", error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunUsesTheBundledRootWhenRootIsOmitted()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        var bundle = new TestBundle();
+        bundle.PutRoot(temp.Root);
+        var launcher = new BoardHostEntryTests.RecordingLauncher(9);
+        using var error = new StringWriter();
+
+        // Act
+        var exitCode = BoardHostEntry.Run(
+            [],
+            "/unrelated-current-directory",
+            bundle.ProcessPath,
+            bundle.Files,
+            launcher,
+            error);
+
+        // Assert
+        Assert.Equal(9, exitCode);
+        Assert.Equal(1, launcher.Calls);
+        Assert.NotNull(launcher.Startup);
+        Assert.Null(launcher.Startup!.Options.Root);
+        Assert.Equal(Path.GetFileName(temp.Root), launcher.Startup.TryLoadInitialView().BoardName);
+        Assert.Equal(string.Empty, error.ToString());
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunKeepsTheOriginDevFooterWhenTheBundleCarriesAStamp()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        var bundle = new TestBundle();
+        bundle.PutRoot(temp.Root);
+        bundle.PutVersion("1.2.3+abc1234");
+        var launcher = new BoardHostEntryTests.RecordingLauncher(0);
+        using var error = new StringWriter();
+
+        // Act
+        var exitCode = BoardHostEntry.Run(
+            [],
+            "/unrelated-current-directory",
+            bundle.ProcessPath,
+            bundle.Files,
+            launcher,
+            error);
+
+        // Assert
+        Assert.Equal(0, exitCode);
+        Assert.Equal(
+            "Read-only board snapshot · 10 cards in 8 columns",
+            launcher.Startup!.TryLoadInitialView().Footer);
     }
 
     // Test kind: collaboration test.
@@ -243,14 +305,14 @@ public sealed class BoardHostEntryTests
         string[] args = ["--root", temp.Root];
 
         // Act
-        var exitCode = BoardHostEntry.Run(args, temp.Root, launcher, error);
+        var exitCode = BoardHostEntry.Run(args, temp.Root, null, new InMemoryFleetFileSystem(), launcher, error);
 
         // Assert
         Assert.Equal(1, exitCode);
         Assert.Contains("board read failed: launch channel unavailable", error.ToString(), StringComparison.Ordinal);
     }
 
-    private sealed class RecordingLauncher(int exitCode) : IBoardHostLauncher
+    internal sealed class RecordingLauncher(int exitCode) : IBoardHostLauncher
     {
         public int Calls { get; private set; }
 
@@ -271,4 +333,477 @@ public sealed class BoardHostEntryTests
     {
         public int Launch(string[] args, BoardHostStartup startup) => throw failure;
     }
+}
+
+/// <summary>
+/// Collaboration and state-based tests for the reserved host-safe proof mode
+/// and the Program boundary that runs it before constructing a launcher.
+/// </summary>
+public sealed class BoardHostProofTests
+{
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void TryRunProofReturnsNullForNormalArguments()
+    {
+        // Arrange
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        string[] args = ["--root", "/workspace"];
+
+        // Act
+        var exitCode = BoardHostEntry.TryRunProof(args, output, error);
+
+        // Assert
+        Assert.Null(exitCode);
+        Assert.Equal(string.Empty, output.ToString());
+        Assert.Equal(string.Empty, error.ToString());
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void TryRunProofPrintsTheMarkerForTheReservedPreUiMode()
+    {
+        // Arrange
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        string[] args = [BoardHostEntry.ProofOption, BoardHostEntry.ProofMode];
+
+        // Act
+        var exitCode = BoardHostEntry.TryRunProof(args, output, error);
+
+        // Assert
+        Assert.Equal(0, exitCode);
+        Assert.Equal(BoardHostEntry.ProofMarker + Environment.NewLine, output.ToString());
+        Assert.Equal(string.Empty, error.ToString());
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("--board-app-proof")]
+    [InlineData("--board-app-proof", "other")]
+    [InlineData("--board-app-proof=pre-ui")]
+    [InlineData("--root", "/workspace", "--board-app-proof", "pre-ui")]
+    [InlineData("--board-app-proof", "pre-ui", "--extra")]
+    public void TryRunProofFailsClosedForMalformedProofArguments(params string[] args)
+    {
+        // Arrange
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        // Act
+        var exitCode = BoardHostEntry.TryRunProof(args, output, error);
+
+        // Assert
+        Assert.Equal(2, exitCode);
+        Assert.Equal(string.Empty, output.ToString());
+        Assert.Contains("invalid board app proof", error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ProgramRunHandlesProofModeWithoutConstructingTheUiLauncher()
+    {
+        // Arrange
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var constructed = false;
+        Func<IBoardHostLauncher> launcher = () =>
+        {
+            constructed = true;
+            return new BoardHostEntryTests.RecordingLauncher(0);
+        };
+        string[] args = [BoardHostEntry.ProofOption, BoardHostEntry.ProofMode];
+
+        // Act
+        var exitCode = Program.Run(args, launcher, output, error);
+
+        // Assert
+        Assert.Equal(0, exitCode);
+        Assert.False(constructed);
+        Assert.Contains(BoardHostEntry.ProofMarker, output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(string.Empty, error.ToString());
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ProgramRunRejectsMalformedProofModeWithoutConstructingTheUiLauncher()
+    {
+        // Arrange
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var constructed = false;
+        Func<IBoardHostLauncher> launcher = () =>
+        {
+            constructed = true;
+            return new BoardHostEntryTests.RecordingLauncher(0);
+        };
+        string[] args = [BoardHostEntry.ProofOption, "not-a-mode"];
+
+        // Act
+        var exitCode = Program.Run(args, launcher, output, error);
+
+        // Assert
+        Assert.Equal(2, exitCode);
+        Assert.False(constructed);
+        Assert.Equal(string.Empty, output.ToString());
+        Assert.Contains("invalid board app proof", error.ToString(), StringComparison.Ordinal);
+    }
+}
+
+public sealed class BoardDefaultRootTests
+{
+    public static TheoryData<string?> UnavailableProcessPaths => new()
+    {
+        null,
+        string.Empty,
+        "   ",
+        Path.GetPathRoot(Path.GetTempPath()),
+    };
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ResolveUsesAnExplicitRootRelativeToTheSuppliedCurrentDirectory()
+    {
+        // Arrange
+        var bundle = new TestBundle();
+        bundle.PutRoot("/bundled/workspace");
+        string cwd = Path.Combine(Path.GetTempPath(), "board-cwd-" + Guid.NewGuid().ToString("N"));
+        bundle.Files.Put(Path.Combine(cwd, "Resources", "board-root"), "/decoy/workspace");
+
+        // Act
+        string root = BoardDefaultRoot.Resolve("relative/board", bundle.ProcessPath, cwd, bundle.Files);
+
+        // Assert
+        Assert.Equal(Path.GetFullPath(Path.Combine(cwd, "relative", "board")), root);
+        Assert.Empty(bundle.Files.Reads);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ResolvePrefersTheUsableBundledRootOverTheCurrentDirectoryAndIgnoresCwdDecoys()
+    {
+        // Arrange
+        var bundle = new TestBundle();
+        string workspace = Path.Combine(Path.GetTempPath(), "board-workspace-" + Guid.NewGuid().ToString("N"));
+        bundle.PutRoot("  " + workspace + " \n");
+        string cwd = Path.Combine(Path.GetTempPath(), "board-cwd-" + Guid.NewGuid().ToString("N"));
+        bundle.Files.Put(Path.Combine(cwd, "Resources", "board-root"), "/decoy/workspace");
+        bundle.Files.Put(Path.Combine(cwd, "board-root"), "/decoy/workspace");
+
+        // Act
+        string root = BoardDefaultRoot.Resolve(null, bundle.ProcessPath, cwd, bundle.Files);
+
+        // Assert
+        Assert.Equal(Path.GetFullPath(workspace), root);
+        Assert.Equal([bundle.RootPath], bundle.Files.Reads);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   \n")]
+    [InlineData("relative/workspace")]
+    public void ResolveFallsBackToTheCurrentDirectoryWhenBundledRootIsMissingOrUnusable(string? contents)
+    {
+        // Arrange
+        var bundle = new TestBundle();
+        if (contents is not null)
+        {
+            bundle.PutRoot(contents);
+        }
+
+        string cwd = Path.Combine(Path.GetTempPath(), "board-cwd-" + Guid.NewGuid().ToString("N"));
+        bundle.Files.Put(Path.Combine(cwd, "Resources", "board-root"), "/decoy/workspace");
+
+        // Act
+        string root = BoardDefaultRoot.Resolve(null, bundle.ProcessPath, cwd, bundle.Files);
+
+        // Assert
+        Assert.Equal(Path.GetFullPath(cwd), root);
+        Assert.Equal([bundle.RootPath], bundle.Files.Reads);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ResolveFallsBackToTheCurrentDirectoryWhenAnAbsoluteBundledRootIsInvalid()
+    {
+        // Arrange
+        var bundle = new TestBundle();
+        bundle.PutRoot("/workspace\0invalid");
+        string cwd = Path.Combine(Path.GetTempPath(), "board-cwd-" + Guid.NewGuid().ToString("N"));
+
+        // Act
+        string root = BoardDefaultRoot.Resolve(null, bundle.ProcessPath, cwd, bundle.Files);
+
+        // Assert
+        Assert.Equal(Path.GetFullPath(cwd), root);
+        Assert.Equal([bundle.RootPath], bundle.Files.Reads);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResolveFallsBackToTheCurrentDirectoryWhenBundledRootCannotBeRead(bool unauthorized)
+    {
+        // Arrange
+        var bundle = new TestBundle();
+        Exception failure = unauthorized
+            ? new UnauthorizedAccessException("denied")
+            : new IOException("unavailable");
+        bundle.Files.Fail(bundle.RootPath, failure);
+        string cwd = Path.Combine(Path.GetTempPath(), "board-cwd-" + Guid.NewGuid().ToString("N"));
+
+        // Act
+        string root = BoardDefaultRoot.Resolve(null, bundle.ProcessPath, cwd, bundle.Files);
+
+        // Assert
+        Assert.Equal(Path.GetFullPath(cwd), root);
+        Assert.Equal([bundle.RootPath], bundle.Files.Reads);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [MemberData(nameof(UnavailableProcessPaths))]
+    public void ResolveIgnoresMetadataWhenProcessPathIsUnavailable(string? processPath)
+    {
+        // Arrange
+        var files = new InMemoryFleetFileSystem();
+        string cwd = Path.Combine(Path.GetTempPath(), "board-cwd-" + Guid.NewGuid().ToString("N"));
+        files.Put(Path.Combine(cwd, "Resources", "board-root"), "/decoy/workspace");
+
+        // Act
+        string root = BoardDefaultRoot.Resolve(null, processPath, cwd, files);
+
+        // Assert
+        Assert.Equal(Path.GetFullPath(cwd), root);
+        Assert.Empty(files.Reads);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ResolveRejectsABlankExplicitRoot()
+    {
+        // Arrange
+        var files = new InMemoryFleetFileSystem();
+        var bundle = new TestBundle();
+
+        // Act
+        Exception? exception = Record.Exception(
+            () => BoardDefaultRoot.Resolve("   ", bundle.ProcessPath, "/cwd", files));
+
+        // Assert
+        Assert.IsType<ArgumentException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ReadBundledVersionReadsOnceFromTheBundleResourcesAndTrimsTheStamp()
+    {
+        // Arrange
+        var bundle = new TestBundle();
+        bundle.PutVersion(" 0.8.23+3b8fd2b \n");
+        string cwd = Path.Combine(Path.GetTempPath(), "board-cwd-" + Guid.NewGuid().ToString("N"));
+        bundle.Files.Put(Path.Combine(cwd, "Resources", "board-version"), "9.9.9+decoy");
+
+        // Act
+        string? version = BoardDefaultRoot.ReadBundledVersion(bundle.ProcessPath, bundle.Files);
+
+        // Assert
+        Assert.Equal("0.8.23+3b8fd2b", version);
+        Assert.Equal([bundle.VersionPath], bundle.Files.Reads);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" \n")]
+    public void ReadBundledVersionOmitsMissingOrBlankStamps(string? contents)
+    {
+        // Arrange
+        var bundle = new TestBundle();
+        if (contents is not null)
+        {
+            bundle.PutVersion(contents);
+        }
+
+        // Act
+        string? version = BoardDefaultRoot.ReadBundledVersion(bundle.ProcessPath, bundle.Files);
+
+        // Assert
+        Assert.Null(version);
+        Assert.Equal([bundle.VersionPath], bundle.Files.Reads);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadBundledVersionOmitsUnreadableStamps(bool unauthorized)
+    {
+        // Arrange
+        var bundle = new TestBundle();
+        Exception failure = unauthorized
+            ? new UnauthorizedAccessException("denied")
+            : new IOException("unavailable");
+        bundle.Files.Fail(bundle.VersionPath, failure);
+
+        // Act
+        string? version = BoardDefaultRoot.ReadBundledVersion(bundle.ProcessPath, bundle.Files);
+
+        // Assert
+        Assert.Null(version);
+        Assert.Equal([bundle.VersionPath], bundle.Files.Reads);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [MemberData(nameof(UnavailableProcessPaths))]
+    public void ReadBundledVersionIgnoresMetadataWhenProcessPathIsUnavailable(string? processPath)
+    {
+        // Arrange
+        var files = new InMemoryFleetFileSystem();
+        string cwd = Path.Combine(Path.GetTempPath(), "board-cwd-" + Guid.NewGuid().ToString("N"));
+        files.Put(Path.Combine(cwd, "Resources", "board-version"), "9.9.9+decoy");
+
+        // Act
+        string? version = BoardDefaultRoot.ReadBundledVersion(processPath, files);
+
+        // Assert
+        Assert.Null(version);
+        Assert.Empty(files.Reads);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ReadBundledVersionIgnoresCwdMetadataDecoys()
+    {
+        // Arrange
+        var bundle = new TestBundle();
+        string cwd = Path.Combine(Path.GetTempPath(), "board-cwd-" + Guid.NewGuid().ToString("N"));
+        bundle.Files.Put(Path.Combine(cwd, "Resources", "board-version"), "9.9.9+decoy");
+
+        // Act
+        string? version = BoardDefaultRoot.ReadBundledVersion(bundle.ProcessPath, bundle.Files);
+
+        // Assert
+        Assert.Null(version);
+        Assert.Equal([bundle.VersionPath], bundle.Files.Reads);
+    }
+}
+
+internal sealed class TestBundle
+{
+    public TestBundle()
+    {
+        BaseDirectory = Path.Combine(
+            Path.GetTempPath(),
+            "board-bundle-" + Guid.NewGuid().ToString("N"));
+        ProcessPath = Path.Combine(
+            BaseDirectory,
+            "BoardPrototype.app",
+            "Contents",
+            "MacOS",
+            "BoardPrototype");
+        ResourcesDirectory = Path.Combine(
+            BaseDirectory,
+            "BoardPrototype.app",
+            "Contents",
+            "Resources");
+        RootPath = Path.Combine(ResourcesDirectory, "board-root");
+        VersionPath = Path.Combine(ResourcesDirectory, "board-version");
+    }
+
+    public string BaseDirectory { get; }
+
+    public string ProcessPath { get; }
+
+    public string ResourcesDirectory { get; }
+
+    public string RootPath { get; }
+
+    public string VersionPath { get; }
+
+    public InMemoryFleetFileSystem Files { get; } = new();
+
+    public void PutRoot(string contents) => Files.Put(RootPath, contents);
+
+    public void PutVersion(string contents) => Files.Put(VersionPath, contents);
+}
+
+internal sealed class InMemoryFleetFileSystem : IFleetFileSystem
+{
+    private readonly Dictionary<string, string> files = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Exception> failures = new(StringComparer.Ordinal);
+
+    public List<string> Reads { get; } = [];
+
+    public int ProcessId => 0;
+
+    public string NewLine => "\n";
+
+    public string HomeDirectory => "/";
+
+    public void Put(string path, string contents) => files[Path.GetFullPath(path)] = contents;
+
+    public void Fail(string path, Exception failure) => failures[Path.GetFullPath(path)] = failure;
+
+    public bool FileExists(string path) => files.ContainsKey(Path.GetFullPath(path));
+
+    public bool DirectoryExists(string path) => false;
+
+    public string ReadAllText(string path)
+    {
+        string fullPath = Path.GetFullPath(path);
+        Reads.Add(fullPath);
+        if (failures.TryGetValue(fullPath, out Exception? failure))
+        {
+            throw failure;
+        }
+
+        if (files.TryGetValue(fullPath, out string? contents))
+        {
+            return contents;
+        }
+
+        throw new FileNotFoundException("missing file", fullPath);
+    }
+
+    public string ReadAllText(string path, Encoding encoding) => ReadAllText(path);
+
+    public long GetFileLength(string path) => throw new NotSupportedException();
+
+    public void WriteAllText(string path, string contents) => throw new NotSupportedException();
+
+    public void WriteAllText(string path, string contents, Encoding encoding) => throw new NotSupportedException();
+
+    public void AppendAllText(string path, string contents, Encoding encoding) => throw new NotSupportedException();
+
+    public byte[] ReadAllBytes(string path) => throw new NotSupportedException();
+
+    public byte[] ReadAllBytesShared(string path) => throw new NotSupportedException();
+
+    public void WriteAllBytes(string path, byte[] content) => throw new NotSupportedException();
+
+    public void Move(string source, string destination) => throw new NotSupportedException();
+
+    public void MoveWithoutOverwrite(string source, string destination) => throw new NotSupportedException();
+
+    public void MoveDirectory(string source, string destination) => throw new NotSupportedException();
+
+    public void DeleteFile(string path) => throw new NotSupportedException();
+
+    public void DeleteDirectory(string path, bool recursive) => throw new NotSupportedException();
+
+    public void CreateDirectory(string path) => throw new NotSupportedException();
+
+    public string NewTemporaryPath(string prefix, string extension) => throw new NotSupportedException();
+
+    public IReadOnlyList<string> GetFileSystemEntries(string path) => throw new NotSupportedException();
+
+    public void CreatePrivateDirectory(string path) => throw new NotSupportedException();
+
+    public Stream OpenExclusive(string path) => throw new NotSupportedException();
 }

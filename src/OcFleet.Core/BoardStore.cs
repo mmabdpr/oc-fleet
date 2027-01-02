@@ -121,28 +121,106 @@ public interface IBoardProbe
 
 public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
 {
+    private const int TransientReadRetryDelayMilliseconds = 50;
+
+    private static readonly HashSet<int> TransientReadContentionHResults =
+    [
+        11,
+        32,
+        35,
+        unchecked((int)0x80070020),
+    ];
+
     public bool HasBoard(string root)
     {
         var path = FleetRoot.BoardPath(root);
+        string? temporary = null;
         try
         {
             if (!files.FileExists(path) || files.GetFileLength(path) == 0) return false;
+            var candidate = files.NewTemporaryPath("oc-fleet-board-probe-", string.Empty);
+            files.CreatePrivateDirectory(candidate);
+            temporary = candidate;
+            var copy = Path.Combine(temporary, "board.sqlite3");
+            files.WriteAllBytes(copy, ReadSnapshotFile(files, path));
+            byte[]? wal = TryReadOptionalSnapshot(files, path + "-wal");
+            if (wal is not null)
+            {
+                files.WriteAllBytes(copy + "-wal", wal);
+            }
+
             var connectionString = new SqliteConnectionStringBuilder
             {
-                DataSource = path,
-                Mode = SqliteOpenMode.ReadOnly,
+                DataSource = copy,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false,
             }.ToString();
-            using var connection = new SqliteConnection(connectionString);
-            connection.Open();
-            using SqliteCommand command = connection.CreateCommand();
-            command.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks' LIMIT 1";
-            return command.ExecuteScalar() is not null;
+            bool found;
+            using (var connection = new SqliteConnection(connectionString))
+            {
+                connection.Open();
+                using SqliteCommand command = connection.CreateCommand();
+                command.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks' LIMIT 1";
+                found = command.ExecuteScalar() is not null;
+            }
+
+            var cleanup = temporary;
+            temporary = null;
+            files.DeleteDirectory(cleanup, recursive: true);
+            return found;
         }
         catch
         {
             return false;
         }
+        finally
+        {
+            if (temporary is not null)
+            {
+                try
+                {
+                    files.DeleteDirectory(temporary, recursive: true);
+                }
+                catch
+                {
+                    // Cleanup must not mask the probe result or an earlier failure.
+                }
+            }
+        }
     }
+
+    private static byte[] ReadSnapshotFile(IFleetFileSystem files, string path)
+    {
+        try
+        {
+            return files.ReadAllBytesShared(path);
+        }
+        catch (IOException error) when (IsTransientReadContention(error))
+        {
+            Thread.Sleep(TransientReadRetryDelayMilliseconds);
+            return files.ReadAllBytesShared(path);
+        }
+    }
+
+    private static byte[]? TryReadOptionalSnapshot(IFleetFileSystem files, string path)
+    {
+        try
+        {
+            return files.ReadAllBytesShared(path);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (IOException error) when (IsTransientReadContention(error))
+        {
+            Thread.Sleep(TransientReadRetryDelayMilliseconds);
+            return files.ReadAllBytesShared(path);
+        }
+    }
+
+    private static bool IsTransientReadContention(IOException error) =>
+        TransientReadContentionHResults.Contains(error.HResult);
 }
 
 /// <summary>

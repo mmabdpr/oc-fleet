@@ -2,6 +2,11 @@ name: CI Windows
 
 # Native Windows evidence for the board SQLite sharing contract.
 #
+# The "Run SQLite shared-read contract on Windows" step runs the single
+# sharing contract command verbatim, so its runner log is direct evidence for
+# that contract. The "Run BoardStoreTests on Windows" step keeps the full
+# BoardStoreTests suite and its TRX artifact as supplemental coverage.
+#
 # Evidence retrieval: open the pull request Checks tab, select the "CI Windows"
 # workflow and the "BoardStoreTests (Windows)" job for the runner log, then
 # download the "board-store-windows" artifact from the run summary to inspect
@@ -44,6 +49,13 @@ jobs:
             --filter "FullyQualifiedName~BoardStoreTests" `
             --logger "trx;LogFileName=board-store.trx" `
             --results-directory artifacts/board-store
+          exit $LASTEXITCODE
+
+      - name: Run SQLite shared-read contract on Windows
+        if: always()
+        shell: pwsh
+        run: |
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --filter FullyQualifiedName~SystemFileSystemReadsAllBytesSharedWhileARealSqliteWriterHoldsTheDatabaseOpen
           exit $LASTEXITCODE
 
       - name: Upload BoardStoreTests TRX

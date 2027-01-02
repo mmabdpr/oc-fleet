@@ -1,5 +1,8 @@
+using System.Text;
+using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 using OcFleet.Engine;
+using Xunit.Sdk;
 
 namespace OcFleet.Tests;
 
@@ -161,6 +164,152 @@ public sealed class BoardStoreTests : IDisposable
         Assert.True(hasBoard);
     }
 
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void ProbeReturnsFalseWithoutMaskingAFailedReadWhenCleanupAlsoFails()
+    {
+        // Arrange
+        var root = NewRoot();
+        var path = FleetRoot.BoardPath(root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "not a sqlite database");
+        var files = new CleanupFailingFileSystem(TestFiles.FileSystem);
+        var probe = new SqliteBoardProbe(files);
+
+        // Act
+        var hasBoard = probe.HasBoard(root);
+
+        // Assert
+        Assert.False(hasBoard);
+        Assert.Equal(1, files.CleanupAttempts);
+    }
+
+    // Test kind: collaboration test with real SQLite WAL workspace and owned filesystem double.
+    [Fact]
+    public void ProbeFailsClosedWithoutClearingPoolsOrMutatingALiveWalWorkspaceWhenTheWalReadFails()
+    {
+        // Arrange
+        var root = NewRoot();
+        var path = FleetRoot.BoardPath(root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var connection = new SqliteConnection($"Data Source={path};Pooling=True");
+        var walPath = path + "-wal";
+        var shmPath = path + "-shm";
+        var files = new WalReadFailingFileSystem(TestFiles.FileSystem, walPath);
+        var sharedFiles = new SystemFleetFileSystem();
+        var probe = new SqliteBoardProbe(files);
+
+        try
+        {
+            connection.Open();
+            using SqliteCommand setup = connection.CreateCommand();
+            setup.CommandText =
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; "
+                + "CREATE TABLE tasks (id TEXT PRIMARY KEY); INSERT INTO tasks (id) VALUES ('t1');";
+            setup.ExecuteNonQuery();
+            var mainBefore = sharedFiles.ReadAllBytesShared(path);
+            var walBefore = sharedFiles.ReadAllBytesShared(walPath);
+
+            // Act
+            var hasBoard = probe.HasBoard(root);
+
+            // Assert
+            Assert.False(hasBoard);
+            Assert.True(files.Failed);
+            Assert.Equal(1, files.WalReadAttempts);
+            Assert.True(File.Exists(walPath));
+            Assert.True(File.Exists(shmPath));
+            Assert.Equal(mainBefore, sharedFiles.ReadAllBytesShared(path));
+            Assert.Equal(walBefore, sharedFiles.ReadAllBytesShared(walPath));
+        }
+        finally
+        {
+            connection.Close();
+            SqliteConnection.ClearPool(connection);
+        }
+    }
+
+    // Test kind: collaboration test with real SQLite WAL workspace and owned filesystem double.
+    [Fact]
+    public void ProbeRetriesATransientWalReadContention()
+    {
+        // Arrange
+        var root = NewRoot();
+        var path = FleetRoot.BoardPath(root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using (var connection = new SqliteConnection($"Data Source={path};Pooling=False"))
+        {
+            connection.Open();
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "CREATE TABLE tasks (id TEXT PRIMARY KEY)";
+            command.ExecuteNonQuery();
+        }
+
+        var walPath = path + "-wal";
+        File.WriteAllBytes(walPath, []);
+        var files = new WalReadFailingFileSystem(TestFiles.FileSystem, walPath)
+        {
+            MissingOnRetry = false,
+            FailureHResult = 35,
+        };
+        var probe = new SqliteBoardProbe(files);
+
+        // Act
+        var hasBoard = probe.HasBoard(root);
+
+        // Assert
+        Assert.True(hasBoard);
+        Assert.Equal(2, files.WalReadAttempts);
+    }
+
+    // Test kind: collaboration test with real SQLite writer and owned filesystem double.
+    [Fact]
+    public void ProbeReadsTheDatabaseThroughASharedSnapshotWhileARealSqliteWriterHoldsTheDatabaseOpen()
+    {
+        // Arrange
+        var root = NewRoot();
+        CreateBoard(root);
+        var path = FleetRoot.BoardPath(root);
+        using var writer = OpenLiveWriter(path);
+        var files = new SharingReadFailingFileSystem(TestFiles.FileSystem, path);
+        var probe = new SqliteBoardProbe(files);
+
+        // Act
+        var hasBoard = probe.HasBoard(root);
+
+        // Assert
+        Assert.True(hasBoard);
+        Assert.Equal(0, files.PlainReadAttempts);
+        Assert.True(files.SharedReadAttempts >= 2);
+    }
+
+    // Test kind: contract test over real filesystem and SQLite boundaries.
+    [Fact]
+    public void SystemFileSystemReadsAllBytesSharedWhileARealSqliteWriterHoldsTheDatabaseOpen()
+    {
+        // Arrange
+        var root = NewRoot();
+        CreateBoard(root);
+        var path = FleetRoot.BoardPath(root);
+        using var writer = OpenLiveWriter(path);
+        var files = new SystemFleetFileSystem();
+
+        // Act
+        byte[] actual;
+        try
+        {
+            actual = files.ReadAllBytesShared(path);
+        }
+        catch (IOException error)
+        {
+            throw new XunitException(
+                $"ReadAllBytesShared failed with IOException HResult 0x{error.HResult:X8}: {error.Message}");
+        }
+
+        // Assert
+        Assert.Equal("SQLite format 3\0", Encoding.ASCII.GetString(actual, 0, 16));
+    }
+
     [Fact]
     public void SourceOpensAnInitializedBoard()
     {
@@ -300,6 +449,222 @@ public sealed class BoardStoreTests : IDisposable
         Assert.Same(edited, core.Config);
     }
 
+    private sealed class WalReadFailingFileSystem(IFleetFileSystem inner, string failingPath) : IFleetFileSystem
+    {
+        public bool Failed { get; private set; }
+
+        public int WalReadAttempts { get; private set; }
+
+        public bool MissingOnRetry { get; set; } = true;
+
+        public int? FailureHResult { get; set; }
+
+        public bool FileExists(string path) => inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => inner.DirectoryExists(path);
+
+        public string ReadAllText(string path) => inner.ReadAllText(path);
+
+        public string ReadAllText(string path, Encoding encoding) => inner.ReadAllText(path, encoding);
+
+        public long GetFileLength(string path) => inner.GetFileLength(path);
+
+        public void WriteAllText(string path, string contents) => inner.WriteAllText(path, contents);
+
+        public void WriteAllText(string path, string contents, Encoding encoding) =>
+            inner.WriteAllText(path, contents, encoding);
+
+        public void AppendAllText(string path, string contents, Encoding encoding) =>
+            inner.AppendAllText(path, contents, encoding);
+
+        public byte[] ReadAllBytes(string path) => inner.ReadAllBytes(path);
+
+        public byte[] ReadAllBytesShared(string path)
+        {
+            if (string.Equals(path, failingPath, StringComparison.Ordinal))
+            {
+                WalReadAttempts++;
+                if (!Failed)
+                {
+                    Failed = true;
+                    throw FailureHResult is { } hresult
+                        ? new IOException("wal read denied", hresult)
+                        : new IOException("wal read denied");
+                }
+
+                if (MissingOnRetry)
+                {
+                    throw new FileNotFoundException("wal disappeared after the failed read", path);
+                }
+            }
+
+            return inner.ReadAllBytesShared(path);
+        }
+
+        public void WriteAllBytes(string path, byte[] content) => inner.WriteAllBytes(path, content);
+
+        public void Move(string source, string destination) => inner.Move(source, destination);
+
+        public void MoveWithoutOverwrite(string source, string destination) =>
+            inner.MoveWithoutOverwrite(source, destination);
+
+        public void MoveDirectory(string source, string destination) => inner.MoveDirectory(source, destination);
+
+        public void DeleteFile(string path) => inner.DeleteFile(path);
+
+        public void DeleteDirectory(string path, bool recursive) => inner.DeleteDirectory(path, recursive);
+
+        public void CreateDirectory(string path) => inner.CreateDirectory(path);
+
+        public string NewTemporaryPath(string prefix, string extension) =>
+            inner.NewTemporaryPath(prefix, extension);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => inner.GetFileSystemEntries(path);
+
+        public void CreatePrivateDirectory(string path) => inner.CreatePrivateDirectory(path);
+
+        public Stream OpenExclusive(string path) => inner.OpenExclusive(path);
+
+        public int ProcessId => inner.ProcessId;
+
+        public string NewLine => inner.NewLine;
+
+        public string HomeDirectory => inner.HomeDirectory;
+    }
+
+    private sealed class SharingReadFailingFileSystem(IFleetFileSystem inner, string blockedPath) : IFleetFileSystem
+    {
+        public int PlainReadAttempts { get; private set; }
+
+        public int SharedReadAttempts { get; private set; }
+
+        public bool FileExists(string path) => inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => inner.DirectoryExists(path);
+
+        public string ReadAllText(string path) => inner.ReadAllText(path);
+
+        public string ReadAllText(string path, Encoding encoding) => inner.ReadAllText(path, encoding);
+
+        public long GetFileLength(string path) => inner.GetFileLength(path);
+
+        public void WriteAllText(string path, string contents) => inner.WriteAllText(path, contents);
+
+        public void WriteAllText(string path, string contents, Encoding encoding) =>
+            inner.WriteAllText(path, contents, encoding);
+
+        public void AppendAllText(string path, string contents, Encoding encoding) =>
+            inner.AppendAllText(path, contents, encoding);
+
+        public byte[] ReadAllBytes(string path)
+        {
+            if (string.Equals(path, blockedPath, StringComparison.Ordinal))
+            {
+                PlainReadAttempts++;
+                throw new IOException("file is in use", unchecked((int)0x80070020));
+            }
+
+            return inner.ReadAllBytes(path);
+        }
+
+        public byte[] ReadAllBytesShared(string path)
+        {
+            SharedReadAttempts++;
+            return inner.ReadAllBytesShared(path);
+        }
+
+        public void WriteAllBytes(string path, byte[] content) => inner.WriteAllBytes(path, content);
+
+        public void Move(string source, string destination) => inner.Move(source, destination);
+
+        public void MoveWithoutOverwrite(string source, string destination) =>
+            inner.MoveWithoutOverwrite(source, destination);
+
+        public void MoveDirectory(string source, string destination) => inner.MoveDirectory(source, destination);
+
+        public void DeleteFile(string path) => inner.DeleteFile(path);
+
+        public void DeleteDirectory(string path, bool recursive) => inner.DeleteDirectory(path, recursive);
+
+        public void CreateDirectory(string path) => inner.CreateDirectory(path);
+
+        public string NewTemporaryPath(string prefix, string extension) =>
+            inner.NewTemporaryPath(prefix, extension);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => inner.GetFileSystemEntries(path);
+
+        public void CreatePrivateDirectory(string path) => inner.CreatePrivateDirectory(path);
+
+        public Stream OpenExclusive(string path) => inner.OpenExclusive(path);
+
+        public int ProcessId => inner.ProcessId;
+
+        public string NewLine => inner.NewLine;
+
+        public string HomeDirectory => inner.HomeDirectory;
+    }
+
+    private sealed class CleanupFailingFileSystem(IFleetFileSystem inner) : IFleetFileSystem
+    {
+        public int CleanupAttempts { get; private set; }
+
+        public bool FileExists(string path) => inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => inner.DirectoryExists(path);
+
+        public string ReadAllText(string path) => inner.ReadAllText(path);
+
+        public string ReadAllText(string path, Encoding encoding) => inner.ReadAllText(path, encoding);
+
+        public long GetFileLength(string path) => inner.GetFileLength(path);
+
+        public void WriteAllText(string path, string contents) => inner.WriteAllText(path, contents);
+
+        public void WriteAllText(string path, string contents, Encoding encoding) =>
+            inner.WriteAllText(path, contents, encoding);
+
+        public void AppendAllText(string path, string contents, Encoding encoding) =>
+            inner.AppendAllText(path, contents, encoding);
+
+        public byte[] ReadAllBytes(string path) => inner.ReadAllBytes(path);
+
+        public byte[] ReadAllBytesShared(string path) => inner.ReadAllBytesShared(path);
+
+        public void WriteAllBytes(string path, byte[] content) => inner.WriteAllBytes(path, content);
+
+        public void Move(string source, string destination) => inner.Move(source, destination);
+
+        public void MoveWithoutOverwrite(string source, string destination) =>
+            inner.MoveWithoutOverwrite(source, destination);
+
+        public void MoveDirectory(string source, string destination) => inner.MoveDirectory(source, destination);
+
+        public void DeleteFile(string path) => inner.DeleteFile(path);
+
+        public void DeleteDirectory(string path, bool recursive)
+        {
+            CleanupAttempts++;
+            throw new IOException("cleanup denied");
+        }
+
+        public void CreateDirectory(string path) => inner.CreateDirectory(path);
+
+        public string NewTemporaryPath(string prefix, string extension) =>
+            inner.NewTemporaryPath(prefix, extension);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => inner.GetFileSystemEntries(path);
+
+        public void CreatePrivateDirectory(string path) => inner.CreatePrivateDirectory(path);
+
+        public Stream OpenExclusive(string path) => inner.OpenExclusive(path);
+
+        public int ProcessId => inner.ProcessId;
+
+        public string NewLine => inner.NewLine;
+
+        public string HomeDirectory => inner.HomeDirectory;
+    }
+
     private sealed class FixedSource(FleetBoard board) : IBoardSource
     {
         public FleetBoard Open(string root) => board;
@@ -310,6 +675,23 @@ public sealed class BoardStoreTests : IDisposable
         var root = Path.Combine(_root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         return root;
+    }
+
+    private static SqliteConnection OpenLiveWriter(string path)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false,
+        }.ToString());
+        connection.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "INSERT INTO meta (key, value) VALUES ('live_writer', 'held') "
+            + "ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+        command.ExecuteNonQuery();
+        return connection;
     }
 
     private static void CreateBoard(string root) =>

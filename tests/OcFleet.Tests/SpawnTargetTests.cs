@@ -502,6 +502,8 @@ public sealed class SpawnTargetTests
 
         public byte[] ReadAllBytes(string path) => throw new InvalidOperationException("unused");
 
+        public byte[] ReadAllBytesShared(string path) => throw new InvalidOperationException("unused");
+
         public void WriteAllBytes(string path, byte[] content) => Mutated = true;
 
         public void Move(string source, string destination) => Mutated = true;
