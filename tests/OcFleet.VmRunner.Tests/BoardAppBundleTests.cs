@@ -701,18 +701,19 @@ public sealed class BoardAppBundleTests
         using var workspace = new TestWorkspace();
         var process = new FakeProcessPort();
         var output = new StringWriter();
+        var files = new SystemFleetFileSystem();
         var bundle = new BoardAppBundle(
             workspace.Root,
             new BoardCommandRunner(process),
             output,
             isMacOs: false,
-            new SqliteBoardProbe(new SystemFleetFileSystem()),
+            new SqliteBoardProbe(files),
             new SystemBoardInstallFileSystem());
         var root = workspace.PathFor("old-board");
         var fleet = Path.Combine(root, ".fleet");
         Directory.CreateDirectory(fleet);
         var boardPath = Path.Combine(fleet, "board.sqlite3");
-        using (var connection = new SqliteConnection($"Data Source={boardPath}"))
+        using (var connection = new SqliteConnection($"Data Source={boardPath};Pooling=False"))
         {
             connection.Open();
             using SqliteCommand command = connection.CreateCommand();
@@ -722,7 +723,7 @@ public sealed class BoardAppBundleTests
             command.ExecuteNonQuery();
         }
 
-        byte[] bytesBefore = File.ReadAllBytes(boardPath);
+        byte[] bytesBefore = files.ReadAllBytesShared(boardPath);
         string schemaBefore = ReadSchema(boardPath);
         string entriesBefore = DirectorySnapshot(root);
 
@@ -732,7 +733,7 @@ public sealed class BoardAppBundleTests
         // Assert
         var board = Assert.IsType<BoardException>(exception);
         Assert.Contains("supported only on macOS", board.Message, StringComparison.Ordinal);
-        Assert.Equal(bytesBefore, File.ReadAllBytes(boardPath));
+        Assert.Equal(bytesBefore, files.ReadAllBytesShared(boardPath));
         Assert.Equal(schemaBefore, ReadSchema(boardPath));
         Assert.Equal(entriesBefore, DirectorySnapshot(root));
         Assert.Empty(process.Requests);
