@@ -167,8 +167,11 @@ public sealed class BoardAppBundleTests
             string directoryPath,
             string expectedDirectoryIdentity,
             string fileName,
-            byte[] contents) =>
-            _inner.WriteFileInDirectory(directoryPath, expectedDirectoryIdentity, fileName, contents);
+            byte[] contents,
+            uint mode) =>
+            _inner.WriteFileInDirectory(directoryPath, expectedDirectoryIdentity, fileName, contents, mode);
+
+        public uint GetFileMode(string path) => _inner.GetFileMode(path);
 
         public IReadOnlyList<string> EnumerateFiles(string directory) => _inner.EnumerateFiles(directory);
 
@@ -417,7 +420,12 @@ public sealed class BoardAppBundleTests
             Directory.CreateDirectory(destination);
             if (CreateExecutable)
             {
-                File.WriteAllText(Path.Combine(destination, "BoardPrototype"), "exe");
+                var host = Path.Combine(destination, "BoardPrototype");
+                File.WriteAllText(host, "exe");
+                if (!OperatingSystem.IsWindows())
+                {
+                    File.SetUnixFileMode(host, (UnixFileMode)0x1ED);
+                }
             }
 
             if (CreateNestedFiles)
@@ -780,6 +788,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunBuildsACompleteSignedBundleWithSignedNestedFilesFirst()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
 
@@ -789,7 +802,13 @@ public sealed class BoardAppBundleTests
         // Assert
         Assert.Equal(0, exitCode);
         var bundle = fixture.BuiltBundlePath;
-        Assert.True(File.Exists(Path.Combine(bundle, "Contents", "MacOS", "BoardPrototype")));
+        var host = Path.Combine(bundle, "Contents", "MacOS", "BoardPrototype");
+        Assert.True(File.Exists(host));
+        Assert.Equal((UnixFileMode)0x1ED, File.GetUnixFileMode(host));
+        Assert.Equal(
+            UnixFileMode.None,
+            File.GetUnixFileMode(Path.Combine(bundle, "Contents", "MacOS", "readme.txt"))
+                & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute));
         XDocument plist = XDocument.Load(Path.Combine(bundle, "Contents", "Info.plist"));
         XElement dictionary = plist.Root!.Element("dict")!;
         Assert.Equal("dev.ocfleet.board", PlistValue(dictionary, "CFBundleIdentifier"));
@@ -866,6 +885,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunUsesTheDefaultHostRidWhenNotSpecified()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
 
@@ -884,6 +908,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunBuildsIntoAPrivatePerInvocationDirectoryWithoutTouchingAStaleFixedPath()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var stale = Path.Combine(fixture.Workspace.PathFor("artifacts/board-app/BoardPrototype.app"), "stale.txt");
@@ -912,6 +941,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsWhenPublishDoesNotProduceTheExecutable()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.CreateExecutable = false;
@@ -929,6 +963,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAMissingPluginPackageFile()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.DeletePluginJson();
@@ -946,6 +985,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsMalformedPluginPackageJson()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.WritePluginJson("not json");
@@ -962,6 +1006,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsUnreadablePluginPackageFile()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.DeletePluginJson();
@@ -981,6 +1030,11 @@ public sealed class BoardAppBundleTests
     [InlineData("{\"version\":5}")]
     public void RunRequiresAStringPluginVersion(string json)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.WritePluginJson(json);
@@ -997,6 +1051,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsANonNumericPluginVersion()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.WritePluginJson("{\"version\":\"1.2.3-beta\"}");
@@ -1013,6 +1072,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAFailedCommitHashLookup()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.OverrideRun = request => request.FileName == "git"
@@ -1032,6 +1096,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAnEmptyCommitHash()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.GitHash = "   ";
@@ -1049,6 +1118,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsBlankExplicitIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
 
@@ -1065,6 +1139,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsAdHocIdentityBeforePublishing()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
 
@@ -1081,6 +1160,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunUsesTheSoleAppleDevelopmentIdentityFromSecurity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.SecurityOutput =
@@ -1107,6 +1191,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsWhenNoAppleDevelopmentIdentityIsInstalled()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.SecurityOutput =
@@ -1125,6 +1214,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsWhenMultipleAppleDevelopmentIdentitiesAreInstalled()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.SecurityOutput =
@@ -1144,6 +1238,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAFailedSecurityLookup()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.SecurityExitCode = 1;
@@ -1161,6 +1260,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunSelectsAnExplicitIdentityByHash()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.SecurityOutput =
@@ -1180,6 +1284,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunSelectsAnExplicitIdentityByName()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.SecurityOutput =
@@ -1202,6 +1311,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsAnExplicitIdentityThatIsNotInstalled()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
 
@@ -1219,6 +1333,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsAnAmbiguousExplicitIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.SecurityOutput =
@@ -1237,6 +1356,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsAnIdentityWhoseCertificateHasNoTeam()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.CertificatePem = CertificatePemWithoutTeam;
@@ -1253,6 +1377,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAMalformedSigningCertificate()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.CertificatePem =
@@ -1270,6 +1399,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsASigningCertificateThatDoesNotMatchTheResolvedHash()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.CertificatePem =
@@ -1288,6 +1422,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAFailedSigningCertificateLookup()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.OverrideRun = request => request.FileName == "security"
@@ -1309,6 +1448,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReadsSignatureDetailsFromStandardOutputToo()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.DetailsInStdErr = false;
@@ -1324,6 +1468,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunStopsWhenCodesignVerificationFails()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.CodesignVerifyFailurePath = BoardAppBundle.AppBundleName;
@@ -1340,6 +1489,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAFailedSignatureInspectionCommand()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.CodesignInspectFails = true;
@@ -1356,6 +1510,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsAnAuthorityThatDoesNotMatchTheSelectedIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.Authority = "Authority=Apple Development: Other (TEAM123456)";
@@ -1372,6 +1531,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsAMissingAuthorityLine()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.Authority = "Signature=abc";
@@ -1389,6 +1553,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsATeamThatDoesNotMatchTheSelectedIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.TeamLine = "TeamIdentifier=OTHER12345";
@@ -1405,6 +1574,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsAMissingTeamLine()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.IncludeTeamLine = false;
@@ -1421,6 +1595,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAMissingAppIcon()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.DeleteIcon();
@@ -1438,6 +1617,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAnUnreadableAppIcon()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.DeleteIcon();
@@ -1455,6 +1639,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsAnInvalidAppIcon()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.WriteIcon([1, 2, 3, 4]);
@@ -1472,6 +1661,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunWithoutInstallDoesNotCopyIntoTheInstallDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1552,6 +1746,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunInstallsIntoTheDefaultInstallDirectoryWhenOmitted()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var defaultDirectory = fixture.Workspace.PathFor("DefaultApplications");
@@ -1571,6 +1770,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReplacesAnOwnedExistingBundleAndRemovesTheBackup()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1592,6 +1796,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRefusesToReplaceAForeignBundle()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1614,6 +1823,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRefusesToReplaceAFileAtTheInstallTarget()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1638,6 +1852,11 @@ public sealed class BoardAppBundleTests
     [InlineData("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key></dict></plist>")]
     public void RunRefusesExistingBundleWithAnIncompleteInfoPlist(string plist)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1656,6 +1875,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsExistingBundleWithMalformedInfoPlist()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1674,6 +1898,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsExistingBundleWithoutAnInfoPlist()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1693,6 +1922,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsExistingBundleWithAnUnreadableInfoPlistPath()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1768,6 +2002,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsABlankInstallDirectoryWhenInstalling()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
 
@@ -1784,6 +2023,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAnUncreatableInstallDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var blocked = fixture.Workspace.PathFor("blocked-install");
@@ -1802,6 +2046,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAnUnresolvableInstallDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1820,6 +2069,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAnInstallLockFailureBeforeStaging()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1839,6 +2093,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAStagingCreationFailure()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1864,6 +2123,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRetainsAnUnownedStagingDirectoryWhenPrivateCreationCollides()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1899,6 +2163,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunLeavesTheExistingBundleUntouchedWhenDittoFails()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1924,6 +2193,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunLeavesTheExistingBundleUntouchedWhenStagingSignatureFails()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1947,6 +2221,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunNeverPromotesAStagingCopyWhoseAuthorityDoesNotMatchTheSelectedIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1970,6 +2249,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunNeverPromotesAStagingCopyWhoseTeamDoesNotMatchTheSelectedIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -1990,6 +2274,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAStagedCopyWithADifferentFileList()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2010,6 +2299,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAStagedCopyWithDifferentContent()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2031,6 +2325,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRestoresTheOldBundleWhenPromotionFails()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2058,6 +2357,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRestoresTheOldBundleWhenPromotionThrowsAnUnexpectedFailure()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2084,6 +2388,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunNeverDeletesARacingOccupantAndReportsTheRetainedBackup()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2124,6 +2433,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunNeverDeletesARacingOccupantWhenExclusivePromotionReportsCollision()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2164,6 +2478,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunNeverDeletesARacingOccupantDuringAFreshInstall()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2198,6 +2517,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsBothPromotionAndRestoreFailuresWithTheRetainedBackup()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2239,6 +2563,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAPromotionFailureDuringAFreshInstall()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2261,6 +2590,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsABackupMoveFailureWithoutTouchingTheExistingBundle()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2287,6 +2621,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsABackupDestinationCollisionWithoutTouchingTheExistingBundle()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2326,6 +2665,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsABackupCleanupFailureAfterInstalling()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2358,6 +2702,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAStagingCleanupFailureAlongsideTheOriginalFailure()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -2390,6 +2739,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void CrossProcessLockHelper()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         var mode = Environment.GetEnvironmentVariable("OC_FLEET_BOARD_LOCK_HELPER_MODE");
         if (mode is null)
         {
@@ -3353,6 +3707,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void ReadDirectoryIdentityReturnsTheSameIdentityForTheSameDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var directory = workspace.PathFor("target");
@@ -3370,6 +3729,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void ReadDirectoryIdentityRejectsAMissingDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
 
@@ -3718,6 +4082,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsOverlapBetweenBuildOutputAndInstallDirectoryBeforeTouchingEitherTree()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("artifacts/board-app");
@@ -3741,6 +4110,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsOverlapWhenTheInstallDirectoryContainsAnExistingBuildAncestor()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("artifacts");
@@ -3798,6 +4172,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenTheExistingBundleIsReplacedDuringStaging()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -3827,6 +4206,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRestoresTheOldBundleWhenTheStagingDirectoryChangesAfterTheBackupMove()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -3868,6 +4252,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenTheBackupIsReplacedAfterTheBackupMove()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -3911,6 +4300,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRestoresThePreviousBundleWhenABackupCheckFailsOnceAfterTheBackupMove()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -3971,6 +4365,11 @@ public sealed class BoardAppBundleTests
     [InlineData("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.ocfleet.board</string><key>Blob</key><data>***</data></dict></plist>")]
     public void RunReportsMalformedExistingInfoPlistWithoutReplacingIt(string plist)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -3996,6 +4395,11 @@ public sealed class BoardAppBundleTests
     [InlineData("<integer>-0x8000000000000001</integer>")]
     public void RunLeavesDestinationUntouchedForOutOfRangePlistIntegers(string integerElement)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -4020,6 +4424,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRefusesAnExistingBundleWhoseIdentifierHasSurroundingWhitespace()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -4096,6 +4505,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAnUnresolvableBuildDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -4161,6 +4575,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenTheExistingBundleIdentityChangesDuringValidation()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -4234,6 +4653,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAnExistingBundleIdentityLookupFailure()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -4257,6 +4681,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenTheBackupIsReplacedBeforeCleanup()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -4299,6 +4728,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenTheBackupIsReplacedBeforeRestore()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -4346,6 +4780,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsAFailedRestoreWhenExclusiveMoveReportsCollision()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -4385,6 +4824,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunSignsWithTheResolvedIdentityHashAndLooksUpTheCertificateByHash()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
 
@@ -4410,6 +4854,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunSelectsTheCertificateMatchingTheResolvedHashWhenNamesCollide()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         const string otherHash = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -4743,6 +5192,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunLeavesDestinationUntouchedForNestedMarkupInfoPlist()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -4767,6 +5221,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenTheTransactionDirectoryIsReplacedBeforeCleanup()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -4976,6 +5435,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsTransactionCleanupFailureAfterInstalling()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -5118,6 +5582,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void ReadDescriptorMetadataRejectsAnInvalidDescriptor()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         const int descriptor = -1;
 
@@ -5136,6 +5605,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void OpenLockDirectoryDescriptorRejectsANonDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var file = workspace.PathFor("file");
@@ -5197,6 +5671,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void TryLockDescriptorRejectsAnInvalidDescriptor()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         LockOpenFlags flags = SystemBoardInstallFileSystem.GetLockOpenFlags(BoardInstallPlatform.MacOs);
 
@@ -5266,6 +5745,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void SetLockFileModeRejectsAnInvalidDescriptor()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         const int descriptor = -1;
 
@@ -5301,6 +5785,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void AcquireLockRejectsANonDirectoryTarget()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var target = workspace.PathFor("target-file");
@@ -5438,6 +5927,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void CreateBoundDirectoryRejectsAMismatchedParentIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var parent = workspace.PathFor("parent");
@@ -5457,6 +5951,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void CreateBoundDirectoryRejectsAMissingParent()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var child = workspace.PathFor("missing/child");
@@ -5508,6 +6007,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void CreateBoundDirectoryTreatsAnExistingChildAsCreated()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var parent = workspace.PathFor("parent");
@@ -5527,6 +6031,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void CreateBoundDirectoryReturnsTheCreatedChildIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var parent = workspace.PathFor("parent");
@@ -5546,6 +6055,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void CreateBoundDirectoryReturnsTheExistingChildIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var parent = workspace.PathFor("parent");
@@ -5565,6 +6079,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void CreatePrivateBoundDirectoryReturnsTheCreatedChildIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var parent = workspace.PathFor("parent");
@@ -5584,6 +6103,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void CreatePrivateBoundDirectoryRejectsAnExistingChild()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var parent = workspace.PathFor("parent");
@@ -5720,6 +6244,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void DeleteDirectoryWithExpectedIdentityRemovesARealDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var directory = workspace.PathFor("directory");
@@ -5739,6 +6268,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void DeleteDirectoryWithExpectedIdentityRejectsANonDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var file = workspace.PathFor("file");
@@ -5757,6 +6291,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void DeleteDirectoryWithExpectedIdentityRejectsAWrongIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var directory = workspace.PathFor("directory");
@@ -5775,6 +6314,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void GetPathIdentityAppendsMissingTailComponents()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var files = new SystemBoardInstallFileSystem();
@@ -5791,6 +6335,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void GetPathIdentityUsesAnExistingFileAsTheAncestor()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var files = new SystemBoardInstallFileSystem();
@@ -5807,7 +6356,7 @@ public sealed class BoardAppBundleTests
 
     // Test kind: contract test with real filesystem.
     [Fact]
-    public void SystemFileSystemWritesAndReadsFilesInVerifiedDirectories()
+    public void SystemFileSystemWritesFilesInVerifiedDirectoriesWithRequestedMode()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -5822,17 +6371,79 @@ public sealed class BoardAppBundleTests
         var plistPath = Path.Combine(contents, "Info.plist");
         File.WriteAllText(plistPath, "long existing contents");
         var files = new SystemBoardInstallFileSystem();
-        var bundleIdentity = files.GetDirectoryIdentity(bundle);
         var contentsIdentity = files.GetDirectoryIdentity(contents);
         byte[] expected = Encoding.UTF8.GetBytes("short");
+        const uint mode = SystemBoardInstallFileSystem.DefaultFileMode
+            | SystemBoardInstallFileSystem.ExecutableBits;
 
         // Act
-        files.WriteFileInDirectory(contents, contentsIdentity, "Info.plist", expected);
+        files.WriteFileInDirectory(contents, contentsIdentity, "Info.plist", expected, mode);
+
+        // Assert
+        Assert.Equal(expected, File.ReadAllBytes(plistPath));
+        Assert.Equal((UnixFileMode)0x1ED, File.GetUnixFileMode(plistPath));
+    }
+
+    // Test kind: contract test with real filesystem.
+    [Fact]
+    public void SystemFileSystemReadsFilesInVerifiedDirectories()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        var contents = Path.Combine(bundle, "Contents");
+        Directory.CreateDirectory(contents);
+        File.WriteAllText(Path.Combine(contents, "Info.plist"), "short");
+        var files = new SystemBoardInstallFileSystem();
+        var bundleIdentity = files.GetDirectoryIdentity(bundle);
+
+        // Act
         var text = files.ReadTextFileInSubdirectory(bundle, bundleIdentity, "Contents", "Info.plist");
 
         // Assert
         Assert.Equal("short", text);
-        Assert.Equal(expected, File.ReadAllBytes(plistPath));
+    }
+
+    // Test kind: contract test with real filesystem.
+    [Fact]
+    public void SystemFileSystemGetFileModeReturnsPermissionBits()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var path = workspace.PathFor("file");
+        File.WriteAllText(path, "content");
+        File.SetUnixFileMode(path, (UnixFileMode)0x1E8);
+        var files = new SystemBoardInstallFileSystem();
+
+        // Act
+        var mode = files.GetFileMode(path);
+
+        // Assert
+        Assert.Equal(0x1E8u, mode);
+    }
+
+    // Test kind: collaboration test with owned platform double.
+    [Fact]
+    public void SystemFileSystemGetFileModeRejectsWindows()
+    {
+        // Arrange
+        var files = new SystemBoardInstallFileSystem(BoardInstallPlatform.Windows, null, null);
+
+        // Act
+        var exception = Record.Exception(() => files.GetFileMode("file"));
+
+        // Assert
+        Assert.Contains("not supported on Windows", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test with real filesystem symlinks.
@@ -5857,7 +6468,12 @@ public sealed class BoardAppBundleTests
 
         // Act
         var exception = Record.Exception(
-            () => files.WriteFileInDirectory(directory, identity, "link", [1, 2]));
+            () => files.WriteFileInDirectory(
+                directory,
+                identity,
+                "link",
+                [1, 2],
+                SystemBoardInstallFileSystem.DefaultFileMode));
 
         // Assert
         Assert.Contains("symbolic link", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
@@ -5886,7 +6502,12 @@ public sealed class BoardAppBundleTests
         try
         {
             exception = Record.Exception(
-                () => files.WriteFileInDirectory(directory, identity, "file", [1, 2]));
+                () => files.WriteFileInDirectory(
+                    directory,
+                    identity,
+                    "file",
+                    [1, 2],
+                    SystemBoardInstallFileSystem.DefaultFileMode));
         }
         finally
         {
@@ -5910,7 +6531,12 @@ public sealed class BoardAppBundleTests
 
         // Act
         var exception = Record.Exception(
-            () => files.WriteFileInDirectory("directory", "identity", "file", [1]));
+            () => files.WriteFileInDirectory(
+                "directory",
+                "identity",
+                "file",
+                [1],
+                SystemBoardInstallFileSystem.DefaultFileMode));
 
         // Assert
         Assert.Contains("not supported on Windows", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
@@ -5986,6 +6612,95 @@ public sealed class BoardAppBundleTests
         var bundle = workspace.PathFor("bundle");
         var contents = Path.Combine(bundle, "Contents");
         Directory.CreateDirectory(Path.Combine(contents, "Info.plist"));
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(bundle);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadTextFileInSubdirectory(bundle, identity, "Contents", "Info.plist"));
+
+        // Assert
+        Assert.Contains("not a regular file", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void SystemFileSystemReadTextFileInSubdirectoryRejectsAFileReplacedByADirectoryBeforeOpen()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        var contents = Path.Combine(bundle, "Contents");
+        Directory.CreateDirectory(contents);
+        var plist = Path.Combine(contents, "Info.plist");
+        File.WriteAllText(plist, "plist");
+        var aside = workspace.PathFor("Info.plist.aside");
+        var replaced = false;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            null,
+            null,
+            null,
+            path =>
+            {
+                if (!string.Equals(path, plist, StringComparison.Ordinal) || replaced)
+                {
+                    return;
+                }
+
+                File.Move(plist, aside);
+                Directory.CreateDirectory(plist);
+                replaced = true;
+            });
+        var identity = files.GetDirectoryIdentity(bundle);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadTextFileInSubdirectory(bundle, identity, "Contents", "Info.plist"));
+
+        // Assert
+        Assert.True(replaced);
+        Assert.Contains("not a regular file", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test with real filesystem.
+    [Fact]
+    public void SystemFileSystemReadTextFileInSubdirectoryRejectsAFifoWithoutBlocking()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        var contents = Path.Combine(bundle, "Contents");
+        Directory.CreateDirectory(contents);
+        var fifo = Path.Combine(contents, "Info.plist");
+        var start = new ProcessStartInfo("/usr/bin/mkfifo")
+        {
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add(fifo);
+        using (var process = Process.Start(start)!)
+        {
+            process.WaitForExit();
+            if (process.ExitCode != 0)
+            {
+                throw new InvalidOperationException(
+                    $"mkfifo failed: {process.StandardError.ReadToEnd()}");
+            }
+        }
+
         var files = new SystemBoardInstallFileSystem();
         var identity = files.GetDirectoryIdentity(bundle);
 
@@ -6164,6 +6879,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsBuildDirectoryCreationFailure()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.Files.OnCreatePrivateDirectory = path =>
@@ -6224,6 +6944,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsBuildParentIdentityLookupFailure()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         fixture.Files.PathIdentityOverride = path =>
@@ -6249,6 +6974,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenTheInstallParentIdentityChangesBeforeLock()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var baseDirectory = fixture.Workspace.PathFor("base");
@@ -6277,6 +7007,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenAnInstallAncestorIsReplacedAfterCreation()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var baseDirectory = fixture.Workspace.PathFor("base");
@@ -6632,6 +7367,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenAnInstallAncestorIdentityChangesAfterTheLocationCheck()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var baseDirectory = fixture.Workspace.PathFor("base");
@@ -6658,6 +7398,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunLeavesAReplacementInstallTreeUntouchedWhenAnInstallAncestorIsReplacedDuringBuild()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var baseDirectory = fixture.Workspace.PathFor("base");
@@ -6768,6 +7513,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsTransactionDirectoryCreationFailure()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -6832,6 +7582,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsTransactionCleanupFailureWhenBackupMoveFails()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -6868,6 +7623,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunReportsTransactionCleanupFailureAfterRestore()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -6911,6 +7671,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunAcceptsAValidOwnedBundleWithNestedPlistCollections()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -6964,6 +7729,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenAnInstallAncestorIdentityDoesNotMatchTheLocationToken()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -7122,6 +7892,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void ReadChildMetadataRejectsAnInvalidDescriptor()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Act
         var exception = Record.Exception(
             () => SystemBoardInstallFileSystem.ReadChildMetadata(
@@ -7139,6 +7914,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void DeleteDirectoryDescriptorRejectsAnInvalidDescriptor()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var files = new SystemBoardInstallFileSystem();
@@ -7155,6 +7935,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void DeleteEntryRejectsAnInvalidParentDescriptor()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var files = new SystemBoardInstallFileSystem();
@@ -7171,6 +7956,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void DeleteEmptyDirectoryRemovesAnEmptyDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var parent = workspace.PathFor("parent");
@@ -7325,6 +8115,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void DeleteEmptyDirectoryReportsANonEmptyDirectory()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var parent = workspace.PathFor("parent");
@@ -7412,6 +8207,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void TryMoveDirectoryExclusiveReportsAMissingSourceEntry()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var sourceParent = workspace.PathFor("source-parent");
@@ -7439,6 +8239,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void TryMoveDirectoryExclusiveRejectsANonDirectorySourceEntry()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var sourceParent = workspace.PathFor("source-parent");
@@ -7467,6 +8272,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void TryMoveDirectoryExclusiveRejectsAMismatchedSourceIdentity()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var sourceParent = workspace.PathFor("source-parent");
@@ -7494,6 +8304,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void TryMoveDirectoryExclusiveReportsADestinationOccupant()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var sourceParent = workspace.PathFor("source-parent");
@@ -7523,6 +8338,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void DeleteDirectoryWithExpectedIdentityReportsAMissingChild()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var workspace = new TestWorkspace();
         var files = new SystemBoardInstallFileSystem();
@@ -8448,6 +9268,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRejectsAReplacedBuildAncestorBeforeCreatingDirectoriesInTheReplacementTree()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var artifacts = fixture.Workspace.PathFor("artifacts");
@@ -9780,6 +10605,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunRoutesAFailedBackupMoveVerificationThroughRollbackReporting()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         var tampered = false;
         BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>

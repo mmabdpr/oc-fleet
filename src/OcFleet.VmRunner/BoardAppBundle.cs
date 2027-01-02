@@ -304,13 +304,18 @@ internal interface IBoardInstallFileSystem
 
     /// <summary>
     /// Writes bytes to a file inside a verified directory without following
-    /// symbolic links at the directory or file entry.
+    /// symbolic links at the directory or file entry, applying the requested
+    /// permission bits through the opened descriptor.
     /// </summary>
     void WriteFileInDirectory(
         string directoryPath,
         string expectedDirectoryIdentity,
         string fileName,
-        byte[] contents);
+        byte[] contents,
+        uint mode);
+
+    /// <summary>Returns the permission bits of an existing path without following links.</summary>
+    uint GetFileMode(string path);
 
     IReadOnlyList<string> EnumerateFiles(string directory);
 
@@ -357,7 +362,8 @@ internal readonly record struct LockOpenFlags(
     int WouldBlock,
     int Loop,
     int LockExclusive,
-    int LockNonBlocking);
+    int LockNonBlocking,
+    int NonBlock);
 
 /// <summary>Real filesystem adapter for app bundle build and installation.</summary>
 internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
@@ -367,7 +373,9 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
     private const int OpenReadOnly = 0;
     private const int OpenWriteOnly = 1;
     private const int OpenReadWrite = 2;
-    private const uint NewFileMode = 420;
+    internal const uint DefaultFileMode = 420;
+    internal const uint ExecutableBits = 0x49;
+    private const uint PermissionBits = 0x1FF;
     private const uint LockFileMode = 384;
     private const int MissingEntry = 2;
     private const int AlreadyExists = 17;
@@ -381,6 +389,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
     private readonly string _lockRoot;
     private readonly Func<uint> _effectiveUid;
     private readonly UnlinkAtCall _unlinkAt;
+    private readonly Action<string>? _beforeOpenFile;
 
     public SystemBoardInstallFileSystem()
         : this(null, null, null)
@@ -392,7 +401,8 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         BoardInstallRename? rename,
         string? lockRoot = null,
         Func<uint>? effectiveUid = null,
-        UnlinkAtCall? unlinkAt = null)
+        UnlinkAtCall? unlinkAt = null,
+        Action<string>? beforeOpenFile = null)
     {
         _platform = platform ?? DetectPlatform(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS());
         _rename = rename ?? new BoardInstallRename(
@@ -403,6 +413,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         _lockRoot = lockRoot ?? DefaultLockRoot(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         _effectiveUid = effectiveUid ?? (() => BoardInstallNativeCalls.GetEuid());
         _unlinkAt = unlinkAt ?? BoardInstallNativeCalls.UnlinkAt;
+        _beforeOpenFile = beforeOpenFile;
     }
 
     internal static BoardInstallPlatform DetectPlatform(bool windows, bool macOs)
@@ -425,7 +436,8 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
                 WouldBlock: 35,
                 Loop: 62,
                 LockExclusive: 2,
-                LockNonBlocking: 4)
+                LockNonBlocking: 4,
+                NonBlock: 4)
             : new LockOpenFlags(
                 Create: 0x40,
                 NoFollow: 0x20000,
@@ -434,7 +446,8 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
                 WouldBlock: 11,
                 Loop: 40,
                 LockExclusive: 2,
-                LockNonBlocking: 4);
+                LockNonBlocking: 4,
+                NonBlock: 0x800);
 
     internal static bool IsLockContention(IOException error) =>
         error.HResult is 11 or 35 or unchecked((int)0x80070020) or unchecked((int)0x80070021);
@@ -1653,15 +1666,11 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             throw new IOException($"cannot read file {filePath}: symbolic link");
         }
 
-        if (!fileMetadata.IsRegularFile)
-        {
-            throw new IOException($"cannot read file {filePath}: not a regular file");
-        }
-
+        _beforeOpenFile?.Invoke(filePath);
         int file = BoardInstallNativeCalls.OpenAt(
             subdirectoryGuard.Descriptor,
             fileName,
-            OpenReadOnly | flags.NoFollow | flags.CloseOnExec,
+            OpenReadOnly | flags.NoFollow | flags.CloseOnExec | flags.NonBlock,
             0);
         if (file < 0)
         {
@@ -1670,6 +1679,15 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
 
         using var fileGuard = new DescriptorGuard(file);
+        UnixFileMetadata opened = ReadDescriptorMetadata(
+            fileGuard.Descriptor,
+            _platform,
+            RuntimeInformation.ProcessArchitecture);
+        if (!opened.IsRegularFile)
+        {
+            throw new IOException($"cannot read file {filePath}: not a regular file");
+        }
+
         return ReadDescriptorText(fileGuard.Descriptor);
     }
 
@@ -1735,7 +1753,8 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         string directoryPath,
         string expectedDirectoryIdentity,
         string fileName,
-        byte[] contents)
+        byte[] contents,
+        uint mode)
     {
         if (_platform == BoardInstallPlatform.Windows)
         {
@@ -1750,7 +1769,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             directory.Descriptor,
             fileName,
             OpenWriteOnly | flags.Create | flags.NoFollow | flags.CloseOnExec | GetTruncateFlag(_platform),
-            NewFileMode);
+            DefaultFileMode);
         if (descriptor < 0)
         {
             int error = Marshal.GetLastPInvokeError();
@@ -1761,9 +1780,12 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
 
         using var file = new DescriptorGuard(descriptor);
-        SetFileMode(file.Descriptor, NewFileMode, filePath);
+        SetFileMode(file.Descriptor, mode, filePath);
         WriteDescriptor(file.Descriptor, contents);
     }
+
+    public uint GetFileMode(string path) =>
+        ReadPathMetadata(path, _platform, RuntimeInformation.ProcessArchitecture).Mode & PermissionBits;
 
     public IReadOnlyList<string> EnumerateFiles(string directory) =>
         Directory.GetFiles(directory, "*", SearchOption.AllDirectories);
@@ -3060,24 +3082,33 @@ internal sealed partial class BoardAppBundle(
 
             var source = Path.Combine(scratch, relative);
             byte[] contents;
+            uint sourceMode;
             try
             {
                 contents = files.ReadAllBytes(source);
+                sourceMode = files.GetFileMode(source);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 throw new BoardException($"cannot read published file {source}: {error.Message}");
             }
 
-            WriteBoundFile(directory, directoryIdentities[directory], Path.GetFileName(destination), contents);
+            var mode = SystemBoardInstallFileSystem.DefaultFileMode
+                | (sourceMode & SystemBoardInstallFileSystem.ExecutableBits);
+            WriteBoundFile(directory, directoryIdentities[directory], Path.GetFileName(destination), contents, mode);
         }
     }
 
-    private void WriteBoundFile(string directoryPath, string directoryIdentity, string fileName, byte[] contents)
+    private void WriteBoundFile(
+        string directoryPath,
+        string directoryIdentity,
+        string fileName,
+        byte[] contents,
+        uint mode = SystemBoardInstallFileSystem.DefaultFileMode)
     {
         try
         {
-            files.WriteFileInDirectory(directoryPath, directoryIdentity, fileName, contents);
+            files.WriteFileInDirectory(directoryPath, directoryIdentity, fileName, contents, mode);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
