@@ -99,66 +99,24 @@ public sealed class BoardStoreTests : IDisposable
     }
 
     [Fact]
-    public void ProbeReportsMissingBoard()
+    public void ProbeDetectsMissingEmptyInvalidAndInitializedBoards()
     {
-        // Arrange
         var root = NewRoot();
         var probe = new SqliteBoardProbe(TestFiles.FileSystem);
 
-        // Act
-        var hasBoard = probe.HasBoard(root);
+        Assert.False(probe.HasBoard(root));
 
-        // Assert
-        Assert.False(hasBoard);
-    }
-
-    [Fact]
-    public void ProbeReportsEmptyBoardFileAsNotInitialized()
-    {
-        // Arrange
-        var root = NewRoot();
         var path = FleetRoot.BoardPath(root);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, string.Empty);
-        var probe = new SqliteBoardProbe(TestFiles.FileSystem);
+        Assert.False(probe.HasBoard(root));
 
-        // Act
-        var hasBoard = probe.HasBoard(root);
-
-        // Assert
-        Assert.False(hasBoard);
-    }
-
-    [Fact]
-    public void ProbeReportsInvalidBoardFileAsNotInitialized()
-    {
-        // Arrange
-        var root = NewRoot();
-        var path = FleetRoot.BoardPath(root);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "not a sqlite database");
-        var probe = new SqliteBoardProbe(TestFiles.FileSystem);
+        Assert.False(probe.HasBoard(root));
 
-        // Act
-        var hasBoard = probe.HasBoard(root);
-
-        // Assert
-        Assert.False(hasBoard);
-    }
-
-    [Fact]
-    public void ProbeReportsInitializedBoard()
-    {
-        // Arrange
-        var root = NewRoot();
+        File.Delete(path);
         CreateBoard(root);
-        var probe = new SqliteBoardProbe(TestFiles.FileSystem);
-
-        // Act
-        var hasBoard = probe.HasBoard(root);
-
-        // Assert
-        Assert.True(hasBoard);
+        Assert.True(probe.HasBoard(root));
     }
 
     [Fact]
