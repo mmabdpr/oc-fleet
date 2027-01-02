@@ -822,6 +822,45 @@ public sealed partial class StaticGuardrailTests
         Assert.Empty(detected);
     }
 
+    // Test kind: true external-boundary integration test (process/Git and POSIX filesystem boundaries): the scanner reports a forbidden tracked child name beneath a symlinked parent without reading through the link.
+    [Fact]
+    public void ScannerReportsTrackedForbiddenChildNameUnderSymlinkedParent()
+    {
+        // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var workspace = new TestWorkspace();
+        var checkout = workspace.PathFor("checkout");
+        Directory.CreateDirectory(checkout);
+        GitCheckout.Git(checkout, "init", "--quiet", "--initial-branch=main");
+        var legacyCommand = "prl" + "ctl";
+        var legacyDriver = "Parallel" + "s";
+        var trackedChild = Path.Combine("docs", legacyCommand + "-note.txt");
+        Directory.CreateDirectory(Path.Combine(checkout, "docs"));
+        File.WriteAllText(Path.Combine(checkout, trackedChild), "clean\n");
+        GitCheckout.Git(checkout, "add", "docs");
+        GitCheckout.Git(
+            checkout,
+            "-c", "user.name=fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false",
+            "commit", "--quiet", "-m", "fixture");
+        var outside = workspace.PathFor("outside");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, Path.GetFileName(trackedChild)), legacyDriver + "\n");
+        Directory.Delete(Path.Combine(checkout, "docs"), recursive: true);
+        Directory.CreateSymbolicLink(Path.Combine(checkout, "docs"), outside);
+
+        // Act
+        var detected = FindLegacyBackendReferences(checkout);
+
+        // Assert
+        Assert.Equal([trackedChild], detected);
+    }
+
     // Test kind: state-based unit test over the repository legacy-backend scanner.
     [Fact]
     public void LegacyBackendScannerFailsWithGitDiagnosticWhenTrackedDiscoveryFails()
@@ -1433,6 +1472,7 @@ public sealed partial class StaticGuardrailTests
         string relative,
         List<string> violations)
     {
+        AddLegacyBackendNameViolation(relative, violations);
         string? entry = ResolveLegacyBackendEntry(root, relative);
         if (entry is null)
         {
@@ -1446,7 +1486,6 @@ public sealed partial class StaticGuardrailTests
             return;
         }
 
-        AddLegacyBackendNameViolation(relative, violations);
         string[]? lines = ReadLegacyBackendLines(File.ReadAllBytes(entry));
         if (lines is not null)
         {
@@ -1515,7 +1554,6 @@ public sealed partial class StaticGuardrailTests
         string linkTarget,
         List<string> violations)
     {
-        AddLegacyBackendNameViolation(relative, violations);
         AddLegacyBackendLineViolations(relative, linkTarget.Split('\n'), violations);
     }
 
