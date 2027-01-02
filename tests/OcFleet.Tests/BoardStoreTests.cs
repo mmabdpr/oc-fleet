@@ -2,6 +2,7 @@ using System.Text;
 using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 using OcFleet.Engine;
+using Xunit.Sdk;
 
 namespace OcFleet.Tests;
 
@@ -294,7 +295,16 @@ public sealed class BoardStoreTests : IDisposable
         var files = new SystemFleetFileSystem();
 
         // Act
-        var actual = files.ReadAllBytesShared(path);
+        byte[] actual;
+        try
+        {
+            actual = files.ReadAllBytesShared(path);
+        }
+        catch (IOException error)
+        {
+            throw new XunitException(
+                $"ReadAllBytesShared failed with IOException HResult 0x{error.HResult:X8}: {error.Message}");
+        }
 
         // Assert
         Assert.Equal("SQLite format 3\0", Encoding.ASCII.GetString(actual, 0, 16));

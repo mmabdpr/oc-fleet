@@ -75,13 +75,13 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
         public static IsolatedApp Copy()
         {
+            var source = Path.GetDirectoryName(EntryPath())!;
             var root = Path.Combine(
                 Path.GetTempPath(),
                 "board-app-active-entry-" + Guid.NewGuid().ToString("N"));
             var contents = Path.Combine(root, "Contents");
             var macos = Path.Combine(contents, "MacOS");
             Directory.CreateDirectory(macos);
-            var source = Path.GetDirectoryName(EntryPath())!;
             foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
             {
                 var relative = Path.GetRelativePath(source, file);
@@ -132,21 +132,37 @@ public sealed partial class AvaloniaBoardViewAdapterRenderTests
 
         private static string EntryPath()
         {
-            for (var directory = new DirectoryInfo(AppContext.BaseDirectory);
+            var output = new DirectoryInfo(
+                AppContext.BaseDirectory.TrimEnd(
+                    Path.DirectorySeparatorChar,
+                    Path.AltDirectorySeparatorChar));
+            var targetFramework = output.Name;
+            var configuration = output.Parent?.Name
+                ?? throw new InvalidOperationException(
+                    $"Could not determine the test build configuration above {AppContext.BaseDirectory}.");
+            for (var directory = output;
                  directory is not null;
                  directory = directory.Parent)
             {
                 if (File.Exists(Path.Combine(directory.FullName, "apps", "board-prototype", "BoardPrototype.slnx")))
                 {
-                    return Path.Combine(
+                    var executable = Path.Combine(
                         directory.FullName,
                         "apps",
                         "board-prototype",
                         "BoardPrototype.Avalonia",
                         "bin",
-                        "Release",
-                        "net11.0",
-                        "BoardPrototype");
+                        configuration,
+                        targetFramework,
+                        OperatingSystem.IsWindows() ? "BoardPrototype.exe" : "BoardPrototype");
+                    if (!File.Exists(executable))
+                    {
+                        throw new FileNotFoundException(
+                            $"The board app host for {configuration}/{targetFramework} was not built at {executable}.",
+                            executable);
+                    }
+
+                    return executable;
                 }
             }
 
