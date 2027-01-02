@@ -71,6 +71,8 @@ public sealed class BoardAppBundleTests
 
         public Action<string>? OnDeleteDirectory { get; set; }
 
+        public Func<string, byte[]>? ReadAllBytesOverride { get; set; }
+
         public bool FileExists(string path) => _inner.FileExists(path);
 
         public bool DirectoryExists(string path) => _inner.DirectoryExists(path);
@@ -143,11 +145,30 @@ public sealed class BoardAppBundleTests
 
         public string ReadAllText(string path) => _inner.ReadAllText(path);
 
+        public string ReadTextFileInSubdirectory(
+            string directoryPath,
+            string expectedDirectoryIdentity,
+            string subdirectoryName,
+            string fileName) =>
+            _inner.ReadTextFileInSubdirectory(
+                directoryPath,
+                expectedDirectoryIdentity,
+                subdirectoryName,
+                fileName);
+
         public void WriteAllText(string path, string contents) => _inner.WriteAllText(path, contents);
 
-        public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
+        public byte[] ReadAllBytes(string path) =>
+            ReadAllBytesOverride is null ? _inner.ReadAllBytes(path) : ReadAllBytesOverride(path);
 
         public void WriteAllBytes(string path, byte[] contents) => _inner.WriteAllBytes(path, contents);
+
+        public void WriteFileInDirectory(
+            string directoryPath,
+            string expectedDirectoryIdentity,
+            string fileName,
+            byte[] contents) =>
+            _inner.WriteFileInDirectory(directoryPath, expectedDirectoryIdentity, fileName, contents);
 
         public IReadOnlyList<string> EnumerateFiles(string directory) => _inner.EnumerateFiles(directory);
 
@@ -4171,6 +4192,46 @@ public sealed class BoardAppBundleTests
 
     // Test kind: collaboration test with owned filesystem double.
     [Fact]
+    public void RunFailsClosedWhenTheExistingBundleIdentityChangesAfterReadingOwnership()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var canonicalInstallDirectory = new SystemBoardInstallFileSystem().Canonicalize(installDirectory);
+        AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var real = new SystemBoardInstallFileSystem();
+        var calls = 0;
+        fixture.Files.IdentityOverride = path =>
+        {
+            if (!path.StartsWith(canonicalInstallDirectory, StringComparison.Ordinal)
+                || !string.Equals(Path.GetFileName(path), BoardAppBundle.AppBundleName, StringComparison.Ordinal))
+            {
+                return real.GetDirectoryIdentity(path);
+            }
+
+            calls++;
+            return calls == 1 ? real.GetDirectoryIdentity(path) : "changed-identity";
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        Assert.Contains(
+            "changed while validating",
+            Assert.IsType<BoardException>(exception).Message,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
     public void RunReportsAnExistingBundleIdentityLookupFailure()
     {
         // Arrange
@@ -5149,6 +5210,60 @@ public sealed class BoardAppBundleTests
 
     // Test kind: state-based unit test.
     [Fact]
+    public void ReadDescriptorTextRejectsAnInvalidDescriptor()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.ReadDescriptorText(-1));
+
+        // Assert
+        Assert.Contains("cannot read file descriptor", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void WriteDescriptorRejectsAnInvalidDescriptor()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.WriteDescriptor(-1, [1, 2]));
+
+        // Assert
+        Assert.Contains("cannot write file descriptor", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void SetFileModeRejectsAnInvalidDescriptor()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        const int descriptor = -1;
+
+        // Act
+        var exception = Record.Exception(
+            () => SystemBoardInstallFileSystem.SetFileMode(descriptor, 420, "file"));
+
+        // Assert
+        Assert.Contains("cannot set file mode", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
     public void SetLockFileModeRejectsAnInvalidDescriptor()
     {
         // Arrange
@@ -5690,6 +5805,361 @@ public sealed class BoardAppBundleTests
         Assert.Equal(files.GetPathIdentity(workspace.Root)[..^1] + "/" + fileIdentity + "|", identity);
     }
 
+    // Test kind: contract test with real filesystem.
+    [Fact]
+    public void SystemFileSystemWritesAndReadsFilesInVerifiedDirectories()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        var contents = Path.Combine(bundle, "Contents");
+        Directory.CreateDirectory(contents);
+        var plistPath = Path.Combine(contents, "Info.plist");
+        File.WriteAllText(plistPath, "long existing contents");
+        var files = new SystemBoardInstallFileSystem();
+        var bundleIdentity = files.GetDirectoryIdentity(bundle);
+        var contentsIdentity = files.GetDirectoryIdentity(contents);
+        byte[] expected = Encoding.UTF8.GetBytes("short");
+
+        // Act
+        files.WriteFileInDirectory(contents, contentsIdentity, "Info.plist", expected);
+        var text = files.ReadTextFileInSubdirectory(bundle, bundleIdentity, "Contents", "Info.plist");
+
+        // Assert
+        Assert.Equal("short", text);
+        Assert.Equal(expected, File.ReadAllBytes(plistPath));
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void SystemFileSystemWriteFileInDirectoryRejectsASymbolicLink()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var directory = workspace.PathFor("directory");
+        Directory.CreateDirectory(directory);
+        var outside = workspace.PathFor("outside");
+        File.WriteAllText(outside, "outside");
+        var link = Path.Combine(directory, "link");
+        File.CreateSymbolicLink(link, outside);
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(directory);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.WriteFileInDirectory(directory, identity, "link", [1, 2]));
+
+        // Assert
+        Assert.Contains("symbolic link", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+        Assert.Equal("outside", File.ReadAllText(outside));
+    }
+
+    // Test kind: collaboration test with real filesystem permissions.
+    [Fact]
+    public void SystemFileSystemWriteFileInDirectoryReportsAnOpenFailure()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var directory = workspace.PathFor("read-only");
+        Directory.CreateDirectory(directory);
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(directory);
+        File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+        // Act
+        Exception? exception;
+        try
+        {
+            exception = Record.Exception(
+                () => files.WriteFileInDirectory(directory, identity, "file", [1, 2]));
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                directory,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot write file", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void SystemFileSystemWriteFileInDirectoryRejectsWindows()
+    {
+        // Arrange
+        var files = new SystemBoardInstallFileSystem(BoardInstallPlatform.Windows, null, null);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.WriteFileInDirectory("directory", "identity", "file", [1]));
+
+        // Assert
+        Assert.Contains("not supported on Windows", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void SystemFileSystemReadTextFileInSubdirectoryRejectsASymbolicLinkDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        Directory.CreateDirectory(bundle);
+        var outside = workspace.PathFor("outside");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "Info.plist"), "plist");
+        Directory.CreateSymbolicLink(Path.Combine(bundle, "Contents"), outside);
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(bundle);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadTextFileInSubdirectory(bundle, identity, "Contents", "Info.plist"));
+
+        // Assert
+        Assert.Contains("symbolic link", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void SystemFileSystemReadTextFileInSubdirectoryRejectsASymbolicLinkFile()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        var contents = Path.Combine(bundle, "Contents");
+        Directory.CreateDirectory(contents);
+        var outside = workspace.PathFor("outside.plist");
+        File.WriteAllText(outside, "plist");
+        File.CreateSymbolicLink(Path.Combine(contents, "Info.plist"), outside);
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(bundle);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadTextFileInSubdirectory(bundle, identity, "Contents", "Info.plist"));
+
+        // Assert
+        Assert.Contains("symbolic link", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test with real filesystem.
+    [Fact]
+    public void SystemFileSystemReadTextFileInSubdirectoryRejectsANonRegularFile()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        var contents = Path.Combine(bundle, "Contents");
+        Directory.CreateDirectory(Path.Combine(contents, "Info.plist"));
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(bundle);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadTextFileInSubdirectory(bundle, identity, "Contents", "Info.plist"));
+
+        // Assert
+        Assert.Contains("not a regular file", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void SystemFileSystemReadTextFileInSubdirectoryRejectsANonDirectorySubdirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        Directory.CreateDirectory(bundle);
+        File.WriteAllText(Path.Combine(bundle, "Contents"), "not a directory");
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(bundle);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadTextFileInSubdirectory(bundle, identity, "Contents", "Info.plist"));
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot read directory", error.Message, StringComparison.Ordinal);
+        Assert.Contains("not a directory", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem permissions.
+    [Fact]
+    public void SystemFileSystemReadTextFileInSubdirectoryReportsAnUnreadableSubdirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        var contents = Path.Combine(bundle, "Contents");
+        Directory.CreateDirectory(contents);
+        File.WriteAllText(Path.Combine(contents, "Info.plist"), "plist");
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(bundle);
+        File.SetUnixFileMode(contents, UnixFileMode.None);
+
+        // Act
+        Exception? exception;
+        try
+        {
+            exception = Record.Exception(
+                () => files.ReadTextFileInSubdirectory(bundle, identity, "Contents", "Info.plist"));
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                contents,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot read directory", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem permissions.
+    [Fact]
+    public void SystemFileSystemReadTextFileInSubdirectoryReportsAnUnreadableFile()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        var contents = Path.Combine(bundle, "Contents");
+        Directory.CreateDirectory(contents);
+        var plist = Path.Combine(contents, "Info.plist");
+        File.WriteAllText(plist, "plist");
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(bundle);
+        File.SetUnixFileMode(plist, UnixFileMode.None);
+
+        // Act
+        Exception? exception;
+        try
+        {
+            exception = Record.Exception(
+                () => files.ReadTextFileInSubdirectory(bundle, identity, "Contents", "Info.plist"));
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                plist,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot read file", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void SystemFileSystemReadTextFileInSubdirectoryReportsAMissingFile()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var bundle = workspace.PathFor("bundle");
+        Directory.CreateDirectory(Path.Combine(bundle, "Contents"));
+        var files = new SystemBoardInstallFileSystem();
+        var identity = files.GetDirectoryIdentity(bundle);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadTextFileInSubdirectory(bundle, identity, "Contents", "Info.plist"));
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot identify", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem.
+    [Fact]
+    public void SystemFileSystemReadTextFileInSubdirectoryRejectsWindows()
+    {
+        // Arrange
+        var files = new SystemBoardInstallFileSystem(BoardInstallPlatform.Windows, null, null);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadTextFileInSubdirectory("bundle", "identity", "Contents", "Info.plist"));
+
+        // Assert
+        Assert.Contains("not supported on Windows", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("MacOs", 0x400)]
+    [InlineData("Linux", 0x200)]
+    public void GetTruncateFlagMatchesThePlatform(string platformName, int expected)
+    {
+        // Arrange
+        BoardInstallPlatform platform = Enum.Parse<BoardInstallPlatform>(platformName);
+
+        // Act
+        var flag = SystemBoardInstallFileSystem.GetTruncateFlag(platform);
+
+        // Assert
+        Assert.Equal(expected, flag);
+    }
+
     // Test kind: collaboration test with owned filesystem double.
     [Fact]
     public void RunReportsBuildDirectoryCreationFailure()
@@ -5839,9 +6309,191 @@ public sealed class BoardAppBundleTests
     }
 
     // Test kind: collaboration test with owned filesystem double.
+    [Theory]
+    [InlineData("app")]
+    [InlineData("contents")]
+    [InlineData("macos")]
+    [InlineData("resources")]
+    public void RunFailsClosedWhenABuildChildIsReplacedAfterBoundCreation(string childName)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var expectedName = childName switch
+        {
+            "app" => BoardAppBundle.AppBundleName,
+            "contents" => "Contents",
+            "macos" => "MacOS",
+            _ => "Resources",
+        };
+        string? replacementPath = null;
+        var replaced = false;
+        fixture.Files.AfterCreateDirectory = path =>
+        {
+            if (replaced || !string.Equals(Path.GetFileName(path), expectedName, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            replaced = true;
+            replacementPath = path;
+            Directory.Move(path, path + "-aside");
+            Directory.CreateDirectory(path);
+            File.WriteAllText(Path.Combine(path, "replacement.txt"), "replacement");
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        Assert.True(replaced);
+        Assert.NotNull(replacementPath);
+        Assert.Equal(
+            ["replacement.txt"],
+            Directory.GetFileSystemEntries(replacementPath!).Select(path => Path.GetFileName(path)!).ToArray());
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("changed", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "codesign");
+    }
+
+    // Test kind: collaboration test with real filesystem symlinks.
+    [Fact]
+    public void RunRefusesAnExistingBundleWithASymbolicLinkContentsDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var contents = Path.Combine(target, "Contents");
+        var outsideContents = fixture.Workspace.PathFor("outside-Contents");
+        Directory.Move(contents, outsideContents);
+        Directory.CreateSymbolicLink(contents, outsideContents);
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot read existing bundle Info.plist", board.Message, StringComparison.Ordinal);
+        Assert.Contains("symbolic link", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+        Assert.True(File.Exists(Path.Combine(outsideContents, "Info.plist")));
+        Assert.Equal(
+            [BoardAppBundle.AppBundleName],
+            Directory.GetFileSystemEntries(installDirectory).Select(path => Path.GetFileName(path)!).ToArray());
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunReportsPublishScratchCreationFailure()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        fixture.Files.OnCreatePrivateDirectory = path =>
+        {
+            if (Path.GetFileName(path).StartsWith(".publish-", StringComparison.Ordinal))
+            {
+                throw new IOException("scratch denied");
+            }
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot create publish scratch", board.Message, StringComparison.Ordinal);
+        Assert.Contains("scratch denied", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            fixture.Process.Requests,
+            request => request.FileName == "dotnet" && request.Arguments.Contains("publish"));
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunReportsPublishedFileReadFailure()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        fixture.Files.ReadAllBytesOverride = path =>
+        {
+            if (path.Contains(".publish-", StringComparison.Ordinal)
+                && string.Equals(Path.GetFileName(path), "BoardPrototype", StringComparison.Ordinal))
+            {
+                throw new IOException("read denied");
+            }
+
+            return new SystemBoardInstallFileSystem().ReadAllBytes(path);
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot read published file", board.Message, StringComparison.Ordinal);
+        Assert.Contains("read denied", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "codesign");
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunReportsPublishScratchRemovalFailure()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        fixture.Files.OnDeleteDirectory = path =>
+        {
+            if (Path.GetFileName(path).StartsWith(".publish-", StringComparison.Ordinal))
+            {
+                throw new IOException("scratch locked");
+            }
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot remove publish scratch", board.Message, StringComparison.Ordinal);
+        Assert.Contains("scratch locked", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "codesign");
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
     [Fact]
     public void RunFailsClosedWhenANewInstallDirectoryIsReplacedAfterBoundCreation()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -5885,6 +6537,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenTheStagingDirectoryIsReplacedAfterBoundCreation()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
@@ -5927,6 +6584,11 @@ public sealed class BoardAppBundleTests
     [Fact]
     public void RunFailsClosedWhenTheTransactionDirectoryIsReplacedAfterBoundCreation()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");

@@ -50,7 +50,8 @@ public sealed class CliTests
             Func<VmPolicy, IVmDriver>? driverFactory = null,
             IVmBatchSource? batchSource = null,
             IBoardProbe? boardProbe = null,
-            IBoardInstallFileSystem? installFileSystem = null) => new(
+            IBoardInstallFileSystem? installFileSystem = null,
+            Func<BoardAppOptions, int>? boardAppRunner = null) => new(
             Process,
             Clock,
             RunIds,
@@ -63,14 +64,16 @@ public sealed class CliTests
             Error,
             batchSource,
             boardProbe,
-            installFileSystem);
+            installFileSystem,
+            boardAppRunner);
 
         public int Run(
             string[] args,
             Func<VmPolicy, IVmDriver>? driverFactory = null,
             IBoardProbe? boardProbe = null,
-            IBoardInstallFileSystem? installFileSystem = null) =>
-            Build(driverFactory, null, boardProbe, installFileSystem).Run(args, Environment, Workspace.Root);
+            IBoardInstallFileSystem? installFileSystem = null,
+            Func<BoardAppOptions, int>? boardAppRunner = null) =>
+            Build(driverFactory, null, boardProbe, installFileSystem, boardAppRunner).Run(args, Environment, Workspace.Root);
 
         public static ProcessResult DefaultExecute(ExecCommand command)
         {
@@ -1109,26 +1112,14 @@ public sealed class CliTests
 
     // Test kind: collaboration test for board app dispatch and parsing.
     [Fact]
-    public void CliBoardAppParsesAllOptionsAndBuildsTheBundle()
+    public void CliBoardAppParsesAllOptionsIntoBoardAppOptions()
     {
         // Arrange
         using var fixture = new CliFixture();
         var root = fixture.Workspace.PathFor("board-root");
         Directory.CreateDirectory(root);
-        Directory.CreateDirectory(fixture.Workspace.PathFor("plugin"));
-        File.WriteAllText(fixture.Workspace.PathFor("plugin/package.json"), "{\"version\":\"1.2.3\"}");
-        var iconPath = fixture.Workspace.PathFor("apps/board-prototype/BoardPrototype.Avalonia/macos/AppIcon.icns");
-        Directory.CreateDirectory(Path.GetDirectoryName(iconPath)!);
-        File.WriteAllBytes(
-            iconPath,
-            [
-                (byte)'i', (byte)'c', (byte)'n', (byte)'s',
-                0, 0, 0, 16,
-                (byte)'i', (byte)'c', (byte)'1', (byte)'2',
-                0, 0, 0, 8,
-            ]);
         var installDirectory = fixture.Workspace.PathFor("Applications");
-        fixture.Process.RunHandler = HandleBoardAppProcess;
+        BoardAppOptions? captured = null;
 
         // Act
         var exit = fixture.Run(
@@ -1140,36 +1131,22 @@ public sealed class CliTests
             "--install",
             "--install-dir", installDirectory,
         ],
-        boardProbe: new CliBoardProbe(),
-        installFileSystem: new SystemBoardInstallFileSystem(null, null, fixture.Workspace.PathFor("locks")));
+        boardAppRunner: options =>
+        {
+            captured = options;
+            return 7;
+        });
 
         // Assert
-        if (!OperatingSystem.IsMacOS())
-        {
-            Assert.Equal(1, exit);
-            Assert.Contains("supported only on macOS", fixture.Error.ToString(), StringComparison.Ordinal);
-            return;
-        }
-
-        Assert.Equal(0, exit);
-        Assert.True(
-            File.Exists(Path.Combine(
-                installDirectory,
-                BoardAppBundle.AppBundleName,
-                "Contents",
-                "MacOS",
-                "BoardPrototype")));
-        Assert.Contains("built BoardPrototype.app", fixture.Output.ToString(), StringComparison.Ordinal);
-        Assert.Contains("installed BoardPrototype.app", fixture.Output.ToString(), StringComparison.Ordinal);
-        Assert.Equal(
-            "1.2.3+0123456789abcdef0123456789abcdef01234567\n",
-            File.ReadAllText(Path.Combine(
-                installDirectory,
-                BoardAppBundle.AppBundleName,
-                "Contents",
-                "Resources",
-                "board-version")));
-        Assert.Contains(fixture.Process.Requests, request => request.FileName == "ditto");
+        Assert.Equal(7, exit);
+        Assert.NotNull(captured);
+        Assert.Equal(root, captured!.Root);
+        Assert.Equal("Apple Development: Developer (TEAM123456)", captured.Identity);
+        Assert.True(captured.Install);
+        Assert.Equal(installDirectory, captured.InstallDirectory);
+        Assert.Empty(fixture.Process.Requests);
+        Assert.Empty(fixture.Error.ToString());
+        Assert.False(Directory.Exists(fixture.Workspace.PathFor("artifacts")));
     }
 
     // Test kind: collaboration test for board app default wiring and root preflight.
@@ -1206,71 +1183,6 @@ public sealed class CliTests
         // Assert
         Assert.Equal(1, exit);
         Assert.Contains("--root directory does not exist", fixture.Error.ToString(), StringComparison.Ordinal);
-    }
-
-    private static ProcessResult HandleBoardAppProcess(ProcessRequest request) =>
-        request.FileName switch
-        {
-            "git" when request.Arguments.Count >= 2 && request.Arguments[0] == "rev-parse" =>
-                new(
-                    0,
-                    Encoding.UTF8.GetBytes(
-                        request.Arguments.Contains("--short", StringComparer.Ordinal)
-                            ? "0123456\n"
-                            : "0123456789abcdef0123456789abcdef01234567\n"),
-                    []),
-            "dotnet" when request.Arguments.Count > 0 && request.Arguments[0] == "publish" =>
-                HandleBoardPublish(request.Arguments),
-            "security" when request.Arguments.Count > 0 && request.Arguments[0] == "find-identity" =>
-                new(
-                    0,
-                    Encoding.UTF8.GetBytes(
-                        "  1) FEDAA4C5F83BD9F7E57F80BF638F5FC74ECDAF2F \"Apple Development: Developer (TEAM123456)\"\n"),
-                    []),
-            "security" when request.Arguments.Count > 0 && request.Arguments[0] == "find-certificate" =>
-                new(
-                    0,
-                    Encoding.UTF8.GetBytes(
-                        "SHA-1 hash: FEDAA4C5F83BD9F7E57F80BF638F5FC74ECDAF2F\n"
-                        + BoardAppBundleTests.CreateCertificatePem("TEAM123456")),
-                    []),
-            "codesign" when request.Arguments.Count > 0 => HandleBoardCodesign(request.Arguments),
-            "ditto" when request.Arguments.Count == 2 => HandleBoardDitto(request.Arguments),
-            _ => new ProcessResult(0, [], []),
-        };
-
-    private static ProcessResult HandleBoardPublish(IReadOnlyList<string> arguments)
-    {
-        var args = arguments.ToList();
-        var destination = args[args.IndexOf("-o") + 1];
-        Directory.CreateDirectory(destination);
-        File.WriteAllText(Path.Combine(destination, "BoardPrototype"), "exe");
-        return new ProcessResult(0, [], []);
-    }
-
-    private static ProcessResult HandleBoardCodesign(IReadOnlyList<string> arguments) =>
-        arguments[0] == "-d"
-            ? new ProcessResult(
-                0,
-                [],
-                Encoding.UTF8.GetBytes(
-                    "Authority=Apple Development: Developer (TEAM123456)\nTeamIdentifier=TEAM123456\n"))
-            : new ProcessResult(0, [], []);
-
-    private static ProcessResult HandleBoardDitto(IReadOnlyList<string> arguments)
-    {
-        var source = arguments[0];
-        var destination = arguments[1];
-        Directory.CreateDirectory(destination);
-        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
-        {
-            var relative = Path.GetRelativePath(source, file);
-            var target = Path.Combine(destination, relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(file, target, overwrite: true);
-        }
-
-        return new ProcessResult(0, [], []);
     }
 
     // Test kind: state-based unit test for top-level catch behavior.

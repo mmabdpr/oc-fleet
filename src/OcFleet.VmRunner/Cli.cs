@@ -19,7 +19,8 @@ internal sealed class CliApplication(
     TextWriter error,
     IVmBatchSource? batchSource = null,
     IBoardProbe? boardProbe = null,
-    IBoardInstallFileSystem? installFileSystem = null)
+    IBoardInstallFileSystem? installFileSystem = null,
+    Func<BoardAppOptions, int>? boardAppRunner = null)
 {
     private static readonly string[] ForbiddenOptions =
     [
@@ -570,6 +571,24 @@ internal sealed class CliApplication(
 
     private int RunBoardApp(string[] args, string currentDirectory, BoardCommandRunner commands)
     {
+        BoardAppOptions options = ParseBoardAppOptions(args);
+        if (boardAppRunner is not null)
+        {
+            return boardAppRunner(options);
+        }
+
+        return new BoardAppBundle(
+                currentDirectory,
+                commands,
+                output,
+                OperatingSystem.IsMacOS(),
+                boardProbe ?? new SqliteBoardProbe(new SystemFleetFileSystem()),
+                installFileSystem ?? new SystemBoardInstallFileSystem())
+            .Run(options);
+    }
+
+    private static BoardAppOptions ParseBoardAppOptions(string[] args)
+    {
         string? root = null;
         string? identity = null;
         string? installDirectory = null;
@@ -601,14 +620,7 @@ internal sealed class CliApplication(
             throw new UsageException("board app requires --root <dir>");
         }
 
-        return new BoardAppBundle(
-                currentDirectory,
-                commands,
-                output,
-                OperatingSystem.IsMacOS(),
-                boardProbe ?? new SqliteBoardProbe(new SystemFleetFileSystem()),
-                installFileSystem ?? new SystemBoardInstallFileSystem())
-            .Run(new BoardAppOptions(root, identity, install, installDirectory));
+        return new BoardAppOptions(root, identity, install, installDirectory);
     }
 
     private int RunLaunchCheck(

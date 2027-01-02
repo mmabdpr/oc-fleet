@@ -111,6 +111,12 @@ internal static partial class BoardInstallNativeCalls
 
     [LibraryImport("libc", EntryPoint = "mkdirat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial int MkdirAt(int directoryDescriptor, string path, uint mode);
+
+    [LibraryImport("libc", EntryPoint = "read", SetLastError = true)]
+    internal static unsafe partial nint Read(int descriptor, byte* buffer, nuint count);
+
+    [LibraryImport("libc", EntryPoint = "write", SetLastError = true)]
+    internal static unsafe partial nint Write(int descriptor, byte* buffer, nuint count);
 }
 
 internal readonly record struct UnixFileMetadata(
@@ -280,11 +286,31 @@ internal interface IBoardInstallFileSystem
 
     string ReadAllText(string path);
 
+    /// <summary>
+    /// Reads a text file below a verified directory without following symbolic
+    /// links in the subdirectory or file entry and requires a regular file.
+    /// </summary>
+    string ReadTextFileInSubdirectory(
+        string directoryPath,
+        string expectedDirectoryIdentity,
+        string subdirectoryName,
+        string fileName);
+
     void WriteAllText(string path, string contents);
 
     byte[] ReadAllBytes(string path);
 
     void WriteAllBytes(string path, byte[] contents);
+
+    /// <summary>
+    /// Writes bytes to a file inside a verified directory without following
+    /// symbolic links at the directory or file entry.
+    /// </summary>
+    void WriteFileInDirectory(
+        string directoryPath,
+        string expectedDirectoryIdentity,
+        string fileName,
+        byte[] contents);
 
     IReadOnlyList<string> EnumerateFiles(string directory);
 
@@ -339,7 +365,9 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
     private const string LockDirectoryName = ".oc-fleet-board-app-locks";
     private const int LockRetryMilliseconds = 25;
     private const int OpenReadOnly = 0;
+    private const int OpenWriteOnly = 1;
     private const int OpenReadWrite = 2;
+    private const uint NewFileMode = 420;
     private const uint LockFileMode = 384;
     private const int MissingEntry = 2;
     private const int AlreadyExists = 17;
@@ -416,6 +444,9 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
 
     internal static int GetNoFollowFlag(BoardInstallPlatform platform) =>
         platform == BoardInstallPlatform.MacOs ? 0x20 : 0x100;
+
+    internal static int GetTruncateFlag(BoardInstallPlatform platform) =>
+        platform == BoardInstallPlatform.MacOs ? 0x400 : 0x200;
 
     internal static string ParseDirentName(ReadOnlySpan<byte> entry, BoardInstallPlatform platform)
     {
@@ -1567,12 +1598,172 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
 
     public string ReadAllText(string path) => File.ReadAllText(path);
 
+    public string ReadTextFileInSubdirectory(
+        string directoryPath,
+        string expectedDirectoryIdentity,
+        string subdirectoryName,
+        string fileName)
+    {
+        if (_platform == BoardInstallPlatform.Windows)
+        {
+            throw new IOException("directory identity is not supported on Windows");
+        }
+
+        LockOpenFlags flags = GetLockOpenFlags(_platform);
+        using var root = new DescriptorGuard(
+            OpenBoundParentDirectory(directoryPath, expectedDirectoryIdentity, flags));
+        var subdirectoryPath = Path.Combine(directoryPath, subdirectoryName);
+        UnixFileMetadata subdirectoryMetadata = ReadChildMetadata(
+            root.Descriptor,
+            subdirectoryName,
+            subdirectoryPath,
+            GetNoFollowFlag(_platform),
+            _platform);
+        if (subdirectoryMetadata.IsSymbolicLink)
+        {
+            throw new IOException($"cannot read directory {subdirectoryPath}: symbolic link");
+        }
+
+        if (!subdirectoryMetadata.IsDirectory)
+        {
+            throw new IOException($"cannot read directory {subdirectoryPath}: not a directory");
+        }
+
+        int subdirectory = BoardInstallNativeCalls.OpenAt(
+            root.Descriptor,
+            subdirectoryName,
+            OpenReadOnly | flags.Directory | flags.NoFollow | flags.CloseOnExec,
+            0);
+        if (subdirectory < 0)
+        {
+            throw new IOException(
+                $"cannot read directory {subdirectoryPath}: error {Marshal.GetLastPInvokeError()}");
+        }
+
+        using var subdirectoryGuard = new DescriptorGuard(subdirectory);
+        var filePath = Path.Combine(subdirectoryPath, fileName);
+        UnixFileMetadata fileMetadata = ReadChildMetadata(
+            subdirectoryGuard.Descriptor,
+            fileName,
+            filePath,
+            GetNoFollowFlag(_platform),
+            _platform);
+        if (fileMetadata.IsSymbolicLink)
+        {
+            throw new IOException($"cannot read file {filePath}: symbolic link");
+        }
+
+        if (!fileMetadata.IsRegularFile)
+        {
+            throw new IOException($"cannot read file {filePath}: not a regular file");
+        }
+
+        int file = BoardInstallNativeCalls.OpenAt(
+            subdirectoryGuard.Descriptor,
+            fileName,
+            OpenReadOnly | flags.NoFollow | flags.CloseOnExec,
+            0);
+        if (file < 0)
+        {
+            throw new IOException(
+                $"cannot read file {filePath}: error {Marshal.GetLastPInvokeError()}");
+        }
+
+        using var fileGuard = new DescriptorGuard(file);
+        return ReadDescriptorText(fileGuard.Descriptor);
+    }
+
+    internal static unsafe string ReadDescriptorText(int descriptor)
+    {
+        using var memory = new MemoryStream();
+        byte* buffer = stackalloc byte[4096];
+        while (true)
+        {
+            nint read = BoardInstallNativeCalls.Read(descriptor, buffer, 4096);
+            if (read < 0)
+            {
+                throw new IOException(
+                    $"cannot read file descriptor {descriptor}: error {Marshal.GetLastPInvokeError()}");
+            }
+
+            if (read == 0)
+            {
+                break;
+            }
+
+            memory.Write(new ReadOnlySpan<byte>(buffer, (int)read));
+        }
+
+        memory.Position = 0;
+        using var reader = new StreamReader(
+            memory,
+            Encoding.UTF8,
+            detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
+    }
+
+    internal static unsafe void WriteDescriptor(int descriptor, ReadOnlySpan<byte> contents)
+    {
+        fixed (byte* pointer = contents)
+        {
+            var offset = 0;
+            while (offset < contents.Length)
+            {
+                nint written = BoardInstallNativeCalls.Write(
+                    descriptor,
+                    pointer + offset,
+                    (nuint)(contents.Length - offset));
+                if (written <= 0)
+                {
+                    throw new IOException(
+                        $"cannot write file descriptor {descriptor}: error {Marshal.GetLastPInvokeError()}");
+                }
+
+                offset += (int)written;
+            }
+        }
+    }
+
     public void WriteAllText(string path, string contents) =>
         File.WriteAllText(path, contents, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
     public byte[] ReadAllBytes(string path) => File.ReadAllBytes(path);
 
     public void WriteAllBytes(string path, byte[] contents) => File.WriteAllBytes(path, contents);
+
+    public void WriteFileInDirectory(
+        string directoryPath,
+        string expectedDirectoryIdentity,
+        string fileName,
+        byte[] contents)
+    {
+        if (_platform == BoardInstallPlatform.Windows)
+        {
+            throw new IOException("directory identity is not supported on Windows");
+        }
+
+        LockOpenFlags flags = GetLockOpenFlags(_platform);
+        using var directory = new DescriptorGuard(
+            OpenBoundParentDirectory(directoryPath, expectedDirectoryIdentity, flags));
+        var filePath = Path.Combine(directoryPath, fileName);
+        int descriptor = BoardInstallNativeCalls.OpenAt(
+            directory.Descriptor,
+            fileName,
+            OpenWriteOnly | flags.Create | flags.NoFollow | flags.CloseOnExec | GetTruncateFlag(_platform),
+            NewFileMode);
+        if (descriptor < 0)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            throw new IOException(
+                error == flags.Loop
+                    ? $"cannot write file {filePath}: symbolic link"
+                    : $"cannot write file {filePath}: error {error}");
+        }
+
+        using var file = new DescriptorGuard(descriptor);
+        SetFileMode(file.Descriptor, NewFileMode, filePath);
+        WriteDescriptor(file.Descriptor, contents);
+    }
 
     public IReadOnlyList<string> EnumerateFiles(string directory) =>
         Directory.GetFiles(directory, "*", SearchOption.AllDirectories);
@@ -1967,6 +2158,15 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
     }
 
+    internal static void SetFileMode(int descriptor, uint mode, string path)
+    {
+        if (BoardInstallNativeCalls.Fchmod(descriptor, mode) != 0)
+        {
+            throw new IOException(
+                $"cannot set file mode {path}: error {Marshal.GetLastPInvokeError()}");
+        }
+    }
+
     internal static bool TryLockDescriptor(int descriptor, LockOpenFlags flags, string path)
     {
         int result = BoardInstallNativeCalls.Flock(
@@ -2083,6 +2283,17 @@ internal sealed partial class BoardAppBundle(
         string TransactionIdentity,
         string Backup);
 
+    private sealed record BoardBundleBinding(
+        BoardBuildBinding Build,
+        string Path,
+        string BundleIdentity,
+        string ContentsPath,
+        string ContentsIdentity,
+        string MacOSPath,
+        string MacOSIdentity,
+        string ResourcesPath,
+        string ResourcesIdentity);
+
     [GeneratedRegex(@"^[0-9]+\.[0-9]+\.[0-9]+$", RegexOptions.CultureInvariant)]
     private static partial Regex NumericVersionPattern();
 
@@ -2135,10 +2346,10 @@ internal sealed partial class BoardAppBundle(
         SigningIdentity identity = ResolveIdentity(options.Identity);
         BoardAppVersion version = ReadDefaultVersion();
         var bundlePath = Path.Combine(buildDirectory, AppBundleName);
-        BuildBundle(bundlePath, root, version, identity, buildBinding);
+        BoardBundleBinding bundle = BuildBundle(bundlePath, root, version, identity, buildBinding);
         if (options.Install)
         {
-            var installedPath = Install(bundlePath, installDirectory!, installBinding!, identity);
+            var installedPath = Install(bundle, installDirectory!, installBinding!, identity);
             output.WriteLine($"installed {AppBundleName} at {installedPath}");
         }
 
@@ -2752,7 +2963,7 @@ internal sealed partial class BoardAppBundle(
         return selected[0];
     }
 
-    private void BuildBundle(
+    private BoardBundleBinding BuildBundle(
         string bundlePath,
         string root,
         BoardAppVersion version,
@@ -2764,32 +2975,169 @@ internal sealed partial class BoardAppBundle(
         var contents = Path.Combine(bundlePath, "Contents");
         var macos = Path.Combine(contents, "MacOS");
         var resources = Path.Combine(contents, "Resources");
-        files.CreateDirectory(bundlePath, binding.DirectoryIdentity);
-        var bundleIdentity = RequireIdentity(bundlePath, "app bundle");
-        files.CreateDirectory(contents, bundleIdentity);
-        var contentsIdentity = RequireIdentity(contents, "bundle contents");
-        files.CreateDirectory(macos, contentsIdentity);
-        files.CreateDirectory(resources, contentsIdentity);
+        var bundleIdentity = CreateBoundDirectory(bundlePath, binding.DirectoryIdentity, "app bundle", false);
+        var contentsIdentity = CreateBoundDirectory(contents, bundleIdentity, "bundle contents", false);
+        var macosIdentity = CreateBoundDirectory(macos, contentsIdentity, "bundle MacOS directory", false);
+        var resourcesIdentity = CreateBoundDirectory(resources, contentsIdentity, "bundle Resources directory", false);
+        var bundle = new BoardBundleBinding(
+            binding,
+            bundlePath,
+            bundleIdentity,
+            contents,
+            contentsIdentity,
+            macos,
+            macosIdentity,
+            resources,
+            resourcesIdentity);
 
-        Publish(macos);
+        var scratch = Path.Combine(binding.Path, ".publish-" + Guid.NewGuid().ToString("N"));
+        var scratchIdentity = CreateBoundDirectory(scratch, binding.DirectoryIdentity, "publish scratch", true);
+        Publish(scratch);
         VerifyBuildBinding(binding);
-        if (!files.FileExists(Path.Combine(macos, "BoardPrototype")))
+        EnsureIdentity(scratch, scratchIdentity, "publish scratch");
+        if (!files.FileExists(Path.Combine(scratch, "BoardPrototype")))
         {
             throw new BoardException("board app publish did not produce Contents/MacOS/BoardPrototype");
         }
 
-        VerifyBuildBinding(binding);
-        files.WriteAllText(Path.Combine(contents, "Info.plist"), CreateInfoPlist(version));
-        CopyIcon(resources);
-        files.WriteAllText(Path.Combine(resources, "board-root"), root + "\n");
-        files.WriteAllText(Path.Combine(resources, "board-version"), version.Full + "\n");
+        ImportPublishedFiles(scratch, bundle);
+        VerifyBundleBinding(bundle);
+        RemovePublishScratch(binding, scratch, scratchIdentity);
+
+        WriteBundleMetadata(bundle, root, version);
+        VerifyBundleBinding(bundle);
         SignAndVerifyBundle(bundlePath, macos, identity);
+        return bundle;
+    }
+
+    private string CreateBoundDirectory(
+        string path,
+        string parentIdentity,
+        string description,
+        bool privateDirectory)
+    {
+        try
+        {
+            return privateDirectory
+                ? files.CreatePrivateDirectory(path, parentIdentity)
+                : files.CreateDirectory(path, parentIdentity);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new BoardException($"cannot create {description} {path}: {error.Message}");
+        }
+    }
+
+    private void ImportPublishedFiles(string scratch, BoardBundleBinding bundle)
+    {
+        var directoryIdentities = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [bundle.MacOSPath] = bundle.MacOSIdentity,
+        };
+        string[] published = files.EnumerateFiles(scratch)
+            .Select(path => Path.GetRelativePath(scratch, path))
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .ToArray();
+        foreach (var relative in published)
+        {
+            var destination = Path.Combine(bundle.MacOSPath, relative);
+            var directory = Path.GetDirectoryName(destination)!;
+            var pending = new Stack<string>();
+            var ancestor = directory;
+            while (!directoryIdentities.ContainsKey(ancestor))
+            {
+                pending.Push(ancestor);
+                ancestor = Path.GetDirectoryName(ancestor)!;
+            }
+
+            var parentIdentity = directoryIdentities[ancestor];
+            while (pending.Count > 0)
+            {
+                var path = pending.Pop();
+                parentIdentity = CreateBoundDirectory(path, parentIdentity, "published directory", false);
+                directoryIdentities[path] = parentIdentity;
+            }
+
+            var source = Path.Combine(scratch, relative);
+            byte[] contents;
+            try
+            {
+                contents = files.ReadAllBytes(source);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                throw new BoardException($"cannot read published file {source}: {error.Message}");
+            }
+
+            WriteBoundFile(directory, directoryIdentities[directory], Path.GetFileName(destination), contents);
+        }
+    }
+
+    private void WriteBoundFile(string directoryPath, string directoryIdentity, string fileName, byte[] contents)
+    {
+        try
+        {
+            files.WriteFileInDirectory(directoryPath, directoryIdentity, fileName, contents);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new BoardException($"cannot write {Path.Combine(directoryPath, fileName)}: {error.Message}");
+        }
+    }
+
+    private void RemovePublishScratch(
+        BoardBuildBinding binding,
+        string scratch,
+        string scratchIdentity)
+    {
+        try
+        {
+            files.DeleteDirectory(
+                binding.Path,
+                binding.DirectoryIdentity,
+                Path.GetFileName(scratch),
+                scratchIdentity);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new BoardException($"cannot remove publish scratch {scratch}: {error.Message}");
+        }
+    }
+
+    private void WriteBundleMetadata(BoardBundleBinding bundle, string root, BoardAppVersion version)
+    {
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        WriteBoundFile(
+            bundle.ContentsPath,
+            bundle.ContentsIdentity,
+            "Info.plist",
+            encoding.GetBytes(CreateInfoPlist(version)));
+        CopyIcon(bundle.ResourcesPath, bundle.ResourcesIdentity);
+        WriteBoundFile(
+            bundle.ResourcesPath,
+            bundle.ResourcesIdentity,
+            "board-root",
+            encoding.GetBytes(root + "\n"));
+        WriteBoundFile(
+            bundle.ResourcesPath,
+            bundle.ResourcesIdentity,
+            "board-version",
+            encoding.GetBytes(version.Full + "\n"));
     }
 
     private void VerifyBuildBinding(BoardBuildBinding binding)
     {
         RequirePathIdentity(binding.ParentPath, binding.ParentIdentity, "build parent directory");
         EnsureIdentity(binding.Path, binding.DirectoryIdentity, "build directory");
+    }
+
+    private void VerifyBundleBinding(BoardBundleBinding binding)
+    {
+        VerifyBuildBinding(binding.Build);
+        EnsureIdentity(binding.Path, binding.BundleIdentity, "app bundle");
+        EnsureIdentity(binding.ContentsPath, binding.ContentsIdentity, "bundle contents");
+        EnsureIdentity(binding.MacOSPath, binding.MacOSIdentity, "bundle MacOS directory");
+        EnsureIdentity(binding.ResourcesPath, binding.ResourcesIdentity, "bundle Resources directory");
     }
 
     private void Publish(string macos)
@@ -2822,7 +3170,7 @@ internal sealed partial class BoardAppBundle(
             label: "publish board app");
     }
 
-    private void CopyIcon(string resources)
+    private void CopyIcon(string resources, string resourcesIdentity)
     {
         var source = Path.Combine(repoRoot, IconSourcePath);
         byte[] icon;
@@ -2840,11 +3188,11 @@ internal sealed partial class BoardAppBundle(
             throw new BoardException($"app icon {source} is not a valid .icns file");
         }
 
-        files.WriteAllBytes(Path.Combine(resources, IconFileName), icon);
+        WriteBoundFile(resources, resourcesIdentity, IconFileName, icon);
     }
 
     private string Install(
-        string bundlePath,
+        BoardBundleBinding bundle,
         string installDirectory,
         BoardInstallBinding binding,
         SigningIdentity identity)
@@ -2856,7 +3204,7 @@ internal sealed partial class BoardAppBundle(
             expectedLocation: binding.Location);
         BoardInstallBinding bound = VerifyInstallDestination(binding, destinationIdentity);
         using IDisposable lease = AcquireInstallLock(bound.Path);
-        return InstallLocked(bundlePath, bound, identity);
+        return InstallLocked(bundle, bound, identity);
     }
 
     private BoardInstallBinding VerifyInstallDestination(
@@ -2904,11 +3252,12 @@ internal sealed partial class BoardAppBundle(
     }
 
     private string InstallLocked(
-        string bundlePath,
+        BoardBundleBinding bundle,
         BoardInstallBinding binding,
         SigningIdentity identity)
     {
         VerifyInstallBinding(binding);
+        VerifyBundleBinding(bundle);
         var directory = binding.Path;
         var target = Path.Combine(directory, AppBundleName);
         if (files.IsSymbolicLink(target))
@@ -2931,13 +3280,16 @@ internal sealed partial class BoardAppBundle(
         string? stagingIdentity = null;
         try
         {
+            VerifyBundleBinding(bundle);
             stagingIdentity = CreateStaging(staging, binding);
+            VerifyBundleBinding(bundle);
             commands.Run(
-                ["ditto", bundlePath, staging],
+                ["ditto", bundle.Path, staging],
                 repoRoot,
                 label: "copy board app to install staging");
             VerifySignature(staging, identity);
-            VerifyExactCopy(bundlePath, staging);
+            VerifyBundleBinding(bundle);
+            VerifyExactCopy(bundle.Path, staging);
             VerifyInstallBinding(binding);
             EnsureIdentity(staging, stagingIdentity, "install staging");
             if (existingIdentity is not null)
@@ -2957,7 +3309,22 @@ internal sealed partial class BoardAppBundle(
     private string BindExistingBundle(string target)
     {
         string before = RequireIdentity(target, "existing bundle");
-        var identifier = ReadBundleIdentifier(target);
+        string identifier;
+        try
+        {
+            identifier = ReadBundleIdentifier(target, before);
+        }
+        catch (BoardException)
+        {
+            string afterFailure = RequireIdentity(target, "existing bundle");
+            if (!string.Equals(before, afterFailure, StringComparison.Ordinal))
+            {
+                throw new BoardException($"existing bundle at {target} changed while validating its identity");
+            }
+
+            throw;
+        }
+
         string after = RequireIdentity(target, "existing bundle");
         if (!string.Equals(before, after, StringComparison.Ordinal))
         {
@@ -3417,18 +3784,17 @@ internal sealed partial class BoardAppBundle(
         }
     }
 
-    private string ReadBundleIdentifier(string bundlePath)
+    private string ReadBundleIdentifier(string bundlePath, string bundleIdentity)
     {
         var plistPath = Path.Combine(bundlePath, "Contents", "Info.plist");
-        if (files.IsSymbolicLink(plistPath))
-        {
-            throw new BoardException($"cannot read existing bundle Info.plist {plistPath}: symbolic link");
-        }
-
         string contents;
         try
         {
-            contents = files.ReadAllText(plistPath);
+            contents = files.ReadTextFileInSubdirectory(
+                bundlePath,
+                bundleIdentity,
+                "Contents",
+                "Info.plist");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
