@@ -195,7 +195,7 @@ public sealed class BoardStoreTests : IDisposable
         using var connection = new SqliteConnection($"Data Source={path};Pooling=True");
         var walPath = path + "-wal";
         var shmPath = path + "-shm";
-        var files = new WalReadFailingFileSystem(TestFiles.FileSystem, walPath);
+        var files = new TransientReadFailingFileSystem(TestFiles.FileSystem, walPath);
         var sharedFiles = new SystemFleetFileSystem();
         var probe = new SqliteBoardProbe(files);
 
@@ -216,7 +216,7 @@ public sealed class BoardStoreTests : IDisposable
             // Assert
             Assert.False(hasBoard);
             Assert.True(files.Failed);
-            Assert.Equal(1, files.WalReadAttempts);
+            Assert.Equal(1, files.ReadAttempts);
             Assert.True(File.Exists(walPath));
             Assert.True(File.Exists(shmPath));
             Assert.Equal(mainBefore, sharedFiles.ReadAllBytesShared(path));
@@ -247,7 +247,7 @@ public sealed class BoardStoreTests : IDisposable
 
         var walPath = path + "-wal";
         File.WriteAllBytes(walPath, []);
-        var files = new WalReadFailingFileSystem(TestFiles.FileSystem, walPath)
+        var files = new TransientReadFailingFileSystem(TestFiles.FileSystem, walPath)
         {
             MissingOnRetry = false,
             FailureHResult = 35,
@@ -259,7 +259,30 @@ public sealed class BoardStoreTests : IDisposable
 
         // Assert
         Assert.True(hasBoard);
-        Assert.Equal(2, files.WalReadAttempts);
+        Assert.Equal(2, files.ReadAttempts);
+    }
+
+    // Test kind: collaboration test with real SQLite board and owned filesystem double.
+    [Fact]
+    public void ProbeRetriesATransientSnapshotReadContention()
+    {
+        // Arrange
+        var root = NewRoot();
+        CreateBoard(root);
+        var path = FleetRoot.BoardPath(root);
+        var files = new TransientReadFailingFileSystem(TestFiles.FileSystem, path)
+        {
+            MissingOnRetry = false,
+            FailureHResult = 35,
+        };
+        var probe = new SqliteBoardProbe(files);
+
+        // Act
+        var hasBoard = probe.HasBoard(root);
+
+        // Assert
+        Assert.True(hasBoard);
+        Assert.Equal(2, files.ReadAttempts);
     }
 
     // Test kind: collaboration test with real SQLite writer and owned filesystem double.
@@ -449,11 +472,11 @@ public sealed class BoardStoreTests : IDisposable
         Assert.Same(edited, core.Config);
     }
 
-    private sealed class WalReadFailingFileSystem(IFleetFileSystem inner, string failingPath) : IFleetFileSystem
+    private sealed class TransientReadFailingFileSystem(IFleetFileSystem inner, string failingPath) : IFleetFileSystem
     {
         public bool Failed { get; private set; }
 
-        public int WalReadAttempts { get; private set; }
+        public int ReadAttempts { get; private set; }
 
         public bool MissingOnRetry { get; set; } = true;
 
@@ -483,18 +506,18 @@ public sealed class BoardStoreTests : IDisposable
         {
             if (string.Equals(path, failingPath, StringComparison.Ordinal))
             {
-                WalReadAttempts++;
+                ReadAttempts++;
                 if (!Failed)
                 {
                     Failed = true;
                     throw FailureHResult is { } hresult
-                        ? new IOException("wal read denied", hresult)
-                        : new IOException("wal read denied");
+                        ? new IOException("transient read denied", hresult)
+                        : new IOException("transient read denied");
                 }
 
                 if (MissingOnRetry)
                 {
-                    throw new FileNotFoundException("wal disappeared after the failed read", path);
+                    throw new FileNotFoundException("file disappeared after the failed read", path);
                 }
             }
 

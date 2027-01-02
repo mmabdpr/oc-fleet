@@ -5851,7 +5851,7 @@ public sealed class BoardAppBundleTests
         Assert.Contains("cannot identify file descriptor", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
     }
 
-    // Test kind: state-based unit test.
+    // Test kind: true filesystem-boundary integration test.
     [Fact]
     public void OpenLockDirectoryDescriptorRejectsANonDirectory()
     {
