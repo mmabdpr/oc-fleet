@@ -4794,6 +4794,8 @@ public sealed class DeliveryCoverageTests
 
         public byte[] ReadAllBytes(string path) => throw new InvalidOperationException();
 
+        public byte[] ReadAllBytesShared(string path) => throw new InvalidOperationException();
+
         public void WriteAllBytes(string path, byte[] content) => throw new InvalidOperationException();
 
         public void Move(string source, string destination) => throw new InvalidOperationException();

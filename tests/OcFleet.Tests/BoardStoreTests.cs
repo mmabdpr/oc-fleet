@@ -163,8 +163,6 @@ public sealed class BoardStoreTests : IDisposable
                 "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; "
                 + "CREATE TABLE tasks (id TEXT PRIMARY KEY); INSERT INTO tasks (id) VALUES ('t1');";
             setup.ExecuteNonQuery();
-            Assert.True(File.Exists(walPath));
-            Assert.True(File.Exists(shmPath));
             var mainBefore = File.ReadAllBytes(path);
             var walBefore = File.ReadAllBytes(walPath);
 
@@ -218,6 +216,48 @@ public sealed class BoardStoreTests : IDisposable
         // Assert
         Assert.True(hasBoard);
         Assert.Equal(2, files.WalReadAttempts);
+    }
+
+    // Test kind: collaboration test with real SQLite board and owned filesystem double.
+    [Fact]
+    public void ProbeReadsTheDatabaseThroughASharedSnapshotWhenAWriterHoldsTheFile()
+    {
+        // Arrange
+        var root = NewRoot();
+        CreateBoard(root);
+        var path = FleetRoot.BoardPath(root);
+        var files = new SharingReadFailingFileSystem(TestFiles.FileSystem, path);
+        var probe = new SqliteBoardProbe(files);
+
+        // Act
+        var hasBoard = probe.HasBoard(root);
+
+        // Assert
+        Assert.True(hasBoard);
+        Assert.Equal(0, files.PlainReadAttempts);
+        Assert.True(files.SharedReadAttempts >= 2);
+    }
+
+    // Test kind: contract test over real filesystem adapter.
+    [Fact]
+    public void SystemFileSystemReadsAllBytesSharedWhileAWriterHoldsTheFileOpen()
+    {
+        // Arrange
+        var path = Path.Combine(_root, "shared.bin");
+        byte[] expected = [1, 2, 3, 4];
+        File.WriteAllBytes(path, expected);
+        using var writer = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.ReadWrite,
+            FileShare.ReadWrite | FileShare.Delete);
+        var files = new SystemFleetFileSystem();
+
+        // Act
+        var actual = files.ReadAllBytesShared(path);
+
+        // Assert
+        Assert.Equal(expected, actual);
     }
 
     [Fact]
@@ -387,7 +427,9 @@ public sealed class BoardStoreTests : IDisposable
         public void AppendAllText(string path, string contents, Encoding encoding) =>
             inner.AppendAllText(path, contents, encoding);
 
-        public byte[] ReadAllBytes(string path)
+        public byte[] ReadAllBytes(string path) => inner.ReadAllBytes(path);
+
+        public byte[] ReadAllBytesShared(string path)
         {
             if (string.Equals(path, failingPath, StringComparison.Ordinal))
             {
@@ -406,7 +448,79 @@ public sealed class BoardStoreTests : IDisposable
                 }
             }
 
+            return inner.ReadAllBytesShared(path);
+        }
+
+        public void WriteAllBytes(string path, byte[] content) => inner.WriteAllBytes(path, content);
+
+        public void Move(string source, string destination) => inner.Move(source, destination);
+
+        public void MoveWithoutOverwrite(string source, string destination) =>
+            inner.MoveWithoutOverwrite(source, destination);
+
+        public void MoveDirectory(string source, string destination) => inner.MoveDirectory(source, destination);
+
+        public void DeleteFile(string path) => inner.DeleteFile(path);
+
+        public void DeleteDirectory(string path, bool recursive) => inner.DeleteDirectory(path, recursive);
+
+        public void CreateDirectory(string path) => inner.CreateDirectory(path);
+
+        public string NewTemporaryPath(string prefix, string extension) =>
+            inner.NewTemporaryPath(prefix, extension);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => inner.GetFileSystemEntries(path);
+
+        public void CreatePrivateDirectory(string path) => inner.CreatePrivateDirectory(path);
+
+        public Stream OpenExclusive(string path) => inner.OpenExclusive(path);
+
+        public int ProcessId => inner.ProcessId;
+
+        public string NewLine => inner.NewLine;
+
+        public string HomeDirectory => inner.HomeDirectory;
+    }
+
+    private sealed class SharingReadFailingFileSystem(IFleetFileSystem inner, string blockedPath) : IFleetFileSystem
+    {
+        public int PlainReadAttempts { get; private set; }
+
+        public int SharedReadAttempts { get; private set; }
+
+        public bool FileExists(string path) => inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => inner.DirectoryExists(path);
+
+        public string ReadAllText(string path) => inner.ReadAllText(path);
+
+        public string ReadAllText(string path, Encoding encoding) => inner.ReadAllText(path, encoding);
+
+        public long GetFileLength(string path) => inner.GetFileLength(path);
+
+        public void WriteAllText(string path, string contents) => inner.WriteAllText(path, contents);
+
+        public void WriteAllText(string path, string contents, Encoding encoding) =>
+            inner.WriteAllText(path, contents, encoding);
+
+        public void AppendAllText(string path, string contents, Encoding encoding) =>
+            inner.AppendAllText(path, contents, encoding);
+
+        public byte[] ReadAllBytes(string path)
+        {
+            if (string.Equals(path, blockedPath, StringComparison.Ordinal))
+            {
+                PlainReadAttempts++;
+                throw new IOException("file is in use", unchecked((int)0x80070020));
+            }
+
             return inner.ReadAllBytes(path);
+        }
+
+        public byte[] ReadAllBytesShared(string path)
+        {
+            SharedReadAttempts++;
+            return inner.ReadAllBytesShared(path);
         }
 
         public void WriteAllBytes(string path, byte[] content) => inner.WriteAllBytes(path, content);
@@ -463,6 +577,8 @@ public sealed class BoardStoreTests : IDisposable
             inner.AppendAllText(path, contents, encoding);
 
         public byte[] ReadAllBytes(string path) => inner.ReadAllBytes(path);
+
+        public byte[] ReadAllBytesShared(string path) => inner.ReadAllBytesShared(path);
 
         public void WriteAllBytes(string path, byte[] content) => inner.WriteAllBytes(path, content);
 

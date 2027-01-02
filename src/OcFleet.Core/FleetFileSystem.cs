@@ -31,6 +31,12 @@ public interface IFleetFileSystem
     /// <summary>Reads all bytes from an existing file.</summary>
     byte[] ReadAllBytes(string path);
 
+    /// <summary>
+    /// Reads all bytes from an existing file while allowing concurrent writers
+    /// and deletes, for snapshotting live SQLite database and WAL files.
+    /// </summary>
+    byte[] ReadAllBytesShared(string path);
+
     /// <summary>Writes bytes to a file, creating or replacing it.</summary>
     void WriteAllBytes(string path, byte[] content);
 
@@ -121,6 +127,18 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
         File.AppendAllText(path, contents, encoding);
 
     public byte[] ReadAllBytes(string path) => File.ReadAllBytes(path);
+
+    public byte[] ReadAllBytesShared(string path)
+    {
+        using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        return buffer.ToArray();
+    }
 
     public void WriteAllBytes(string path, byte[] content) => File.WriteAllBytes(path, content);
 

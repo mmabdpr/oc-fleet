@@ -1671,6 +1671,8 @@ public sealed class DependencyCycleTests
 
         public byte[] ReadAllBytes(string path) => throw new NotSupportedException();
 
+        public byte[] ReadAllBytesShared(string path) => throw new NotSupportedException();
+
         public void WriteAllBytes(string path, byte[] content) => throw new NotSupportedException();
 
         public void Move(string source, string destination) => throw new NotSupportedException();

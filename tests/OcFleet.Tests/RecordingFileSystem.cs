@@ -92,6 +92,12 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
         return _inner.ReadAllBytes(path);
     }
 
+    public byte[] ReadAllBytesShared(string path)
+    {
+        Calls.Add($"read-bytes-shared:{path}");
+        return _inner.ReadAllBytesShared(path);
+    }
+
     public void WriteAllBytes(string path, byte[] content)
     {
         Calls.Add($"write-bytes:{path}");

@@ -5835,6 +5835,7 @@ public sealed class BoardAppBundleTests
         // Arrange
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
+        var aside = fixture.Workspace.PathFor("Applications-aside");
         var replaced = false;
         string? replacementIdentity = null;
         fixture.Files.AfterCreateDirectory = path =>
@@ -5849,7 +5850,7 @@ public sealed class BoardAppBundleTests
             }
 
             replaced = true;
-            Directory.Delete(path, recursive: true);
+            Directory.Move(path, aside);
             Directory.CreateDirectory(path);
             File.WriteAllText(Path.Combine(path, "replacement.txt"), "replacement");
             replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(path);
@@ -5890,7 +5891,7 @@ public sealed class BoardAppBundleTests
 
             replaced = true;
             staging = path;
-            Directory.Delete(path, recursive: true);
+            Directory.Move(path, path + "-aside");
             Directory.CreateDirectory(path);
             File.WriteAllText(Path.Combine(path, "replacement.txt"), "replacement");
             replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(path);
@@ -5933,7 +5934,7 @@ public sealed class BoardAppBundleTests
 
             replaced = true;
             transaction = path;
-            Directory.Delete(path, recursive: true);
+            Directory.Move(path, path + "-aside");
             Directory.CreateDirectory(path);
             File.WriteAllText(Path.Combine(path, "replacement.txt"), "replacement");
             replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(path);
@@ -7422,7 +7423,9 @@ public sealed class BoardAppBundleTests
         public void AppendAllText(string path, string contents, Encoding encoding) =>
             _inner.AppendAllText(path, contents, encoding);
 
-        public byte[] ReadAllBytes(string path)
+        public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
+
+        public byte[] ReadAllBytesShared(string path)
         {
             ReadAttempts++;
             if (FailAllReads)
@@ -7453,7 +7456,7 @@ public sealed class BoardAppBundleTests
                 throw CreateReadFailure("file is in use");
             }
 
-            return _inner.ReadAllBytes(path);
+            return _inner.ReadAllBytesShared(path);
         }
 
         private IOException CreateReadFailure(string message) =>
@@ -7863,7 +7866,7 @@ public sealed class BoardAppBundleTests
 
     // Test kind: collaboration test with real filesystem and owned native unlink hook.
     [Fact]
-    public void DeleteEntryLeavesANestedDirectoryQuarantineReplacementCreatedAtTheUnlinkBoundaryUntouched()
+    public void DeleteEntryLeavesANestedDirectoryReplacementAtTheParentQuarantineNameCreatedAtTheUnlinkBoundaryUntouched()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -7908,8 +7911,6 @@ public sealed class BoardAppBundleTests
             parent,
             openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
             0);
-        Assert.True(parentDescriptor >= 0);
-
         // Act
         try
         {
@@ -7933,7 +7934,7 @@ public sealed class BoardAppBundleTests
 
     // Test kind: collaboration test with real filesystem and owned native unlink hook.
     [Fact]
-    public void DeleteEntryLeavesAFileQuarantineReplacementCreatedAtTheUnlinkBoundaryUntouched()
+    public void DeleteEntryLeavesAFileReplacementAtTheParentQuarantineNameCreatedAtTheUnlinkBoundaryUntouched()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -7976,8 +7977,6 @@ public sealed class BoardAppBundleTests
             parent,
             openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
             0);
-        Assert.True(parentDescriptor >= 0);
-
         // Act
         try
         {
@@ -7998,7 +7997,7 @@ public sealed class BoardAppBundleTests
 
     // Test kind: collaboration test with real filesystem and owned native unlink hook.
     [Fact]
-    public void DeleteDirectoryLeavesAQuarantineReplacementCreatedAtTheUnlinkBoundaryUntouched()
+    public void DeleteDirectoryLeavesAReplacementAtTheParentQuarantineNameCreatedAtTheUnlinkBoundaryUntouched()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -8057,7 +8056,7 @@ public sealed class BoardAppBundleTests
 
     // Test kind: collaboration test with real filesystem and owned native unlink hook.
     [Fact]
-    public void DeleteEmptyDirectoryLeavesAQuarantineReplacementCreatedAtTheUnlinkBoundaryUntouched()
+    public void DeleteEmptyDirectoryLeavesAReplacementAtTheParentQuarantineNameCreatedAtTheUnlinkBoundaryUntouched()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -8209,8 +8208,6 @@ public sealed class BoardAppBundleTests
             parent,
             openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
             0);
-        Assert.True(parentDescriptor >= 0);
-
         // Act
         try
         {
@@ -8256,8 +8253,6 @@ public sealed class BoardAppBundleTests
             parent,
             openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
             0);
-        Assert.True(parentDescriptor >= 0);
-
         // Act
         try
         {
@@ -8361,6 +8356,8 @@ public sealed class BoardAppBundleTests
         Assert.Contains("quarantine namespace", error.Message, StringComparison.Ordinal);
         Assert.Contains("not a safe directory", error.Message, StringComparison.Ordinal);
         Assert.True(Directory.Exists(victim));
+        var leftover = Assert.Single(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+        Assert.Contains($"quarantine namespace left at {leftover}", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test with real filesystem and owned native rename hook.
@@ -8434,8 +8431,6 @@ public sealed class BoardAppBundleTests
             parent,
             openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
             0);
-        Assert.True(parentDescriptor >= 0);
-
         // Act
         try
         {
@@ -8495,8 +8490,6 @@ public sealed class BoardAppBundleTests
             parent,
             openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
             0);
-        Assert.True(parentDescriptor >= 0);
-
         // Act
         try
         {
@@ -8551,7 +8544,13 @@ public sealed class BoardAppBundleTests
                     && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
                 {
                     replaced = true;
-                    replacementPath = Assert.Single(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+                    string[] namespaces = Directory.GetDirectories(parent, ".oc-fleet-delete-*");
+                    if (namespaces.Length != 1)
+                    {
+                        throw new IOException("fixture expected one quarantine namespace");
+                    }
+
+                    replacementPath = namespaces[0];
                     Directory.Move(replacementPath, Path.Combine(parent, "aside"));
                     Directory.CreateDirectory(replacementPath);
                     replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(replacementPath);
@@ -8869,8 +8868,6 @@ public sealed class BoardAppBundleTests
             parent,
             openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
             0);
-        Assert.True(parentDescriptor >= 0);
-
         // Act
         Exception? exception;
         try

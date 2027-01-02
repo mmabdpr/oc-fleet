@@ -991,26 +991,35 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
                 $"{operation} {path}: cannot create quarantine namespace {namespacePath}: error {Marshal.GetLastPInvokeError()}");
         }
 
-        UnixFileMetadata metadata = ReadChildMetadata(
-            parentDescriptor,
-            name,
-            namespacePath,
-            GetNoFollowFlag(_platform),
-            _platform);
-        if (!IsSafeLockRootMetadata(metadata, _effectiveUid()))
+        try
+        {
+            UnixFileMetadata metadata = ReadChildMetadata(
+                parentDescriptor,
+                name,
+                namespacePath,
+                GetNoFollowFlag(_platform),
+                _platform);
+            if (!IsSafeLockRootMetadata(metadata, _effectiveUid()))
+            {
+                throw new IOException(
+                    $"{operation} {path}: quarantine namespace {namespacePath} is not a safe directory");
+            }
+
+            int descriptor = OpenBoundChildDirectory(
+                parentDescriptor,
+                name,
+                namespacePath,
+                "delete",
+                metadata.Identity,
+                GetLockOpenFlags(_platform));
+            return new QuarantineNamespace(descriptor, name, namespacePath, metadata.Identity);
+        }
+        catch (IOException error)
         {
             throw new IOException(
-                $"{operation} {path}: quarantine namespace {namespacePath} is not a safe directory");
+                $"{error.Message}; quarantine namespace left at {namespacePath}",
+                error);
         }
-
-        int descriptor = OpenBoundChildDirectory(
-            parentDescriptor,
-            name,
-            namespacePath,
-            "delete",
-            metadata.Identity,
-            GetLockOpenFlags(_platform));
-        return new QuarantineNamespace(descriptor, name, namespacePath, metadata.Identity);
     }
 
     private bool MoveEntryIntoQuarantineNamespace(

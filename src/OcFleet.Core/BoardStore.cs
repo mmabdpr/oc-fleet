@@ -193,12 +193,12 @@ public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
     {
         try
         {
-            return files.ReadAllBytes(path);
+            return files.ReadAllBytesShared(path);
         }
         catch (IOException error) when (IsTransientReadContention(error))
         {
             Thread.Sleep(TransientReadRetryDelayMilliseconds);
-            return files.ReadAllBytes(path);
+            return files.ReadAllBytesShared(path);
         }
     }
 
@@ -206,7 +206,7 @@ public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
     {
         try
         {
-            return files.ReadAllBytes(path);
+            return files.ReadAllBytesShared(path);
         }
         catch (FileNotFoundException)
         {
@@ -215,7 +215,7 @@ public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
         catch (IOException error) when (IsTransientReadContention(error))
         {
             Thread.Sleep(TransientReadRetryDelayMilliseconds);
-            return files.ReadAllBytes(path);
+            return files.ReadAllBytesShared(path);
         }
     }
 
