@@ -124,23 +124,63 @@ public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
     public bool HasBoard(string root)
     {
         var path = FleetRoot.BoardPath(root);
+        string? temporary = null;
         try
         {
             if (!files.FileExists(path) || files.GetFileLength(path) == 0) return false;
+            temporary = files.NewTemporaryPath("oc-fleet-board-probe-", string.Empty);
+            files.CreatePrivateDirectory(temporary);
+            var copy = Path.Combine(temporary, "board.sqlite3");
+            files.WriteAllBytes(copy, ReadSnapshotFile(files, path));
+            var wal = path + "-wal";
+            if (files.FileExists(wal))
+            {
+                files.WriteAllBytes(copy + "-wal", ReadSnapshotFile(files, wal));
+            }
+
             var connectionString = new SqliteConnectionStringBuilder
             {
-                DataSource = path,
-                Mode = SqliteOpenMode.ReadOnly,
+                DataSource = copy,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false,
             }.ToString();
-            using var connection = new SqliteConnection(connectionString);
-            connection.Open();
-            using SqliteCommand command = connection.CreateCommand();
-            command.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks' LIMIT 1";
-            return command.ExecuteScalar() is not null;
+            bool found;
+            using (var connection = new SqliteConnection(connectionString))
+            {
+                connection.Open();
+                using SqliteCommand command = connection.CreateCommand();
+                command.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks' LIMIT 1";
+                found = command.ExecuteScalar() is not null;
+            }
+
+            var cleanup = temporary;
+            temporary = null;
+            files.DeleteDirectory(cleanup, recursive: true);
+            return found;
         }
         catch
         {
             return false;
+        }
+        finally
+        {
+            if (temporary is not null)
+            {
+                files.DeleteDirectory(temporary, recursive: true);
+            }
+        }
+    }
+
+    private static byte[] ReadSnapshotFile(IFleetFileSystem files, string path)
+    {
+        try
+        {
+            return files.ReadAllBytes(path);
+        }
+        catch (IOException)
+        {
+            SqliteConnection.ClearAllPools();
+            return files.ReadAllBytes(path);
         }
     }
 }

@@ -54,6 +54,32 @@ internal static partial class BoardInstallNativeCalls
         string newPath,
         uint flags);
 
+    [LibraryImport("libc", EntryPoint = "renameatx_np", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial int RenameAtExclusiveMacOs(
+        int oldDirectory,
+        string oldPath,
+        int newDirectory,
+        string newPath,
+        uint flags);
+
+    [LibraryImport("libc", EntryPoint = "fstatat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    internal static unsafe partial int FstatAt(int directory, string path, byte* buffer, int flags);
+
+    [LibraryImport("libc", EntryPoint = "unlinkat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial int UnlinkAt(int directory, string path, int flags);
+
+    [LibraryImport("libc", EntryPoint = "fdopendir", SetLastError = true)]
+    internal static partial IntPtr FdOpenDir(int descriptor);
+
+    [LibraryImport("libc", EntryPoint = "readdir", SetLastError = true)]
+    internal static partial IntPtr ReadDir(IntPtr directory);
+
+    [LibraryImport("libc", EntryPoint = "closedir", SetLastError = true)]
+    internal static partial int CloseDir(IntPtr directory);
+
+    [LibraryImport("libc", EntryPoint = "dirfd", SetLastError = true)]
+    internal static partial int DirFd(IntPtr directory);
+
     [LibraryImport("kernel32", EntryPoint = "MoveFileExW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     internal static partial int MoveFileEx(string existingPath, string newPath, uint flags);
 
@@ -102,7 +128,8 @@ internal sealed class BoardInstallRename(
     BoardInstallPlatform platform,
     RenameExclusiveCall renameExclusive,
     RenameAtExclusiveCall renameAtExclusive,
-    MoveFileExCall moveFileEx)
+    MoveFileExCall moveFileEx,
+    RenameAtExclusiveCall? renameAtExclusiveMacOs = null)
 {
     private const uint RenameExcl = 4;
     private const uint RenameNoReplace = 1;
@@ -110,13 +137,34 @@ internal sealed class BoardInstallRename(
     private const int UnixExists = 17;
     private const int WindowsFileExists = 80;
     private const int WindowsAlreadyExists = 183;
+    private readonly RenameAtExclusiveCall _renameAtExclusiveMacOs =
+        renameAtExclusiveMacOs ?? BoardInstallNativeCalls.RenameAtExclusiveMacOs;
 
-    public bool TryRename(string source, string destination)
+    public bool TryRename(string source, string destination) =>
+        TryInvoke(() => Invoke(source, destination));
+
+    public bool TryRenameAt(
+        int sourceDirectory,
+        string sourceName,
+        int destinationDirectory,
+        string destinationName,
+        string source,
+        string destination) =>
+        TryInvoke(
+            () => InvokeAt(
+                sourceDirectory,
+                sourceName,
+                destinationDirectory,
+                destinationName,
+                source,
+                destination));
+
+    private bool TryInvoke(Func<int> call)
     {
         int error;
         try
         {
-            error = Invoke(source, destination);
+            error = call();
         }
         catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
         {
@@ -144,6 +192,33 @@ internal sealed class BoardInstallRename(
             ? 0
             : Marshal.GetLastPInvokeError(),
     };
+
+    private int InvokeAt(
+        int sourceDirectory,
+        string sourceName,
+        int destinationDirectory,
+        string destinationName,
+        string source,
+        string destination) => platform switch
+        {
+            BoardInstallPlatform.Windows => moveFileEx(source, destination, 0) != 0 ? 0 : Marshal.GetLastPInvokeError(),
+            BoardInstallPlatform.MacOs => _renameAtExclusiveMacOs(
+                sourceDirectory,
+                sourceName,
+                destinationDirectory,
+                destinationName,
+                RenameExcl) == 0
+                ? 0
+                : Marshal.GetLastPInvokeError(),
+            _ => renameAtExclusive(
+                sourceDirectory,
+                sourceName,
+                destinationDirectory,
+                destinationName,
+                RenameNoReplace) == 0
+                ? 0
+                : Marshal.GetLastPInvokeError(),
+        };
 
     private bool IsAlreadyExists(int error) => platform switch
     {
@@ -176,6 +251,20 @@ internal interface IBoardInstallFileSystem
     /// <summary>Deletes a directory only after verifying its current identity.</summary>
     void DeleteDirectory(string path, string expectedIdentity);
 
+    /// <summary>Deletes a directory through its verified parent and entry identities.</summary>
+    void DeleteDirectory(
+        string parentPath,
+        string expectedParentIdentity,
+        string name,
+        string expectedIdentity);
+
+    /// <summary>Removes an empty directory through its verified parent and entry identities.</summary>
+    void DeleteEmptyDirectory(
+        string parentPath,
+        string expectedParentIdentity,
+        string name,
+        string expectedIdentity);
+
     string ReadAllText(string path);
 
     void WriteAllText(string path, string contents);
@@ -202,6 +291,16 @@ internal interface IBoardInstallFileSystem
 
     /// <summary>Moves a directory only after verifying its current source identity.</summary>
     bool TryMoveDirectoryExclusive(string source, string destination, string expectedSourceIdentity);
+
+    /// <summary>Moves a directory through verified parent handles and the expected source identity.</summary>
+    bool TryMoveDirectoryExclusive(
+        string sourceParentPath,
+        string expectedSourceParentIdentity,
+        string sourceName,
+        string expectedSourceIdentity,
+        string destinationParentPath,
+        string expectedDestinationParentIdentity,
+        string destinationName);
 
     /// <summary>
     /// Acquires an exclusive interprocess lock for the install parent identified
@@ -231,6 +330,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
     private const uint LockFileMode = 384;
     private const int MissingEntry = 2;
     private const int AlreadyExists = 17;
+    private const int NotDirectory = 20;
     private const uint WritableByGroupOrOther = 0x12;
     private const uint PublicDirectoryMode = 0x1FF;
     private const uint PrivateDirectoryMode = 0x1C0;
@@ -294,6 +394,30 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
 
     internal static bool IsLockContention(IOException error) =>
         error.HResult is 11 or 35 or unchecked((int)0x80070020) or unchecked((int)0x80070021);
+
+    internal static int GetRemoveDirectoryFlag(BoardInstallPlatform platform) =>
+        platform == BoardInstallPlatform.MacOs ? 0x80 : 0x200;
+
+    internal static int GetNoFollowFlag(BoardInstallPlatform platform) =>
+        platform == BoardInstallPlatform.MacOs ? 0x20 : 0x100;
+
+    internal static string ParseDirentName(ReadOnlySpan<byte> entry, BoardInstallPlatform platform)
+    {
+        var offset = platform == BoardInstallPlatform.MacOs ? 21 : 19;
+        if (entry.Length <= offset)
+        {
+            throw new IOException("malformed directory entry");
+        }
+
+        var nameBytes = entry[offset..];
+        var terminator = nameBytes.IndexOf((byte)0);
+        if (terminator < 0)
+        {
+            throw new IOException("malformed directory entry");
+        }
+
+        return Encoding.UTF8.GetString(nameBytes[..terminator]);
+    }
 
     internal static string DefaultLockRoot(string home)
     {
@@ -514,6 +638,11 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         if (BoardInstallNativeCalls.MkdirAt(parentGuard.Descriptor, name, mode) != 0)
         {
             int error = Marshal.GetLastPInvokeError();
+            if (privateMode && error == AlreadyExists)
+            {
+                throw new IOException($"cannot create directory {path}: already exists");
+            }
+
             if (error != AlreadyExists)
             {
                 throw new IOException($"cannot create directory {path}: error {error}");
@@ -562,8 +691,132 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
 
     public void DeleteDirectory(string path, string expectedIdentity)
     {
-        RequireDirectoryIdentity(path, expectedIdentity, "delete");
-        Directory.Delete(path, recursive: true);
+        var parent = Path.GetDirectoryName(path)!;
+        DeleteDirectory(
+            parent,
+            ReadDirectoryIdentity(parent, _platform),
+            Path.GetFileName(path),
+            expectedIdentity);
+    }
+
+    public void DeleteDirectory(
+        string parentPath,
+        string expectedParentIdentity,
+        string name,
+        string expectedIdentity)
+    {
+        if (_platform == BoardInstallPlatform.Windows)
+        {
+            throw new IOException("directory identity is not supported on Windows");
+        }
+
+        LockOpenFlags flags = GetLockOpenFlags(_platform);
+        var path = Path.Combine(parentPath, name);
+        using var parent = new DescriptorGuard(
+            OpenBoundParentDirectory(parentPath, expectedParentIdentity, flags));
+        int descriptor = OpenBoundChildDirectory(
+            parent.Descriptor,
+            name,
+            path,
+            "delete",
+            expectedIdentity,
+            flags);
+        DeleteDirectoryDescriptor(descriptor, path, flags);
+        UnlinkDirectoryEntry(parent.Descriptor, name, path);
+    }
+
+    public void DeleteEmptyDirectory(
+        string parentPath,
+        string expectedParentIdentity,
+        string name,
+        string expectedIdentity)
+    {
+        if (_platform == BoardInstallPlatform.Windows)
+        {
+            throw new IOException("directory identity is not supported on Windows");
+        }
+
+        LockOpenFlags flags = GetLockOpenFlags(_platform);
+        var path = Path.Combine(parentPath, name);
+        using var parent = new DescriptorGuard(
+            OpenBoundParentDirectory(parentPath, expectedParentIdentity, flags));
+        int descriptor = OpenBoundChildDirectory(
+            parent.Descriptor,
+            name,
+            path,
+            "delete",
+            expectedIdentity,
+            flags);
+        try
+        {
+            if (BoardInstallNativeCalls.UnlinkAt(
+                    parent.Descriptor,
+                    name,
+                    GetRemoveDirectoryFlag(_platform)) != 0)
+            {
+                throw new IOException(
+                    $"cannot remove empty directory {path}: error {Marshal.GetLastPInvokeError()}");
+            }
+        }
+        finally
+        {
+            CloseQuietly(descriptor);
+        }
+    }
+
+    internal void DeleteDirectoryDescriptor(int descriptor, string path, LockOpenFlags flags) =>
+        DeleteDirectoryStream(descriptor, path, flags);
+
+    internal void DeleteEntry(int parentDescriptor, string name, string path, LockOpenFlags flags)
+    {
+        int descriptor = BoardInstallNativeCalls.OpenAt(
+            parentDescriptor,
+            name,
+            OpenReadOnly | flags.Directory | flags.NoFollow | flags.CloseOnExec,
+            0);
+        if (descriptor < 0)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            if (error == flags.Loop || error == NotDirectory)
+            {
+                if (BoardInstallNativeCalls.UnlinkAt(parentDescriptor, name, 0) != 0)
+                {
+                    throw new IOException(
+                        $"cannot remove file {path}: error {Marshal.GetLastPInvokeError()}");
+                }
+
+                return;
+            }
+
+            throw new IOException($"cannot open directory entry {path}: error {error}");
+        }
+
+        DeleteDirectoryStream(descriptor, path, flags);
+        if (BoardInstallNativeCalls.UnlinkAt(
+                parentDescriptor,
+                name,
+                GetRemoveDirectoryFlag(_platform)) != 0)
+        {
+            throw new IOException(
+                $"cannot remove directory {path}: error {Marshal.GetLastPInvokeError()}");
+        }
+    }
+
+    internal static unsafe UnixFileMetadata ReadChildMetadata(
+        int parentDescriptor,
+        string name,
+        string path,
+        int flags,
+        BoardInstallPlatform platform)
+    {
+        byte* buffer = stackalloc byte[512];
+        if (BoardInstallNativeCalls.FstatAt(parentDescriptor, name, buffer, flags) != 0)
+        {
+            throw new IOException(
+                $"cannot identify {path}: error {Marshal.GetLastPInvokeError()}");
+        }
+
+        return ParseUnixMetadata(new ReadOnlySpan<byte>(buffer, 512), platform, RuntimeInformation.ProcessArchitecture);
     }
 
     public string ReadAllText(string path) => File.ReadAllText(path);
@@ -599,8 +852,24 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
 
         tail.Reverse();
-        var identity = ReadDirectoryIdentity(current, _platform);
-        return string.Create(CultureInfo.InvariantCulture, $"{identity}|{string.Join('/', tail)}");
+        var chain = new List<string>();
+        var ancestor = current;
+        while (true)
+        {
+            chain.Add(ReadDirectoryIdentity(ancestor, _platform));
+            var parent = Path.GetDirectoryName(ancestor);
+            if (parent is null)
+            {
+                break;
+            }
+
+            ancestor = parent;
+        }
+
+        chain.Reverse();
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{string.Join('/', chain)}|{string.Join('/', tail)}");
     }
 
     public bool TryMoveDirectoryExclusive(string source, string destination) =>
@@ -611,8 +880,167 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         string destination,
         string expectedSourceIdentity)
     {
-        RequireDirectoryIdentity(source, expectedSourceIdentity, "move");
-        return _rename.TryRename(source, destination);
+        var sourceParent = Path.GetDirectoryName(source)!;
+        var destinationParent = Path.GetDirectoryName(destination)!;
+        return TryMoveDirectoryExclusive(
+            sourceParent,
+            ReadDirectoryIdentity(sourceParent, _platform),
+            Path.GetFileName(source),
+            expectedSourceIdentity,
+            destinationParent,
+            ReadDirectoryIdentity(destinationParent, _platform),
+            Path.GetFileName(destination));
+    }
+
+    public bool TryMoveDirectoryExclusive(
+        string sourceParentPath,
+        string expectedSourceParentIdentity,
+        string sourceName,
+        string expectedSourceIdentity,
+        string destinationParentPath,
+        string expectedDestinationParentIdentity,
+        string destinationName)
+    {
+        if (_platform == BoardInstallPlatform.Windows)
+        {
+            throw new IOException("directory identity is not supported on Windows");
+        }
+
+        LockOpenFlags flags = GetLockOpenFlags(_platform);
+        var sourcePath = Path.Combine(sourceParentPath, sourceName);
+        var destinationPath = Path.Combine(destinationParentPath, destinationName);
+        using var sourceParent = new DescriptorGuard(
+            OpenBoundParentDirectory(sourceParentPath, expectedSourceParentIdentity, flags));
+        using var destinationParent = new DescriptorGuard(
+            OpenBoundParentDirectory(destinationParentPath, expectedDestinationParentIdentity, flags));
+        UnixFileMetadata metadata = ReadChildMetadata(
+            sourceParent.Descriptor,
+            sourceName,
+            sourcePath,
+            GetNoFollowFlag(_platform),
+            _platform);
+        if (!metadata.IsDirectory)
+        {
+            throw new IOException(
+                $"cannot move {sourcePath}: changed: expected a real directory");
+        }
+
+        if (!string.Equals(metadata.Identity, expectedSourceIdentity, StringComparison.Ordinal))
+        {
+            throw new IOException(
+                $"cannot move {sourcePath}: changed: expected identity {expectedSourceIdentity}, found {metadata.Identity}");
+        }
+
+        return _rename.TryRenameAt(
+            sourceParent.Descriptor,
+            sourceName,
+            destinationParent.Descriptor,
+            destinationName,
+            sourcePath,
+            destinationPath);
+    }
+
+    private void DeleteDirectoryStream(int descriptor, string path, LockOpenFlags flags)
+    {
+        IntPtr stream = BoardInstallNativeCalls.FdOpenDir(descriptor);
+        if (stream == IntPtr.Zero)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            CloseQuietly(descriptor);
+            throw new IOException($"cannot read directory {path}: error {error}");
+        }
+
+        try
+        {
+            DeleteDirectoryEntries(stream, path, flags);
+        }
+        finally
+        {
+            _ = BoardInstallNativeCalls.CloseDir(stream);
+        }
+    }
+
+    private void DeleteDirectoryEntries(IntPtr stream, string path, LockOpenFlags flags)
+    {
+        int directory = BoardInstallNativeCalls.DirFd(stream);
+        while (true)
+        {
+            IntPtr entry = BoardInstallNativeCalls.ReadDir(stream);
+            if (entry == IntPtr.Zero)
+            {
+                break;
+            }
+
+            int recordLength = Marshal.ReadInt16(entry, 16);
+            var buffer = new byte[recordLength];
+            Marshal.Copy(entry, buffer, 0, recordLength);
+            var name = ParseDirentName(buffer, _platform);
+            if (name is "." or "..")
+            {
+                continue;
+            }
+
+            DeleteEntry(directory, name, Path.Combine(path, name), flags);
+        }
+    }
+
+    private int OpenBoundChildDirectory(
+        int parentDescriptor,
+        string name,
+        string path,
+        string operation,
+        string expectedIdentity,
+        LockOpenFlags flags)
+    {
+        int descriptor = BoardInstallNativeCalls.OpenAt(
+            parentDescriptor,
+            name,
+            OpenReadOnly | flags.Directory | flags.NoFollow | flags.CloseOnExec,
+            0);
+        if (descriptor < 0)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            if (error == flags.Loop || error == NotDirectory)
+            {
+                throw new IOException(
+                    $"cannot {operation} {path}: changed: expected a real directory");
+            }
+
+            throw new IOException($"cannot {operation} {path}: error {error}");
+        }
+
+        try
+        {
+            UnixFileMetadata metadata = ReadDescriptorMetadata(
+                descriptor,
+                _platform,
+                RuntimeInformation.ProcessArchitecture);
+            if (!metadata.IsDirectory
+                || !string.Equals(metadata.Identity, expectedIdentity, StringComparison.Ordinal))
+            {
+                throw new IOException(
+                    $"cannot {operation} {path}: changed: expected identity {expectedIdentity}, found {metadata.Identity}");
+            }
+
+            return descriptor;
+        }
+        catch
+        {
+            CloseQuietly(descriptor);
+            throw;
+        }
+    }
+
+    private void UnlinkDirectoryEntry(int parentDescriptor, string name, string path)
+    {
+        if (BoardInstallNativeCalls.UnlinkAt(
+                parentDescriptor,
+                name,
+                GetRemoveDirectoryFlag(_platform)) != 0)
+        {
+            throw new IOException(
+                $"cannot remove directory {path}: error {Marshal.GetLastPInvokeError()}");
+        }
     }
 
     internal IDisposable? TryAcquireLock(string directory)
@@ -771,25 +1199,6 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         return metadata;
     }
 
-    private void RequireDirectoryIdentity(string path, string expectedIdentity, string operation)
-    {
-        UnixFileMetadata metadata = ReadPathMetadata(
-            path,
-            _platform,
-            RuntimeInformation.ProcessArchitecture);
-        if (!metadata.IsDirectory)
-        {
-            throw new IOException(
-                $"cannot {operation} {path}: changed: expected a real directory");
-        }
-
-        if (!string.Equals(metadata.Identity, expectedIdentity, StringComparison.Ordinal))
-        {
-            throw new IOException(
-                $"cannot {operation} {path}: changed: expected identity {expectedIdentity}, found {metadata.Identity}");
-        }
-    }
-
     private static void CloseQuietly(int descriptor) => _ = BoardInstallNativeCalls.Close(descriptor);
 
     private sealed class LockLease(int lockDescriptor, int directoryDescriptor) : IDisposable
@@ -858,6 +1267,15 @@ internal sealed partial class BoardAppBundle(
     [GeneratedRegex(@"^[0-9]+\.[0-9]+\.[0-9]+$", RegexOptions.CultureInvariant)]
     private static partial Regex NumericVersionPattern();
 
+    [GeneratedRegex(@"^[+-]?(0x[0-9A-Fa-f]+|[0-9]+)$", RegexOptions.CultureInvariant)]
+    private static partial Regex PlistIntegerPattern();
+
+    [GeneratedRegex(@"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$", RegexOptions.CultureInvariant)]
+    private static partial Regex PlistRealPattern();
+
+    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", RegexOptions.CultureInvariant)]
+    private static partial Regex PlistDatePattern();
+
     [GeneratedRegex(@"^\d+\)\s+(?<hash>[0-9A-Fa-f]{40})\s+""(?<name>.+)""$", RegexOptions.CultureInvariant)]
     private static partial Regex IdentityLinePattern();
 
@@ -879,15 +1297,22 @@ internal sealed partial class BoardAppBundle(
         }
 
         var buildDirectory = PrivateBuildDirectory();
+        var buildParent = Path.GetDirectoryName(buildDirectory)!;
+        var buildParentIdentity = IdentifyPath(buildParent, "build parent directory");
+        var buildLocation = IdentifyPath(buildDirectory, "build directory");
         string? installDirectory = null;
         BoardInstallBinding? installBinding = null;
         if (options.Install)
         {
             installDirectory = ResolveInstallDirectory(options.InstallDirectory);
-            installBinding = PrepareInstallDestination(buildDirectory, installDirectory);
+            installBinding = PrepareInstallDestination(buildDirectory, buildLocation, installDirectory);
         }
 
-        BoardBuildBinding buildBinding = PrepareBuildDirectory(buildDirectory);
+        BoardBuildBinding buildBinding = PrepareBuildDirectory(
+            buildDirectory,
+            buildParent,
+            buildParentIdentity,
+            buildLocation);
         SigningIdentity identity = ResolveIdentity(options.Identity);
         BoardAppVersion version = ReadDefaultVersion();
         var bundlePath = Path.Combine(buildDirectory, AppBundleName);
@@ -910,22 +1335,36 @@ internal sealed partial class BoardAppBundle(
                 "board-app",
                 "build-" + Guid.NewGuid().ToString("N")));
 
-    private BoardBuildBinding PrepareBuildDirectory(string buildDirectory)
+    private BoardBuildBinding PrepareBuildDirectory(
+        string buildDirectory,
+        string parent,
+        string parentIdentity,
+        string buildLocation)
     {
-        var parent = Path.GetDirectoryName(buildDirectory)!;
-        var parentIdentity = IdentifyPath(parent, "build parent directory");
-        var directoryIdentity = EnsureDirectory(buildDirectory, "build directory", privateLeaf: true);
+        var directoryIdentity = EnsureDirectory(
+            buildDirectory,
+            "build directory",
+            privateLeaf: true,
+            expectedLocation: buildLocation);
         RequireCreatedPathLocation(parent, parentIdentity, "build parent directory");
         var actualParentIdentity = IdentifyPath(parent, "build parent directory");
         return new BoardBuildBinding(buildDirectory, parent, actualParentIdentity, directoryIdentity);
     }
 
-    private string EnsureDirectory(string path, string description, bool privateLeaf)
+    private string EnsureDirectory(
+        string path,
+        string description,
+        bool privateLeaf,
+        string? expectedLocation = null)
     {
-        var location = IdentifyPath(path, description);
-        var separator = location.IndexOf('|', StringComparison.Ordinal);
-        var ancestorIdentity = location[..separator];
-        var tail = SplitIdentityTail(location[(separator + 1)..]);
+        if (expectedLocation is not null)
+        {
+            RequirePathIdentity(path, expectedLocation, description);
+        }
+
+        var location = expectedLocation ?? IdentifyPath(path, description);
+        var (chain, tail) = SplitLocation(location);
+        var ancestorIdentity = DeepestIdentity(chain);
         var currentPath = path;
         for (var index = 0; index < tail.Length; index++)
         {
@@ -977,7 +1416,10 @@ internal sealed partial class BoardAppBundle(
         return RequireIdentity(path, description);
     }
 
-    private BoardInstallBinding PrepareInstallDestination(string buildDirectory, string installDirectory)
+    private BoardInstallBinding PrepareInstallDestination(
+        string buildDirectory,
+        string buildLocation,
+        string installDirectory)
     {
         if (files.IsSymbolicLink(installDirectory))
         {
@@ -1006,9 +1448,8 @@ internal sealed partial class BoardAppBundle(
 
         ValidateSafePath(canonicalInstall, "install directory");
         ValidateSafePath(canonicalBuild, "build directory");
-        var buildIdentity = IdentifyPath(buildDirectory, "build directory");
         var installIdentity = IdentifyPath(canonicalInstall, "install directory");
-        if (PathIdentitiesOverlap(buildIdentity, installIdentity))
+        if (PathIdentitiesOverlap(buildLocation, installIdentity))
         {
             throw new BoardException(
                 $"board app build output {canonicalBuild} overlaps install directory {canonicalInstall}");
@@ -1063,9 +1504,7 @@ internal sealed partial class BoardAppBundle(
 
     private void RequireCreatedPathLocation(string path, string expectedLocation, string description)
     {
-        var separator = expectedLocation.IndexOf('|', StringComparison.Ordinal);
-        var expectedIdentity = expectedLocation[..separator];
-        var tail = SplitIdentityTail(expectedLocation[(separator + 1)..]);
+        var (expectedChain, tail) = SplitLocation(expectedLocation);
         if (tail.Length == 0)
         {
             RequirePathIdentity(path, expectedLocation, description);
@@ -1078,11 +1517,12 @@ internal sealed partial class BoardAppBundle(
             ancestor = ParentPathOrSelf(ancestor);
         }
 
-        var actualAncestor = RequireIdentity(ancestor, description);
-        if (!string.Equals(actualAncestor, expectedIdentity, StringComparison.Ordinal))
+        var actualLocation = IdentifyPath(ancestor, description);
+        var actualChain = actualLocation[..actualLocation.IndexOf('|', StringComparison.Ordinal)];
+        if (!string.Equals(actualChain, expectedChain, StringComparison.Ordinal))
         {
             throw new BoardException(
-                $"{description} at {path} changed: expected identity {expectedIdentity}, found {actualAncestor}");
+                $"{description} at {path} changed: expected identity {expectedChain}, found {actualChain}");
         }
 
         var current = path;
@@ -1100,18 +1540,27 @@ internal sealed partial class BoardAppBundle(
 
     internal static bool PathIdentitiesOverlap(string first, string second)
     {
-        var firstSeparator = first.IndexOf('|', StringComparison.Ordinal);
-        var secondSeparator = second.IndexOf('|', StringComparison.Ordinal);
-        var firstIdentity = first[..firstSeparator];
-        var secondIdentity = second[..secondSeparator];
-        if (!string.Equals(firstIdentity, secondIdentity, StringComparison.Ordinal))
-        {
-            return false;
-        }
+        string[] firstParts = SplitLocationParts(first);
+        string[] secondParts = SplitLocationParts(second);
+        return IsComponentPrefix(firstParts, secondParts) || IsComponentPrefix(secondParts, firstParts);
+    }
 
-        var firstTail = SplitIdentityTail(first[(firstSeparator + 1)..]);
-        var secondTail = SplitIdentityTail(second[(secondSeparator + 1)..]);
-        return IsComponentPrefix(firstTail, secondTail) || IsComponentPrefix(secondTail, firstTail);
+    private static string[] SplitLocationParts(string location)
+    {
+        var (chain, tail) = SplitLocation(location);
+        return [.. chain.Split('/'), .. tail];
+    }
+
+    private static (string Chain, string[] Tail) SplitLocation(string location)
+    {
+        var separator = location.IndexOf('|', StringComparison.Ordinal);
+        return (location[..separator], SplitIdentityTail(location[(separator + 1)..]));
+    }
+
+    private static string DeepestIdentity(string chain)
+    {
+        var separator = chain.LastIndexOf('/');
+        return separator < 0 ? chain : chain[(separator + 1)..];
     }
 
     private static string[] SplitIdentityTail(string tail) =>
@@ -1761,12 +2210,21 @@ internal sealed partial class BoardAppBundle(
             return;
         }
 
+        if (stagingIdentity is null)
+        {
+            throw new BoardException(
+                $"{failure.Message}; staging {staging} was not created by this install and was retained");
+        }
+
         try
         {
             VerifyInstallBinding(binding);
-            var identity = stagingIdentity ?? RequireIdentity(staging, "install staging");
-            EnsureIdentity(staging, identity, "install staging");
-            files.DeleteDirectory(staging, identity);
+            EnsureIdentity(staging, stagingIdentity, "install staging");
+            files.DeleteDirectory(
+                binding.Path,
+                binding.ExistingIdentity!,
+                Path.GetFileName(staging),
+                stagingIdentity);
         }
         catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException or BoardException)
         {
@@ -1816,16 +2274,24 @@ internal sealed partial class BoardAppBundle(
             backupState = MoveExistingToBackup(target, binding, existingIdentity);
         }
 
-        VerifyInstallBinding(binding);
-        EnsureIdentity(staging, stagingIdentity, "install staging");
         bool promoted;
         try
         {
-            promoted = files.TryMoveDirectoryExclusive(staging, target, stagingIdentity);
+            VerifyInstallBinding(binding);
+            EnsureIdentity(staging, stagingIdentity, "install staging");
+            promoted = files.TryMoveDirectoryExclusive(
+                binding.Path,
+                binding.ExistingIdentity!,
+                Path.GetFileName(staging),
+                stagingIdentity,
+                binding.Path,
+                binding.ExistingIdentity!,
+                AppBundleName);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            var failure = new BoardException($"cannot replace {target}: {error.Message}");
+            var failure = error as BoardException
+                ?? new BoardException($"cannot replace {target}: {error.Message}");
             if (backupState is not null)
             {
                 RestoreBackupAfterFailedPromotion(
@@ -1943,7 +2409,11 @@ internal sealed partial class BoardAppBundle(
     {
         VerifyInstallBinding(binding);
         EnsureIdentity(transaction, transactionIdentity, "transaction directory");
-        files.DeleteDirectory(transaction, transactionIdentity);
+        files.DeleteEmptyDirectory(
+            binding.Path,
+            binding.ExistingIdentity!,
+            Path.GetFileName(transaction),
+            transactionIdentity);
     }
 
     private bool TryMoveToBackup(
@@ -1960,7 +2430,14 @@ internal sealed partial class BoardAppBundle(
             VerifyInstallBinding(binding);
             EnsureIdentity(target, existingIdentity, "existing bundle");
             EnsureIdentity(transaction, transactionIdentity, "transaction directory");
-            moved = files.TryMoveDirectoryExclusive(target, backup, existingIdentity);
+            moved = files.TryMoveDirectoryExclusive(
+                binding.Path,
+                binding.ExistingIdentity!,
+                AppBundleName,
+                existingIdentity,
+                transaction,
+                transactionIdentity,
+                AppBundleName);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -1994,7 +2471,11 @@ internal sealed partial class BoardAppBundle(
 
         try
         {
-            files.DeleteDirectory(state.Backup, existingIdentity);
+            files.DeleteDirectory(
+                state.Transaction,
+                state.TransactionIdentity,
+                AppBundleName,
+                existingIdentity);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -2040,7 +2521,14 @@ internal sealed partial class BoardAppBundle(
         bool restored;
         try
         {
-            restored = files.TryMoveDirectoryExclusive(state.Backup, target, existingIdentity);
+            restored = files.TryMoveDirectoryExclusive(
+                state.Transaction,
+                state.TransactionIdentity,
+                AppBundleName,
+                existingIdentity,
+                binding.Path,
+                binding.ExistingIdentity!,
+                AppBundleName);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -2187,12 +2675,7 @@ internal sealed partial class BoardAppBundle(
                 ValidateDictionary(plistPath, element, entries: null);
                 break;
             case "array":
-                EnsureNoSignificantText(plistPath, element, "array");
-                foreach (XElement child in element.Elements())
-                {
-                    ValidatePlistValue(plistPath, child);
-                }
-
+                ValidatePlistArray(plistPath, element);
                 break;
             case "true":
             case "false":
@@ -2200,8 +2683,74 @@ internal sealed partial class BoardAppBundle(
                 EnsureNoSignificantText(plistPath, element, element.Name.LocalName);
                 break;
             default:
-                EnsureNoChildElements(plistPath, element);
+                ValidatePlistScalar(plistPath, element);
                 break;
+        }
+    }
+
+    private static void ValidatePlistArray(string plistPath, XElement element)
+    {
+        EnsureNoSignificantText(plistPath, element, "array");
+        foreach (XElement child in element.Elements())
+        {
+            ValidatePlistValue(plistPath, child);
+        }
+    }
+
+    private static void ValidatePlistScalar(string plistPath, XElement element)
+    {
+        EnsureNoChildElements(plistPath, element);
+        switch (element.Name.LocalName)
+        {
+            case "string":
+                break;
+            case "integer":
+                if (!PlistIntegerPattern().IsMatch(element.Value.Trim()))
+                {
+                    throw MalformedPlist(plistPath, "integer value is invalid");
+                }
+
+                break;
+            case "real":
+                if (!PlistRealPattern().IsMatch(element.Value.Trim()))
+                {
+                    throw MalformedPlist(plistPath, "real value is invalid");
+                }
+
+                break;
+            case "date":
+                ValidatePlistDate(plistPath, element.Value.Trim());
+                break;
+            default:
+                ValidatePlistData(plistPath, element.Value);
+                break;
+        }
+    }
+
+    private static void ValidatePlistDate(string plistPath, string date)
+    {
+        if (!PlistDatePattern().IsMatch(date)
+            || !DateTime.TryParseExact(
+                date,
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out _))
+        {
+            throw MalformedPlist(plistPath, "date value is invalid");
+        }
+    }
+
+    private static void ValidatePlistData(string plistPath, string value)
+    {
+        var compact = string.Concat(value.Where(c => !char.IsWhiteSpace(c)));
+        try
+        {
+            _ = Convert.FromBase64String(compact);
+        }
+        catch (FormatException)
+        {
+            throw MalformedPlist(plistPath, "data value is invalid");
         }
     }
 
@@ -2234,13 +2783,13 @@ internal sealed partial class BoardAppBundle(
         }
 
         EnsureNoChildElements(plistPath, value);
-        var trimmed = value.Value.Trim();
-        if (trimmed.Length == 0)
+        var identifier = value.Value;
+        if (string.IsNullOrWhiteSpace(identifier))
         {
             throw MalformedPlist(plistPath, "CFBundleIdentifier must not be blank");
         }
 
-        return trimmed;
+        return identifier;
     }
 
     private static bool NameIs(XElement element, string name) =>
