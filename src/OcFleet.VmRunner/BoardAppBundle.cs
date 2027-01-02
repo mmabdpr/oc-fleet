@@ -229,6 +229,9 @@ internal sealed class BoardInstallRename(
     };
 }
 
+internal sealed class BoardMoveVerificationException(string message, Exception innerException)
+    : IOException(message, innerException);
+
 /// <summary>Owned filesystem and interprocess-lock boundary for app installation.</summary>
 internal interface IBoardInstallFileSystem
 {
@@ -242,11 +245,19 @@ internal interface IBoardInstallFileSystem
 
     void CreateDirectory(string path);
 
-    void CreateDirectory(string path, string expectedParentIdentity);
+    /// <summary>
+    /// Creates a directory under a verified parent identity and returns the
+    /// identity of the created or existing child observed through that parent.
+    /// </summary>
+    string CreateDirectory(string path, string expectedParentIdentity);
 
     void CreatePrivateDirectory(string path);
 
-    void CreatePrivateDirectory(string path, string expectedParentIdentity);
+    /// <summary>
+    /// Creates a private directory under a verified parent identity and returns
+    /// the identity of the created child observed through that parent.
+    /// </summary>
+    string CreatePrivateDirectory(string path, string expectedParentIdentity);
 
     void DeleteDirectory(string path);
 
@@ -604,7 +615,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
 
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
 
-    public void CreateDirectory(string path, string expectedParentIdentity) =>
+    public string CreateDirectory(string path, string expectedParentIdentity) =>
         CreateBoundDirectory(path, expectedParentIdentity, privateMode: false);
 
     public void CreatePrivateDirectory(string path)
@@ -620,10 +631,10 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
-    public void CreatePrivateDirectory(string path, string expectedParentIdentity) =>
+    public string CreatePrivateDirectory(string path, string expectedParentIdentity) =>
         CreateBoundDirectory(path, expectedParentIdentity, privateMode: true);
 
-    private void CreateBoundDirectory(
+    private string CreateBoundDirectory(
         string path,
         string expectedParentIdentity,
         bool privateMode)
@@ -631,7 +642,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         if (_platform == BoardInstallPlatform.Windows)
         {
             Directory.CreateDirectory(path);
-            return;
+            return string.Empty;
         }
 
         var parent = Path.GetDirectoryName(path)!;
@@ -653,6 +664,13 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
                 throw new IOException($"cannot create directory {path}: error {error}");
             }
         }
+
+        return ReadChildMetadata(
+            parentGuard.Descriptor,
+            name,
+            path,
+            GetNoFollowFlag(_platform),
+            _platform).Identity;
     }
 
     private int OpenBoundParentDirectory(
@@ -828,6 +846,9 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
 
     private static string QuarantineName() => ".oc-fleet-delete-" + Guid.NewGuid().ToString("N");
 
+    private static string SiblingPath(string path, string name) =>
+        Path.Combine(Path.GetDirectoryName(path)!, name);
+
     private void QuarantineDirectory(
         string parentPath,
         string expectedParentIdentity,
@@ -915,27 +936,221 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             int error = Marshal.GetLastPInvokeError();
             if (error == flags.Loop || error == NotDirectory)
             {
-                if (_unlinkAt(parentDescriptor, name, 0) != 0)
-                {
-                    throw new IOException(
-                        $"cannot remove file {path}: error {Marshal.GetLastPInvokeError()}");
-                }
-
+                DeleteFileEntry(parentDescriptor, name, path);
                 return;
             }
 
             throw new IOException($"cannot open directory entry {path}: error {error}");
         }
 
-        DeleteDirectoryStream(descriptor, path, flags);
-        if (_unlinkAt(
+        using var directory = new DescriptorGuard(descriptor);
+        UnixFileMetadata metadata = ReadDescriptorMetadata(
+            directory.Descriptor,
+            _platform,
+            RuntimeInformation.ProcessArchitecture);
+        var quarantineName = QuarantineName();
+        var quarantinePath = SiblingPath(path, quarantineName);
+        if (!TryMoveChildEntry(
                 parentDescriptor,
                 name,
-                GetRemoveDirectoryFlag(_platform)) != 0)
+                path,
+                metadata.Identity,
+                quarantineName,
+                quarantinePath,
+                "cannot remove directory"))
         {
             throw new IOException(
-                $"cannot remove directory {path}: error {Marshal.GetLastPInvokeError()}");
+                $"cannot remove directory {path}: quarantine destination {quarantinePath} is occupied");
         }
+
+        int ownedDescriptor = directory.Detach();
+        try
+        {
+            DeleteDirectoryStream(ownedDescriptor, path, flags);
+            if (_unlinkAt(parentDescriptor, quarantineName, GetRemoveDirectoryFlag(_platform)) != 0)
+            {
+                throw new IOException(
+                    $"cannot remove directory {path}: error {Marshal.GetLastPInvokeError()}");
+            }
+        }
+        catch (IOException error)
+        {
+            throw RestoreNestedQuarantine(
+                parentDescriptor,
+                quarantineName,
+                quarantinePath,
+                name,
+                path,
+                metadata.Identity,
+                error);
+        }
+    }
+
+    private void DeleteFileEntry(int parentDescriptor, string name, string path)
+    {
+        UnixFileMetadata metadata = ReadChildMetadata(
+            parentDescriptor,
+            name,
+            path,
+            GetNoFollowFlag(_platform),
+            _platform);
+        var quarantineName = QuarantineName();
+        var quarantinePath = SiblingPath(path, quarantineName);
+        if (!TryMoveChildEntry(
+                parentDescriptor,
+                name,
+                path,
+                metadata.Identity,
+                quarantineName,
+                quarantinePath,
+                "cannot remove file"))
+        {
+            throw new IOException(
+                $"cannot remove file {path}: quarantine destination {quarantinePath} is occupied");
+        }
+
+        if (_unlinkAt(parentDescriptor, quarantineName, 0) != 0)
+        {
+            throw new IOException(
+                $"cannot remove file {path}: error {Marshal.GetLastPInvokeError()}; entry retained at {quarantinePath}");
+        }
+    }
+
+    private bool TryMoveChildEntry(
+        int parentDescriptor,
+        string sourceName,
+        string sourcePath,
+        string expectedSourceIdentity,
+        string destinationName,
+        string destinationPath,
+        string operation)
+    {
+        bool moved;
+        try
+        {
+            moved = _rename.TryRenameAt(
+                parentDescriptor,
+                sourceName,
+                parentDescriptor,
+                destinationName,
+                sourcePath,
+                destinationPath);
+        }
+        catch (IOException error)
+        {
+            throw new IOException($"{operation} {sourcePath}: {error.Message}", error);
+        }
+
+        if (!moved)
+        {
+            return false;
+        }
+
+        UnixFileMetadata movedMetadata;
+        try
+        {
+            movedMetadata = ReadChildMetadata(
+                parentDescriptor,
+                destinationName,
+                destinationPath,
+                GetNoFollowFlag(_platform),
+                _platform);
+        }
+        catch (IOException error)
+        {
+            throw new IOException(
+                $"{operation} {sourcePath}: cannot verify moved entry {destinationPath}: {error.Message}; entry retained at {destinationPath}",
+                error);
+        }
+
+        if (!string.Equals(movedMetadata.Identity, expectedSourceIdentity, StringComparison.Ordinal))
+        {
+            var failure = new IOException(
+                $"{operation} {sourcePath}: changed: expected identity {expectedSourceIdentity}, found {movedMetadata.Identity}");
+            throw RestoreMovedChild(
+                parentDescriptor,
+                destinationName,
+                destinationPath,
+                sourceName,
+                sourcePath,
+                failure);
+        }
+
+        return true;
+    }
+
+    private IOException RestoreMovedChild(
+        int parentDescriptor,
+        string movedName,
+        string movedPath,
+        string originalName,
+        string originalPath,
+        IOException failure)
+    {
+        bool restored;
+        try
+        {
+            restored = _rename.TryRenameAt(
+                parentDescriptor,
+                movedName,
+                parentDescriptor,
+                originalName,
+                movedPath,
+                originalPath);
+        }
+        catch (IOException error)
+        {
+            return new IOException(
+                $"{failure.Message}; failed to restore {originalPath}: {error.Message}; entry retained at {movedPath}",
+                failure);
+        }
+
+        if (!restored)
+        {
+            return new IOException(
+                $"{failure.Message}; failed to restore {originalPath}: destination is occupied; entry retained at {movedPath}",
+                failure);
+        }
+
+        return failure;
+    }
+
+    private IOException RestoreNestedQuarantine(
+        int parentDescriptor,
+        string quarantineName,
+        string quarantinePath,
+        string name,
+        string path,
+        string expectedIdentity,
+        IOException failure)
+    {
+        bool restored;
+        try
+        {
+            restored = TryMoveChildEntry(
+                parentDescriptor,
+                quarantineName,
+                quarantinePath,
+                expectedIdentity,
+                name,
+                path,
+                "cannot remove directory");
+        }
+        catch (IOException error)
+        {
+            return new IOException(
+                $"{failure.Message}; failed to restore {path}: {error.Message}; entry retained at {quarantinePath}",
+                failure);
+        }
+
+        if (!restored)
+        {
+            return new IOException(
+                $"{failure.Message}; failed to restore {path}: destination is occupied; entry retained at {quarantinePath}",
+                failure);
+        }
+
+        return failure;
     }
 
     internal static unsafe UnixFileMetadata ReadChildMetadata(
@@ -1107,12 +1322,23 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         string originalPath,
         string expectedSourceIdentity)
     {
-        UnixFileMetadata moved = ReadChildMetadata(
-            movedParentDescriptor,
-            movedName,
-            movedPath,
-            GetNoFollowFlag(_platform),
-            _platform);
+        UnixFileMetadata moved;
+        try
+        {
+            moved = ReadChildMetadata(
+                movedParentDescriptor,
+                movedName,
+                movedPath,
+                GetNoFollowFlag(_platform),
+                _platform);
+        }
+        catch (IOException error)
+        {
+            throw new BoardMoveVerificationException(
+                $"cannot verify moved entry {movedPath}: {error.Message}",
+                error);
+        }
+
         if (moved.IsDirectory
             && string.Equals(moved.Identity, expectedSourceIdentity, StringComparison.Ordinal))
         {
@@ -1592,20 +1818,20 @@ internal sealed partial class BoardAppBundle(
                 $"{description} at {path} changed: expected identity {ancestorIdentity}, found {actualAncestor}");
         }
 
+        var expectedParentIdentity = actualAncestor;
         for (var index = 0; index < tail.Length; index++)
         {
             var childPath = Path.Combine(currentPath, tail[index]);
-            var parentIdentity = RequireIdentity(currentPath, description);
             var isLeaf = index == tail.Length - 1;
             try
             {
                 if (privateLeaf && isLeaf)
                 {
-                    files.CreatePrivateDirectory(childPath, parentIdentity);
+                    expectedParentIdentity = files.CreatePrivateDirectory(childPath, expectedParentIdentity);
                 }
                 else
                 {
-                    files.CreateDirectory(childPath, parentIdentity);
+                    expectedParentIdentity = files.CreateDirectory(childPath, expectedParentIdentity);
                 }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -1618,7 +1844,6 @@ internal sealed partial class BoardAppBundle(
                 throw new BoardException($"refusing to use symbolic link {description} {childPath}");
             }
 
-            RequireIdentity(childPath, description);
             currentPath = childPath;
         }
 
@@ -1627,7 +1852,7 @@ internal sealed partial class BoardAppBundle(
             throw new BoardException($"cannot create {description} {path}: path is not a directory");
         }
 
-        return RequireIdentity(path, description);
+        return expectedParentIdentity;
     }
 
     private BoardInstallBinding PrepareInstallDestination(
@@ -2568,16 +2793,22 @@ internal sealed partial class BoardAppBundle(
             }
             catch (Exception postMove) when (postMove is not OutOfMemoryException)
             {
-                var failure = new BoardException(
-                    $"cannot replace {target}: cannot verify backup after move: {postMove.Message}");
-                RestoreBackupAfterFailedPromotion(
-                    failure,
+                throw FailBackupVerification(
                     target,
                     binding,
                     state,
-                    existingIdentity);
-                throw failure;
+                    existingIdentity,
+                    postMove.Message);
             }
+        }
+        catch (BoardMoveVerificationException verificationError)
+        {
+            throw FailBackupVerification(
+                target,
+                binding,
+                state,
+                existingIdentity,
+                verificationError.Message);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -2588,6 +2819,24 @@ internal sealed partial class BoardAppBundle(
 
             throw;
         }
+    }
+
+    private BoardException FailBackupVerification(
+        string target,
+        BoardInstallBinding binding,
+        BoardBackupState state,
+        string existingIdentity,
+        string detail)
+    {
+        var failure = new BoardException(
+            $"cannot replace {target}: cannot verify backup after move: {detail}");
+        RestoreBackupAfterFailedPromotion(
+            failure,
+            target,
+            binding,
+            state,
+            existingIdentity);
+        throw failure;
     }
 
     private void RemoveUnusedTransaction(
@@ -2663,6 +2912,10 @@ internal sealed partial class BoardAppBundle(
                 transaction,
                 transactionIdentity,
                 AppBundleName);
+        }
+        catch (BoardMoveVerificationException)
+        {
+            throw;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {

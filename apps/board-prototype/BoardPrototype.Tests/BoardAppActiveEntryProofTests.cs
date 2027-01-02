@@ -7,7 +7,7 @@ namespace BoardPrototype.Tests;
 /// The reserved proof mode exits before resolving a board root or constructing
 /// the UI launcher, so these checks are safe to run on the host.
 /// </summary>
-public sealed class BoardAppActiveEntryProofTests
+public sealed partial class AvaloniaBoardViewAdapterRenderTests
 {
     private const string ProofMarker = "BOARD_APP_ACTIVE_ENTRY_PROOF_OK";
 
