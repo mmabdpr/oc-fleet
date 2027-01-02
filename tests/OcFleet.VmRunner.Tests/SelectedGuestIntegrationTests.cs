@@ -27,6 +27,7 @@ public sealed class SelectedGuestIntegrationTests
             "Release",
             "net11.0",
             OperatingSystem.IsWindows() ? "OcFleet.VmRunner.exe" : "OcFleet.VmRunner");
+        var marker = "oc-fleet-guest-marker-" + Guid.NewGuid().ToString("N");
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
         string? tartHome = Environment.GetEnvironmentVariable("TART_HOME");
         if (tartHome is not null)
@@ -37,7 +38,7 @@ public sealed class SelectedGuestIntegrationTests
         // Act
         ProcessResult result = new SystemProcessPort().Run(new ProcessRequest(
             executable,
-            ["exec", "--", "true"],
+            ["exec", "--", "printf", "%s", marker],
             RepositoryRoot(),
             Environment: environment));
 
@@ -45,6 +46,7 @@ public sealed class SelectedGuestIntegrationTests
         Assert.True(
             result.Succeeded,
             $"shipped executable selected guest exec failed with exit {result.ExitCode}: {result.StdErr}");
+        Assert.Contains(marker, result.StdOut, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test over CliApplication, the default Tart driver, and the owned process port with a temporary receipt and clone identity fixture.

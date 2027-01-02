@@ -562,11 +562,13 @@ public sealed partial class StaticGuardrailTests
         (string Name, string Body)[] ancestorWalk =
         [
             ("inactiveGuard", "#if false\n_ = path;\nif (new DirectoryInfo(path).LinkTarget is not null)\n{\n    return false;\n}\n#endif\nvar x = new DirectoryInfo(path).Attributes;"),
+            ("inactiveGuardUnicodeLineSeparator", "_ = path;\u2028#if false\u2028_ = path;\u2028if (new DirectoryInfo(path).LinkTarget is not null)\u2028{\u2028    return false;\u2028}\u2028#endif\u2028var x = new DirectoryInfo(path).Attributes;"),
             ("unconditional", "_ = path;\nif (new DirectoryInfo(path).LinkTarget is not null)\n{\n    return false;\n}\nvar x = new DirectoryInfo(path).Attributes;"),
         ];
         var expectedViolations = new Dictionary<string, bool>(StringComparer.Ordinal)
         {
             ["inactiveGuard"] = true,
+            ["inactiveGuardUnicodeLineSeparator"] = true,
             ["unconditional"] = false,
         };
 
@@ -666,6 +668,79 @@ public sealed partial class StaticGuardrailTests
         Assert.Empty(violationsByCase["unconditional"]);
     }
 
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer and method extraction.
+    [Theory]
+    [InlineData("\r", "CR")]
+    [InlineData("\n", "LF")]
+    [InlineData("\r\n", "CRLF")]
+    [InlineData("\u0085", "NEL")]
+    [InlineData("\u2028", "U+2028")]
+    [InlineData("\u2029", "U+2029")]
+    public void ScannerAncestorLinkOrderContractRejectsFullSourceConditionalDirectivesAfterEveryCSharpLineTerminator(
+        string lineTerminator,
+        string name)
+    {
+        // Arrange
+        const string resolve = "    private static string? ResolveLegacyBackendEntry(string root, string relative)\n    {\n        return root;\n    }";
+        var inactiveAncestor = "    private static bool IsLegacyBackendAncestorSafeDirectory(string path)\n    {\n        _ = path;"
+            + lineTerminator + "#if false"
+            + lineTerminator + "        _ = path;"
+            + lineTerminator + "        if (new DirectoryInfo(path).LinkTarget is not null)"
+            + lineTerminator + "        {"
+            + lineTerminator + "            return false;"
+            + lineTerminator + "        }"
+            + lineTerminator + "#endif"
+            + lineTerminator + "        var x = new DirectoryInfo(path).Attributes;\n        return true;\n    }";
+        var source = "class Fixture\n{\n" + resolve + "\n" + inactiveAncestor + "\n}";
+
+        // Act
+        var violations = FindScannerAncestorLinkOrderViolations(ExtractScannerAncestorWalk(source));
+
+        // Assert
+        var violation = Assert.Single(violations);
+        Assert.True(
+            violation.Contains("IsLegacyBackendAncestorSafeDirectory", StringComparison.Ordinal),
+            $"{name}: {violation}");
+        Assert.True(
+            violation.Contains("conditional compilation", StringComparison.Ordinal),
+            $"{name}: {violation}");
+    }
+
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer and comment masking.
+    [Theory]
+    [InlineData("\r", "CR")]
+    [InlineData("\n", "LF")]
+    [InlineData("\r\n", "CRLF")]
+    [InlineData("\u0085", "NEL")]
+    [InlineData("\u2028", "U+2028")]
+    [InlineData("\u2029", "U+2029")]
+    public void ScannerAncestorLinkOrderContractRejectsDirectiveAfterLineCommentEndedByEveryCSharpLineTerminator(
+        string lineTerminator,
+        string name)
+    {
+        // Arrange
+        var body = "// comment"
+            + lineTerminator + "#if false"
+            + lineTerminator + "_ = path;"
+            + lineTerminator + "if (new DirectoryInfo(path).LinkTarget is not null)"
+            + lineTerminator + "{"
+            + lineTerminator + "    return false;"
+            + lineTerminator + "}"
+            + lineTerminator + "var x = new DirectoryInfo(path).Attributes;";
+
+        // Act
+        var violations = FindScannerAncestorLinkOrderViolations([("lineComment", body)]);
+
+        // Assert
+        var violation = Assert.Single(violations);
+        Assert.True(
+            violation.Contains("lineComment", StringComparison.Ordinal),
+            $"{name}: {violation}");
+        Assert.True(
+            violation.Contains("conditional compilation", StringComparison.Ordinal),
+            $"{name}: {violation}");
+    }
+
     // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer.
     [Fact]
     public void ScannerAncestorLinkOrderContractIgnoresDirectiveLookalikesInCommentsAndLiterals()
@@ -675,6 +750,10 @@ public sealed partial class StaticGuardrailTests
         (string Name, string Body)[] ancestorWalk =
         [
             ("lineComment", "// #if false\n" + guarded),
+            ("lineCommentCr", "// #if false\r" + guarded),
+            ("lineCommentNel", "// #if false\u0085" + guarded),
+            ("lineCommentUnicodeLineSeparator", "// #if false\u2028" + guarded),
+            ("lineCommentUnicodeParagraphSeparator", "// #if false\u2029" + guarded),
             ("blockComment", "/* #if false #elif #else #endif */ " + guarded),
             ("stringLiteral", "_ = \"#if false\"; " + guarded),
             ("verbatimStringLiteral", "_ = @\"#if false\n#endif\"; " + guarded),
@@ -684,6 +763,10 @@ public sealed partial class StaticGuardrailTests
         var expectedViolations = new Dictionary<string, bool>(StringComparer.Ordinal)
         {
             ["lineComment"] = false,
+            ["lineCommentCr"] = false,
+            ["lineCommentNel"] = false,
+            ["lineCommentUnicodeLineSeparator"] = false,
+            ["lineCommentUnicodeParagraphSeparator"] = false,
             ["blockComment"] = false,
             ["stringLiteral"] = false,
             ["verbatimStringLiteral"] = false,
@@ -1296,8 +1379,8 @@ public sealed partial class StaticGuardrailTests
         TimeSpan.FromSeconds(1));
 
     private static readonly Regex ScannerConditionalDirective = new(
-        @"^[ \t\v\f\p{Zs}]*#[ \t\v\f\p{Zs}]*(?<keyword>if|elif|else|endif)\b",
-        RegexOptions.CultureInvariant | RegexOptions.Multiline,
+        @"(?:\A|(?<=[\r\n\u0085\u2028\u2029]))[ \t\v\f\p{Zs}]*#[ \t\v\f\p{Zs}]*(?<keyword>if|elif|else|endif)\b",
+        RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
     private readonly record struct ScannerConditionalDirectiveMatch(
@@ -1828,12 +1911,15 @@ public sealed partial class StaticGuardrailTests
     }
 
     private static void AppendMaskedChar(StringBuilder result, char value) =>
-        result.Append(value is '\n' or '\r' ? value : ' ');
+        result.Append(IsCSharpLineTerminator(value) ? value : ' ');
+
+    private static bool IsCSharpLineTerminator(char value) =>
+        value is '\n' or '\r' or '\u0085' or '\u2028' or '\u2029';
 
     private static int SkipLineComment(string source, int start, StringBuilder result)
     {
         var index = start;
-        while (index < source.Length && source[index] != '\n')
+        while (index < source.Length && !IsCSharpLineTerminator(source[index]))
         {
             AppendMaskedChar(result, source[index]);
             index++;
@@ -1841,7 +1927,7 @@ public sealed partial class StaticGuardrailTests
 
         if (index < source.Length)
         {
-            result.Append('\n');
+            AppendMaskedChar(result, source[index]);
             index++;
         }
 
