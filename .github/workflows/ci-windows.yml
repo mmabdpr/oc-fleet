@@ -1,0 +1,56 @@
+name: CI Windows
+
+# Native Windows evidence for the board SQLite sharing contract.
+#
+# Evidence retrieval: open the pull request Checks tab, select the "CI Windows"
+# workflow and the "BoardStoreTests (Windows)" job for the runner log, then
+# download the "board-store-windows" artifact from the run summary to inspect
+# board-store.trx for the BoardStoreTests cases that ran and their results.
+on:
+  pull_request:
+    branches: [dev, main]
+
+concurrency:
+  group: ci-windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  board-store:
+    name: BoardStoreTests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: "**/packages.lock.json"
+
+      - name: Run BoardStoreTests on Windows
+        shell: pwsh
+        run: |
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release `
+            --filter "FullyQualifiedName~BoardStoreTests" `
+            --logger "trx;LogFileName=board-store.trx" `
+            --results-directory artifacts/board-store
+          exit $LASTEXITCODE
+
+      - name: Upload BoardStoreTests TRX
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: board-store-windows
+          path: artifacts/board-store/board-store.trx
+          if-no-files-found: error
+          retention-days: 14
