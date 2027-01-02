@@ -5830,6 +5830,133 @@ public sealed class BoardAppBundleTests
 
     // Test kind: collaboration test with owned filesystem double.
     [Fact]
+    public void RunFailsClosedWhenANewInstallDirectoryIsReplacedAfterBoundCreation()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var replaced = false;
+        string? replacementIdentity = null;
+        fixture.Files.AfterCreateDirectory = path =>
+        {
+            if (replaced
+                || !string.Equals(
+                    Path.GetFullPath(path),
+                    Path.GetFullPath(installDirectory),
+                    StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            replaced = true;
+            Directory.Delete(path, recursive: true);
+            Directory.CreateDirectory(path);
+            File.WriteAllText(Path.Combine(path, "replacement.txt"), "replacement");
+            replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(path);
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        Assert.True(replaced);
+        Assert.NotNull(replacementIdentity);
+        Assert.Equal(replacementIdentity, new SystemBoardInstallFileSystem().GetDirectoryIdentity(installDirectory));
+        Assert.True(File.Exists(Path.Combine(installDirectory, "replacement.txt")));
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("install directory", board.Message, StringComparison.Ordinal);
+        Assert.Contains("changed", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunFailsClosedWhenTheStagingDirectoryIsReplacedAfterBoundCreation()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var replaced = false;
+        string? staging = null;
+        string? replacementIdentity = null;
+        fixture.Files.OnCreatePrivateDirectory = path =>
+        {
+            if (replaced
+                || !Path.GetFileName(path).Contains(".staging-", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            replaced = true;
+            staging = path;
+            Directory.Delete(path, recursive: true);
+            Directory.CreateDirectory(path);
+            File.WriteAllText(Path.Combine(path, "replacement.txt"), "replacement");
+            replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(path);
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        Assert.True(replaced);
+        Assert.NotNull(staging);
+        Assert.NotNull(replacementIdentity);
+        Assert.Equal(replacementIdentity, new SystemBoardInstallFileSystem().GetDirectoryIdentity(staging));
+        Assert.True(File.Exists(Path.Combine(staging, "replacement.txt")));
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("install staging", board.Message, StringComparison.Ordinal);
+        Assert.Contains("changed", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "ditto");
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void RunFailsClosedWhenTheTransactionDirectoryIsReplacedAfterBoundCreation()
+    {
+        // Arrange
+        using var fixture = new AppFixture();
+        var installDirectory = fixture.Workspace.PathFor("Applications");
+        var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var replaced = false;
+        string? transaction = null;
+        string? replacementIdentity = null;
+        fixture.Files.OnCreatePrivateDirectory = path =>
+        {
+            if (replaced
+                || !Path.GetFileName(path).Contains(".transaction-", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            replaced = true;
+            transaction = path;
+            Directory.Delete(path, recursive: true);
+            Directory.CreateDirectory(path);
+            File.WriteAllText(Path.Combine(path, "replacement.txt"), "replacement");
+            replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(path);
+        };
+
+        // Act
+        var exception = Record.Exception(
+            () => fixture.Run(fixture.Options(install: true, installDirectory: installDirectory)));
+
+        // Assert
+        Assert.True(replaced);
+        Assert.NotNull(transaction);
+        Assert.NotNull(replacementIdentity);
+        Assert.Equal(replacementIdentity, new SystemBoardInstallFileSystem().GetDirectoryIdentity(transaction));
+        Assert.True(File.Exists(Path.Combine(transaction, "replacement.txt")));
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("install transaction", board.Message, StringComparison.Ordinal);
+        Assert.Contains("changed", board.Message, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(target, "old-marker.txt")));
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
     public void RunFailsClosedWhenAnInstallAncestorIdentityChangesAfterTheLocationCheck()
     {
         // Arrange
@@ -6470,7 +6597,8 @@ public sealed class BoardAppBundleTests
         Assert.Contains("error 5", error.Message, StringComparison.Ordinal);
         Assert.Contains("entry retained at", error.Message, StringComparison.Ordinal);
         var quarantine = Assert.Single(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
-        Assert.True(File.Exists(Path.Combine(quarantine, "marker.txt")));
+        var retained = Assert.Single(Directory.GetDirectories(quarantine));
+        Assert.True(File.Exists(Path.Combine(retained, "marker.txt")));
         Assert.False(Directory.Exists(child));
     }
 
@@ -6515,7 +6643,8 @@ public sealed class BoardAppBundleTests
         Assert.Contains("entry retained at", error.Message, StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(child, "occupant.txt")));
         var quarantine = Assert.Single(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
-        Assert.True(File.Exists(Path.Combine(quarantine, "marker.txt")));
+        var retained = Assert.Single(Directory.GetDirectories(quarantine));
+        Assert.True(File.Exists(Path.Combine(retained, "marker.txt")));
     }
 
     // Test kind: collaboration test with real filesystem.
@@ -7208,7 +7337,7 @@ public sealed class BoardAppBundleTests
 
     // Test kind: collaboration test with owned filesystem double.
     [Fact]
-    public void BoardProbeRetriesASnapshotReadAfterClearingIdlePools()
+    public void BoardProbeFailsClosedWithoutRetryingAFailedSnapshotRead()
     {
         // Arrange
         using var workspace = new TestWorkspace();
@@ -7233,8 +7362,8 @@ public sealed class BoardAppBundleTests
             var hasBoard = probe.HasBoard(root);
 
             // Assert
-            Assert.True(hasBoard);
-            Assert.Equal(3, files.ReadAttempts);
+            Assert.False(hasBoard);
+            Assert.Equal(1, files.ReadAttempts);
         }
         finally
         {
@@ -7258,6 +7387,12 @@ public sealed class BoardAppBundleTests
         public bool HideWalExistence { get; set; }
 
         public bool FailWalRead { get; set; }
+
+        public bool FailNextWalRead { get; set; }
+
+        public int? FailureHResult { get; set; }
+
+        public bool DeleteWalOnFailure { get; set; }
 
         public bool FailCleanup { get; set; } = true;
 
@@ -7292,22 +7427,39 @@ public sealed class BoardAppBundleTests
             ReadAttempts++;
             if (FailAllReads)
             {
-                throw new IOException("snapshot read failed");
+                throw CreateReadFailure("snapshot read failed");
             }
 
             if (FailWalRead && path.EndsWith("-wal", StringComparison.Ordinal))
             {
-                throw new IOException("wal read failed");
+                throw CreateReadFailure("wal read failed");
+            }
+
+            if (FailNextWalRead && path.EndsWith("-wal", StringComparison.Ordinal))
+            {
+                FailNextWalRead = false;
+                var failure = CreateReadFailure("wal read failed");
+                if (DeleteWalOnFailure && File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+
+                throw failure;
             }
 
             if (FailNextRead)
             {
                 FailNextRead = false;
-                throw new IOException("file is in use");
+                throw CreateReadFailure("file is in use");
             }
 
             return _inner.ReadAllBytes(path);
         }
+
+        private IOException CreateReadFailure(string message) =>
+            FailureHResult is { } hresult
+                ? new IOException(message, hresult)
+                : new IOException(message);
 
         public void WriteAllBytes(string path, byte[] content) => _inner.WriteAllBytes(path, content);
 
@@ -7461,6 +7613,141 @@ public sealed class BoardAppBundleTests
 
     // Test kind: collaboration test with owned filesystem double.
     [Fact]
+    public void BoardProbeRetriesATransientSnapshotReadContentionWithoutClearingPools()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var root = CreateProbeBoard(workspace);
+        var files = new CleanupFailingFileSystem
+        {
+            FailNextRead = true,
+            FailureHResult = 35,
+            FailCleanup = false,
+        };
+        var probe = new SqliteBoardProbe(files);
+
+        try
+        {
+            // Act
+            var hasBoard = probe.HasBoard(root);
+
+            // Assert
+            Assert.True(hasBoard);
+            Assert.Equal(3, files.ReadAttempts);
+        }
+        finally
+        {
+            if (files.TemporaryPath is not null && Directory.Exists(files.TemporaryPath))
+            {
+                Directory.Delete(files.TemporaryPath, recursive: true);
+            }
+        }
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void BoardProbeFailsClosedWhenTransientSnapshotReadContentionPersists()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var root = CreateProbeBoard(workspace);
+        var files = new CleanupFailingFileSystem
+        {
+            FailAllReads = true,
+            FailureHResult = 35,
+            FailCleanup = false,
+        };
+        var probe = new SqliteBoardProbe(files);
+
+        try
+        {
+            // Act
+            var hasBoard = probe.HasBoard(root);
+
+            // Assert
+            Assert.False(hasBoard);
+            Assert.Equal(2, files.ReadAttempts);
+        }
+        finally
+        {
+            if (files.TemporaryPath is not null && Directory.Exists(files.TemporaryPath))
+            {
+                Directory.Delete(files.TemporaryPath, recursive: true);
+            }
+        }
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void BoardProbeRetriesATransientWalReadContention()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var root = CreateProbeBoard(workspace);
+        File.WriteAllBytes(Path.Combine(root, ".fleet", "board.sqlite3-wal"), []);
+        var files = new CleanupFailingFileSystem
+        {
+            FailNextWalRead = true,
+            FailureHResult = 35,
+            FailCleanup = false,
+        };
+        var probe = new SqliteBoardProbe(files);
+
+        try
+        {
+            // Act
+            var hasBoard = probe.HasBoard(root);
+
+            // Assert
+            Assert.True(hasBoard);
+            Assert.Equal(3, files.ReadAttempts);
+        }
+        finally
+        {
+            if (files.TemporaryPath is not null && Directory.Exists(files.TemporaryPath))
+            {
+                Directory.Delete(files.TemporaryPath, recursive: true);
+            }
+        }
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void BoardProbeFailsClosedWhenATransientWalReadFailureBecomesMissing()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var root = CreateProbeBoard(workspace);
+        File.WriteAllBytes(Path.Combine(root, ".fleet", "board.sqlite3-wal"), []);
+        var files = new CleanupFailingFileSystem
+        {
+            FailNextWalRead = true,
+            FailureHResult = 35,
+            DeleteWalOnFailure = true,
+            FailCleanup = false,
+        };
+        var probe = new SqliteBoardProbe(files);
+
+        try
+        {
+            // Act
+            var hasBoard = probe.HasBoard(root);
+
+            // Assert
+            Assert.False(hasBoard);
+            Assert.Equal(3, files.ReadAttempts);
+        }
+        finally
+        {
+            if (files.TemporaryPath is not null && Directory.Exists(files.TemporaryPath))
+            {
+                Directory.Delete(files.TemporaryPath, recursive: true);
+            }
+        }
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
     public void BoardProbeDoesNotCleanUpATemporaryDirectoryItDidNotCreate()
     {
         // Arrange
@@ -7574,6 +7861,1039 @@ public sealed class BoardAppBundleTests
         Assert.True(Directory.Exists(nestedAside));
     }
 
+    // Test kind: collaboration test with real filesystem and owned native unlink hook.
+    [Fact]
+    public void DeleteEntryLeavesANestedDirectoryQuarantineReplacementCreatedAtTheUnlinkBoundaryUntouched()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var nested = Path.Combine(parent, "nested");
+        Directory.CreateDirectory(nested);
+        var removeFlag = SystemBoardInstallFileSystem.GetRemoveDirectoryFlag(HostBoardInstallPlatform());
+        var substituted = false;
+        string? replacementPath = null;
+        string? replacementIdentity = null;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            workspace.PathFor("locks"),
+            null,
+            (directory, name, flags) =>
+            {
+                if (!substituted
+                    && flags == removeFlag
+                    && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+                {
+                    substituted = true;
+                    replacementPath = Path.Combine(parent, name);
+                    if (Directory.Exists(replacementPath))
+                    {
+                        Directory.Move(replacementPath, Path.Combine(parent, "aside"));
+                    }
+
+                    Directory.CreateDirectory(replacementPath);
+                    replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(replacementPath);
+                }
+
+                return BoardInstallNativeCalls.UnlinkAt(directory, name, flags);
+            });
+        LockOpenFlags openFlags = SystemBoardInstallFileSystem.GetLockOpenFlags(HostBoardInstallPlatform());
+        int parentDescriptor = BoardInstallNativeCalls.Open(
+            parent,
+            openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
+            0);
+        Assert.True(parentDescriptor >= 0);
+
+        // Act
+        try
+        {
+            files.DeleteEntry(parentDescriptor, "nested", nested, openFlags);
+        }
+        finally
+        {
+            _ = BoardInstallNativeCalls.Close(parentDescriptor);
+        }
+
+        // Assert
+        Assert.True(substituted);
+        Assert.NotNull(replacementPath);
+        Assert.NotNull(replacementIdentity);
+        Assert.True(Directory.Exists(replacementPath));
+        Assert.Equal(
+            replacementIdentity,
+            new SystemBoardInstallFileSystem().GetDirectoryIdentity(replacementPath));
+        Assert.False(Directory.Exists(Path.Combine(parent, "aside")));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native unlink hook.
+    [Fact]
+    public void DeleteEntryLeavesAFileQuarantineReplacementCreatedAtTheUnlinkBoundaryUntouched()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        Directory.CreateDirectory(parent);
+        var file = Path.Combine(parent, "file.txt");
+        File.WriteAllText(file, "original");
+        var substituted = false;
+        string? replacementPath = null;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            workspace.PathFor("locks"),
+            null,
+            (directory, name, flags) =>
+            {
+                if (!substituted
+                    && flags == 0
+                    && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+                {
+                    substituted = true;
+                    replacementPath = Path.Combine(parent, name);
+                    if (File.Exists(replacementPath))
+                    {
+                        File.Move(replacementPath, Path.Combine(parent, "aside"));
+                    }
+
+                    File.WriteAllText(replacementPath, "replacement");
+                }
+
+                return BoardInstallNativeCalls.UnlinkAt(directory, name, flags);
+            });
+        LockOpenFlags openFlags = SystemBoardInstallFileSystem.GetLockOpenFlags(HostBoardInstallPlatform());
+        int parentDescriptor = BoardInstallNativeCalls.Open(
+            parent,
+            openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
+            0);
+        Assert.True(parentDescriptor >= 0);
+
+        // Act
+        try
+        {
+            files.DeleteEntry(parentDescriptor, "file.txt", file, openFlags);
+        }
+        finally
+        {
+            _ = BoardInstallNativeCalls.Close(parentDescriptor);
+        }
+
+        // Assert
+        Assert.True(substituted);
+        Assert.NotNull(replacementPath);
+        Assert.True(File.Exists(replacementPath));
+        Assert.Equal("replacement", File.ReadAllText(replacementPath));
+        Assert.False(File.Exists(Path.Combine(parent, "aside")));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native unlink hook.
+    [Fact]
+    public void DeleteDirectoryLeavesAQuarantineReplacementCreatedAtTheUnlinkBoundaryUntouched()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        var removeFlag = SystemBoardInstallFileSystem.GetRemoveDirectoryFlag(HostBoardInstallPlatform());
+        var substituted = false;
+        string? replacementPath = null;
+        string? replacementIdentity = null;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            workspace.PathFor("locks"),
+            null,
+            (directory, name, flags) =>
+            {
+                if (!substituted
+                    && flags == removeFlag
+                    && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+                {
+                    substituted = true;
+                    replacementPath = Path.Combine(parent, name);
+                    if (Directory.Exists(replacementPath))
+                    {
+                        Directory.Move(replacementPath, Path.Combine(parent, "aside"));
+                    }
+
+                    Directory.CreateDirectory(replacementPath);
+                    replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(replacementPath);
+                }
+
+                return BoardInstallNativeCalls.UnlinkAt(directory, name, flags);
+            });
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        files.DeleteDirectory(parent, parentIdentity, "victim", victimIdentity);
+
+        // Assert
+        Assert.True(substituted);
+        Assert.NotNull(replacementPath);
+        Assert.NotNull(replacementIdentity);
+        Assert.True(Directory.Exists(replacementPath));
+        Assert.Equal(
+            replacementIdentity,
+            new SystemBoardInstallFileSystem().GetDirectoryIdentity(replacementPath));
+        Assert.False(Directory.Exists(Path.Combine(parent, "aside")));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native unlink hook.
+    [Fact]
+    public void DeleteEmptyDirectoryLeavesAQuarantineReplacementCreatedAtTheUnlinkBoundaryUntouched()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        var removeFlag = SystemBoardInstallFileSystem.GetRemoveDirectoryFlag(HostBoardInstallPlatform());
+        var substituted = false;
+        string? replacementPath = null;
+        string? replacementIdentity = null;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            workspace.PathFor("locks"),
+            null,
+            (directory, name, flags) =>
+            {
+                if (!substituted
+                    && flags == removeFlag
+                    && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+                {
+                    substituted = true;
+                    replacementPath = Path.Combine(parent, name);
+                    if (Directory.Exists(replacementPath))
+                    {
+                        Directory.Move(replacementPath, Path.Combine(parent, "aside"));
+                    }
+
+                    Directory.CreateDirectory(replacementPath);
+                    replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(replacementPath);
+                }
+
+                return BoardInstallNativeCalls.UnlinkAt(directory, name, flags);
+            });
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        files.DeleteEmptyDirectory(parent, parentIdentity, "victim", victimIdentity);
+
+        // Assert
+        Assert.True(substituted);
+        Assert.NotNull(replacementPath);
+        Assert.NotNull(replacementIdentity);
+        Assert.True(Directory.Exists(replacementPath));
+        Assert.Equal(
+            replacementIdentity,
+            new SystemBoardInstallFileSystem().GetDirectoryIdentity(replacementPath));
+        Assert.False(Directory.Exists(Path.Combine(parent, "aside")));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native rename hook.
+    [Fact]
+    public void DeleteDirectoryRestoresTheQuarantineEntryWhenMovingIntoTheNamespaceCollides()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+            oldDirectory != newDirectory
+            && oldName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal)
+                ? SetError(17, -1)
+                : RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags));
+        var files = new SystemBoardInstallFileSystem(null, rename, workspace.PathFor("locks"));
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.DeleteDirectory(parent, parentIdentity, "victim", victimIdentity));
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("quarantine namespace destination", error.Message, StringComparison.Ordinal);
+        Assert.Contains("occupied", error.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(victim));
+        Assert.Empty(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native rename hook.
+    [Fact]
+    public void DeleteEmptyDirectoryRestoresTheQuarantineEntryWhenMovingIntoTheNamespaceCollides()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+            oldDirectory != newDirectory
+            && oldName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal)
+                ? SetError(17, -1)
+                : RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags));
+        var files = new SystemBoardInstallFileSystem(null, rename, workspace.PathFor("locks"));
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.DeleteEmptyDirectory(parent, parentIdentity, "victim", victimIdentity));
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("quarantine namespace destination", error.Message, StringComparison.Ordinal);
+        Assert.Contains("occupied", error.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(victim));
+        Assert.Empty(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native rename hook.
+    [Fact]
+    public void DeleteEntryRestoresANestedQuarantineWhenMovingIntoTheNamespaceCollides()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var nested = Path.Combine(parent, "nested");
+        Directory.CreateDirectory(nested);
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+            oldDirectory != newDirectory
+            && oldName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal)
+                ? SetError(17, -1)
+                : RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags));
+        var files = new SystemBoardInstallFileSystem(null, rename, workspace.PathFor("locks"));
+        LockOpenFlags openFlags = SystemBoardInstallFileSystem.GetLockOpenFlags(HostBoardInstallPlatform());
+        int parentDescriptor = BoardInstallNativeCalls.Open(
+            parent,
+            openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
+            0);
+        Assert.True(parentDescriptor >= 0);
+
+        // Act
+        try
+        {
+            var exception = Record.Exception(
+                () => files.DeleteEntry(parentDescriptor, "nested", nested, openFlags));
+            var error = Assert.IsType<IOException>(exception);
+            Assert.Contains("quarantine namespace destination", error.Message, StringComparison.Ordinal);
+            Assert.Contains("occupied", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            _ = BoardInstallNativeCalls.Close(parentDescriptor);
+        }
+
+        // Assert
+        Assert.True(Directory.Exists(nested));
+        Assert.Empty(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native rename hook.
+    [Fact]
+    public void DeleteEntryRetainsAFileQuarantineWhenMovingIntoTheNamespaceCollides()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        Directory.CreateDirectory(parent);
+        var file = Path.Combine(parent, "file.txt");
+        File.WriteAllText(file, "content");
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+            oldDirectory != newDirectory
+            && oldName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal)
+                ? SetError(17, -1)
+                : RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags));
+        var files = new SystemBoardInstallFileSystem(null, rename, workspace.PathFor("locks"));
+        LockOpenFlags openFlags = SystemBoardInstallFileSystem.GetLockOpenFlags(HostBoardInstallPlatform());
+        int parentDescriptor = BoardInstallNativeCalls.Open(
+            parent,
+            openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
+            0);
+        Assert.True(parentDescriptor >= 0);
+
+        // Act
+        try
+        {
+            var exception = Record.Exception(
+                () => files.DeleteEntry(parentDescriptor, "file.txt", file, openFlags));
+            var error = Assert.IsType<IOException>(exception);
+            Assert.Contains("quarantine namespace destination", error.Message, StringComparison.Ordinal);
+            Assert.Contains("entry retained at", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            _ = BoardInstallNativeCalls.Close(parentDescriptor);
+        }
+
+        // Assert
+        Assert.Single(Directory.GetFiles(parent, ".oc-fleet-delete-*"));
+        Assert.Empty(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+        Assert.False(File.Exists(file));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native rename hook.
+    [Fact]
+    public void DeleteEmptyDirectoryReportsQuarantineNamespaceCreationFailure()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+        {
+            var result = RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags);
+            if (result == 0
+                && string.Equals(oldName, "victim", StringComparison.Ordinal)
+                && newName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal)
+                && BoardInstallNativeCalls.Fchmod(oldDirectory, 0x140) != 0)
+            {
+                throw new IOException("fixture parent chmod failed");
+            }
+
+            return result;
+        });
+        var files = new SystemBoardInstallFileSystem(null, rename, workspace.PathFor("locks"));
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        Exception? exception;
+        try
+        {
+            exception = Record.Exception(
+                () => files.DeleteEmptyDirectory(parent, parentIdentity, "victim", victimIdentity));
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                parent,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot create quarantine namespace", error.Message, StringComparison.Ordinal);
+        Assert.Contains("failed to restore", error.Message, StringComparison.Ordinal);
+        Assert.Contains("entry retained at", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem and owned platform hook.
+    [Fact]
+    public void DeleteEmptyDirectoryReportsAnUnsafeQuarantineNamespace()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            workspace.PathFor("locks"),
+            () => BoardInstallNativeCalls.GetEuid() + 1);
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.DeleteEmptyDirectory(parent, parentIdentity, "victim", victimIdentity));
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("quarantine namespace", error.Message, StringComparison.Ordinal);
+        Assert.Contains("not a safe directory", error.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(victim));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native rename hook.
+    [Fact]
+    public void DeleteEmptyDirectoryRestoresTheQuarantineEntryWhenMovingIntoTheNamespaceFails()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+            oldDirectory != newDirectory
+            && oldName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal)
+                ? SetError(5, -1)
+                : RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags));
+        var files = new SystemBoardInstallFileSystem(null, rename, workspace.PathFor("locks"));
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.DeleteEmptyDirectory(parent, parentIdentity, "victim", victimIdentity));
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("exclusive directory rename failed with error 5", error.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(victim));
+        Assert.Empty(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native rename hook.
+    [Fact]
+    public void DeleteEntryRetainsTheQuarantineNamespaceWhenMovedEntryVerificationFails()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var nested = Path.Combine(parent, "nested");
+        Directory.CreateDirectory(nested);
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+        {
+            if (oldDirectory == newDirectory
+                || !oldName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+            {
+                return RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags);
+            }
+
+            var result = RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags);
+            if (result == 0
+                && RenameHostAt(newDirectory, newName, newDirectory, "moved-away", 0) != 0)
+            {
+                throw new IOException("fixture moved-entry tamper failed");
+            }
+
+            return result;
+        });
+        var files = new SystemBoardInstallFileSystem(null, rename, workspace.PathFor("locks"));
+        LockOpenFlags openFlags = SystemBoardInstallFileSystem.GetLockOpenFlags(HostBoardInstallPlatform());
+        int parentDescriptor = BoardInstallNativeCalls.Open(
+            parent,
+            openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
+            0);
+        Assert.True(parentDescriptor >= 0);
+
+        // Act
+        try
+        {
+            var exception = Record.Exception(
+                () => files.DeleteEntry(parentDescriptor, "nested", nested, openFlags));
+            var error = Assert.IsType<IOException>(exception);
+            Assert.Contains("cannot verify moved entry", error.Message, StringComparison.Ordinal);
+            Assert.Contains("failed to restore", error.Message, StringComparison.Ordinal);
+            Assert.Contains("entry retained at", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            _ = BoardInstallNativeCalls.Close(parentDescriptor);
+        }
+
+        // Assert
+        var quarantine = Assert.Single(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+        Assert.True(Directory.Exists(Path.Combine(quarantine, "moved-away")));
+        Assert.False(Directory.Exists(nested));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native rename hook.
+    [Fact]
+    public void DeleteEntryReportsWhenTheMovedEntryIdentityChangesInsideTheNamespace()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var nested = Path.Combine(parent, "nested");
+        Directory.CreateDirectory(nested);
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+        {
+            if (oldDirectory == newDirectory
+                || !oldName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+            {
+                return RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags);
+            }
+
+            var result = RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags);
+            if (result == 0
+                && (RenameHostAt(newDirectory, newName, newDirectory, "original-aside", 0) != 0
+                    || BoardInstallNativeCalls.MkdirAt(newDirectory, newName, 0x1C0) != 0))
+            {
+                throw new IOException("fixture moved-entry replacement failed");
+            }
+
+            return result;
+        });
+        var files = new SystemBoardInstallFileSystem(null, rename, workspace.PathFor("locks"));
+        LockOpenFlags openFlags = SystemBoardInstallFileSystem.GetLockOpenFlags(HostBoardInstallPlatform());
+        int parentDescriptor = BoardInstallNativeCalls.Open(
+            parent,
+            openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
+            0);
+        Assert.True(parentDescriptor >= 0);
+
+        // Act
+        try
+        {
+            var exception = Record.Exception(
+                () => files.DeleteEntry(parentDescriptor, "nested", nested, openFlags));
+            var error = Assert.IsType<IOException>(exception);
+            Assert.Contains("changed", error.Message, StringComparison.Ordinal);
+            Assert.Contains("failed to restore", error.Message, StringComparison.Ordinal);
+            Assert.Contains("entry retained at", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            _ = BoardInstallNativeCalls.Close(parentDescriptor);
+        }
+
+        // Assert
+        var quarantine = Assert.Single(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+        Assert.True(Directory.Exists(Path.Combine(quarantine, "original-aside")));
+        Assert.Single(Directory.GetDirectories(quarantine, ".oc-fleet-delete-*"));
+        Assert.False(Directory.Exists(nested));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native unlink hook.
+    [Fact]
+    public void DeleteEmptyDirectoryReportsWhenTheQuarantineNamespaceIsReplacedBeforeRemoval()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        var removeFlag = SystemBoardInstallFileSystem.GetRemoveDirectoryFlag(HostBoardInstallPlatform());
+        var replaced = false;
+        string? replacementPath = null;
+        string? replacementIdentity = null;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            workspace.PathFor("locks"),
+            null,
+            (directory, name, flags) =>
+            {
+                var result = BoardInstallNativeCalls.UnlinkAt(directory, name, flags);
+                if (!replaced
+                    && result == 0
+                    && flags == removeFlag
+                    && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+                {
+                    replaced = true;
+                    replacementPath = Assert.Single(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+                    Directory.Move(replacementPath, Path.Combine(parent, "aside"));
+                    Directory.CreateDirectory(replacementPath);
+                    replacementIdentity = new SystemBoardInstallFileSystem().GetDirectoryIdentity(replacementPath);
+                }
+
+                return result;
+            });
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.DeleteEmptyDirectory(parent, parentIdentity, "victim", victimIdentity));
+
+        // Assert
+        Assert.True(replaced);
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("quarantine namespace", error.Message, StringComparison.Ordinal);
+        Assert.Contains("changed", error.Message, StringComparison.Ordinal);
+        Assert.NotNull(replacementPath);
+        Assert.NotNull(replacementIdentity);
+        Assert.Equal(
+            replacementIdentity,
+            new SystemBoardInstallFileSystem().GetDirectoryIdentity(replacementPath));
+        Assert.True(Directory.Exists(Path.Combine(parent, "aside")));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native unlink hook.
+    [Fact]
+    public void DeleteEmptyDirectoryReportsWhenRemovingTheQuarantineNamespaceFails()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        var removeFlag = SystemBoardInstallFileSystem.GetRemoveDirectoryFlag(HostBoardInstallPlatform());
+        var unlinkCalls = 0;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            workspace.PathFor("locks"),
+            null,
+            (directory, name, flags) =>
+            {
+                if (flags == removeFlag && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+                {
+                    unlinkCalls++;
+                    if (unlinkCalls == 2)
+                    {
+                        return SetError(13, -1);
+                    }
+                }
+
+                return BoardInstallNativeCalls.UnlinkAt(directory, name, flags);
+            });
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.DeleteEmptyDirectory(parent, parentIdentity, "victim", victimIdentity));
+
+        // Assert
+        Assert.Equal(2, unlinkCalls);
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot remove quarantine namespace", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error 13", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native operation hooks.
+    [Fact]
+    public void DeleteEmptyDirectoryReportsNamespaceCleanupFailureAfterMoveCollision()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        var removeFlag = SystemBoardInstallFileSystem.GetRemoveDirectoryFlag(HostBoardInstallPlatform());
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+            oldDirectory != newDirectory
+            && oldName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal)
+                ? SetError(17, -1)
+                : RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags));
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            rename,
+            workspace.PathFor("locks"),
+            null,
+            (directory, name, flags) =>
+                flags == removeFlag && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal)
+                    ? SetError(13, -1)
+                    : BoardInstallNativeCalls.UnlinkAt(directory, name, flags));
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.DeleteEmptyDirectory(parent, parentIdentity, "victim", victimIdentity));
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("quarantine namespace destination", error.Message, StringComparison.Ordinal);
+        Assert.Contains("cannot remove quarantine namespace", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error 13", error.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(victim));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native operation hooks.
+    [Fact]
+    public void DeleteDirectoryRestoresANestedQuarantineWhenTheOriginalNameIsOccupiedBeforeNamespaceCreation()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        var nested = Path.Combine(victim, "nested");
+        Directory.CreateDirectory(nested);
+        File.WriteAllText(Path.Combine(nested, "file.txt"), "content");
+        var unlinkFailed = false;
+        var restoreAttempted = false;
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+        {
+            if (oldName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal)
+                && string.Equals(newName, "nested", StringComparison.Ordinal))
+            {
+                restoreAttempted = true;
+                if (BoardInstallNativeCalls.MkdirAt(newDirectory, "nested", 0x1C0) != 0)
+                {
+                    throw new IOException("fixture occupant creation failed");
+                }
+            }
+
+            return RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags);
+        });
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            rename,
+            workspace.PathFor("locks"),
+            null,
+            (directory, name, flags) =>
+            {
+                if (!unlinkFailed
+                    && flags == 0
+                    && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+                {
+                    unlinkFailed = true;
+                    return SetError(13, -1);
+                }
+
+                return BoardInstallNativeCalls.UnlinkAt(directory, name, flags);
+            });
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.DeleteDirectory(parent, parentIdentity, "victim", victimIdentity));
+
+        // Assert
+        Assert.True(unlinkFailed);
+        Assert.True(restoreAttempted);
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("destination is occupied", error.Message, StringComparison.Ordinal);
+        Assert.Contains("entry retained at", error.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(nested));
+        Assert.Single(Directory.GetDirectories(victim, ".oc-fleet-delete-*"));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native unlink hook.
+    [Fact]
+    public void DeleteDirectoryRestoresTheQuarantineEntryWhenFinalUnlinkFails()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        var removeFlag = SystemBoardInstallFileSystem.GetRemoveDirectoryFlag(HostBoardInstallPlatform());
+        var unlinkFailed = false;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            workspace.PathFor("locks"),
+            null,
+            (directory, name, flags) =>
+            {
+                if (!unlinkFailed
+                    && flags == removeFlag
+                    && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+                {
+                    unlinkFailed = true;
+                    return SetError(13, -1);
+                }
+
+                return BoardInstallNativeCalls.UnlinkAt(directory, name, flags);
+            });
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.DeleteDirectory(parent, parentIdentity, "victim", victimIdentity));
+
+        // Assert
+        Assert.True(unlinkFailed);
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot remove directory", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error 13", error.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(victim));
+        Assert.Empty(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native unlink hook.
+    [Fact]
+    public void DeleteEmptyDirectoryRestoresTheQuarantineEntryWhenFinalUnlinkFails()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        var victim = Path.Combine(parent, "victim");
+        Directory.CreateDirectory(victim);
+        var removeFlag = SystemBoardInstallFileSystem.GetRemoveDirectoryFlag(HostBoardInstallPlatform());
+        var unlinkFailed = false;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            workspace.PathFor("locks"),
+            null,
+            (directory, name, flags) =>
+            {
+                if (!unlinkFailed
+                    && flags == removeFlag
+                    && name.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal))
+                {
+                    unlinkFailed = true;
+                    return SetError(13, -1);
+                }
+
+                return BoardInstallNativeCalls.UnlinkAt(directory, name, flags);
+            });
+        var parentIdentity = files.GetDirectoryIdentity(parent);
+        var victimIdentity = files.GetDirectoryIdentity(victim);
+
+        // Act
+        var exception = Record.Exception(
+            () => files.DeleteEmptyDirectory(parent, parentIdentity, "victim", victimIdentity));
+
+        // Assert
+        Assert.True(unlinkFailed);
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot remove empty directory", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error 13", error.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(victim));
+        Assert.Empty(Directory.GetDirectories(parent, ".oc-fleet-delete-*"));
+    }
+
+    // Test kind: collaboration test with real filesystem and owned native rename hook.
+    [Fact]
+    public void DeleteEntryRetainsAFileQuarantineWhenNamespaceCreationFails()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var parent = workspace.PathFor("parent");
+        Directory.CreateDirectory(parent);
+        var file = Path.Combine(parent, "file.txt");
+        File.WriteAllText(file, "content");
+        BoardInstallRename rename = CreateHostHookedRename((oldDirectory, oldName, newDirectory, newName, flags) =>
+        {
+            var result = RenameHostAt(oldDirectory, oldName, newDirectory, newName, flags);
+            if (result == 0
+                && string.Equals(oldName, "file.txt", StringComparison.Ordinal)
+                && newName.StartsWith(".oc-fleet-delete-", StringComparison.Ordinal)
+                && BoardInstallNativeCalls.Fchmod(oldDirectory, 0x140) != 0)
+            {
+                throw new IOException("fixture parent chmod failed");
+            }
+
+            return result;
+        });
+        var files = new SystemBoardInstallFileSystem(null, rename, workspace.PathFor("locks"));
+        LockOpenFlags openFlags = SystemBoardInstallFileSystem.GetLockOpenFlags(HostBoardInstallPlatform());
+        int parentDescriptor = BoardInstallNativeCalls.Open(
+            parent,
+            openFlags.Directory | openFlags.NoFollow | openFlags.CloseOnExec,
+            0);
+        Assert.True(parentDescriptor >= 0);
+
+        // Act
+        Exception? exception;
+        try
+        {
+            exception = Record.Exception(
+                () => files.DeleteEntry(parentDescriptor, "file.txt", file, openFlags));
+        }
+        finally
+        {
+            _ = BoardInstallNativeCalls.Close(parentDescriptor);
+            File.SetUnixFileMode(
+                parent,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        // Assert
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot create quarantine namespace", error.Message, StringComparison.Ordinal);
+        Assert.Contains("entry retained at", error.Message, StringComparison.Ordinal);
+        Assert.Single(Directory.GetFiles(parent, ".oc-fleet-delete-*"));
+        Assert.False(File.Exists(file));
+    }
+
     // Test kind: collaboration test with real filesystem and owned native operation hooks.
     [Fact]
     public void DeleteDirectoryReportsWhenRestoringANestedQuarantineEntryFails()
@@ -7657,7 +8977,7 @@ public sealed class BoardAppBundleTests
                 && string.Equals(newName, "nested", StringComparison.Ordinal))
             {
                 restoreAttempted = true;
-                if (BoardInstallNativeCalls.MkdirAt(oldDirectory, "nested", 0x1C0) != 0)
+                if (BoardInstallNativeCalls.MkdirAt(newDirectory, "nested", 0x1C0) != 0)
                 {
                     throw new IOException("fixture occupant creation failed");
                 }
@@ -7781,7 +9101,8 @@ public sealed class BoardAppBundleTests
         Assert.Contains("cannot remove file", error.Message, StringComparison.Ordinal);
         Assert.Contains("error 13", error.Message, StringComparison.Ordinal);
         Assert.Contains("entry retained at", error.Message, StringComparison.Ordinal);
-        Assert.Single(Directory.GetFiles(victim, ".oc-fleet-delete-*"));
+        var quarantine = Assert.Single(Directory.GetDirectories(victim, ".oc-fleet-delete-*"));
+        Assert.Single(Directory.GetFiles(quarantine, ".oc-fleet-delete-*"));
         Assert.False(File.Exists(Path.Combine(victim, "file.txt")));
     }
 
@@ -8103,7 +9424,8 @@ public sealed class BoardAppBundleTests
         Assert.Contains("entry retained at", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("failed to restore", error.Message, StringComparison.Ordinal);
         Assert.True(Directory.Exists(nested));
-        Assert.Single(Directory.GetFiles(nested, ".oc-fleet-delete-*"));
+        var quarantine = Assert.Single(Directory.GetDirectories(nested, ".oc-fleet-delete-*"));
+        Assert.Single(Directory.GetFiles(quarantine, ".oc-fleet-delete-*"));
     }
 
     private sealed class NestedReplacementState
@@ -8208,7 +9530,7 @@ public sealed class BoardAppBundleTests
                 return SetError(5, -1);
             }
 
-            if (BoardInstallNativeCalls.MkdirAt(oldDirectory, "nested", 0x1C0) != 0)
+            if (BoardInstallNativeCalls.MkdirAt(newDirectory, "nested", 0x1C0) != 0)
             {
                 throw new IOException("fixture occupant creation failed");
             }

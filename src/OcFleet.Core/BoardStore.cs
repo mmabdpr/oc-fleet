@@ -121,6 +121,16 @@ public interface IBoardProbe
 
 public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
 {
+    private const int TransientReadRetryDelayMilliseconds = 50;
+
+    private static readonly HashSet<int> TransientReadContentionHResults =
+    [
+        11,
+        32,
+        35,
+        unchecked((int)0x80070020),
+    ];
+
     public bool HasBoard(string root)
     {
         var path = FleetRoot.BoardPath(root);
@@ -179,34 +189,38 @@ public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
         }
     }
 
-    private static byte[]? TryReadOptionalSnapshot(IFleetFileSystem files, string path)
-    {
-        try
-        {
-            return ReadSnapshotFile(files, path);
-        }
-        catch (FileNotFoundException)
-        {
-            return null;
-        }
-    }
-
     private static byte[] ReadSnapshotFile(IFleetFileSystem files, string path)
     {
         try
         {
             return files.ReadAllBytes(path);
         }
-        catch (FileNotFoundException)
+        catch (IOException error) when (IsTransientReadContention(error))
         {
-            throw;
-        }
-        catch (IOException)
-        {
-            SqliteConnection.ClearAllPools();
+            Thread.Sleep(TransientReadRetryDelayMilliseconds);
             return files.ReadAllBytes(path);
         }
     }
+
+    private static byte[]? TryReadOptionalSnapshot(IFleetFileSystem files, string path)
+    {
+        try
+        {
+            return files.ReadAllBytes(path);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (IOException error) when (IsTransientReadContention(error))
+        {
+            Thread.Sleep(TransientReadRetryDelayMilliseconds);
+            return files.ReadAllBytes(path);
+        }
+    }
+
+    private static bool IsTransientReadContention(IOException error) =>
+        TransientReadContentionHResults.Contains(error.HResult);
 }
 
 /// <summary>

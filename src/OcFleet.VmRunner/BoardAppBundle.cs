@@ -747,6 +747,8 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         var closeDescriptor = true;
         var quarantineName = QuarantineName();
         var quarantinePath = Path.Combine(parentPath, quarantineName);
+        QuarantineNamespace? quarantineNamespace = null;
+        var movedIntoNamespace = false;
         try
         {
             QuarantineDirectory(
@@ -762,28 +764,64 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             try
             {
                 DeleteDirectoryDescriptor(descriptor, path, flags);
-                UnlinkDirectoryEntry(parent.Descriptor, quarantineName, path, "cannot remove directory");
+                quarantineNamespace = CreateQuarantineNamespace(
+                    parent.Descriptor,
+                    path,
+                    "cannot remove directory");
+                var entryPath = Path.Combine(quarantineNamespace.Path, quarantineName);
+                if (!MoveEntryIntoQuarantineNamespace(
+                        parent.Descriptor,
+                        quarantineName,
+                        quarantinePath,
+                        expectedIdentity,
+                        quarantineNamespace,
+                        "cannot remove directory",
+                        path,
+                        entryPath,
+                        ref movedIntoNamespace))
+                {
+                    throw new IOException(
+                        $"cannot remove directory {path}: quarantine namespace destination {entryPath} is occupied");
+                }
+
+                if (_unlinkAt(
+                        quarantineNamespace.Descriptor,
+                        quarantineName,
+                        GetRemoveDirectoryFlag(_platform)) != 0)
+                {
+                    throw new IOException(
+                        $"cannot remove directory {path}: error {Marshal.GetLastPInvokeError()}");
+                }
             }
             catch (IOException error)
             {
-                throw RestoreQuarantine(
-                    parentPath,
-                    expectedParentIdentity,
+                throw HandleDirectoryQuarantineFailure(
+                    quarantineNamespace,
+                    movedIntoNamespace,
+                    parent.Descriptor,
                     quarantineName,
                     quarantinePath,
                     name,
                     path,
                     expectedIdentity,
+                    "cannot remove directory",
                     error);
             }
         }
         finally
         {
+            quarantineNamespace?.Dispose();
             if (closeDescriptor)
             {
                 CloseQuietly(descriptor);
             }
         }
+
+        RemoveQuarantineNamespace(
+            parent.Descriptor,
+            quarantineNamespace!,
+            path,
+            "cannot remove directory");
     }
 
     public void DeleteEmptyDirectory(
@@ -810,6 +848,8 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             flags);
         var quarantineName = QuarantineName();
         var quarantinePath = Path.Combine(parentPath, quarantineName);
+        QuarantineNamespace? quarantineNamespace = null;
+        var movedIntoNamespace = false;
         try
         {
             QuarantineDirectory(
@@ -823,25 +863,61 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
                 "cannot remove empty directory");
             try
             {
-                UnlinkDirectoryEntry(parent.Descriptor, quarantineName, path, "cannot remove empty directory");
+                quarantineNamespace = CreateQuarantineNamespace(
+                    parent.Descriptor,
+                    path,
+                    "cannot remove empty directory");
+                var entryPath = Path.Combine(quarantineNamespace.Path, quarantineName);
+                if (!MoveEntryIntoQuarantineNamespace(
+                        parent.Descriptor,
+                        quarantineName,
+                        quarantinePath,
+                        expectedIdentity,
+                        quarantineNamespace,
+                        "cannot remove empty directory",
+                        path,
+                        entryPath,
+                        ref movedIntoNamespace))
+                {
+                    throw new IOException(
+                        $"cannot remove empty directory {path}: quarantine namespace destination {entryPath} is occupied");
+                }
+
+                if (_unlinkAt(
+                        quarantineNamespace.Descriptor,
+                        quarantineName,
+                        GetRemoveDirectoryFlag(_platform)) != 0)
+                {
+                    throw new IOException(
+                        $"cannot remove empty directory {path}: error {Marshal.GetLastPInvokeError()}");
+                }
             }
             catch (IOException error)
             {
-                throw RestoreQuarantine(
-                    parentPath,
-                    expectedParentIdentity,
+                throw HandleDirectoryQuarantineFailure(
+                    quarantineNamespace,
+                    movedIntoNamespace,
+                    parent.Descriptor,
                     quarantineName,
                     quarantinePath,
                     name,
                     path,
                     expectedIdentity,
+                    "cannot remove empty directory",
                     error);
             }
         }
         finally
         {
+            quarantineNamespace?.Dispose();
             CloseQuietly(descriptor);
         }
+
+        RemoveQuarantineNamespace(
+            parent.Descriptor,
+            quarantineNamespace!,
+            path,
+            "cannot remove empty directory");
     }
 
     private static string QuarantineName() => ".oc-fleet-delete-" + Guid.NewGuid().ToString("N");
@@ -882,47 +958,254 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
     }
 
-    private IOException RestoreQuarantine(
-        string parentPath,
-        string expectedParentIdentity,
+    internal void DeleteDirectoryDescriptor(int descriptor, string path, LockOpenFlags flags) =>
+        DeleteDirectoryStream(descriptor, path, flags);
+
+    private sealed class QuarantineNamespace(
+        int descriptor,
+        string name,
+        string path,
+        string identity) : IDisposable
+    {
+        public int Descriptor { get; } = descriptor;
+
+        public string Name { get; } = name;
+
+        public string Path { get; } = path;
+
+        public string Identity { get; } = identity;
+
+        public void Dispose() => CloseQuietly(Descriptor);
+    }
+
+    private QuarantineNamespace CreateQuarantineNamespace(
+        int parentDescriptor,
+        string path,
+        string operation)
+    {
+        var name = QuarantineName();
+        var namespacePath = SiblingPath(path, name);
+        if (BoardInstallNativeCalls.MkdirAt(parentDescriptor, name, PrivateDirectoryMode) != 0)
+        {
+            throw new IOException(
+                $"{operation} {path}: cannot create quarantine namespace {namespacePath}: error {Marshal.GetLastPInvokeError()}");
+        }
+
+        UnixFileMetadata metadata = ReadChildMetadata(
+            parentDescriptor,
+            name,
+            namespacePath,
+            GetNoFollowFlag(_platform),
+            _platform);
+        if (!IsSafeLockRootMetadata(metadata, _effectiveUid()))
+        {
+            throw new IOException(
+                $"{operation} {path}: quarantine namespace {namespacePath} is not a safe directory");
+        }
+
+        int descriptor = OpenBoundChildDirectory(
+            parentDescriptor,
+            name,
+            namespacePath,
+            "delete",
+            metadata.Identity,
+            GetLockOpenFlags(_platform));
+        return new QuarantineNamespace(descriptor, name, namespacePath, metadata.Identity);
+    }
+
+    private bool MoveEntryIntoQuarantineNamespace(
+        int sourceParentDescriptor,
+        string sourceName,
+        string sourcePath,
+        string expectedIdentity,
+        QuarantineNamespace quarantineNamespace,
+        string operation,
+        string originalPath,
+        string entryPath,
+        ref bool movedIntoNamespace)
+    {
+        bool moved;
+        try
+        {
+            moved = _rename.TryRenameAt(
+                sourceParentDescriptor,
+                sourceName,
+                quarantineNamespace.Descriptor,
+                sourceName,
+                sourcePath,
+                entryPath);
+        }
+        catch (IOException error)
+        {
+            throw new IOException($"{operation} {originalPath}: {error.Message}", error);
+        }
+
+        if (!moved)
+        {
+            return false;
+        }
+
+        movedIntoNamespace = true;
+        UnixFileMetadata movedMetadata;
+        try
+        {
+            movedMetadata = ReadChildMetadata(
+                quarantineNamespace.Descriptor,
+                sourceName,
+                entryPath,
+                GetNoFollowFlag(_platform),
+                _platform);
+        }
+        catch (IOException error)
+        {
+            throw new IOException(
+                $"{operation} {originalPath}: cannot verify moved entry {entryPath}: {error.Message}; entry retained at {entryPath}",
+                error);
+        }
+
+        if (!string.Equals(movedMetadata.Identity, expectedIdentity, StringComparison.Ordinal))
+        {
+            throw new IOException(
+                $"{operation} {originalPath}: changed: expected identity {expectedIdentity}, found {movedMetadata.Identity}; entry retained at {entryPath}");
+        }
+
+        return true;
+    }
+
+    private IOException RestoreNamespaceQuarantine(
+        QuarantineNamespace quarantineNamespace,
+        string entryName,
+        int parentDescriptor,
+        string originalName,
+        string originalPath,
+        string expectedIdentity,
+        IOException failure,
+        string operation,
+        out bool restored)
+    {
+        var entryPath = Path.Combine(quarantineNamespace.Path, entryName);
+        bool moved;
+        try
+        {
+            moved = TryMoveChildEntry(
+                quarantineNamespace.Descriptor,
+                entryName,
+                entryPath,
+                expectedIdentity,
+                parentDescriptor,
+                originalName,
+                originalPath,
+                operation);
+        }
+        catch (IOException error)
+        {
+            restored = false;
+            return new IOException(
+                $"{failure.Message}; failed to restore {originalPath}: {error.Message}; entry retained at {entryPath}",
+                failure);
+        }
+
+        if (!moved)
+        {
+            restored = false;
+            return new IOException(
+                $"{failure.Message}; failed to restore {originalPath}: destination is occupied; entry retained at {entryPath}",
+                failure);
+        }
+
+        restored = true;
+        return failure;
+    }
+
+    private void RemoveQuarantineNamespace(
+        int parentDescriptor,
+        QuarantineNamespace quarantineNamespace,
+        string path,
+        string operation)
+    {
+        UnixFileMetadata metadata = ReadChildMetadata(
+            parentDescriptor,
+            quarantineNamespace.Name,
+            quarantineNamespace.Path,
+            GetNoFollowFlag(_platform),
+            _platform);
+        if (!string.Equals(metadata.Identity, quarantineNamespace.Identity, StringComparison.Ordinal))
+        {
+            throw new IOException(
+                $"{operation} {path}: quarantine namespace {quarantineNamespace.Path} changed: expected identity {quarantineNamespace.Identity}, found {metadata.Identity}");
+        }
+
+        if (_unlinkAt(
+                parentDescriptor,
+                quarantineNamespace.Name,
+                GetRemoveDirectoryFlag(_platform)) != 0)
+        {
+            throw new IOException(
+                $"{operation} {path}: cannot remove quarantine namespace {quarantineNamespace.Path}: error {Marshal.GetLastPInvokeError()}");
+        }
+    }
+
+    private IOException RemoveNamespaceOrAppend(
+        int parentDescriptor,
+        QuarantineNamespace quarantineNamespace,
+        string path,
+        string operation,
+        IOException failure)
+    {
+        try
+        {
+            RemoveQuarantineNamespace(parentDescriptor, quarantineNamespace, path, operation);
+            return failure;
+        }
+        catch (IOException cleanup)
+        {
+            return new IOException($"{failure.Message}; {cleanup.Message}", failure);
+        }
+    }
+
+    private IOException HandleDirectoryQuarantineFailure(
+        QuarantineNamespace? quarantineNamespace,
+        bool movedIntoNamespace,
+        int parentDescriptor,
         string quarantineName,
         string quarantinePath,
         string name,
         string path,
         string expectedIdentity,
-        IOException failure)
+        string operation,
+        IOException error)
     {
-        bool restored;
-        try
+        if (quarantineNamespace is not null)
         {
-            restored = TryMoveDirectoryExclusive(
-                parentPath,
-                expectedParentIdentity,
-                quarantineName,
-                expectedIdentity,
-                parentPath,
-                expectedParentIdentity,
-                name);
-        }
-        catch (IOException error)
-        {
-            return new IOException(
-                $"{failure.Message}; failed to restore {path}: {error.Message}; entry retained at {quarantinePath}",
-                failure);
+            if (movedIntoNamespace)
+            {
+                var failure = RestoreNamespaceQuarantine(
+                    quarantineNamespace,
+                    quarantineName,
+                    parentDescriptor,
+                    name,
+                    path,
+                    expectedIdentity,
+                    error,
+                    operation,
+                    out var restored);
+                return restored
+                    ? RemoveNamespaceOrAppend(parentDescriptor, quarantineNamespace, path, operation, failure)
+                    : failure;
+            }
+
+            error = RemoveNamespaceOrAppend(parentDescriptor, quarantineNamespace, path, operation, error);
         }
 
-        if (!restored)
-        {
-            return new IOException(
-                $"{failure.Message}; failed to restore {path}: destination is occupied; entry retained at {quarantinePath}",
-                failure);
-        }
-
-        return failure;
+        return RestoreNestedQuarantine(
+            parentDescriptor,
+            quarantineName,
+            quarantinePath,
+            name,
+            path,
+            expectedIdentity,
+            error);
     }
-
-    internal void DeleteDirectoryDescriptor(int descriptor, string path, LockOpenFlags flags) =>
-        DeleteDirectoryStream(descriptor, path, flags);
 
     internal void DeleteEntry(int parentDescriptor, string name, string path, LockOpenFlags flags)
     {
@@ -955,6 +1238,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
                 name,
                 path,
                 metadata.Identity,
+                parentDescriptor,
                 quarantineName,
                 quarantinePath,
                 "cannot remove directory"))
@@ -964,10 +1248,35 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
 
         int ownedDescriptor = directory.Detach();
+        QuarantineNamespace? quarantineNamespace = null;
+        var movedIntoNamespace = false;
         try
         {
             DeleteDirectoryStream(ownedDescriptor, path, flags);
-            if (_unlinkAt(parentDescriptor, quarantineName, GetRemoveDirectoryFlag(_platform)) != 0)
+            quarantineNamespace = CreateQuarantineNamespace(
+                parentDescriptor,
+                path,
+                "cannot remove directory");
+            var entryPath = Path.Combine(quarantineNamespace.Path, quarantineName);
+            if (!MoveEntryIntoQuarantineNamespace(
+                    parentDescriptor,
+                    quarantineName,
+                    quarantinePath,
+                    metadata.Identity,
+                    quarantineNamespace,
+                    "cannot remove directory",
+                    path,
+                    entryPath,
+                    ref movedIntoNamespace))
+            {
+                throw new IOException(
+                    $"cannot remove directory {path}: quarantine namespace destination {entryPath} is occupied");
+            }
+
+            if (_unlinkAt(
+                    quarantineNamespace.Descriptor,
+                    quarantineName,
+                    GetRemoveDirectoryFlag(_platform)) != 0)
             {
                 throw new IOException(
                     $"cannot remove directory {path}: error {Marshal.GetLastPInvokeError()}");
@@ -975,15 +1284,28 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
         catch (IOException error)
         {
-            throw RestoreNestedQuarantine(
+            throw HandleDirectoryQuarantineFailure(
+                quarantineNamespace,
+                movedIntoNamespace,
                 parentDescriptor,
                 quarantineName,
                 quarantinePath,
                 name,
                 path,
                 metadata.Identity,
+                "cannot remove directory",
                 error);
         }
+        finally
+        {
+            quarantineNamespace?.Dispose();
+        }
+
+        RemoveQuarantineNamespace(
+            parentDescriptor,
+            quarantineNamespace!,
+            path,
+            "cannot remove directory");
     }
 
     private void DeleteFileEntry(int parentDescriptor, string name, string path)
@@ -1001,6 +1323,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
                 name,
                 path,
                 metadata.Identity,
+                parentDescriptor,
                 quarantineName,
                 quarantinePath,
                 "cannot remove file"))
@@ -1009,18 +1332,78 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
                 $"cannot remove file {path}: quarantine destination {quarantinePath} is occupied");
         }
 
-        if (_unlinkAt(parentDescriptor, quarantineName, 0) != 0)
+        QuarantineNamespace? quarantineNamespace = null;
+        var movedIntoNamespace = false;
+        try
         {
-            throw new IOException(
-                $"cannot remove file {path}: error {Marshal.GetLastPInvokeError()}; entry retained at {quarantinePath}");
+            quarantineNamespace = CreateQuarantineNamespace(
+                parentDescriptor,
+                path,
+                "cannot remove file");
+            var entryPath = Path.Combine(quarantineNamespace.Path, quarantineName);
+            if (!MoveEntryIntoQuarantineNamespace(
+                    parentDescriptor,
+                    quarantineName,
+                    quarantinePath,
+                    metadata.Identity,
+                    quarantineNamespace,
+                    "cannot remove file",
+                    path,
+                    entryPath,
+                    ref movedIntoNamespace))
+            {
+                throw new IOException(
+                    $"cannot remove file {path}: quarantine namespace destination {entryPath} is occupied");
+            }
+
+            if (_unlinkAt(quarantineNamespace.Descriptor, quarantineName, 0) != 0)
+            {
+                throw new IOException(
+                    $"cannot remove file {path}: error {Marshal.GetLastPInvokeError()}; entry retained at {entryPath}");
+            }
         }
+        catch (IOException error)
+        {
+            if (quarantineNamespace is null)
+            {
+                throw new IOException(
+                    $"{error.Message}; entry retained at {quarantinePath}",
+                    error);
+            }
+
+            if (!movedIntoNamespace)
+            {
+                error = RemoveNamespaceOrAppend(
+                    parentDescriptor,
+                    quarantineNamespace,
+                    path,
+                    "cannot remove file",
+                    error);
+                throw new IOException(
+                    $"{error.Message}; entry retained at {quarantinePath}",
+                    error);
+            }
+
+            throw;
+        }
+        finally
+        {
+            quarantineNamespace?.Dispose();
+        }
+
+        RemoveQuarantineNamespace(
+            parentDescriptor,
+            quarantineNamespace!,
+            path,
+            "cannot remove file");
     }
 
     private bool TryMoveChildEntry(
-        int parentDescriptor,
+        int sourceParentDescriptor,
         string sourceName,
         string sourcePath,
         string expectedSourceIdentity,
+        int destinationParentDescriptor,
         string destinationName,
         string destinationPath,
         string operation)
@@ -1029,9 +1412,9 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         try
         {
             moved = _rename.TryRenameAt(
-                parentDescriptor,
+                sourceParentDescriptor,
                 sourceName,
-                parentDescriptor,
+                destinationParentDescriptor,
                 destinationName,
                 sourcePath,
                 destinationPath);
@@ -1050,7 +1433,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         try
         {
             movedMetadata = ReadChildMetadata(
-                parentDescriptor,
+                destinationParentDescriptor,
                 destinationName,
                 destinationPath,
                 GetNoFollowFlag(_platform),
@@ -1068,9 +1451,10 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             var failure = new IOException(
                 $"{operation} {sourcePath}: changed: expected identity {expectedSourceIdentity}, found {movedMetadata.Identity}");
             throw RestoreMovedChild(
-                parentDescriptor,
+                destinationParentDescriptor,
                 destinationName,
                 destinationPath,
+                sourceParentDescriptor,
                 sourceName,
                 sourcePath,
                 failure);
@@ -1080,9 +1464,10 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
     }
 
     private IOException RestoreMovedChild(
-        int parentDescriptor,
+        int movedParentDescriptor,
         string movedName,
         string movedPath,
+        int originalParentDescriptor,
         string originalName,
         string originalPath,
         IOException failure)
@@ -1091,9 +1476,9 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         try
         {
             restored = _rename.TryRenameAt(
-                parentDescriptor,
+                movedParentDescriptor,
                 movedName,
-                parentDescriptor,
+                originalParentDescriptor,
                 originalName,
                 movedPath,
                 originalPath);
@@ -1132,6 +1517,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
                 quarantineName,
                 quarantinePath,
                 expectedIdentity,
+                parentDescriptor,
                 name,
                 path,
                 "cannot remove directory");
@@ -1463,22 +1849,6 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         {
             CloseQuietly(descriptor);
             throw;
-        }
-    }
-
-    private void UnlinkDirectoryEntry(
-        int parentDescriptor,
-        string name,
-        string path,
-        string operation)
-    {
-        if (_unlinkAt(
-                parentDescriptor,
-                name,
-                GetRemoveDirectoryFlag(_platform)) != 0)
-        {
-            throw new IOException(
-                $"{operation} {path}: error {Marshal.GetLastPInvokeError()}");
         }
     }
 
@@ -2470,17 +2840,19 @@ internal sealed partial class BoardAppBundle(
         BoardInstallBinding binding,
         SigningIdentity identity)
     {
-        _ = EnsureDirectory(
+        var destinationIdentity = EnsureDirectory(
             installDirectory,
             "install directory",
             privateLeaf: false,
             expectedLocation: binding.Location);
-        BoardInstallBinding bound = VerifyInstallDestination(binding);
+        BoardInstallBinding bound = VerifyInstallDestination(binding, destinationIdentity);
         using IDisposable lease = AcquireInstallLock(bound.Path);
         return InstallLocked(bundlePath, bound, identity);
     }
 
-    private BoardInstallBinding VerifyInstallDestination(BoardInstallBinding binding)
+    private BoardInstallBinding VerifyInstallDestination(
+        BoardInstallBinding binding,
+        string destinationIdentity)
     {
         RequireCreatedPathLocation(binding.ParentPath, binding.ParentIdentity, "install parent directory");
         var actualParentIdentity = IdentifyPath(binding.ParentPath, "install parent directory");
@@ -2492,7 +2864,8 @@ internal sealed partial class BoardAppBundle(
         }
         else
         {
-            directoryIdentity = RequireIdentity(binding.Path, "install directory");
+            EnsureIdentity(binding.Path, destinationIdentity, "install directory");
+            directoryIdentity = destinationIdentity;
         }
 
         return new BoardInstallBinding(
@@ -2615,9 +2988,10 @@ internal sealed partial class BoardAppBundle(
 
     private string CreateStaging(string staging, BoardInstallBinding binding)
     {
+        string createdIdentity;
         try
         {
-            files.CreatePrivateDirectory(staging, binding.ExistingIdentity!);
+            createdIdentity = files.CreatePrivateDirectory(staging, binding.ExistingIdentity!);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -2630,7 +3004,8 @@ internal sealed partial class BoardAppBundle(
             throw new BoardException($"refusing to use symbolic link install staging {staging}");
         }
 
-        return RequireIdentity(staging, "install staging");
+        EnsureIdentity(staging, createdIdentity, "install staging");
+        return createdIdentity;
     }
 
     private void CleanupStagingAfterFailure(
@@ -2858,9 +3233,10 @@ internal sealed partial class BoardAppBundle(
 
     private string CreateTransactionDirectory(string transaction, BoardInstallBinding binding)
     {
+        string createdIdentity;
         try
         {
-            files.CreatePrivateDirectory(transaction, binding.ExistingIdentity!);
+            createdIdentity = files.CreatePrivateDirectory(transaction, binding.ExistingIdentity!);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -2873,7 +3249,8 @@ internal sealed partial class BoardAppBundle(
             throw new BoardException($"refusing to use symbolic link install transaction {transaction}");
         }
 
-        return RequireIdentity(transaction, "install transaction");
+        EnsureIdentity(transaction, createdIdentity, "install transaction");
+        return createdIdentity;
     }
 
     private void DeleteTransactionDirectory(
