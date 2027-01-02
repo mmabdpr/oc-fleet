@@ -261,14 +261,15 @@ public sealed class BoardStoreTests : IDisposable
         Assert.Equal(2, files.WalReadAttempts);
     }
 
-    // Test kind: collaboration test with real SQLite board and owned filesystem double.
+    // Test kind: collaboration test with real SQLite writer and owned filesystem double.
     [Fact]
-    public void ProbeReadsTheDatabaseThroughASharedSnapshotWhenAWriterHoldsTheFile()
+    public void ProbeReadsTheDatabaseThroughASharedSnapshotWhileARealSqliteWriterHoldsTheDatabaseOpen()
     {
         // Arrange
         var root = NewRoot();
         CreateBoard(root);
         var path = FleetRoot.BoardPath(root);
+        using var writer = OpenLiveWriter(path);
         var files = new SharingReadFailingFileSystem(TestFiles.FileSystem, path);
         var probe = new SqliteBoardProbe(files);
 
@@ -281,26 +282,22 @@ public sealed class BoardStoreTests : IDisposable
         Assert.True(files.SharedReadAttempts >= 2);
     }
 
-    // Test kind: contract test over real filesystem adapter.
+    // Test kind: contract test over real filesystem and SQLite boundaries.
     [Fact]
-    public void SystemFileSystemReadsAllBytesSharedWhileAWriterHoldsTheFileOpen()
+    public void SystemFileSystemReadsAllBytesSharedWhileARealSqliteWriterHoldsTheDatabaseOpen()
     {
         // Arrange
-        var path = Path.Combine(_root, "shared.bin");
-        byte[] expected = [1, 2, 3, 4];
-        File.WriteAllBytes(path, expected);
-        using var writer = new FileStream(
-            path,
-            FileMode.Open,
-            FileAccess.ReadWrite,
-            FileShare.ReadWrite | FileShare.Delete);
+        var root = NewRoot();
+        CreateBoard(root);
+        var path = FleetRoot.BoardPath(root);
+        using var writer = OpenLiveWriter(path);
         var files = new SystemFleetFileSystem();
 
         // Act
         var actual = files.ReadAllBytesShared(path);
 
         // Assert
-        Assert.Equal(expected, actual);
+        Assert.Equal("SQLite format 3\0", Encoding.ASCII.GetString(actual, 0, 16));
     }
 
     [Fact]
@@ -668,6 +665,23 @@ public sealed class BoardStoreTests : IDisposable
         var root = Path.Combine(_root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         return root;
+    }
+
+    private static SqliteConnection OpenLiveWriter(string path)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false,
+        }.ToString());
+        connection.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "INSERT INTO meta (key, value) VALUES ('live_writer', 'held') "
+            + "ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+        command.ExecuteNonQuery();
+        return connection;
     }
 
     private static void CreateBoard(string root) =>

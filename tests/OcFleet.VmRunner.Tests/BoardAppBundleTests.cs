@@ -7370,6 +7370,72 @@ public sealed class BoardAppBundleTests
         Assert.Contains("cannot read directory /missing", Assert.IsType<IOException>(exception).Message, StringComparison.Ordinal);
     }
 
+    // Test kind: contract test with real filesystem and owned directory enumeration seam.
+    [Fact]
+    public void SystemFileSystemReadImportFilesRejectsAnEnumerationErrorAfterSomeEntries()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var scratch = workspace.PathFor("scratch");
+        Directory.CreateDirectory(scratch);
+        File.WriteAllText(Path.Combine(scratch, "first.txt"), "first");
+        File.WriteAllText(Path.Combine(scratch, "second.txt"), "second");
+        BoardInstallPlatform platform = OperatingSystem.IsMacOS()
+            ? BoardInstallPlatform.MacOs
+            : BoardInstallPlatform.Linux;
+        var returnedEntry = false;
+        var failed = false;
+        var files = new SystemBoardInstallFileSystem(
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            handle =>
+            {
+                if (returnedEntry)
+                {
+                    failed = true;
+                    Marshal.SetLastPInvokeError(5);
+                    return IntPtr.Zero;
+                }
+
+                IntPtr entry = BoardInstallUnixNative.Host.ReadDir(handle);
+                if (entry != IntPtr.Zero)
+                {
+                    var recordLength = Marshal.ReadInt16(entry, 16);
+                    var buffer = new byte[recordLength];
+                    Marshal.Copy(entry, buffer, 0, recordLength);
+                    if (SystemBoardInstallFileSystem.ParseDirentName(buffer, platform) is not "." and not "..")
+                    {
+                        returnedEntry = true;
+                    }
+                }
+
+                return entry;
+            });
+        var identity = files.GetDirectoryIdentity(scratch);
+        var imported = 0;
+
+        // Act
+        var exception = Record.Exception(
+            () => files.ReadImportFiles(scratch, identity, (_, _, _) => imported++));
+
+        // Assert
+        Assert.True(failed);
+        Assert.Equal(0, imported);
+        var error = Assert.IsType<IOException>(exception);
+        Assert.Contains("cannot read directory", error.Message, StringComparison.Ordinal);
+        Assert.Contains("error 5", error.Message, StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test with owned platform double.
     [Fact]
     public void SystemFileSystemReadImportFilesRejectsWindows()
@@ -7713,6 +7779,73 @@ public sealed class BoardAppBundleTests
         var board = Assert.IsType<BoardException>(exception);
         Assert.Contains("cannot read published files", board.Message, StringComparison.Ordinal);
         Assert.Contains("read denied", board.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "codesign");
+    }
+
+    // Test kind: collaboration test with real filesystem and owned process port.
+    [Fact]
+    public void RunRejectsPublishedEnumerationFailureBeforeSigning()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var fixture = new AppFixture();
+        BoardInstallPlatform platform = OperatingSystem.IsMacOS()
+            ? BoardInstallPlatform.MacOs
+            : BoardInstallPlatform.Linux;
+        fixture.Files.ReadImportFilesOverride = (directory, identity, onFile) =>
+        {
+            if (!directory.Contains(".publish-", StringComparison.Ordinal))
+            {
+                new SystemBoardInstallFileSystem().ReadImportFiles(directory, identity, onFile);
+                return;
+            }
+
+            var returnedEntry = false;
+            var files = new SystemBoardInstallFileSystem(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                handle =>
+                {
+                    if (returnedEntry)
+                    {
+                        Marshal.SetLastPInvokeError(5);
+                        return IntPtr.Zero;
+                    }
+
+                    IntPtr entry = BoardInstallUnixNative.Host.ReadDir(handle);
+                    if (entry != IntPtr.Zero)
+                    {
+                        var recordLength = Marshal.ReadInt16(entry, 16);
+                        var buffer = new byte[recordLength];
+                        Marshal.Copy(entry, buffer, 0, recordLength);
+                        if (SystemBoardInstallFileSystem.ParseDirentName(buffer, platform) is not "." and not "..")
+                        {
+                            returnedEntry = true;
+                        }
+                    }
+
+                    return entry;
+                });
+            files.ReadImportFiles(directory, identity, onFile);
+        };
+
+        // Act
+        var exception = Record.Exception(() => fixture.Run(fixture.Options()));
+
+        // Assert
+        var board = Assert.IsType<BoardException>(exception);
+        Assert.Contains("cannot read published files", board.Message, StringComparison.Ordinal);
+        Assert.Contains("cannot read directory", board.Message, StringComparison.Ordinal);
+        Assert.Contains("error 5", board.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "codesign");
     }
 

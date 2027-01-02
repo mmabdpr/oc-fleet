@@ -474,6 +474,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
     private readonly UnlinkAtCall _unlinkAt;
     private readonly Action<string>? _beforeOpenFile;
     private readonly Action<string>? _afterOpenFile;
+    private readonly ReadDirCall _readDir;
 
     public SystemBoardInstallFileSystem()
         : this(null, null, null)
@@ -487,7 +488,8 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         Func<uint>? effectiveUid = null,
         UnlinkAtCall? unlinkAt = null,
         Action<string>? beforeOpenFile = null,
-        Action<string>? afterOpenFile = null)
+        Action<string>? afterOpenFile = null,
+        ReadDirCall? readDir = null)
     {
         _platform = platform ?? DetectPlatform(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS());
         _rename = rename ?? new BoardInstallRename(
@@ -500,6 +502,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         _unlinkAt = unlinkAt ?? BoardInstallNativeCalls.UnlinkAt;
         _beforeOpenFile = beforeOpenFile;
         _afterOpenFile = afterOpenFile;
+        _readDir = readDir ?? BoardInstallUnixNative.Host.ReadDir;
     }
 
     internal static BoardInstallPlatform DetectPlatform(bool windows, bool macOs)
@@ -1820,7 +1823,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             var names = new List<string>();
             while (true)
             {
-                IntPtr entry = BoardInstallUnixNative.Host.ReadDir(stream);
+                IntPtr entry = ReadNextDirectoryEntry(stream, path);
                 if (entry == IntPtr.Zero)
                 {
                     break;
@@ -1855,6 +1858,24 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         {
             _ = BoardInstallNativeCalls.CloseDir(stream);
         }
+    }
+
+    private IntPtr ReadNextDirectoryEntry(IntPtr stream, string path)
+    {
+        Marshal.SetLastPInvokeError(0);
+        IntPtr entry = _readDir(stream);
+        if (entry != IntPtr.Zero)
+        {
+            return entry;
+        }
+
+        int error = Marshal.GetLastPInvokeError();
+        if (error != 0)
+        {
+            throw new IOException($"cannot read directory {path}: error {error}");
+        }
+
+        return IntPtr.Zero;
     }
 
     private void ReadImportEntry(
