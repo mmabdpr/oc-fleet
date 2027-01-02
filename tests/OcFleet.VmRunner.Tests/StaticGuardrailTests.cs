@@ -670,6 +670,43 @@ public sealed partial class StaticGuardrailTests
 
     // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer and method extraction.
     [Theory]
+    [InlineData("// }", "line comment")]
+    [InlineData("/* } */", "block comment")]
+    public void ScannerAncestorLinkOrderContractRejectsInactiveGuardAfterBraceInCommentInFullSource(
+        string braceComment,
+        string name)
+    {
+        // Arrange
+        const string resolve = "    private static string? ResolveLegacyBackendEntry(string root, string relative)\n    {\n        return root;\n    }";
+        var ancestor = "    private static bool IsLegacyBackendAncestorSafeDirectory(string path)\n    {\n        "
+            + braceComment + "\n"
+            + "        #if false\n"
+            + "        _ = path;\n"
+            + "        if (new DirectoryInfo(path).LinkTarget is not null)\n"
+            + "        {\n"
+            + "            return false;\n"
+            + "        }\n"
+            + "        #endif\n"
+            + "        var x = new DirectoryInfo(path).Attributes;\n"
+            + "        return true;\n"
+            + "    }";
+        var source = "class Fixture\n{\n" + resolve + "\n" + ancestor + "\n}";
+
+        // Act
+        var violations = FindScannerAncestorLinkOrderViolations(ExtractScannerAncestorWalk(source));
+
+        // Assert
+        var violation = Assert.Single(violations);
+        Assert.True(
+            violation.Contains("IsLegacyBackendAncestorSafeDirectory", StringComparison.Ordinal),
+            $"{name}: {violation}");
+        Assert.True(
+            violation.Contains("conditional compilation", StringComparison.Ordinal),
+            $"{name}: {violation}");
+    }
+
+    // Test kind: state-based unit test over the scanner ancestor-walk source contract analyzer and method extraction.
+    [Theory]
     [InlineData("\r", "CR")]
     [InlineData("\n", "LF")]
     [InlineData("\r\n", "CRLF")]
@@ -1591,28 +1628,35 @@ public sealed partial class StaticGuardrailTests
         string source,
         string signature)
     {
-        var start = source.IndexOf("\n    " + signature, StringComparison.Ordinal);
+        var masked = MaskScannerCommentsAndLiterals(source);
+        var start = masked.IndexOf("\n    " + signature, StringComparison.Ordinal);
         if (start < 0)
         {
             throw new InvalidOperationException($"{signature} was not found");
         }
 
-        var open = source.IndexOf('{', start);
+        var open = masked.IndexOf('{', start);
         if (open < 0)
         {
             throw new InvalidOperationException($"{signature} body was not found");
         }
 
-        var body = ExtractBraceBlock(source, open);
-        return (body, start, open + body.Length - 1);
+        var end = FindBraceBlockEnd(masked, open);
+        return (source[open..(end + 1)], start, end);
     }
 
     private static string ExtractBraceBlock(string source, int open)
     {
+        var end = FindBraceBlockEnd(MaskScannerCommentsAndLiterals(source), open);
+        return source[open..(end + 1)];
+    }
+
+    private static int FindBraceBlockEnd(string maskedSource, int open)
+    {
         var depth = 0;
-        for (var index = open; index < source.Length; index++)
+        for (var index = open; index < maskedSource.Length; index++)
         {
-            depth += source[index] switch
+            depth += maskedSource[index] switch
             {
                 '{' => 1,
                 '}' => -1,
@@ -1620,7 +1664,7 @@ public sealed partial class StaticGuardrailTests
             };
             if (depth == 0)
             {
-                return source[open..(index + 1)];
+                return index;
             }
         }
 
@@ -1630,13 +1674,14 @@ public sealed partial class StaticGuardrailTests
     private static string ExtractScannerLinkBranch(string dispatch)
     {
         const string marker = "if (linkTarget is not null)";
-        var markerIndex = dispatch.IndexOf(marker, StringComparison.Ordinal);
+        var masked = MaskScannerCommentsAndLiterals(dispatch);
+        var markerIndex = masked.IndexOf(marker, StringComparison.Ordinal);
         if (markerIndex < 0)
         {
             throw new InvalidOperationException("scanner link branch was not found");
         }
 
-        var open = dispatch.IndexOf('{', markerIndex + marker.Length);
+        var open = masked.IndexOf('{', markerIndex + marker.Length);
         if (open < 0)
         {
             throw new InvalidOperationException("scanner link branch body was not found");
