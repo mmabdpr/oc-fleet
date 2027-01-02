@@ -153,6 +153,7 @@ public sealed class BoardStoreTests : IDisposable
         var walPath = path + "-wal";
         var shmPath = path + "-shm";
         var files = new WalReadFailingFileSystem(TestFiles.FileSystem, walPath);
+        var sharedFiles = new SystemFleetFileSystem();
         var probe = new SqliteBoardProbe(files);
 
         try
@@ -163,8 +164,8 @@ public sealed class BoardStoreTests : IDisposable
                 "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; "
                 + "CREATE TABLE tasks (id TEXT PRIMARY KEY); INSERT INTO tasks (id) VALUES ('t1');";
             setup.ExecuteNonQuery();
-            var mainBefore = File.ReadAllBytes(path);
-            var walBefore = File.ReadAllBytes(walPath);
+            var mainBefore = sharedFiles.ReadAllBytesShared(path);
+            var walBefore = sharedFiles.ReadAllBytesShared(walPath);
 
             // Act
             var hasBoard = probe.HasBoard(root);
@@ -175,8 +176,8 @@ public sealed class BoardStoreTests : IDisposable
             Assert.Equal(1, files.WalReadAttempts);
             Assert.True(File.Exists(walPath));
             Assert.True(File.Exists(shmPath));
-            Assert.Equal(mainBefore, File.ReadAllBytes(path));
-            Assert.Equal(walBefore, File.ReadAllBytes(walPath));
+            Assert.Equal(mainBefore, sharedFiles.ReadAllBytesShared(path));
+            Assert.Equal(walBefore, sharedFiles.ReadAllBytesShared(walPath));
         }
         finally
         {

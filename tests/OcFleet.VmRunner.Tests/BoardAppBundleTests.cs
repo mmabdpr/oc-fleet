@@ -3780,9 +3780,10 @@ public sealed class BoardAppBundleTests
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
         var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var aside = fixture.Workspace.PathFor("target-aside");
         fixture.AfterDitto = (_, _) =>
         {
-            Directory.Delete(target, recursive: true);
+            Directory.Move(target, aside);
             AppFixture.WriteOwnedExistingBundle(installDirectory);
             File.WriteAllText(Path.Combine(target, "replacement.txt"), "replacement");
         };
@@ -3808,6 +3809,7 @@ public sealed class BoardAppBundleTests
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
         var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var aside = fixture.Workspace.PathFor("staging-aside");
         fixture.Files.MoveExclusive = (source, destination) =>
         {
             if (IsTransactionBackupDestination(destination))
@@ -3816,7 +3818,7 @@ public sealed class BoardAppBundleTests
                 if (moved)
                 {
                     var staging = Directory.GetDirectories(installDirectory, ".*.staging-*").Single();
-                    Directory.Delete(staging, recursive: true);
+                    Directory.Move(staging, aside);
                     Directory.CreateDirectory(staging);
                     File.WriteAllText(Path.Combine(staging, "replacement.txt"), "replacement");
                 }
@@ -3848,6 +3850,7 @@ public sealed class BoardAppBundleTests
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
         var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var aside = fixture.Workspace.PathFor("backup-aside");
         string? backup = null;
         fixture.Files.MoveExclusive = (source, destination) =>
         {
@@ -3857,7 +3860,7 @@ public sealed class BoardAppBundleTests
                 var moved = MoveReal(source, destination);
                 if (moved)
                 {
-                    Directory.Delete(destination, recursive: true);
+                    Directory.Move(destination, aside);
                     Directory.CreateDirectory(destination);
                     File.WriteAllText(Path.Combine(destination, "replacement.txt"), "replacement");
                 }
@@ -4196,6 +4199,7 @@ public sealed class BoardAppBundleTests
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
         AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var aside = fixture.Workspace.PathFor("backup-aside");
         string? backup = null;
         fixture.Files.MoveExclusive = (source, destination) =>
         {
@@ -4208,7 +4212,7 @@ public sealed class BoardAppBundleTests
             var moved = MoveReal(source, destination);
             if (moved && Path.GetFileName(source).Contains(".staging-", StringComparison.Ordinal) && backup is not null)
             {
-                Directory.Delete(backup, recursive: true);
+                Directory.Move(backup, aside);
                 Directory.CreateDirectory(backup);
                 File.WriteAllText(Path.Combine(backup, "replacement.txt"), "replacement");
             }
@@ -4237,6 +4241,7 @@ public sealed class BoardAppBundleTests
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
         AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var aside = fixture.Workspace.PathFor("backup-aside");
         string? backup = null;
         fixture.Files.MoveExclusive = (source, destination) =>
         {
@@ -4250,7 +4255,7 @@ public sealed class BoardAppBundleTests
             {
                 if (backup is not null)
                 {
-                    Directory.Delete(backup, recursive: true);
+                    Directory.Move(backup, aside);
                     Directory.CreateDirectory(backup);
                     File.WriteAllText(Path.Combine(backup, "replacement.txt"), "replacement");
                 }
@@ -4447,12 +4452,13 @@ public sealed class BoardAppBundleTests
         // Arrange
         using var workspace = new TestWorkspace();
         var process = new FakeProcessPort();
+        var files = new SystemFleetFileSystem();
         var bundle = new BoardAppBundle(
             workspace.Root,
             new BoardCommandRunner(process),
             new StringWriter(),
             isMacOs: false,
-            new SqliteBoardProbe(new SystemFleetFileSystem()),
+            new SqliteBoardProbe(files),
             new SystemBoardInstallFileSystem());
         var root = workspace.PathFor("wal-board");
         var fleet = Path.Combine(root, ".fleet");
@@ -4479,9 +4485,9 @@ public sealed class BoardAppBundleTests
         string schemaBefore = ReadSchema(writer);
         bool walPresentBefore = File.Exists(walPath);
         long walLengthBefore = walPresentBefore ? new FileInfo(walPath).Length : 0;
-        byte[] databaseBefore = File.ReadAllBytes(boardPath);
-        byte[] walBefore = File.ReadAllBytes(walPath);
-        byte[]? shmBefore = File.Exists(shmPath) ? File.ReadAllBytes(shmPath) : null;
+        byte[] databaseBefore = files.ReadAllBytesShared(boardPath);
+        byte[] walBefore = files.ReadAllBytesShared(walPath);
+        byte[]? shmBefore = File.Exists(shmPath) ? files.ReadAllBytesShared(shmPath) : null;
         string entriesBefore = DirectorySnapshot(root);
 
         // Act
@@ -4492,11 +4498,11 @@ public sealed class BoardAppBundleTests
         Assert.True(walLengthBefore > 0);
         var board = Assert.IsType<BoardException>(exception);
         Assert.Contains("supported only on macOS", board.Message, StringComparison.Ordinal);
-        Assert.Equal(databaseBefore, File.ReadAllBytes(boardPath));
-        Assert.Equal(walBefore, File.ReadAllBytes(walPath));
+        Assert.Equal(databaseBefore, files.ReadAllBytesShared(boardPath));
+        Assert.Equal(walBefore, files.ReadAllBytesShared(walPath));
         if (shmBefore is not null)
         {
-            Assert.Equal(shmBefore, File.ReadAllBytes(shmPath));
+            Assert.Equal(shmBefore, files.ReadAllBytesShared(shmPath));
         }
 
         Assert.Equal(entriesBefore, DirectorySnapshot(root));
@@ -4703,6 +4709,7 @@ public sealed class BoardAppBundleTests
         using var fixture = new AppFixture();
         var installDirectory = fixture.Workspace.PathFor("Applications");
         var target = AppFixture.WriteOwnedExistingBundle(installDirectory);
+        var aside = fixture.Workspace.PathFor("transaction-aside");
         string? transaction = null;
         fixture.Files.MoveExclusive = (source, destination) =>
         {
@@ -4717,7 +4724,7 @@ public sealed class BoardAppBundleTests
                 && Path.GetFileName(source).Contains(".staging-", StringComparison.Ordinal)
                 && transaction is not null)
             {
-                Directory.Delete(transaction, recursive: true);
+                Directory.Move(transaction, aside);
                 Directory.CreateDirectory(transaction);
                 File.WriteAllText(Path.Combine(transaction, "replacement.txt"), "replacement");
             }
@@ -5776,9 +5783,10 @@ public sealed class BoardAppBundleTests
         var baseDirectory = fixture.Workspace.PathFor("base");
         var installDirectory = Path.Combine(baseDirectory, "Applications");
         Directory.CreateDirectory(installDirectory);
+        var aside = fixture.Workspace.PathFor("base-aside");
         fixture.Files.AcquireLockOverride = _ =>
         {
-            Directory.Delete(baseDirectory, recursive: true);
+            Directory.Move(baseDirectory, aside);
             Directory.CreateDirectory(baseDirectory);
             return new MemoryStream();
         };
@@ -5803,6 +5811,7 @@ public sealed class BoardAppBundleTests
         var baseDirectory = fixture.Workspace.PathFor("base");
         Directory.CreateDirectory(baseDirectory);
         var installDirectory = Path.Combine(baseDirectory, "newparent", "Applications");
+        var aside = fixture.Workspace.PathFor("base-aside");
         fixture.Files.AfterCreateDirectory = path =>
         {
             if (!string.Equals(
@@ -5813,7 +5822,7 @@ public sealed class BoardAppBundleTests
                 return;
             }
 
-            Directory.Delete(baseDirectory, recursive: true);
+            Directory.Move(baseDirectory, aside);
             Directory.CreateDirectory(installDirectory);
         };
 
@@ -5991,6 +6000,7 @@ public sealed class BoardAppBundleTests
         var baseDirectory = fixture.Workspace.PathFor("base");
         Directory.CreateDirectory(baseDirectory);
         var installDirectory = Path.Combine(baseDirectory, "newparent", "Applications");
+        var aside = fixture.Workspace.PathFor("base-aside");
         var replaced = false;
         fixture.OverrideRun = request =>
         {
@@ -6000,7 +6010,7 @@ public sealed class BoardAppBundleTests
                 && request.Arguments[0] == "--verify")
             {
                 replaced = true;
-                Directory.Delete(baseDirectory, recursive: true);
+                Directory.Move(baseDirectory, aside);
                 Directory.CreateDirectory(baseDirectory);
             }
 
