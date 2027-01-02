@@ -1162,7 +1162,7 @@ public sealed class CliTests
         Assert.Contains("built BoardPrototype.app", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.Contains("installed BoardPrototype.app", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.Equal(
-            "1.2.3+abc1234\n",
+            "1.2.3+0123456789abcdef0123456789abcdef01234567\n",
             File.ReadAllText(Path.Combine(
                 installDirectory,
                 BoardAppBundle.AppBundleName,
@@ -1212,7 +1212,13 @@ public sealed class CliTests
         request.FileName switch
         {
             "git" when request.Arguments.Count >= 2 && request.Arguments[0] == "rev-parse" =>
-                new(0, Encoding.UTF8.GetBytes("abc1234\n"), []),
+                new(
+                    0,
+                    Encoding.UTF8.GetBytes(
+                        request.Arguments.Contains("--short", StringComparer.Ordinal)
+                            ? "0123456\n"
+                            : "0123456789abcdef0123456789abcdef01234567\n"),
+                    []),
             "dotnet" when request.Arguments.Count > 0 && request.Arguments[0] == "publish" =>
                 HandleBoardPublish(request.Arguments),
             "security" when request.Arguments.Count > 0 && request.Arguments[0] == "find-identity" =>

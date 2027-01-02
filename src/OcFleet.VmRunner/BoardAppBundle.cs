@@ -40,6 +40,8 @@ internal delegate int RenameAtExclusiveCall(
 
 internal delegate int MoveFileExCall(string existingPath, string newPath, uint flags);
 
+internal delegate int UnlinkAtCall(int directory, string path, int flags);
+
 /// <summary>Direct system imports for same-volume exclusive directory renames.</summary>
 internal static partial class BoardInstallNativeCalls
 {
@@ -339,6 +341,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
     private readonly BoardInstallRename _rename;
     private readonly string _lockRoot;
     private readonly Func<uint> _effectiveUid;
+    private readonly UnlinkAtCall _unlinkAt;
 
     public SystemBoardInstallFileSystem()
         : this(null, null, null)
@@ -349,7 +352,8 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         BoardInstallPlatform? platform,
         BoardInstallRename? rename,
         string? lockRoot = null,
-        Func<uint>? effectiveUid = null)
+        Func<uint>? effectiveUid = null,
+        UnlinkAtCall? unlinkAt = null)
     {
         _platform = platform ?? DetectPlatform(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS());
         _rename = rename ?? new BoardInstallRename(
@@ -359,6 +363,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             BoardInstallNativeCalls.MoveFileEx);
         _lockRoot = lockRoot ?? DefaultLockRoot(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         _effectiveUid = effectiveUid ?? (() => BoardInstallNativeCalls.GetEuid());
+        _unlinkAt = unlinkAt ?? BoardInstallNativeCalls.UnlinkAt;
     }
 
     internal static BoardInstallPlatform DetectPlatform(bool windows, bool macOs)
@@ -721,8 +726,46 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             "delete",
             expectedIdentity,
             flags);
-        DeleteDirectoryDescriptor(descriptor, path, flags);
-        UnlinkDirectoryEntry(parent.Descriptor, name, path);
+        var closeDescriptor = true;
+        var quarantineName = QuarantineName();
+        var quarantinePath = Path.Combine(parentPath, quarantineName);
+        try
+        {
+            QuarantineDirectory(
+                parentPath,
+                expectedParentIdentity,
+                name,
+                expectedIdentity,
+                quarantineName,
+                quarantinePath,
+                path,
+                "cannot remove directory");
+            closeDescriptor = false;
+            try
+            {
+                DeleteDirectoryDescriptor(descriptor, path, flags);
+                UnlinkDirectoryEntry(parent.Descriptor, quarantineName, path, "cannot remove directory");
+            }
+            catch (IOException error)
+            {
+                throw RestoreQuarantine(
+                    parentPath,
+                    expectedParentIdentity,
+                    quarantineName,
+                    quarantinePath,
+                    name,
+                    path,
+                    expectedIdentity,
+                    error);
+            }
+        }
+        finally
+        {
+            if (closeDescriptor)
+            {
+                CloseQuietly(descriptor);
+            }
+        }
     }
 
     public void DeleteEmptyDirectory(
@@ -747,21 +790,114 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             "delete",
             expectedIdentity,
             flags);
+        var quarantineName = QuarantineName();
+        var quarantinePath = Path.Combine(parentPath, quarantineName);
         try
         {
-            if (BoardInstallNativeCalls.UnlinkAt(
-                    parent.Descriptor,
-                    name,
-                    GetRemoveDirectoryFlag(_platform)) != 0)
+            QuarantineDirectory(
+                parentPath,
+                expectedParentIdentity,
+                name,
+                expectedIdentity,
+                quarantineName,
+                quarantinePath,
+                path,
+                "cannot remove empty directory");
+            try
             {
-                throw new IOException(
-                    $"cannot remove empty directory {path}: error {Marshal.GetLastPInvokeError()}");
+                UnlinkDirectoryEntry(parent.Descriptor, quarantineName, path, "cannot remove empty directory");
+            }
+            catch (IOException error)
+            {
+                throw RestoreQuarantine(
+                    parentPath,
+                    expectedParentIdentity,
+                    quarantineName,
+                    quarantinePath,
+                    name,
+                    path,
+                    expectedIdentity,
+                    error);
             }
         }
         finally
         {
             CloseQuietly(descriptor);
         }
+    }
+
+    private static string QuarantineName() => ".oc-fleet-delete-" + Guid.NewGuid().ToString("N");
+
+    private void QuarantineDirectory(
+        string parentPath,
+        string expectedParentIdentity,
+        string name,
+        string expectedIdentity,
+        string quarantineName,
+        string quarantinePath,
+        string path,
+        string operation)
+    {
+        bool moved;
+        try
+        {
+            moved = TryMoveDirectoryExclusive(
+                parentPath,
+                expectedParentIdentity,
+                name,
+                expectedIdentity,
+                parentPath,
+                expectedParentIdentity,
+                quarantineName);
+        }
+        catch (IOException error)
+        {
+            throw new IOException($"{operation} {path}: {error.Message}", error);
+        }
+
+        if (!moved)
+        {
+            throw new IOException($"{operation} {path}: quarantine destination {quarantinePath} is occupied");
+        }
+    }
+
+    private IOException RestoreQuarantine(
+        string parentPath,
+        string expectedParentIdentity,
+        string quarantineName,
+        string quarantinePath,
+        string name,
+        string path,
+        string expectedIdentity,
+        IOException failure)
+    {
+        bool restored;
+        try
+        {
+            restored = TryMoveDirectoryExclusive(
+                parentPath,
+                expectedParentIdentity,
+                quarantineName,
+                expectedIdentity,
+                parentPath,
+                expectedParentIdentity,
+                name);
+        }
+        catch (IOException error)
+        {
+            return new IOException(
+                $"{failure.Message}; failed to restore {path}: {error.Message}; entry retained at {quarantinePath}",
+                failure);
+        }
+
+        if (!restored)
+        {
+            return new IOException(
+                $"{failure.Message}; failed to restore {path}: destination is occupied; entry retained at {quarantinePath}",
+                failure);
+        }
+
+        return failure;
     }
 
     internal void DeleteDirectoryDescriptor(int descriptor, string path, LockOpenFlags flags) =>
@@ -779,7 +915,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             int error = Marshal.GetLastPInvokeError();
             if (error == flags.Loop || error == NotDirectory)
             {
-                if (BoardInstallNativeCalls.UnlinkAt(parentDescriptor, name, 0) != 0)
+                if (_unlinkAt(parentDescriptor, name, 0) != 0)
                 {
                     throw new IOException(
                         $"cannot remove file {path}: error {Marshal.GetLastPInvokeError()}");
@@ -792,7 +928,7 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
 
         DeleteDirectoryStream(descriptor, path, flags);
-        if (BoardInstallNativeCalls.UnlinkAt(
+        if (_unlinkAt(
                 parentDescriptor,
                 name,
                 GetRemoveDirectoryFlag(_platform)) != 0)
@@ -913,31 +1049,104 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
             OpenBoundParentDirectory(sourceParentPath, expectedSourceParentIdentity, flags));
         using var destinationParent = new DescriptorGuard(
             OpenBoundParentDirectory(destinationParentPath, expectedDestinationParentIdentity, flags));
-        UnixFileMetadata metadata = ReadChildMetadata(
+        int sourceDescriptor = BoardInstallNativeCalls.OpenAt(
             sourceParent.Descriptor,
             sourceName,
-            sourcePath,
-            GetNoFollowFlag(_platform),
-            _platform);
-        if (!metadata.IsDirectory)
+            OpenReadOnly | flags.Directory | flags.NoFollow | flags.CloseOnExec,
+            0);
+        if (sourceDescriptor < 0)
         {
-            throw new IOException(
-                $"cannot move {sourcePath}: changed: expected a real directory");
+            int error = Marshal.GetLastPInvokeError();
+            if (error == flags.Loop || error == NotDirectory)
+            {
+                throw new IOException(
+                    $"cannot move {sourcePath}: changed: expected a real directory");
+            }
+
+            throw new IOException($"cannot identify {sourcePath}: error {error}");
         }
 
+        using var sourceEntry = new DescriptorGuard(sourceDescriptor);
+        UnixFileMetadata metadata = ReadDescriptorMetadata(
+            sourceEntry.Descriptor,
+            _platform,
+            RuntimeInformation.ProcessArchitecture);
         if (!string.Equals(metadata.Identity, expectedSourceIdentity, StringComparison.Ordinal))
         {
             throw new IOException(
                 $"cannot move {sourcePath}: changed: expected identity {expectedSourceIdentity}, found {metadata.Identity}");
         }
 
-        return _rename.TryRenameAt(
-            sourceParent.Descriptor,
-            sourceName,
+        if (!_rename.TryRenameAt(
+                sourceParent.Descriptor,
+                sourceName,
+                destinationParent.Descriptor,
+                destinationName,
+                sourcePath,
+                destinationPath))
+        {
+            return false;
+        }
+
+        return VerifyMovedSourceEntry(
             destinationParent.Descriptor,
             destinationName,
+            destinationPath,
+            sourceParent.Descriptor,
+            sourceName,
             sourcePath,
-            destinationPath);
+            expectedSourceIdentity);
+    }
+
+    private bool VerifyMovedSourceEntry(
+        int movedParentDescriptor,
+        string movedName,
+        string movedPath,
+        int originalParentDescriptor,
+        string originalName,
+        string originalPath,
+        string expectedSourceIdentity)
+    {
+        UnixFileMetadata moved = ReadChildMetadata(
+            movedParentDescriptor,
+            movedName,
+            movedPath,
+            GetNoFollowFlag(_platform),
+            _platform);
+        if (moved.IsDirectory
+            && string.Equals(moved.Identity, expectedSourceIdentity, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var failureMessage = moved.IsDirectory
+            ? $"cannot move {originalPath}: changed: expected identity {expectedSourceIdentity}, found {moved.Identity}"
+            : $"cannot move {originalPath}: changed: expected a real directory";
+        bool restored;
+        try
+        {
+            restored = _rename.TryRenameAt(
+                movedParentDescriptor,
+                movedName,
+                originalParentDescriptor,
+                originalName,
+                movedPath,
+                originalPath);
+        }
+        catch (IOException error)
+        {
+            throw new IOException(
+                $"{failureMessage}; failed to restore: {error.Message}; entry retained at {movedPath}",
+                error);
+        }
+
+        if (!restored)
+        {
+            throw new IOException(
+                $"{failureMessage}; failed to restore: destination {originalPath} is occupied; entry retained at {movedPath}");
+        }
+
+        throw new IOException(failureMessage);
     }
 
     private void DeleteDirectoryStream(int descriptor, string path, LockOpenFlags flags)
@@ -1031,15 +1240,19 @@ internal sealed class SystemBoardInstallFileSystem : IBoardInstallFileSystem
         }
     }
 
-    private void UnlinkDirectoryEntry(int parentDescriptor, string name, string path)
+    private void UnlinkDirectoryEntry(
+        int parentDescriptor,
+        string name,
+        string path,
+        string operation)
     {
-        if (BoardInstallNativeCalls.UnlinkAt(
+        if (_unlinkAt(
                 parentDescriptor,
                 name,
                 GetRemoveDirectoryFlag(_platform)) != 0)
         {
             throw new IOException(
-                $"cannot remove directory {path}: error {Marshal.GetLastPInvokeError()}");
+                $"{operation} {path}: error {Marshal.GetLastPInvokeError()}");
         }
     }
 
@@ -1257,7 +1470,8 @@ internal sealed partial class BoardAppBundle(
         string Path,
         string ParentPath,
         string ParentIdentity,
-        string? ExistingIdentity);
+        string? ExistingIdentity,
+        string Location);
 
     private sealed record BoardBackupState(
         string Transaction,
@@ -1355,16 +1569,16 @@ internal sealed partial class BoardAppBundle(
         string path,
         string description,
         bool privateLeaf,
-        string? expectedLocation = null)
+        string expectedLocation)
     {
-        if (expectedLocation is not null)
+        if (files.IsSymbolicLink(path))
         {
-            RequirePathIdentity(path, expectedLocation, description);
+            throw new BoardException($"refusing to use symbolic link {description} {path}");
         }
 
-        var location = expectedLocation ?? IdentifyPath(path, description);
-        var (chain, tail) = SplitLocation(location);
-        var ancestorIdentity = DeepestIdentity(chain);
+        RequirePathIdentity(path, expectedLocation, description);
+        var (chain, tail) = SplitLocation(expectedLocation);
+        var ancestorIdentity = chain[(chain.LastIndexOf('/') + 1)..];
         var currentPath = path;
         for (var index = 0; index < tail.Length; index++)
         {
@@ -1467,7 +1681,8 @@ internal sealed partial class BoardAppBundle(
             canonicalInstall,
             parent,
             parentIdentity,
-            existingIdentity);
+            existingIdentity,
+            installIdentity);
     }
 
     internal static string ParentPathOrSelf(string path) => Path.GetDirectoryName(path) ?? path;
@@ -1555,12 +1770,6 @@ internal sealed partial class BoardAppBundle(
     {
         var separator = location.IndexOf('|', StringComparison.Ordinal);
         return (location[..separator], SplitIdentityTail(location[(separator + 1)..]));
-    }
-
-    private static string DeepestIdentity(string chain)
-    {
-        var separator = chain.LastIndexOf('/');
-        return separator < 0 ? chain : chain[(separator + 1)..];
     }
 
     private static string[] SplitIdentityTail(string tail) =>
@@ -1812,13 +2021,13 @@ internal sealed partial class BoardAppBundle(
         }
 
         ProcessResult commit = commands.Run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            ["git", "rev-parse", "HEAD"],
             repoRoot,
             label: "read git commit hash");
         var hash = commit.StdOut.Trim();
         if (hash.Length == 0)
         {
-            throw new BoardException("git rev-parse --short HEAD returned an empty commit hash");
+            throw new BoardException("git rev-parse HEAD returned an empty commit hash");
         }
 
         return new BoardAppVersion(packageVersion, $"{packageVersion}+{hash}");
@@ -2036,7 +2245,11 @@ internal sealed partial class BoardAppBundle(
         BoardInstallBinding binding,
         SigningIdentity identity)
     {
-        _ = EnsureDirectory(installDirectory, "install directory", privateLeaf: false);
+        _ = EnsureDirectory(
+            installDirectory,
+            "install directory",
+            privateLeaf: false,
+            expectedLocation: binding.Location);
         BoardInstallBinding bound = VerifyInstallDestination(binding);
         using IDisposable lease = AcquireInstallLock(bound.Path);
         return InstallLocked(bundlePath, bound, identity);
@@ -2045,11 +2258,6 @@ internal sealed partial class BoardAppBundle(
     private BoardInstallBinding VerifyInstallDestination(BoardInstallBinding binding)
     {
         RequireCreatedPathLocation(binding.ParentPath, binding.ParentIdentity, "install parent directory");
-        if (files.IsSymbolicLink(binding.Path))
-        {
-            throw new BoardException($"refusing to use symbolic link install directory {binding.Path}");
-        }
-
         var actualParentIdentity = IdentifyPath(binding.ParentPath, "install parent directory");
         string directoryIdentity;
         if (binding.ExistingIdentity is not null)
@@ -2066,7 +2274,8 @@ internal sealed partial class BoardAppBundle(
             binding.Path,
             binding.ParentPath,
             actualParentIdentity,
-            directoryIdentity);
+            directoryIdentity,
+            binding.Location);
     }
 
     private void VerifyInstallBinding(BoardInstallBinding binding)
@@ -2339,6 +2548,7 @@ internal sealed partial class BoardAppBundle(
             $".{AppBundleName}.transaction-{Guid.NewGuid():N}");
         var transactionIdentity = CreateTransactionDirectory(transaction, binding);
         var backup = Path.Combine(transaction, AppBundleName);
+        var state = new BoardBackupState(transaction, transactionIdentity, backup);
         var movedExisting = false;
         try
         {
@@ -2349,10 +2559,25 @@ internal sealed partial class BoardAppBundle(
                 existingIdentity,
                 transaction,
                 transactionIdentity);
-            VerifyInstallBinding(binding);
-            EnsureIdentity(transaction, transactionIdentity, "transaction directory");
-            EnsureIdentity(backup, existingIdentity, "backup");
-            return new BoardBackupState(transaction, transactionIdentity, backup);
+            try
+            {
+                VerifyInstallBinding(binding);
+                EnsureIdentity(transaction, transactionIdentity, "transaction directory");
+                EnsureIdentity(backup, existingIdentity, "backup");
+                return state;
+            }
+            catch (Exception postMove) when (postMove is not OutOfMemoryException)
+            {
+                var failure = new BoardException(
+                    $"cannot replace {target}: cannot verify backup after move: {postMove.Message}");
+                RestoreBackupAfterFailedPromotion(
+                    failure,
+                    target,
+                    binding,
+                    state,
+                    existingIdentity);
+                throw failure;
+            }
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -2705,7 +2930,7 @@ internal sealed partial class BoardAppBundle(
             case "string":
                 break;
             case "integer":
-                if (!PlistIntegerPattern().IsMatch(element.Value.Trim()))
+                if (!IsRepresentablePlistInteger(element.Value))
                 {
                     throw MalformedPlist(plistPath, "integer value is invalid");
                 }
@@ -2725,6 +2950,37 @@ internal sealed partial class BoardAppBundle(
                 ValidatePlistData(plistPath, element.Value);
                 break;
         }
+    }
+
+    private static bool IsRepresentablePlistInteger(string value)
+    {
+        var trimmed = value.Trim();
+        if (!PlistIntegerPattern().IsMatch(trimmed))
+        {
+            return false;
+        }
+
+        var negative = trimmed.StartsWith('-');
+        var unsigned = trimmed[0] is '+' or '-' ? trimmed[1..] : trimmed;
+        if (unsigned.StartsWith("0x", StringComparison.Ordinal))
+        {
+            if (!ulong.TryParse(
+                    unsigned[2..],
+                    NumberStyles.AllowHexSpecifier,
+                    CultureInfo.InvariantCulture,
+                    out var magnitude))
+            {
+                return false;
+            }
+
+            return negative ? magnitude <= 0x8000000000000000UL : magnitude <= long.MaxValue;
+        }
+
+        return long.TryParse(
+            trimmed,
+            NumberStyles.AllowLeadingSign,
+            CultureInfo.InvariantCulture,
+            out _);
     }
 
     private static void ValidatePlistDate(string plistPath, string date)

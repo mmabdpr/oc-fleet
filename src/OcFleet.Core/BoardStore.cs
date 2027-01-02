@@ -128,14 +128,15 @@ public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
         try
         {
             if (!files.FileExists(path) || files.GetFileLength(path) == 0) return false;
-            temporary = files.NewTemporaryPath("oc-fleet-board-probe-", string.Empty);
-            files.CreatePrivateDirectory(temporary);
+            var candidate = files.NewTemporaryPath("oc-fleet-board-probe-", string.Empty);
+            files.CreatePrivateDirectory(candidate);
+            temporary = candidate;
             var copy = Path.Combine(temporary, "board.sqlite3");
             files.WriteAllBytes(copy, ReadSnapshotFile(files, path));
-            var wal = path + "-wal";
-            if (files.FileExists(wal))
+            byte[]? wal = TryReadOptionalSnapshot(files, path + "-wal");
+            if (wal is not null)
             {
-                files.WriteAllBytes(copy + "-wal", ReadSnapshotFile(files, wal));
+                files.WriteAllBytes(copy + "-wal", wal);
             }
 
             var connectionString = new SqliteConnectionStringBuilder
@@ -166,8 +167,27 @@ public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
         {
             if (temporary is not null)
             {
-                files.DeleteDirectory(temporary, recursive: true);
+                try
+                {
+                    files.DeleteDirectory(temporary, recursive: true);
+                }
+                catch
+                {
+                    // Cleanup must not mask the probe result or an earlier failure.
+                }
             }
+        }
+    }
+
+    private static byte[]? TryReadOptionalSnapshot(IFleetFileSystem files, string path)
+    {
+        try
+        {
+            return ReadSnapshotFile(files, path);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
         }
     }
 
@@ -176,6 +196,10 @@ public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
         try
         {
             return files.ReadAllBytes(path);
+        }
+        catch (FileNotFoundException)
+        {
+            throw;
         }
         catch (IOException)
         {

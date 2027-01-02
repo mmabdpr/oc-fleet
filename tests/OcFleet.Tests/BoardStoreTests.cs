@@ -1,3 +1,4 @@
+using System.Text;
 using OcFleet.Core;
 using OcFleet.Engine;
 
@@ -117,6 +118,26 @@ public sealed class BoardStoreTests : IDisposable
         File.Delete(path);
         CreateBoard(root);
         Assert.True(probe.HasBoard(root));
+    }
+
+    // Test kind: collaboration test with owned filesystem double.
+    [Fact]
+    public void ProbeReturnsFalseWithoutMaskingAFailedReadWhenCleanupAlsoFails()
+    {
+        // Arrange
+        var root = NewRoot();
+        var path = FleetRoot.BoardPath(root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "not a sqlite database");
+        var files = new CleanupFailingFileSystem(TestFiles.FileSystem);
+        var probe = new SqliteBoardProbe(files);
+
+        // Act
+        var hasBoard = probe.HasBoard(root);
+
+        // Assert
+        Assert.False(hasBoard);
+        Assert.Equal(1, files.CleanupAttempts);
     }
 
     [Fact]
@@ -256,6 +277,65 @@ public sealed class BoardStoreTests : IDisposable
 
         // Assert
         Assert.Same(edited, core.Config);
+    }
+
+    private sealed class CleanupFailingFileSystem(IFleetFileSystem inner) : IFleetFileSystem
+    {
+        public int CleanupAttempts { get; private set; }
+
+        public bool FileExists(string path) => inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => inner.DirectoryExists(path);
+
+        public string ReadAllText(string path) => inner.ReadAllText(path);
+
+        public string ReadAllText(string path, Encoding encoding) => inner.ReadAllText(path, encoding);
+
+        public long GetFileLength(string path) => inner.GetFileLength(path);
+
+        public void WriteAllText(string path, string contents) => inner.WriteAllText(path, contents);
+
+        public void WriteAllText(string path, string contents, Encoding encoding) =>
+            inner.WriteAllText(path, contents, encoding);
+
+        public void AppendAllText(string path, string contents, Encoding encoding) =>
+            inner.AppendAllText(path, contents, encoding);
+
+        public byte[] ReadAllBytes(string path) => inner.ReadAllBytes(path);
+
+        public void WriteAllBytes(string path, byte[] content) => inner.WriteAllBytes(path, content);
+
+        public void Move(string source, string destination) => inner.Move(source, destination);
+
+        public void MoveWithoutOverwrite(string source, string destination) =>
+            inner.MoveWithoutOverwrite(source, destination);
+
+        public void MoveDirectory(string source, string destination) => inner.MoveDirectory(source, destination);
+
+        public void DeleteFile(string path) => inner.DeleteFile(path);
+
+        public void DeleteDirectory(string path, bool recursive)
+        {
+            CleanupAttempts++;
+            throw new IOException("cleanup denied");
+        }
+
+        public void CreateDirectory(string path) => inner.CreateDirectory(path);
+
+        public string NewTemporaryPath(string prefix, string extension) =>
+            inner.NewTemporaryPath(prefix, extension);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => inner.GetFileSystemEntries(path);
+
+        public void CreatePrivateDirectory(string path) => inner.CreatePrivateDirectory(path);
+
+        public Stream OpenExclusive(string path) => inner.OpenExclusive(path);
+
+        public int ProcessId => inner.ProcessId;
+
+        public string NewLine => inner.NewLine;
+
+        public string HomeDirectory => inner.HomeDirectory;
     }
 
     private sealed class FixedSource(FleetBoard board) : IBoardSource
